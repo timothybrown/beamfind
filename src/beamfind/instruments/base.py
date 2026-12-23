@@ -1125,11 +1125,18 @@ class Driver:
             for name in lacking
         ]
 
+        only = f", not only {listed(named)}" if named else ""
+        again = False
+
         def sequence(ctx: SequenceContext) -> SafeReport:
-            whole = ctx.identity_delegated or not named
+            whole = ctx.identity_delegated or again or not named
             report = stop(ctx, None if whole else named)
+            if again:
+                ctx.note(
+                    f"the link to {unit} was lost during this stop, which started again"
+                    f" on a new connection and covered every output{only}"
+                )
             if ctx.identity_delegated:
-                only = f", not only {listed(named)}" if named else ""
                 ctx.note(
                     f"{unit} was set aside after a fault, so this stop covered every"
                     f" output{only}. Every grant for it has ended"
@@ -1144,7 +1151,7 @@ class Driver:
             ctx.if_link_fails(link_failed)
             return report
 
-        async def submit(*, again: bool = False) -> SafeReport:
+        async def submit() -> SafeReport:
             return await call.app.workers[unit].submit(
                 sequence,
                 label=f"{unit}_{self.turn_off_suffix}",
@@ -1169,8 +1176,10 @@ class Driver:
                     report = await submit()
                 except DeviceGone:
                     # One that restarts, or whose cable goes back in, takes a new
-                    # connection. Turning off twice is safe.
-                    report = await submit(again=True)
+                    # connection. Turning off twice is safe. The first try may have
+                    # been stopping every output by then, so this one does.
+                    again = True
+                    report = await submit()
         except Exception as error:
             raised: Exception = error
             if isinstance(error, OSError):  # one that the server wouldn't show
@@ -1633,7 +1642,9 @@ def check_driver(cls: type) -> None:
         if found.declaration.name == cls.turn_off_suffix
         and found.declaration.effect is Effect.CONFIGURE
     ]
-    if any("own_stop" not in stop.fn.__code__.co_names for stop in stops):
+    if any(
+        "own_stop" not in inspect.unwrap(stop.fn).__code__.co_names for stop in stops
+    ):
         raise TypeError(
             f"{cls.__qualname__}'s turn-off, {cls.turn_off_suffix!r}, must call"
             " self.own_stop itself: without it an earlier turn-on could still run"

@@ -401,7 +401,7 @@ class _Call:
     route: str
     session: str | None
     grant_id: str | None
-    made: int | None = None  # how many stops the log had as it was made
+    made: int  # how many stops the log had as it was made
     intent: dict | None = None  # its energizing intent, once synced
     on_sent: set[str] = field(default_factory=set)
     live_bound: dict[str, _Bound] = field(default_factory=dict)
@@ -503,7 +503,7 @@ class _Checker:
             detail["route"],
             detail["session"],
             detail["grant_id"],
-            detail.get("made"),
+            self.stops if detail.get("made") is None else detail["made"],
         )
 
     def on_end(self, detail: dict) -> None:
@@ -559,18 +559,18 @@ class _Checker:
             status == "done"
             and call is not None
             and call.label == f"{self.unit}_set_live"
-            and self._still_newest(call)
             and call.intent is not None
             and call.intent["op_id"] == op_id
         ):
             for channel, found in intent["detail"].get("envelope", {}).items():
                 self._ended_inside(call, channel, _range(found))
-                self.covers[channel] = self._cover(call, intent, _range(found))
+                if self._still_newest(call):
+                    self.covers[channel] = self._cover(call, intent, _range(found))
 
     def _still_newest(self, call: _Call) -> bool:
         """Whether no stop was accepted since the call was made: after one it may turn
         nothing on, and leaves no cover."""
-        return call.made is None or call.made >= self.stops
+        return call.made >= self.stops
 
     def _ended_inside(self, call: _Call, channel: str, envelope: Levels) -> None:
         """A ``set_live`` that ends done last read its peaks inside its new envelope,
@@ -962,7 +962,7 @@ class GeneratorLog:
             self.note(kind)
 
         async def submitted(fn, **kwargs):
-            if kwargs["label"] == f"{unit}_output_off":
+            if kwargs.get("overtakes"):  # an own stop accepted, not its second try
                 stopping("stopped")
             made[fn] = self._stops
             return await submit(fn, **kwargs)

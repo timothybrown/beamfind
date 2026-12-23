@@ -791,7 +791,7 @@ class LoadLog:
         submit = worker.submit
 
         async def submitted(fn, **kwargs):
-            if kwargs["label"] == f"{unit}_input_off":
+            if kwargs.get("overtakes"):  # an own stop accepted, not its second try
                 self.note("stopped")
             return await submit(fn, **kwargs)
 

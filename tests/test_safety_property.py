@@ -2126,7 +2126,8 @@ class Bench(RuleBasedStateMachine):
         async def submitted(fn, **kwargs):
             made = next(self.order)
             if kwargs["label"] == f"{UNIT}_output_off":
-                self.step.accepted.append(made)
+                if kwargs["overtakes"]:  # not its second try, after a lost link
+                    self.step.accepted.append(made)
             elif kwargs["writes"] and kwargs["label"] not in OUTLIVE_A_STOP:
                 fn = self._older_write(kwargs["label"], made, fn)
             if kwargs["label"] == f"{UNIT}_limits_lower":
@@ -2164,6 +2165,10 @@ class Bench(RuleBasedStateMachine):
                     finally:
                         self.stop_run = began, next(self.order)
 
+                if kwargs.get("overtakes") is False:  # the same stop's second try
+                    for key, first in self.step.preemptions.items():
+                        if first is self.stop_submission:
+                            self.step.preemptions[key] = fn
                 try:
                     return await submit(fn, **kwargs)
                 finally:
