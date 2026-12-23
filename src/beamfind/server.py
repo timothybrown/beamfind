@@ -85,6 +85,7 @@ from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
+from beamfind.words import listed
 from beamfind.workers import (
     TURN_OFF_FALLBACK,
     Authority,
@@ -435,19 +436,12 @@ def _internal(attempt: _Attempt, app: App) -> str:
             for unit in units
             if app.registry.get(f"{unit}_status") is not None
         ]
-        checks = _listed(["bench_status", *status])
+        checks = listed(["bench_status", *status])
         changed = (
-            f"it may have changed {_listed(units)} before failing: check {checks}"
+            f"it may have changed {listed(units)} before failing: check {checks}"
             " before going on"
         )
     return f"{INTERNAL_ERROR}\n{changed}"
-
-
-def _listed(names: list[str]) -> str:
-    """["a"] as "a", ["a", "b"] as "a and b", ["a", "b", "c"] as "a, b and c"."""
-    if len(names) <= 1:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _error(text: str) -> CallToolResult:

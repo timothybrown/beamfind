@@ -236,6 +236,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " On 2026-12-19 the trigger level rounded to V/div divided by 25 and"
         " stopped at ±123 steps (2.5 V became 0.492 at 0.1 V/div, 0.5 became"
         " 0.52 at 1 V/div, and 1.4 became 1.44 going from 5 to 2 V/div)."
+        " On 2026-12-23 those limits moved with CH1's position at 1 V/div: 3 V"
+        " became 0.92 V at 4 divisions and 1.92 V at 3, and came back to 3 V at"
+        " -4, so the scope remembers the level it was sent. Assume that holds only"
+        " for a move, not for a new scale, offset or gain."
         " Assume ties round away from zero and limits follow the displayed"
         " centre with offset and position (p. 2-102). Assume steps stay"
         " anchored at zero volts and each shifted limit rounds inward to"
@@ -934,6 +938,7 @@ class ChannelState:
     bandwidth: float = 200e6  # Hz
     probe_type: str = NO_PROBE
     trigger_level: float = 0.0
+    asked_level: float | None = None  # as last written, before the screen held it
     position: float = 0.0  # divisions above the centre graticule
     label: str = ""  # CH<x>:LABel's text, unquoted
 
@@ -2891,7 +2896,9 @@ class SimMSO2000(SimDevice):
         return nr3(self.lines[self.trigger_source].threshold)
 
     def _set_level(self, call: Call) -> None:
-        self.channels[call.channel].set_level(call.number())
+        state = self.channels[call.channel]
+        state.asked_level = call.number()
+        state.set_level(state.asked_level)
         self._setting_changed()
 
     def _level(self, call: Call) -> str:
@@ -3006,7 +3013,8 @@ class SimMSO2000(SimDevice):
         low, high = POSITION_RANGE
         state = self.channels[call.channel]
         state.position = min(max(call.number(), low), high)
-        state.set_level(state.trigger_level)
+        asked = state.asked_level
+        state.set_level(state.trigger_level if asked is None else asked)
         self._setting_changed()
 
     def _position(self, call: Call) -> str:

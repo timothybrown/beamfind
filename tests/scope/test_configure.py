@@ -127,12 +127,16 @@ async def test_a_moved_trace_says_if_its_trigger_level_moved(bench):
         assert result["channels"]["CH1"]["position_div"]["accepted"] == 4
         [note] = result["notes"]
         assert "CH1's trigger level changed from 3 V to 0.92 V" in note
-        # The scale comes first and shifts the level by itself: not the move's doing.
+        # The scope remembers the level asked for (bench 2026-12-23).
+        result = await configure(client, channels={"CH1": {"position_div": -4}})
+        assert "changed from 0.92 V to 3 V" in result["notes"][0]
+        await configure(client, channels={"CH1": {"position_div": 4}})
+        # At 0 divisions only the new scale holds the level: not the move's doing.
         result = await configure(
             client, channels={"CH1": {"volts_per_div": 0.1, "position_div": 0}}
         )
         [note] = result["notes"]
-        assert "changed from 0.92 V to 0.092 V with these settings" in note
+        assert "changed from 0.92 V to 0.492 V with these settings" in note
         # A source chosen in the same call brings a level nobody read before.
         sim.channels["CH2"].scale, sim.channels["CH2"].trigger_level = 1.0, 3.0
         result = await configure(

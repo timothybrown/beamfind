@@ -2706,8 +2706,8 @@ MUTANTS = (
         (
             (
                 _JOURNAL,
-                'self._append(self._audit, "busy", record, sync=True)',
-                'self._append(self._audit, "busy", record, sync=False)',
+                "self._append(self._audit, kind, record, sync=True)",
+                "self._append(self._audit, kind, record, sync=False)",
             ),
         ),
         tests=("tests/test_journal.py::test_busy_marker_is_synced",),
