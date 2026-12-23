@@ -508,6 +508,7 @@ async def test_refuse_combine_without_verified_setpoints(bench, managed, fault):
 async def test_configure_enters_series_and_reports_what_moved(bench, managed):
     async with bench(path=managed) as (app, sim, _, client):
         assert not app.registry.get("supply_configure").marked
+        sim.leave_voltage("CH3", 5)  # it isn't joined, and it's off
         result = await combine(client, "series")
         assert not result.is_error, text(result)
         data = result.structured_content
