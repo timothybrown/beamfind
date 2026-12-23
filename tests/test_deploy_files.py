@@ -31,7 +31,18 @@ THIRD = "3" * 40
 UNITS = ("beamfind.socket", "beamfind.service")
 RELOAD = ["systemctl", "--user", "daemon-reload"]
 ENABLE = ["systemctl", "--user", "enable", "--now", "beamfind.socket"]
-PROMOTE = "run `beamfind restart` to promote it"
+PROMOTE = "The new release is ready, but the older one still runs."
+CHECKED = "\nBeamfind is installed.\n\nthe check\n"
+UPDATED = f"""
+{PROMOTE}
+Turn every output off, then switch to the new one:
+
+  BIN/beamfind restart
+
+When that has worked, check it:
+
+  BIN/beamfind doctor
+"""
 
 GIT = """\
 set -eu
@@ -122,6 +133,13 @@ fi
 } >> "$TEST_LOG"
 if [ "${0##*/}" = beamfind ] && [ "${1:-}" = restart ]; then
     exec "$TEST_PYTHON" -m beamfind.cli "$@"
+fi
+if [ "${0##*/}" = beamfind ] && [ "${1:-}" = doctor ]; then
+    printf 'the check\n'
+    if ( : >&9 ) 2>/dev/null; then printf 'has the lock descriptor\n'; fi
+    case ":$PATH:" in *":$HOME/.local/bin:"*) printf 'has another PATH\n' ;; esac
+    "$TEST_PYTHON" -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.local/share/beamfind/deploy.lock" || printf 'ran under the lock\n'
+    exit "${TEST_DOCTOR_EXIT:-0}"
 fi
 if [ "${0##*/}" = python ]; then
     if [ "${FAIL_BRIDGE:-}" = yes ] ||
@@ -530,6 +548,12 @@ def test_release_named_by_commit_and_marked_complete(sandbox):
         "--config",
         str(sandbox.bench),
     ]
+    doctor = [
+        str(sandbox.base / "current/.venv/bin/beamfind"),
+        str(sandbox.checkout),
+        "complete",
+        "doctor",
+    ]
     assert sandbox.calls() == [
         [
             "uv",
@@ -560,15 +584,16 @@ def test_release_named_by_commit_and_marked_complete(sandbox):
         RELOAD,
         check,
         ENABLE,
+        doctor,
     ]
     sandbox.log.unlink()
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
-    daemon_call, bridge_call, reload, checked, enable = sandbox.calls()
+    daemon_call, bridge_call, reload, checked, enable, asked = sandbox.calls()
     assert daemon_call[:3] == [str(release / ".venv/bin/beamfindd"), "/", "complete"]
     assert bridge_call[:3] == [str(release / ".venv/bin/python"), "/", "complete"]
     assert reload == RELOAD
-    assert checked == check and enable == ENABLE
+    assert checked == check and enable == ENABLE and asked == doctor
 
 
 @pytest.mark.parametrize("rebuild_fails", [False, True])
@@ -846,9 +871,33 @@ def test_invalid_bench_on_reinstall_at_current_commit_does_not_rebuild(sandbox):
     assert config_call[-2:] == ["--config", str(sandbox.bench)]
 
 
+@pytest.mark.parametrize(
+    ("found", "before", "ends"),
+    [
+        ("0", None, CHECKED),
+        ("1", None, CHECKED),
+        ("0", FIRST, CHECKED),
+        ("2", SECOND, UPDATED),  # a release without the check calls it a usage error
+    ],
+    ids=["clean", "a fix", "a rerun", "an update"],
+)
+def test_install_ends_with_the_check_or_what_to_run(sandbox, found, before, ends):
+    """The check runs once the deploy lock is free, and only if the installed release
+    is the one the commands run. What it finds doesn't fail the install."""
+    if before:
+        done = sandbox.install(before)
+        assert done.returncode == 0, done.stderr
+        sandbox.log.unlink()
+    done = sandbox.install(TEST_DOCTOR_EXIT=found)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.endswith(ends.replace("BIN", str(sandbox.bin)))
+    checks = [call for call in sandbox.calls() if call[-1] == "doctor"]
+    assert len(checks) == (ends == CHECKED)
+
+
 def test_install_without_uv_stops_and_says_so(sandbox):
-    """L559: with no uv on PATH, install.sh stops at once with a message, having
-    changed nothing."""
+    """L559: with no uv, install.sh stops at once, having changed nothing, and says how
+    to get it. It then finds uv where uv's installer puts it, off PATH."""
     tools = sandbox.home / "no uv"
     tools.mkdir()
     (tools / "dirname").symlink_to(shutil.which("dirname"))
@@ -856,9 +905,17 @@ def test_install_without_uv_stops_and_says_so(sandbox):
         "/bin/sh", sandbox.checkout / "deploy/install.sh", PATH=str(tools)
     )
     assert done.returncode != 0
-    assert "uv isn't on PATH" in done.stderr
+    assert "\n  curl -LsSf https://astral.sh/uv/install.sh | sh\n" in done.stderr
+    assert done.stderr.endswith(f"\n  sh {sandbox.checkout}/deploy/install.sh\n")
     assert not sandbox.base.exists()
     assert not sandbox.log.exists()
+
+    sandbox.bin.mkdir(parents=True)
+    (sandbox.stubs / "uv").rename(sandbox.bin / "uv")
+    done = sandbox.install(PATH=f"{sandbox.stubs}{os.pathsep}{os.defpath}")
+    assert done.returncode == 0, done.stderr
+    # The check has the shell's own PATH, so it knows which commands need theirs.
+    assert done.stdout.endswith(CHECKED)
 
 
 def test_new_release_reports_invalid_bench_without_completing(sandbox):
