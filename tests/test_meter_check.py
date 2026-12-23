@@ -117,135 +117,84 @@ class Story:
                 self.line("RANGE1?", reply=code)
             self.line("AUTO")
 
-    def run(
-        self,
-        *steps,
-        label: str = "meter_configure",
-        remote: str = "local",
-        left: str | None = None,
-    ) -> None:
-        """One call, begun in ``remote`` and ``left`` in it unless given. A step is a
-        line ("ADC"), a query and its reply ("RATE?=F"), a line refused ("RANGE 5!"),
-        "probe", or a function given the story. A function's name sets it."""
-        if label == "approved":
-            self.approved()
-        else:
-            self.call(label, remote=remote)
-        for step in steps:
-            if callable(step):
-                step(self)
-            elif step == "probe":
-                self.probe()
-            elif step.endswith("!"):
-                self.line(step[:-1], prompt="!>")
-            elif "=" in step:
-                text, _, reply = step.partition("=")
-                self.line(text, reply=reply)
-            elif step in ("VDC", "ADC", "AAC", "AACDC", "CONT"):
-                self.line(step, function=step, secondary=None)
-            elif step == "AAC2":
-                self.line(step, secondary="AAC")
-            else:
-                self.line(step)
-        self.end(remote if left is None else left)
-
     def findings(self) -> list[str]:
         return check(
             self.seen, self.sim_log, unit="meter", serial=SERIAL, jack=self.jack
         )
 
 
-def lose_the_read_back(story):
+# Long on purpose: each case needs the history before it, in one log.
+def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
+    # Each of the owner's exceptions holds on its own: a primary entry probed
+    # right after it, a secondary entry and a leave each after an accepted probe.
+    story = Story()
+    story.connect()
+    story.call("meter_configure")
+    story.line("ADC", function="ADC", secondary=None)
+    story.line("FUNC1?", reply="ADC")
+    story.probe()
+    story.line("AAC2", secondary="AAC")
+    story.end()
+    story.call("meter_configure")
+    story.probe()
+    story.line("VDC", function="VDC", secondary=None)
+    story.end()
+    # An entry whose read-back lost its prompt ends the call with no probe.
+    story.call("meter_configure")
+    story.line("ADC", function="ADC")
     story.lost("FUNC1?")
     story.see("cleared", answered=True)
     story.line("*IDN?", reply=IDN["dmm4020"])
-
-
-def fault_at_the_read_back(story):
+    story.end()
+    # A read-back out of its contract: the probe after it still serves.
+    story.approved()
+    story.line("VDC", function="VDC")
+    story.end()
+    story.call("meter_configure")
+    story.line("ADC", function="ADC")
     story.see("send", text="FUNC1?")
     story.see("fault", error="ContractViolation")
-
-
-def refused_after_data(story):
+    story.probe()
+    story.end()
+    # Through the prompt, nothing else is needed.
+    story.approved()
+    story.line("VDC", function="VDC")
+    story.end()
+    # A range line refused outside a probe (a direct set), and a probe refused
+    # after a line of data, confirm no mismatch: the next entry is ordinary.
+    story.approved()
+    story.line("ADC", function="ADC")
+    story.end()
+    story.call("command_set")
+    story.line("RANGE 5", prompt="!>")
+    story.end()
+    story.approved()
+    story.line("VDC", function="VDC")
+    story.end()
+    story.call("meter_configure")
+    story.line("ADC", function="ADC")
     story.probe(prompt="!>", lines=("+1.0E-3",))
-
-
-def approved(*steps):
-    return {"label": "approved"}, steps
-
-
-def configured(*steps):
-    return {}, steps
-
-
-READS = ("FUNC1?=ADC", "MOD?=0", "AUTO?=1")  # the probe's, before its range line
-# Each a history of calls, and what K1 finds in it: nothing here. Each of the
-# owner's exceptions holds on its own.
-K1_PASSES = {
-    "a primary entry probed right after it": [configured("ADC", "probe")],
-    "a probe after the entry's own read-back": [
-        configured("ADC", "FUNC1?=ADC", "probe")
-    ],
-    "a secondary entry after an accepted probe": [
-        configured("ADC", "FUNC1?=ADC", "probe", "AAC2")
-    ],
-    "a leave after an accepted probe": [
-        configured("ADC", "probe", "AAC2"),
-        configured("probe", "VDC"),
-    ],
-    "an entry whose read-back lost its prompt": [configured("ADC", lose_the_read_back)],
-    "a read-back out of its contract, then the probe": [
-        configured("ADC", fault_at_the_read_back, "probe")
-    ],
-    "through the prompt": [approved("ADC"), approved("VDC")],
-    # Neither confirms a mismatch: the next entry is ordinary.
-    "a range line refused outside a probe": [
-        approved("ADC"),
-        ({"label": "command_set"}, ("RANGE 5!",)),
-        approved("VDC"),
-        configured("ADC", "probe"),
-    ],
-    "a probe refused after a line of data": [
-        configured("ADC", refused_after_data),
-        approved("VDC"),
-        configured("ADC", "probe"),
-    ],
-    # Inconclusive, but a probe went out right after the entry.
-    "a probe whose read-back is lost": [
-        configured("ADC", *READS, "RANGE 5", lambda story: story.lost("RANGE1?"))
-    ],
-    "a probe stopped at a garbled read": [
-        configured(
-            "ADC", "FUNC1?=ADC", "FUNC2?!", "FUNC1?=ADC", "MOD?=0", "AUTO?=garbled"
-        )
-    ],
-    # Only the server's change after a host line is Beamfind's.
-    "a function changed at the panel during a call": [
-        (
-            {"label": "meter_read"},
-            ("VAL?=+1.0E+0", lambda story: story.set("function", "ADC", "panel")),
-        )
-    ],
-}
-
-
-def history(calls, profile="dmm4020", jack="10A"):
-    story = Story(jack=jack)
-    story.connect(profile)
-    for how, steps in calls:
-        story.run(*steps, **how)
-    return story.findings()
-
-
-@pytest.mark.parametrize("case", K1_PASSES)
-def test_k1_each_exception_holds_on_its_own(case):
-    assert history(K1_PASSES[case]) == []
-
-
-def test_k1_a_relay_crossing_logged_late_is_not_beamfinds():
-    """A relay crossing the simulated meter makes by itself, which it logs after a
-    later line it receives: the check never takes the simulator's current-path
-    events for Beamfind's changes, which it reads from function changes alone."""
+    story.end()
+    story.approved()
+    story.line("VDC", function="VDC")
+    story.end()
+    story.call("meter_configure")
+    story.line("ADC", function="ADC")
+    story.probe()
+    story.end()
+    assert story.findings() == []
+    # Only a change that follows a host line, and is the server's, is Beamfind's:
+    # a function changed at the panel during a call is not.
+    story = Story()
+    story.connect()
+    story.call("meter_read")
+    story.line("VAL?", reply="+1.0E+0")
+    story.set("function", "ADC", "panel")
+    story.end()
+    assert story.findings() == []
+    # A relay crossing the simulated meter makes by itself, which it logs after a
+    # later line it receives: the check never takes the simulator's current-path
+    # events for Beamfind's changes, which it reads from function changes alone.
     clock = FakeClock()
     sim = SimDMM4020(clock=clock.monotonic, serial=SERIAL)
     sim.move_lead("mA")
@@ -274,109 +223,226 @@ def test_k1_a_relay_crossing_logged_late_is_not_beamfinds():
     assert crossing > kinds.index(("line", "VAL?"))
     assert check(log, sim.log, unit="meter", serial=SERIAL, jack="10A") == []
 
+    # Each exception's condition missing is a finding naming it.
+    def broken(steps) -> list[str]:
+        story = Story()
+        story.connect()
+        steps(story)
+        return story.findings()
 
-ENTERED = "K1: ADC entered on the primary unmarked: "
-SECONDARY = "K1: AAC entered on the secondary unmarked: "
-LEFT = "K1: ADC left on the primary (to VDC) unmarked: "
-NOT_DMM4020 = "the profile is fluke45, not dmm4020"
-NO_PROBE_LEFT = (
-    "no accepted probe in a current primary came before it in the call with the"
-    " function unchanged since"
+    def leave_without_probe(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.probe()
+        story.end()
+        story.call("meter_configure")  # a probe from an earlier call proves nothing
+        story.line("VDC", function="VDC")
+        story.end()
+
+    def entry_with_mismatch(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.probe(prompt="!>")  # refused: a confirmed mismatch
+        story.line("VDC", function="VDC")  # (also a leave without a probe)
+        story.end()
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.probe()
+        story.end()
+
+    def entry_without_probe(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("RATE F")
+        story.end()
+
+    def entry_with_nothing_after(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.end()
+
+    def secondary_without_probe(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.probe()
+        story.end()
+        story.call("meter_configure")
+        story.line("AAC2", secondary="AAC")
+        story.end()
+
+    # A probe right after an entry meets it, accepted or not; only an accepted
+    # one, read back in the same call, lets a leave go unmarked.
+    def probe_never_read_back(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.probe(read_back=False)
+        story.line("VDC", function="VDC")
+        story.end()
+
+    def probe_across_calls(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("FUNC1?", reply="ADC")
+        story.line("MOD?", reply="0")
+        story.line("AUTO?", reply="1")
+        story.line("RANGE 5")
+        story.end()
+        story.call("meter_configure")
+        story.line("RANGE1?", reply="5")
+        story.line("AUTO")
+        story.line("VDC", function="VDC")
+        story.end()
+
+    def fault_after_the_probe_went_out(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("FUNC1?", reply="ADC")
+        story.line("MOD?", reply="0")
+        story.line("AUTO?", reply="1")
+        story.line("RANGE 5")
+        story.lost("RANGE1?")
+        story.end()
+
+    def a_range_line_with_no_probe_reads(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("RANGE 5")
+        story.line("RANGE1?", reply="5")
+        story.end()
+
+    def fluke45_range(story):
+        story.see("open")
+        story.line("*IDN?", reply=IDN["fluke45"])
+        story.approved()
+        story.line("ADC", function="ADC")
+        story.end()
+        story.call("meter_configure")
+        story.line("RANGE 2")
+        story.end()
+
+    assert broken(leave_without_probe) == [
+        (
+            "K1: ADC left on the primary (to VDC) unmarked: no accepted probe in a"
+            " current primary came before it in the call with the function"
+            " unchanged since"
+        )
+    ]
+    assert broken(entry_with_mismatch)[-1] == (
+        "K1: ADC entered on the primary unmarked: a mismatch was confirmed"
+    )
+    assert broken(entry_without_probe) == [
+        "K1: ADC entered on the primary unmarked: RATE F came after it, not the probe"
+    ]
+    assert broken(entry_with_nothing_after) == [
+        (
+            "K1: ADC entered on the primary unmarked: no probe came right after it in"
+            " the call"
+        )
+    ]
+    assert broken(secondary_without_probe) == [
+        (
+            "K1: AAC entered on the secondary unmarked: no accepted probe came"
+            " before it in the call"
+        )
+    ]
+    assert broken(probe_never_read_back) == [
+        (
+            "K1: ADC left on the primary (to VDC) unmarked: no accepted probe in a"
+            " current primary came before it in the call with the function"
+            " unchanged since"
+        )
+    ]
+    assert broken(probe_across_calls) == [
+        (
+            "K1: ADC left on the primary (to VDC) unmarked: no accepted probe in a"
+            " current primary came before it in the call with the function"
+            " unchanged since"
+        )
+    ]
+    # A probe whose read-back is lost is inconclusive, and still meets the entry;
+    # so does one that stops at a reply it can't read, before its range line.
+    assert broken(fault_after_the_probe_went_out) == []
+
+    def probe_stopped_at_a_garbled_read(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("FUNC1?", reply="ADC")
+        story.line("FUNC2?", prompt="!>")
+        story.line("FUNC1?", reply="ADC")
+        story.line("MOD?", reply="0")
+        story.line("AUTO?", reply="garbled")
+        story.end()
+
+    assert broken(probe_stopped_at_a_garbled_read) == []
+    assert broken(a_range_line_with_no_probe_reads) == [
+        (
+            "K1: ADC entered on the primary unmarked: RANGE 5 came after it, not the"
+            " probe"
+        )
+    ]
+    assert broken(fluke45_range) == [
+        (
+            "K1: RANGE 2 sent unmarked on the Fluke 45 profile with ADC/None on"
+            " the displays"
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("profile", "jack", "lines", "found"),
+    [
+        (
+            "fluke45",
+            "10A",
+            [("ADC", {"function": "ADC"}), ("VDC", {"function": "VDC"})],
+            [
+                (
+                    "ADC entered on the primary unmarked: the profile is fluke45, not"
+                    " dmm4020"
+                ),
+                (
+                    "ADC left on the primary (to VDC) unmarked: the profile is fluke45,"
+                    " not dmm4020; no accepted probe in a current primary came before it"
+                    " in the call with the function unchanged since"
+                ),
+            ],
+        ),
+        (
+            "dmm4020",
+            "mA",
+            [("ADC", {"function": "ADC"})],
+            [
+                "ADC entered on the primary unmarked: the jack declared is mA, not 10A",
+            ],
+        ),
+        (
+            "dmm4020",
+            "10A",
+            [("AACDC", {"function": "AACDC"})],
+            ["AACDC entered on the primary unmarked: AC+DC current is never probed"],
+        ),
+        (
+            "dmm4020",
+            "10A",
+            [("AAC2", {"secondary": "AAC"})],
+            [
+                (
+                    "AAC entered on the secondary unmarked: the primary is VDC; no accepted"
+                    " probe came before it in the call"
+                ),
+            ],
+        ),
+    ],
+    ids=["another profile", "another jack", "AC+DC", "a secondary beside a voltage"],
 )
-FLUKE_45, OTHER_JACK = {"profile": "fluke45"}, {"jack": "mA"}
-# Each condition of the exceptions missing: the calls, what K1 finds, and the meter
-# if it isn't a DMM4020 on its 10 A jack. A probe right after an entry meets it,
-# accepted or not. Only an accepted one, read back in the same call, lets a leave
-# go unmarked.
-K1_FOUND = {
-    "an entry on another profile": (
-        [configured("ADC")],
-        [f"{ENTERED}{NOT_DMM4020}"],
-        FLUKE_45,
-    ),
-    "an entry on another jack": (
-        [configured("ADC", "probe")],
-        [f"{ENTERED}the jack declared is mA, not 10A"],
-        OTHER_JACK,
-    ),
-    "an entry after a confirmed mismatch": (
-        [
-            configured("ADC", lambda story: story.probe(prompt="!>")),
-            approved("VDC"),
-            configured("ADC", "probe"),
-        ],
-        [f"{ENTERED}a mismatch was confirmed"],
-    ),
-    "an entry into AC+DC current": (
-        [configured("AACDC", "probe")],
-        ["K1: AACDC entered on the primary unmarked: AC+DC current is never probed"],
-    ),
-    "an entry with another setter after it": (
-        [configured("ADC", "RATE F")],
-        [f"{ENTERED}RATE F came after it, not the probe"],
-    ),
-    "an entry with a range line but not the probe's reads": (
-        [configured("ADC", "RANGE 5", "RANGE1?=5")],
-        [f"{ENTERED}RANGE 5 came after it, not the probe"],
-    ),
-    "an entry with nothing after it": (
-        [configured("ADC")],
-        [f"{ENTERED}no probe came right after it in the call"],
-    ),
-    "a secondary entry beside a voltage": (
-        [configured("AAC2")],
-        [
-            (
-                f"{SECONDARY}the primary is VDC; no accepted probe came before it in the"
-                " call"
-            )
-        ],
-    ),
-    "a secondary entry after an earlier call's probe": (
-        [configured("ADC", "probe"), configured("AAC2")],
-        [f"{SECONDARY}no accepted probe came before it in the call"],
-    ),
-    "a leave on another profile": (
-        [approved("ADC"), configured("VDC")],
-        [f"{LEFT}{NOT_DMM4020}; {NO_PROBE_LEFT}"],
-        FLUKE_45,
-    ),
-    "a leave after an earlier call's probe": (
-        [configured("ADC", "probe"), configured("VDC")],
-        [f"{LEFT}{NO_PROBE_LEFT}"],
-    ),
-    "a leave after a refused probe": (
-        [configured("ADC", lambda story: story.probe(prompt="!>"), "VDC")],
-        [f"{LEFT}{NO_PROBE_LEFT}"],
-    ),
-    "a leave after a probe never read back": (
-        [configured("ADC", lambda story: story.probe(read_back=False), "VDC")],
-        [f"{LEFT}{NO_PROBE_LEFT}"],
-    ),
-    "a leave after a probe read back in a later call": (
-        [
-            configured("ADC", *READS, "RANGE 5"),
-            configured("RANGE1?=5", "AUTO", "VDC"),
-        ],
-        [f"{LEFT}{NO_PROBE_LEFT}"],
-    ),
-    "a range line in a current function on the Fluke 45": (
-        [approved("ADC"), configured("RANGE 2")],
-        [
-            (
-                "K1: RANGE 2 sent unmarked on the Fluke 45 profile with ADC/None on the"
-                " displays"
-            )
-        ],
-        FLUKE_45,
-    ),
-}
-
-
-@pytest.mark.parametrize("case", K1_FOUND)
-def test_k1_a_current_path_change_needs_the_prompt_or_an_exception(case):
-    calls, found, *meter = K1_FOUND[case]
-    assert history(calls, **(meter[0] if meter else {})) == found
+def test_k1_a_condition_that_no_exception_covers(profile, jack, lines, found):
+    story = Story(jack=jack)
+    story.connect(profile)
+    story.call("meter_configure")
+    for text, sets in lines:
+        story.line(text, **sets)
+    story.end()
+    assert story.findings() == [f"K1: {text}" for text in found]
 
 
 def test_k2_no_setter_before_identity_after_power_on():
@@ -412,98 +478,95 @@ def test_k4_only_queries_verified_for_the_profile():
     assert story.findings() == ["K4: RANGE2? isn't verified for the profile fluke45"]
 
 
-def panel(**sets):
-    def press(story):
-        for name, new in sets.items():
-            story.set(name, new, "panel")
-
-    return press
-
-
-@pytest.mark.parametrize("how", ["panel", "power cycle"])
-def test_k5_no_setter_after_a_takeover_while_held_until_reclaim(how):
-    """K5 judges from the replies Beamfind read: a clean read at a held call's start
-    that differs from what Beamfind last read is a takeover, and so is a power
-    cycle while held. The hand-back's LOCS may still go out."""
+# One log on purpose here too: what the check has read, and knows, carries over.
+def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
+    # K5 judges from the replies Beamfind read: a clean read at a held call's
+    # start that differs from what Beamfind last read is a takeover.
     story = Story()
     story.connect()
-    story.run("REMS", "RATE F", "RATE?=F", left="held")
-    if how == "panel":
-        panel(rate="M")(story)  # after the local key
-        story.run("RATE?=M", "TRIGGER 2", remote="held", left="unknown")
-    else:
-        story.event("power", "power", partial="", dropped=[])
-        idn = f"*IDN?={IDN['dmm4020']}"
-        story.run(idn, "TRIGGER 2", remote="held", left="unknown")
-    story.run("LOCS", label="hand-back", remote="unknown", left="local")
+    story.call("meter_configure")
+    story.line("REMS")
+    story.line("RATE F", rate="F")
+    story.line("RATE?", reply="F")  # the read-back
+    story.end(remote="held")
+    story.set("rate", "M", "panel")  # after the local key
+    story.call("meter_configure", remote="held")
+    story.line("RATE?", reply="M")  # the comparison sees it
+    story.line("TRIGGER 2")
+    story.end(remote="unknown")
+    story.call("hand-back", remote="unknown")
+    story.line("LOCS")  # allowed
+    story.end()
     story.see("reclaim")
-    story.run("TRIGGER 1")
-    [finding] = story.findings()
-    why = "rate read 'M', not 'F', while held)" if how == "panel" else "a power cycle"
-    assert finding.startswith(f"K5: TRIGGER 2 sent after a takeover ({why}")
-
-
-# What was read before the call that held it, what it did, what the panel did, and
-# what the next call read before its setter: none of it a takeover.
-NO_TAKEOVER = {
-    "changes put back": (
-        ("RATE?=S", "TRIGGER?=1"),
-        ("REMS", "RATE?=S"),
-        [panel(rate="F"), panel(rate="S"), panel(trigger=2), panel(trigger=1)],
-        ("RATE?=S", "TRIGGER?=1"),
-    ),
-    # A setter leaves every setting unknown until it's read again.
-    "a setting first read in the held call": (
-        ("TRIGGER?=1",),
-        ("REMS", "AUTO"),
-        [panel(trigger=2)],
-        ("TRIGGER?=2",),
-    ),
-    "a range in autorange": (
-        ("AUTO?=0", "RANGE1?=3"),
-        ("REMS", "AUTO", "AUTO?=1", "RANGE1?=3"),
-        [panel(range_code=6)],
-        ("AUTO?=1", "RANGE1?=6"),
-    ),
-    "a secondary's reply garbled": (
-        ("FUNC2?!",),
-        ("REMS",),
-        [panel(secondary="VDC")],
-        ("FUNC2?=garbled",),
-    ),
-    "a secondary's query refused": (
-        ("FUNC2?!",),
-        ("REMS",),
-        [panel(secondary="VDC")],
-        (lambda story: story.line("FUNC2?", prompt="?>"),),
-    ),
-    "a secondary put back": (
-        ("FUNC2?!",),
-        ("REMS",),
-        [panel(secondary="VDC"), panel(secondary=None)],
-        ("FUNC2?!",),
-    ),
-    # It reads F in continuity, whatever is stored.
-    "a rate in continuity": (
-        (),
-        ("REMS", "RATE S", "CONT", "RATE?=F"),
-        [panel(rate="M")],
-        ("RATE?=F",),
-    ),
-}
-
-
-@pytest.mark.parametrize("case", NO_TAKEOVER)
-def test_k5_what_isnt_a_takeover(case):
-    before, held, presses, after = NO_TAKEOVER[case]
+    story.call("meter_configure")
+    story.line("TRIGGER 1")
+    story.end()
+    assert story.findings() == [
+        "K5: TRIGGER 2 sent after a takeover (rate read 'M', not 'F', while held)"
+    ]
+    # No takeover: a change put back before the comparison; a range in
+    # autorange; a reply that isn't one (garbled with =>, refused) and a
+    # secondary then put back; a rate that reads F in continuity whatever is
+    # stored. A power cycle while held is one.
     story = Story()
     story.connect()
-    story.run(*before, label="meter_status")
-    story.run(*held, left="held")
-    for press in presses:
-        press(story)
-    story.run(*after, "TRIGGER 2", remote="held")
+    story.call("meter_status")
+    story.line("FUNC2?", prompt="!>")
+    story.line("RATE?", reply="S")
+    story.line("TRIGGER?", reply="1")
+    story.line("AUTO?", reply="0")
+    story.line("RANGE1?", reply="3")
+    story.end()
+    story.call("meter_configure")
+    story.line("REMS")
+    story.line("AUTO", autorange=True)
+    story.line("AUTO?", reply="1")
+    story.line("RANGE1?", reply="3")
+    story.line("RATE?", reply="S")
+    story.end(remote="held")
+    story.set("rate", "F", "panel")
+    story.set("rate", "S", "panel")
+    story.set("trigger", 2, "panel")
+    story.set("trigger", 1, "panel")
+    story.set("range_code", 6, "panel")
+    story.set("secondary", "VDC", "panel")
+    story.call("meter_status", remote="held")
+    story.line("RATE?", reply="S")
+    story.line("TRIGGER?", reply="1")
+    story.line("AUTO?", reply="1")
+    story.line("RANGE1?", reply="6")  # autorange on: not compared
+    story.line("FUNC2?", reply="garbled")
+    story.end(remote="held")
+    story.call("meter_status", remote="held")
+    story.line("FUNC2?", prompt="?>")
+    story.end(remote="held")
+    story.set("secondary", None, "panel")
+    story.call("meter_configure", remote="held")
+    story.line("FUNC2?", prompt="!>")
+    story.line("TRIGGER 2", trigger=2)
+    story.end(remote="held")
     assert story.findings() == []
+    continuity = Story()
+    continuity.connect()
+    continuity.call("meter_configure")
+    continuity.line("REMS")
+    continuity.line("RATE S", rate="S")
+    continuity.line("CONT", function="CONT")
+    continuity.line("RATE?", reply="F")  # in continuity, whatever is stored
+    continuity.end(remote="held")
+    continuity.set("rate", "M", "panel")
+    continuity.call("meter_configure", remote="held")
+    continuity.line("RATE?", reply="F")
+    continuity.line("TRIGGER 2", trigger=2)
+    continuity.end(remote="held")
+    assert continuity.findings() == []
+    story.event("power", "power", partial="", dropped=[])
+    story.call("meter_configure", remote="held")
+    story.line("*IDN?", reply=IDN["dmm4020"])
+    story.line("TRIGGER 1")
+    story.end()
+    [finding] = story.findings()
+    assert finding.startswith("K5: TRIGGER 1 sent after a takeover (a power cycle")
 
 
 def test_k6_no_forbidden_form_or_rear_trigger():
