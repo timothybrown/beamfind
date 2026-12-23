@@ -593,7 +593,9 @@ class _Bridge:
             if oldest is not None:
                 left = self._call_wait - (_clock() - oldest)
                 wake = min(until, time.monotonic() + left)
-            event = self._inbox.next(until=wake, take_client=True)
+            # Past ``until`` no more lines are taken: a client that keeps writing
+            # mustn't keep the bridge from reconnecting.
+            event = self._inbox.next(wake, take_client=time.monotonic() < until)
             if isinstance(event, _ClientLine):
                 self._hold(event)
             elif event is not None or time.monotonic() >= until:
