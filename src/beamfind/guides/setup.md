@@ -82,9 +82,12 @@ Tell the user about any `unreached` instrument: its outputs may be on. Check
 
 **9. Check each instrument, and show how to stop it.** Call its status tool, such as
 `supply_status`, and ask whether its display agrees. A meter's status takes no new
-reading, so compare its function. **If they disagree, believe the display, call
-`bench_safe`, have the user turn it off at the panel, and turn nothing on.** Then say
-how to stop it, at its panel or by asking you.
+reading, so compare its function. Then say how to stop it, at its panel or by asking
+you.
+
+**If they disagree, believe the display, call `bench_safe` and turn nothing on.** Only
+if the display still shows it on, have the user stop it by its section's panel steps:
+those keys toggle, so on an output that's off they turn it on.
 
 **10. Offer the rest of each one's `allow_rules`.** First say what they can do without a
 prompt. Their names start with the instrument's.
@@ -100,14 +103,16 @@ prompt. Their names start with the instrument's.
 - Give `volts` and `amps` for every channel and for both combined outputs, `V1+V2` and
   `I1+I2`. `"none"` allows that value's rated maximum.
 - For a board, suggest a little over its voltage, such as 3.6 V for 3.3 V or 5.5 V for
-  5 V, and above the current it draws. If that's unknown, start low and raise it later.
+  5 V, and a little over the current it draws. If that's unknown, start low and raise it
+  later.
 - For an unused channel suggest 0 V and 0.1 A, and for both combined outputs 0 V and
   0 A. Until they're raised, Claude can't set a positive voltage there or use the
   combined modes. **They can still be turned on at 0 V.** Limits don't bind the panel.
 - Suggest `supply_volts_cap` only if the user wants the supply itself to enforce a
   channel's voltage limit. It needs a number in `volts`. It restricts the front panel
   too, and can lower the voltage set on a channel that's off.
-- A turn-on proposes a 3600 s timer. For another, give `timer_default_s`.
+- Tell the user that a turn-on proposes a 3600 s timer. For another, give
+  `timer_default_s`.
 - **Stopping it at the panel:** if unsure, use the power switch. Otherwise press Menu if
   the display shows REM. Then press Output once, only if a channel shows readings and
   not OFF. It toggles: with the outputs off, it turns them on (Keithley *Series 2200*
@@ -169,7 +174,8 @@ Each call needs another approval. **Never try a list of speeds.**
   print-only mode.
 - **A meter doesn't answer while its menu is open.** Have the user close it before the
   first call, and again after looking anything up.
-- Ask which current jack holds the lead: `current_jack` is `10A`, `mA` or `none`.
+- Have the user look which current jack holds the lead: `current_jack` is `10A`, `mA` or
+  `none`.
   **Never wire both current jacks, or put a current input across a source.** A wrong
   `10A` can switch the mA path before Beamfind probes.
 - `wiring` needs `volts`, `current` and `connector`, unused inputs too. Connect only the
@@ -202,7 +208,8 @@ Each call needs another approval. **Never try a list of speeds.**
   {"proposed":{"driver":"owon_oel","limits":{"INPUT":{"volts":30,"amps":2,"watts":30}}}}
   ```
 
-- Beamfind runs its timer, with the generator's conditions and check.
+- Beamfind runs its timer. Tell the user the generator's conditions and have them make
+  its check here too.
 - **Panel warning:** a restart or a reading takes control. That sends the panel to its
   home screen and cancels an edit there. Warn before either.
 - **Stopping it at the panel:** if unsure, disconnect the source. The input stays on,
