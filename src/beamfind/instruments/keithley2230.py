@@ -1313,9 +1313,9 @@ class _CapReadings:
 class _CapEnableRefused(ToolError):
     """The last output reading prevented enabling a cap."""
 
-    def __init__(self, live: OutputState, *args, **kwargs):
+    def __init__(self, live: OutputState, master: bool | None, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.live = live
+        self.live, self.master = live, master
 
 
 class Keithley2230(SupplyLimitsTools, Driver):
@@ -3258,25 +3258,44 @@ class Keithley2230(SupplyLimitsTools, Driver):
         try:
             self._select(ctx, name)
         except ToolError as e:
+            channel["live"] = "unknown"  # nothing shows it still off
             seen.failed(f"{name}'s cap isn't installed: {e.what}")
             return
         master = _bit(ctx.query("output.state"))
         live = self._channel_live(ctx, master)
         if live != "off":
             seen.skip = _CapSkip(live, at_connect)
+            self._not_off_now(snap, name, live, master)
             return
         try:
             lowered = self._write_cap_read_setpoint(
                 ctx, name, channel, limit, master, bench
             )
         except ToolError as e:
-            seen.failed(e.what, e.live if isinstance(e, _CapEnableRefused) else None)
+            refused = isinstance(e, _CapEnableRefused)
+            if refused:
+                self._not_off_now(snap, name, e.live, e.master)
+            seen.failed(e.what, e.live if refused else None)
             return None
         self._notice(
             ctx,
             f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",
         )
         return lowered
+
+    @staticmethod
+    def _not_off_now(
+        snap: dict[str, Any], name: str, live: OutputState, master: bool | None
+    ) -> None:
+        """``name``'s switches, read again, weren't off: ``snap`` takes that for the
+        earlier off, so nothing later in the call goes by it. If the master doesn't
+        read as it did, no other output's off stands either."""
+        for other, channel in snap["channels"].items():
+            if other == name:
+                channel["live"] = live
+            elif channel["live"] == "off" and master != snap["master"]:
+                channel["live"] = "unknown"
+        snap["master"] = master
 
     def _write_cap_read_setpoint(
         self,
@@ -3433,6 +3452,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if live != "off":
             raise _CapEnableRefused(
                 live,
+                master,
                 f"{name}'s cap wasn't enabled because the channel reads {live}",
                 unit=self.unit.name,
                 command="VOLTAGE:LIMIT:STATE",

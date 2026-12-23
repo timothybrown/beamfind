@@ -545,6 +545,58 @@ async def test_leaving_a_mode_puts_the_caps_back(bench, managed):
         assert raises.cap(sim, "CH2") == (4.5, True)
 
 
+@pytest.mark.parametrize(
+    ("fault", "asked", "refused"),
+    [
+        ("master unread", "CH2", True),
+        ("master unread", "CH3", True),
+        ("master unread", None, False),
+        ("selection failed", "CH2", True),
+        ("selection failed", "CH3", False),
+        ("lit", "CH2", True),
+        ("lit", "CH3", True),
+    ],
+)
+async def test_a_cap_check_that_doesnt_read_off_replaces_the_earlier_off(
+    bench, managed, fault, asked, refused
+):
+    """Leaving series reads every output off. CH2's cap check then reads its
+    switches again, and the settings asked for go by that, as the result does."""
+    async with bench(path=managed) as (app, sim, _, client):
+        await enter(client, "series")
+
+        def spoil(timeout):
+            if fault == "lit":
+                sim.panel_enable("CH3", True)
+                sim.panel_press_output()
+            elif fault == "master unread":
+                sim.garble_next("OUTPUT?")
+            else:
+                sim.garble_next("INSTRUMENT:SELECT?")
+            return True
+
+        def ch1_done(timeout):
+            sim.hold_next("INSTRUMENT:SELECT CH2").wait = spoil
+            return True
+
+        sim.hold_next("VOLTAGE:LIMIT:STATE ON").wait = ch1_done
+        mark = len(sim.sent)
+        channels = {} if asked is None else {asked: {"volts": 2}}
+        result = await client.call_tool(
+            "supply_configure", {"combine": "off", "channels": channels}
+        )
+        assert result.is_error == refused, text(result)
+        written = [] if refused or asked is None else [(asked, "VOLTAGE 2")]
+        assert setpoint_writes(sim, mark) == written
+        cached = app.workers["supply"].state.snapshot["channels"]
+        if refused or asked is None:
+            assert cached["CH2"]["live"] != "off"
+        if fault != "selection failed":  # CH3's off went by the master too
+            assert cached["CH3"]["live"] != "off"
+        if asked is None:
+            assert result.structured_content["after"]["CH2"]["live"] == "unknown"
+
+
 @pytest.mark.parametrize("reply", ["?#!", "Parallel"])
 async def test_configure_rejects_a_final_mode_mismatch(
     bench, managed, monkeypatch, reply
