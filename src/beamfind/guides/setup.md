@@ -27,17 +27,16 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 
 **3. Ask each who it is.** For USB, give `bench_identify` up to 16 `devices`, each with
 its `usb_path` and `devnum`. For a meter or a load, see "On a serial port". Say what
-each one is, and whether Beamfind was tried on a real one. This empties an AFG2021's
-error list: tell the user what was in it, and if any may be left.
+each is, and whether Beamfind was tried on a real one. This empties an AFG2021's error
+list: tell the user what was in it, and if any may be left.
 
 If there's no `add`, `reason` or `notes` say why: do what they say, and don't add it,
 unless step 4's exception fits. Take the others one at a time.
 
 **4. Compare the serial number.** Tell the user the `serial` Beamfind read. Do the
 instrument's label or menus show the same? **If they differ, stop: don't add this
-instrument.** It may be another one, with other wiring and limits. Have the user trace
-its cable. Never enter the label's number instead. The others can go on. Its USB serial
-number may differ.
+instrument.** It may be another one. Have the user trace its cable. Never enter the
+label's number instead. The others can go on. The USB serial number may differ.
 
 **Only if Beamfind says that setup can't ask an instrument who it is,** confirm its
 model, driver, channels and name with the user. Take `usb_serial` from the scan and
@@ -79,16 +78,16 @@ restart, give step 6's warnings, release what this session holds, and call
 
 Tell the user about any `unreached` instrument: its outputs may be on. Check
 `bench_status`. In each session, the user types `/mcp`, picks `beamfind` and chooses
-**Reconnect**: new tools don't show until then.
+**Reconnect** to see new tools.
 
 **9. Check each instrument, and show how to stop it.** Call its status tool, such as
 `supply_status`, and ask whether its display agrees. A meter's status takes no new
 reading, so compare its function. **If they disagree, believe the display, call
 `bench_safe`, have the user turn it off at the panel, and turn nothing on.** Then say
-how to stop it: at its panel, as its section says, or by asking you.
+how to stop it, at its panel or by asking you.
 
-**10. Offer the rest of each one's `allow_rules`.** First say what they can do to a live
-circuit without a prompt. Real names start with the instrument's own.
+**10. Offer the rest of each one's `allow_rules`.** First say what they can do without a
+prompt. Their names start with the instrument's.
 
 - `afg_configure` and `afg_trigger` can change a live generator, and `load_configure` a
   live load's setting, within what the user approved.
@@ -99,8 +98,8 @@ circuit without a prompt. Real names start with the instrument's own.
 ## Supply
 
 - Give `volts` and `amps` for every channel and for both combined outputs, `V1+V2` and
-  `I1+I2`. A `"none"` allows up to that value's rated maximum.
-- For a board, suggest a little above its voltage, such as 3.6 V for 3.3 V or 5.5 V for
+  `I1+I2`. `"none"` allows that value's rated maximum.
+- For a board, suggest a little over its voltage, such as 3.6 V for 3.3 V or 5.5 V for
   5 V, and above the current it draws. If that's unknown, start low and raise it later.
 - For an unused channel suggest 0 V and 0.1 A, and for both combined outputs 0 V and
   0 A. Until they're raised, Claude can't set a positive voltage there or use the
@@ -109,7 +108,7 @@ circuit without a prompt. Real names start with the instrument's own.
   channel's voltage limit. It needs a number in `volts`. It restricts the front panel
   too, and can lower the voltage set on a channel that's off.
 - A turn-on proposes a 3600 s timer. For another, give `timer_default_s`.
-- **To stop it at the panel:** if unsure, use the power switch. Otherwise press Menu if
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press Menu if
   the display shows REM. Then press Output once, only if a channel shows readings and
   not OFF. It toggles: with the outputs off, it turns them on (Keithley *Series 2200*
   user manual, pp. 7 and 16).
@@ -140,7 +139,7 @@ circuit without a prompt. Real names start with the instrument's own.
   service runs, the computer is awake and USB is connected. Have the user check with
   `~/.local/bin/beamfind doctor` on the lab machine that the service keeps running after
   they log out (lingering).
-- **To stop it at the panel:** if unsure, use the power switch, which stops both
+- **Stopping it at the panel:** if unsure, use the power switch, which stops both
   outputs. Otherwise press Cancel twice if the panel is locked, then Channel On/Off only
   if CH1 shows on. It toggles (same manual, pp. 23 and 33). Trigger Out stays live.
 
@@ -156,9 +155,8 @@ meter's leads.** Warn that opening a port can reset some boards, and have them c
 port, driver and cable. Then call `bench_identify_port` with the driver and line
 settings from its section.
 
-If there's no answer, follow `reason`. A meter's settings may need correcting. For a
-load, correct its panel instead. Each call needs another approval. **Never try a list of
-speeds.**
+If there's no answer, follow `reason`. For a load, correct its panel, not its settings.
+Each call needs another approval. **Never try a list of speeds.**
 
 ## Meter
 
@@ -168,7 +166,9 @@ speeds.**
 - Its cable must have a single port and a unique USB serial number.
 - Have the user read `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` from
   its RS-232 menu. Match them exactly. Flow control must be `none`. Have them turn off
-  print-only mode and close the menu.
+  print-only mode.
+- **A meter doesn't answer while its menu is open.** Have the user close it before the
+  first call, and again after looking anything up.
 - Ask which current jack holds the lead: `current_jack` is `10A`, `mA` or `none`.
   **Never wire both current jacks, or put a current input across a source.** A wrong
   `10A` can switch the mA path before Beamfind probes.
@@ -184,8 +184,7 @@ speeds.**
 - It needs a USB-C data cable from its **front** port, not the rear one. Other devices
   look the same in the scan, so have the user confirm the port. The load must stay
   there.
-- If the port is missing or can't be used, `brltty`, a braille program, may have claimed
-  it.
+- If the port is missing or unusable, `brltty`, a braille program, may have it.
 - Use `driver="owon_oel"`, `baud=115200`, `data_bits=8`, `parity="none"`, `stop_bits=1`
   and `flow_control="none"`, always. Its panel must be set to SCPI and 115200 baud (OWON
   *OEL15/30/60 Series User Manual*, V1.0.5, p. 19).
@@ -206,26 +205,25 @@ speeds.**
 - Beamfind runs its timer, with the generator's conditions and check.
 - **Panel warning:** a restart or a reading takes control. That sends the panel to its
   home screen and cancels an edit there. Warn before either.
-- **To stop it at the panel:** if unsure, disconnect the source. The input stays on, and
-  draws again when the source returns. Otherwise press SHIFT, then On/Off, only if the
-  lock icon shows. Then press On/Off once, only if the screen shows ON. It toggles (same
-  manual, pp. 5 and 17).
+- **Stopping it at the panel:** if unsure, disconnect the source. The input stays on,
+  and draws again when the source returns. Otherwise press SHIFT, then On/Off, only if
+  the lock icon shows. Then press On/Off once, only if the screen shows ON. It toggles
+  (same manual, pp. 5 and 17).
 
 ## Later changes
 
-Start with a fresh `bench_file_read`. After an edit, restart as in step 8.
+First call `bench_file_read` again. After an edit, restart as in step 8.
 
 - **Limits** change through the instrument's own tools, such as `afg_limits_lower` and
   `afg_limits_raise`, without a restart. Finish any pending one first. Before a raise,
   check the wiring again. A generator's new `load` is a raise, and CH1 must read off.
   Tighten and loosen in separate calls.
 - **Wiring, `wiring_date`, `current_jack`, `timer_default_s`, line settings and
-  `fixture_revision`** change through `bench_file_edit`. Give only what changes: old
-  values in `before`, new ones in `after`. If a meter doesn't answer, first check its
-  power, cable and menu.
+  `fixture_revision`** change through `bench_file_edit`. Give only what changes: old in
+  `before`, new in `after`. If a meter is silent, first check its power, cable and menu.
 - **To remove one,** keep it connected and on, and verify that each switchable output is
   off. Unknown isn't off. Copy all its settings into `before`, and leave out `after`. To
-  change a USB serial number, cable IDs or driver, remove it, then add it again.
+  change a USB serial number, cable or driver, remove it, then add it again.
 - **If a status says the serial number doesn't match,** compare the label as in step 4.
   Never copy the error's number without that. Only if the file is wrong, change
   `instrument_serial` the same way. This works only if Beamfind never controlled the
@@ -240,9 +238,9 @@ Start with a fresh `bench_file_read`. After an edit, restart as in step 8.
 - **If a load is in another USB port,** suggest moving it back. To keep the new one,
   first have the user check at the panel that its input is off. Scan, call
   `bench_identify_port`, compare the serial number and change `usb_port` with
-  `bench_file_edit`. **Right before the restart, have them check the input again.** If
+  `bench_file_edit`.  **Right before the restart, have them check the input again.** If
   only the load keeps Beamfind from restarting, finish other calls and run `bench_safe`.
-  Verify that every grant ended and every other output reads off. Have every session
+  Verify that every grant ended and every other output reads off, and have every session
   release its holds. Only then, the user checks the input again and runs
   `~/.local/bin/beamfind restart --force` on the lab machine. It can restart a busy
   bench. Check it afterwards.
