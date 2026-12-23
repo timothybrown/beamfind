@@ -59,7 +59,7 @@ cd beamfind && uv sync
 cd demo && claude
 ```
 
-`uv sync` downloads Python 3.14 if needed. Claude Code asks whether you trust the folder, and whether to use its server, `beamfind-demo`. Say yes to both. You then have a simulated bench of five instruments: `demosupply`, `demoscope`, `demometer`, `demogen` and `demoload`. Nothing in it is real. If you also have a real `beamfind` connected, approve only calls to `beamfind-demo`.
+`uv sync` downloads Python 3.14 if needed. Claude Code asks whether you trust the folder, and whether to use its server, `beamfind-demo`. Both questions start on "no", so don't just press Enter: pick **Yes, I trust this repository**, then **Use this MCP server**. You then have a simulated bench of five instruments: `demosupply`, `demoscope`, `demometer`, `demogen` and `demoload`. Nothing in it is real. If you also have a real `beamfind` connected, approve only calls to `beamfind-demo`.
 
 **1. Ask Claude:** "What's on the demo bench?" Claude Code asks its ordinary permission, as for any new tool. It worked if Claude lists the five instruments, with every switchable output off.
 
@@ -150,7 +150,7 @@ claude
 
 ## Contributing
 
-- **Tried your model, or want another supported?** [Tell us](https://github.com/timothybrown/beamfind/issues/new/choose), with serial numbers removed.
+- **Tried your model, or want another supported?** [Tell us](https://github.com/timothybrown/beamfind/issues/new/choose), with serial numbers removed. The [bench sheets](bench-sheets/README.md) take you and Claude through a short test of a supported model, step by step.
 - **Want to add one, or change something?** Open an issue first, then see [DRIVERS.md](DRIVERS.md) and [DEVELOPMENT.md](DEVELOPMENT.md).
 - **Found a safety problem?** Don't open a public issue for anything that could turn on an output without approval, pass a limit, leave an output on, report unknown as off or let one session change an instrument another holds. Use **Report a vulnerability** in the repository's **Security** tab ([SECURITY.md](SECURITY.md)).
 
