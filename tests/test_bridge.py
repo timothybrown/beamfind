@@ -1002,7 +1002,7 @@ def held_too_long() -> list[tuple[dict, str]]:
         (call(1, "bench_safe"), SENT),
         (call(2, "supply_output_off"), SENT),
         (call(3, "load_input_off"), SENT),
-        (cancelled(3), SENT),
+        (cancelled(3), DROPPED),  # the off still runs
         (call(4, "supply_output_on"), LATE),
         (call(5, "bench_status"), LATE),
         (call(6, "mains_shutoff"), LATE),  # not a name the bridge knows

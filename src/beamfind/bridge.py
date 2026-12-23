@@ -59,7 +59,8 @@ happen and reached for the wiring mustn't have it come on then:
   ``tools/call`` before it as not sent: whoever asks for a stop doesn't want the
   start waiting ahead of it.
 - A held ``tools/call`` the client cancels is dropped, with its cancellation and no
-  answer. A turn-off goes on, and its cancellation after it.
+  answer. A turn-off goes on without its cancellation: the service would skip an
+  instrument's off tool that is cancelled as it arrives.
 - At most ``HELD_LINES`` lines and ``HELD_BYTES`` bytes are held. Past that a
   ``tools/call`` is answered as not sent, any other request gets an internal error,
   and a notification is dropped, so stdin is always read. A turn-off is held anyway.
@@ -386,6 +387,10 @@ class _Held:
     request: _Request | None
     expires: bool  # a tools/call that isn't a turn-off
 
+    @property
+    def is_call(self) -> bool:
+        return self.request is not None and self.request.method == "tools/call"
+
     def is_request(self, key: tuple[str, int | str]) -> bool:
         return self.request is not None and _key(self.request.id) == key
 
@@ -610,9 +615,10 @@ class _Bridge:
         cancelled = _cancelled(message)
         if cancelled is not None:
             for held in self._held:
-                if held.expires and held.is_request(cancelled):
-                    self._held.remove(held)
-                    self._resolved.add(cancelled)
+                if held.is_request(cancelled) and held.is_call:
+                    if held.expires:
+                        self._held.remove(held)
+                        self._resolved.add(cancelled)
                     return
         request = _request(message)
         if _turns_off(message):
