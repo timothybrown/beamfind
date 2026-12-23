@@ -491,4 +491,5 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
     assert "7000001" not in refused and "A2" not in refused
     assert "1ab1:0e11" in rigol and "RIGOL TECHNOLOGIES, DP832" in rigol
     assert "R0001" not in rigol
+    assert scanned["bench_file"].startswith("The bench file lists scope, supply")
     assert [len(sim.received) for sim in sims] == [0, 1, 0, 0, 0, 0]

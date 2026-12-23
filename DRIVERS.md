@@ -409,6 +409,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   until you have evidence for that model.
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
   analog channel count, bandwidth and record lengths.
+- Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
+  leaves it out of the supported models.
 - Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.
 
 **When you add a model to a family Beamfind has,** change these with it:
@@ -446,7 +448,8 @@ It looks at that port alone, and needs the configured USB IDs and exactly one se
 Anything else counts as not plugged in. The port says nothing about what is behind it, so set
 `clear_byte=None` in `line_framing` and send only `*IDN?` until the identity matches. If the
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
-accepts, so setup can show proposed limits.
+accepts, so setup can show proposed limits. `bench_scan` names the family as a hint for a cable
+with those USB IDs.
 
 ### Declare the identity sequence
 

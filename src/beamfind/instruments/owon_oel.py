@@ -118,6 +118,12 @@ def _measurements(reply: str | None) -> Measurements | None:
     )
 
 
+class OwonModelRow(LoadModelRow):
+    @property
+    def supported(self) -> bool:
+        return self.profile != OEL85
+
+
 def _row(
     model: str,
     volts: float,
@@ -125,10 +131,10 @@ def _row(
     watts: float,
     profile: str = COMPACT,
     checked: str | None = None,
-) -> LoadModelRow:
+) -> OwonModelRow:
     """One model. Only a model that was on the bench has had its name seen."""
     firmware = frozenset() if checked is None else frozenset({checked})
-    return LoadModelRow(
+    return OwonModelRow(
         "OWON",
         model,
         pid=None,

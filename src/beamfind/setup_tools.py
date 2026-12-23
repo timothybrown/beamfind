@@ -256,6 +256,8 @@ class ScannedSerialPort:
     usb_path: str
     vid: str
     pid: str
+    manufacturer: str  # the cable's names over USB, not the instrument's
+    product: str
     usb_serial: str | None  # None when the cable reports none
     group: str | None  # the node's group; None if the node can't be read
     can_open: bool | None  # read and write access, unknown if stat failed
@@ -263,9 +265,21 @@ class ScannedSerialPort:
     notes: list[str]
 
 
+class SupportedModels(BaseModel):
+    """What one loaded driver can use."""
+
+    driver: str
+    connects_by: Literal["USB", "serial cable"]
+    models: list[str]
+
+
 class ScanResult(ToolResult):
     devices: list[ScannedDevice]
     serial_ports: list[ScannedSerialPort] = Field(default_factory=list)
+    supported: list[SupportedModels] = Field(
+        default_factory=list, description="The models Beamfind can use, by driver"
+    )
+    bench_file: str = Field("", description="What state the bench file is in")
 
     def summary(self) -> str:
         count = len(self.devices)
@@ -293,7 +307,8 @@ class ScanResult(ToolResult):
                     "Its support_request is ready. The user can check it for serial"
                     " numbers and send it."
                 )
-        return " ".join(parts)
+        parts.append(self.bench_file)
+        return " ".join(filter(None, parts))
 
 
 def _claimed_by(app: App, vid: str, pid: str) -> dict[str, type[Driver]]:
@@ -403,6 +418,43 @@ def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
     )
 
 
+def _supported(app: App) -> list[SupportedModels]:
+    return [
+        SupportedModels(
+            driver=cls.model,
+            connects_by="serial cable" if cls.transport_kind == "serial" else "USB",
+            models=[
+                f"{row.idn_maker} {row.idn_model}"
+                for row in cls.models
+                if row.supported
+            ],
+        )
+        for cls in dict.fromkeys(app.driver_classes.values())
+    ]
+
+
+def _bench_file_state(app: App) -> str:
+    if app.bench_file is None:
+        return "Beamfind is running without a bench file."
+    if (frozen := app.frozen_notice()) is not None:
+        return f"Beamfind can't tell what's in the bench file: {frozen}."
+    config, changed = app.bench_file.read_status(lambda: app.file_config)
+    names = ", ".join(sorted(config.units))
+    parts = [
+        f"The bench file lists {names}."
+        if names
+        else "The bench file lists no instruments yet, so this is a first setup."
+    ]
+    if changed:
+        parts.append(
+            "The file on disk isn't the one Beamfind loaded. Leave that for the user to"
+            " resolve."
+        )
+    if waiting := "; ".join(app.waiting_for_restart):
+        parts.append(f"Edits are waiting for bench_restart: {waiting}.")
+    return " ".join(parts)
+
+
 # Where the serial nodes the scan names are, beside /sys.
 DEV_ROOT = Path("/dev")
 SERIAL_PORT_NOTE = (
@@ -432,6 +484,18 @@ def _usb_port_note(app: App) -> str:
         " To do so, copy `usb_path` into `usb_port`, `vid` into"
         " `usb_vid` and `pid` into `usb_pid`. Keep the cable in that port."
     )
+
+
+def _usual_ids_note(app: App, vid: str, pid: str) -> str | None:
+    """A hint at a family whose usual USB IDs a cable has."""
+    for cls in app.driver_classes.values():
+        usual = cls.serial_preview_settings or {}
+        if (usual.get("usb_vid"), usual.get("usb_pid")) == (vid.lower(), pid.lower()):
+            return (
+                f"{cls.family_label} {cls.instrument_label}s usually have these USB IDs,"
+                " and so do many other devices. Ask the user whether it's one."
+            )
+    return None
 
 
 def _serial_port_note(app: App, entry: UnitConfig) -> str:
@@ -500,6 +564,8 @@ def _scanned_serial_ports(
                 usb_path=usb_device.name,
                 vid=vid,
                 pid=pid,
+                manufacturer=_sysfs_text(usb_device / "manufacturer") or "",
+                product=_sysfs_text(usb_device / "product") or "",
                 usb_serial=serial or None,
                 group=group,
                 can_open=can_open,
@@ -521,6 +587,8 @@ def _scanned_serial_ports(
         port.notes.insert(0, note)
         if not port.usb_serial:
             port.notes.insert(0, NO_CABLE_SERIAL)
+        if port.unit is None and (hint := _usual_ids_note(app, port.vid, port.pid)):
+            port.notes.append(hint)
     return ports
 
 
@@ -557,8 +625,11 @@ def _no_access(node: Path, group: str | None) -> str:
 
 
 def _scan(app: App) -> ScanResult:
+    result = partial(
+        ScanResult, supported=_supported(app), bench_file=_bench_file_state(app)
+    )
     if app.scan_root is None:
-        return ScanResult(
+        return result(
             devices=[],
             notes=[
                 "Beamfind is running a simulation, so there are no real USB instruments to list."
@@ -568,16 +639,16 @@ def _scan(app: App) -> ScanResult:
     nodes = list_usbtmc(app.scan_root, notes=notes)
     devices = [_scanned_device(app, node) for node in nodes]
     ports = _scanned_serial_ports(app, app.scan_root, DEV_ROOT)
-    result = ScanResult(devices=devices, serial_ports=ports, notes=notes)
+    scan = result(devices=devices, serial_ports=ports, notes=notes)
     # USB-serial cables say nothing about usbtmc, so they never stand in for a USB
     # instrument here.
     if not devices:
-        result.notes.append(
+        scan.notes.append(
             "No USB instruments were found. Check that each instrument is on and"
             " plugged in by USB. If one is still missing, the lab machine's USB"
             " instrument driver (usbtmc) may not be loaded."
         )
-    return result
+    return scan
 
 
 async def _bench_scan(call: CallContext, args: NoArgs) -> ScanResult:
@@ -2083,6 +2154,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " send to ask for support."
                 " bench_scan lists USB-serial cables separately without opening"
                 " their ports. It can't identify the instrument at the other end."
+                " It also lists the supported models and the bench file's state."
             ),
             input_model=NoArgs,
             output_model=ScanResult,

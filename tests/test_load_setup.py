@@ -20,6 +20,7 @@ async def test_scan_edit_and_reload_add_a_load_found_by_port(tmp_path, monkeypat
         [port] = edited(await client.call_tool("bench_scan"))["serial_ports"]
         assert port["usb_serial"] is None and port["usb_path"] == "1-2"
         assert "owon_oel" in " ".join(port["notes"])
+        assert "OWON OEL loads usually have these USB IDs" in port["notes"][-1]
         load = {
             "driver": "owon_oel",
             "usb_port": port["usb_path"],

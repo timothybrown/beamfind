@@ -253,6 +253,12 @@ class ModelRow:
     name_seen: bool
     bench_checked: frozenset[str]
 
+    @property
+    def supported(self) -> bool:
+        """Whether Beamfind can use the model. False for one it only recognises, which
+        setup leaves out of its list of supported models."""
+        return True
+
     def channel_names(self) -> tuple[str, ...]:
         """The model's channels, which setup offers with it. The base names none."""
         return ()
@@ -674,6 +680,7 @@ class Driver:
     - ``serial_preview_settings``: a serial driver with limits supplies values
       for ``config.SERIAL_FIELDS`` that it accepts when previewing limits. These
       settings are never written to the bench file or used to open a port.
+      ``bench_scan`` hints at the family for a cable with their USB IDs.
     - ``line_framing``: a serial family's part of the line settings, which
       ``line_settings_for`` joins to the unit's; None for a USBTMC driver;
     - ``wiring_keys``: the keys every unit's wiring table must have, exactly; None
