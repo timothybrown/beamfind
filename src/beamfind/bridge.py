@@ -667,18 +667,23 @@ class _Bridge:
         generation = self._generation
         self._hold_what_was_read()  # the service's answer may have been taken first
         while True:
-            if self._held and not self._broken:
+            # Before each held line goes out, look at what has come: if the service
+            # has gone again the line stays held, and if stdin has ended it is dropped.
+            holding = bool(self._held) and not self._broken
+            event = self._inbox.next(
+                until=time.monotonic() if holding else None,
+                take_client=not (holding or self._broken),
+            )
+            if event is None:
                 # What has been read by now counts too: a turn-off drops the calls
                 # before it.
                 self._hold_what_was_read()
                 if self._held:
                     held = self._held.popleft()
                     self._from_client(held.line, held.read_at)
-                continue
-            event = self._inbox.next(until=None, take_client=not self._broken)
-            if isinstance(event, _ClientEnd):
+            elif isinstance(event, _ClientEnd):
                 return self._end(event)
-            if isinstance(event, _ClientLine):
+            elif isinstance(event, _ClientLine):
                 self._from_client(event.line, event.read_at)
             elif event.generation != generation:
                 continue

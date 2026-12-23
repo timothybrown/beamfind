@@ -888,11 +888,16 @@ def test_replays_initialize_and_hides_reply(service, start_bridge):
     client.assert_secret(token)
 
 
-@pytest.mark.parametrize("era", ERAS)
-def test_a_second_loss_during_the_replay_replays_again(service, start_bridge, era):
+@pytest.mark.parametrize(
+    ("era", "answers"),
+    [("handshake", False), ("2026-07-28", False), ("2026-07-28", True)],
+)
+def test_a_second_loss_during_the_replay_replays_again(
+    service, start_bridge, era, answers
+):
     """Whatever the service sends before it answers the replay is dropped. If it dies
-    before it answers, the bridge reconnects and replays again, and a call held since
-    the first loss is still sent once."""
+    before it answers, or as it does, the bridge reconnects and replays again, and a
+    turn-off held since the first loss is still sent once."""
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
@@ -903,15 +908,22 @@ def test_a_second_loss_during_the_replay_replays_again(service, start_bridge, er
         assert hello_token(peer) == token
         assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}", era)
         if number == 1:
-            client.send(call(5, "supply_output_on"))
+            client.send(call(5, "bench_safe"))
             time.sleep(QUIET_S)  # held before the second loss
         peer.send({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
         peer.send(result(0, stale=True))
         if number == 1:
+            if answers:
+                # More lines after it, so that the bridge reads the end before it has
+                # passed them all on, however the threads run.
+                note = {"jsonrpc": "2.0", "method": "notifications/message"}
+                answer = result("beamfind-bridge-replay-1", capabilities={})
+                peer.send(json_line(answer) + json_line(note) * 500)
             service.restart()
     answer_replay(peer, 2, era)
-    assert peer.message() == call(5, "supply_output_on")
-    assert ids(round_trip(client, peer, 1)) == [1]
+    assert peer.message() == call(5, "bench_safe")
+    got = ids(round_trip(client, peer, 1))
+    assert got == [None] * (500 if answers else 0) + [1]  # no answer for the stop
 
 
 @pytest.mark.parametrize(
