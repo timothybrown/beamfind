@@ -593,6 +593,66 @@ async def test_raise_then_restart_is_no_hand_raise(bench, tmp_path):
         assert not any("by hand" in n for n in status.structured_content["notices"])
 
 
+async def raised_by_hand(bench, path) -> tuple[list[str], dict]:
+    """Start again on the bench file as it is: what both status tools say was raised
+    by hand, and the limits in force."""
+    async with bench(path=path) as (app, _sim, _path, client):
+        report = (await client.call_tool("bench_status", {})).structured_content
+        status = (await client.call_tool("supply_status", {})).structured_content
+        [shown, again] = (
+            [n for n in notices if "by hand" in n]
+            for notices in (report["units"][0]["notices"], status["notices"])
+        )
+        assert shown == again
+        return shown, in_force(app)
+
+
+async def test_stale_editor_save_noticed(bench, capped):
+    """After a lower, the file's old bytes are written back, as an editor saving a
+    stale buffer would."""
+    async with bench() as (_app, _sim, path, client):
+        original = path.read_bytes()
+        limits = {"CH1": {"volts": 5.0}, capped: {"volts": 3.0}}
+        lowered = await client.call_tool(LOWER, {"limits": limits})
+        assert not lowered.is_error, text(lowered)
+        assert path.read_bytes() != original
+    path.write_bytes(original)
+    lines, limits = await raised_by_hand(bench, path)
+    assert lines == [
+        "CH1 volts raised by hand: 5.0 → 5.5",
+        f"{capped} volts raised by hand: 3.0 → 3.6",
+    ]
+    assert (limits["CH1"]["volts"], limits[capped]["volts"]) == (5.5, 3.6)
+
+
+async def test_hand_edits_noticed_at_start(bench, capped):
+    """After a lower, a limit and a managed cap are taken out of the file by hand.
+    Until a restart loads that, the lowered limits stay in force and no limit can be
+    changed."""
+    async with bench() as (app, _sim, path, client):
+        lowered = await client.call_tool(LOWER, {"limits": {"CH1": {"volts": 5.0}}})
+        assert not lowered.is_error, text(lowered)
+        edited = path.read_text()
+        for was, now in (
+            ("CH1 = { volts = 5.0,", 'CH1 = { volts = "none",'),
+            ("supply_volts_cap = true", "supply_volts_cap = false"),
+        ):
+            assert edited.count(was) == 1, (was, edited)
+            edited = edited.replace(was, now)
+        path.write_text(edited)
+        refused = await client.call_tool(LOWER, {"limits": {"CH1": {"amps": 0.4}}})
+        assert refused.is_error and "changed on disk" in text(refused)
+        assert len(app.journal.operations()) == 1
+        assert in_force(app)["CH1"]["volts"] == 5.0
+    lines, limits = await raised_by_hand(bench, path)
+    assert lines == [
+        'CH1 volts raised by hand: 5.0 → "none"',
+        f"{capped} supply_volts_cap raised by hand: true → false",
+    ]
+    assert limits["CH1"]["volts"] == "none"
+    assert limits[capped]["supply_volts_cap"] is False
+
+
 async def test_last_approvals_per_tool(bench):
     async with bench() as (app, _sim, _path, client):
         on = await client.call_tool(
