@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.usb import FIRST_DEVNUM, SIM_USB_PATH
@@ -27,7 +28,14 @@ from tests.test_server import (
     settle,
     wait_for,
 )
-from tests.test_setup_tools import SUPPLY2, edit, edited, served, table
+from tests.test_setup_tools import (
+    SUPPLY2,
+    edit,
+    edited,
+    served,
+    table,
+    turn_on_ch1,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -141,7 +149,8 @@ async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus
             strict=True,
         ):
             assert why in other["reason"]
-        audited = [r for r in app.journal.recent_audit(200) if r.get("unit") == "2-1"]
+        shown = edited(await client.call_tool("bench_log", {"limit": 200}))["records"]
+        audited = [r for r in shown if r.get("unit") == "2-1"]
         assert [r["command"] for r in audited] == ["*IDN?"]
         assert audited[0]["session_id"] is not None
 
@@ -165,19 +174,21 @@ async def test_identify_never_asks_a_workers_device(tmp_path, bus):
         assert removed.received == opened.received == []
 
 
-async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus):
+async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus, monkeypatch):
     """The second waits for the first and then finds it isn't asked again. Meanwhile
-    nothing else waits: not a stop, and not the reconnect of another instrument."""
+    nothing else waits, though the disk is holding up the log of what was asked: not a
+    stop, and not the reconnect of another instrument."""
     asked, release = threading.Event(), threading.Event()
     silent = bus.plug(0, "2-1", says(), serial="A1")
-    handle = silent.handle
+    append = Journal._append
 
-    def hold(message):
-        asked.set()
-        assert release.wait(2 * WAIT_S)
-        handle(message)
+    def stall(log, path, kind, build, **options):  # with that log's lock held
+        if build().get("unit") == "2-1":
+            asked.set()
+            assert release.wait(2 * WAIT_S)
+        append(log, path, kind, build, **options)
 
-    silent.handle = hold
+    monkeypatch.setattr(Journal, "_append", stall)
     other = new_session("session B")
     async with (
         served(example_path(tmp_path)) as (app, client),
@@ -185,6 +196,7 @@ async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus):
     ):
         app.scan_root = bus.root
         await settle(app)
+        await turn_on_ch1(client)
         calls = []
         try:
             calls.append(asyncio.create_task(identify(client, "2-1")))
@@ -195,7 +207,9 @@ async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus):
             app.sims["scope"].gone = True
             app.sims["scope"].gone = False
             for name in ("scope_status", "scope_status", "bench_safe"):
-                await asyncio.wait_for(client.call_tool(name), WAIT_S)
+                result = await asyncio.wait_for(client.call_tool(name), WAIT_S)
+            assert result.structured_content["all_off"] is True
+            assert app.sims["supply"].live() == set()
             assert app.workers["scope"].state.generation > generation
             assert not any(call.done() for call in calls)
         finally:

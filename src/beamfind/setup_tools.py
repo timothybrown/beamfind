@@ -631,9 +631,8 @@ def _ask(
             return drivers[0].transport_to(node, None, still_the_one)
 
         def audit(text: str, reply: bytes | None, errors: list[str]) -> None:
-            assert app.journal is not None
             try:
-                app.journal.audit(session, usb_path, text, reply, errors)
+                app.setup_log.audit(session, usb_path, text, reply, errors)
             except JournalError as e:
                 log.error(
                     "the audit log couldn't record %r at %s: %s", text, usb_path, e

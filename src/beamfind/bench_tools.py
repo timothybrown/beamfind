@@ -67,6 +67,8 @@ import json
 import logging
 import math
 from collections.abc import Callable, Iterable
+from heapq import merge
+from operator import itemgetter
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio
@@ -1010,14 +1012,19 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
 # bench_log
 
 
+def _newest(app: App, limit: int) -> list[dict]:
+    """From the audit log and setup's own, each in its own order."""
+    assert app.journal is not None
+    logs = [log.recent_audit(limit) for log in (app.journal, app.setup_log)]
+    return list(merge(*logs, key=itemgetter("wall_time")))[-limit:]
+
+
 async def _bench_log(call: CallContext, args: LogArgs) -> LogResult:
-    journal = call.app.journal
-    assert journal is not None
     try:
         # The disk reads' own threads (``App.disk_read_limiter``), never a
         # default one, which a turn-off needs.
         records = await anyio.to_thread.run_sync(
-            journal.recent_audit, args.limit, limiter=call.app.disk_read_limiter
+            _newest, call.app, args.limit, limiter=call.app.disk_read_limiter
         )
     except JournalError as e:
         raise ToolError(

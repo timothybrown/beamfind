@@ -167,7 +167,7 @@ from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
-from beamfind.journal import Journal, JournalError, public_id
+from beamfind.journal import SETUP_AUDIT, Journal, JournalError, public_id
 from beamfind.kernlog import kernel_lines
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
@@ -359,6 +359,7 @@ class App:
         self.attached: set[str] = set()
         self._unattached: dict[str, str] = {}
         self.journal: Journal | None = None
+        self.setup_log = Journal(config.state_dir, audit=SETUP_AUDIT)
         self.leases: LeaseManager | None = None
         self.capture_store: CaptureStore | None = None
         # Capture reads take these permits, so bench_safe's audit writes keep the
