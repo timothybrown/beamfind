@@ -836,7 +836,8 @@ async def test_status_sees_a_whole_single_after_lease(bench, target):
     "case", ["completed", "panel", "panel_after_stop", "running", "restarted"]
 )
 async def test_first_screen_a_minute_after_lease_end(bench, case):
-    async with bench(keep_ready_record=False) as r:
+    async with bench() as r:
+        r.sim.acquire()  # stays on screen after a Single stopped in READY
         warning = ZERO
         if case == "panel_after_stop":
             await interrupted(r)
@@ -853,7 +854,7 @@ async def test_first_screen_a_minute_after_lease_end(bench, case):
         elif case != "running":
             r.sim.press_stop()
             await poll(r)
-            assert not r.sim.record.complete
+            assert not r.sim.acquisitions[-1].complete
             assert r.events("stop")[-1].detail["origin"] == "panel"
         r.mark = len(r.tap.received)
         await poll(r, step=181, kind="lease_end", restore_trigger_mode="auto")
@@ -866,19 +867,17 @@ async def test_first_screen_a_minute_after_lease_end(bench, case):
             assert STOP not in r.sent
         r.clock.sleep(60)
         assert r.sim.numacq == 0
-        warnings = [warning]
-        if case != "completed":
-            warnings.append(f"CH4 has {r.sim.record.length} clipped samples")
-        assert (await screen(r))["warnings"] == warnings
+        assert (await screen(r))["warnings"] == [warning]
 
 
 async def test_lease_stop_then_screen(bench):
     """The lease-end STOP of a waiting Single is recorded: the on-screen record
     after it carries the stopped warning, not the count-zero one."""
     async with bench() as r:
+        r.sim.acquire()
         await armed(r)
         await poll(r, step=200, kind="lease_end", restore_trigger_mode="auto")
-        assert not r.sim.running and not r.sim.record.complete
+        assert not r.sim.running and not r.sim.acquisitions[-1].complete
         data = await screen(r)
         stopped = "Beamfind stopped an unfinished Single at "
         assert [w[: len(stopped)] for w in data["warnings"]][:1] == [stopped], data

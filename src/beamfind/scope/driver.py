@@ -1642,6 +1642,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     def to_waveform(self, raw: RawWaveform) -> Waveform:
         """Turn a transferred record into the calibrated waveform. No I/O."""
 
+    def may_be_placeholder(self, waveform: Waveform) -> bool:
+        """Whether ``waveform``, read with an acquisition count of 0, has all the
+        marks of what the scope sends when it has no recording. No I/O."""
+        return False
+
     def digital_read(self, ctx: SequenceContext, lines: Sequence[Line]) -> RawDigital:
         """Transfer the whole digital record, checking the family's preconditions
         first: each of ``lines`` must read as on just before every query about the
@@ -1649,7 +1654,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         raise Unsupported("This scope has no digital lines")
 
     def to_digital(self, raw: RawDigital) -> DigitalSamples:
-        """Turn a transferred digital record into the words to store. No I/O."""
+        """Turn a transferred digital record into the words to store, or refuse
+        what the scope sends when it has no recording. No I/O."""
         raise Unsupported("This scope has no digital lines")
 
     # Setups
@@ -2971,6 +2977,7 @@ _SCOPE_HOOKS = frozenset(
         *ScopeDriver.__abstractmethods__,
         *_OPTIONAL,
         "level_channel",
+        "may_be_placeholder",
         "require_probe_ratio",
         "scale_for_offset",
     }

@@ -99,9 +99,9 @@ REUSED_NOTE = (
 )
 COUNT_ZERO = (
     "The scope's acquisition count reads 0: settings changed after this record "
-    "was taken, or nothing has been acquired since power-on. A channel turned "
-    "on since then returns data that isn't from this record, and the scope "
-    "gives no sign of it."
+    "was taken, a Single was stopped early, or nothing has been acquired since "
+    "power-on. A channel turned on since then returns data that isn't from this "
+    "record, and the scope gives no sign of it."
 )
 STOPPED_SINGLE = (
     "Beamfind stopped an unfinished Single at {time}, and nothing has completed "
@@ -1320,6 +1320,7 @@ def _fetch(
 ) -> _Waves:
     """Transfer and stage each channel, then the digital lines all at once."""
     waves = _Waves()
+    suspects = []
     transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
 
     def check(what: str, seconds: float) -> None:
@@ -1355,6 +1356,8 @@ def _fetch(
                 )
         elif wf.codes.size != plan.points:
             raise ToolError(PANEL, unit=ctx.unit.name)
+        if plan.expected == 0 and driver.may_be_placeholder(wf):
+            suspects.append(ch)
         channel["rails"] = list(wf.provenance["rails"])
         channel["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
         stage.add_channel(
@@ -1376,6 +1379,17 @@ def _fetch(
         waves.digital = driver.to_digital(raw)
         waves.unread = _store_lines(
             stage, plan.asked, waves.digital, lines, settings["trigger"]
+        )
+    if suspects:
+        # The lines, read by now, would have settled that there is no recording.
+        names = " and ".join(suspects)
+        raise ToolError(
+            f"either the scope has no recording, or {names}"
+            f" {'was' if len(suspects) == 1 else 'were'} off the scale throughout",
+            unit=ctx.unit.name,
+            next_step="take a new capture, with a longer timeout or a trigger that"
+            " comes, and with a larger volts_per_div if the signal was off the scale."
+            f" To read only the other sources, leave out {names}.",
         )
     # A RUN can leave the previous count visible for 0.46 s (bench 2026-12-13).
     driver.sleep(0.5)
