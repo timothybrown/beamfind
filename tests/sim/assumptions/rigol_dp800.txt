@@ -182,6 +182,28 @@ and is invalid while the cause is there (DP800 PG pp. 2-86, 2-93). Guess: the ca
 there if the output would trip again as it's set now, and -221 is queued. It also turns
 on an output that never tripped. Not yet settled on the bench.
 
+Tracking: only a DP832's CH1 and CH2 have it, and other channels answer NONE. It copies
+the voltage setting, and no other (DP800 PG p. 2-66). From the factory, turning it on or
+off for one does so for both. In the other mode each has its own, and only changes to a
+channel whose own is on are copied (pp. 2-66, 2-126, 5-9). Not yet settled on the bench.
+
+A live partner: page 2-66 of the DP800 PG says that tracking doesn't affect the actual
+output, though a new setpoint moves a live one (p. 2-8). Guess: a live partner's output
+moves. Not yet settled on the bench.
+
+When tracking copies: the guide says when the setting changes (DP800 PG p. 2-66). Guess:
+writing the value it already has copies it too. Turning tracking on copies nothing. Not
+yet settled on the bench.
+
+On/off sync: it follows the switch of the channels that can track (DP800 PG p. 2-122).
+Guess: without tracking on, both ways, and whatever switched the output: a command, a
+key, a trip, the delayer or a trigger. An ON is copied even if that channel was on. An
+OFF is copied only if it was on. Not yet settled on the bench.
+
+Models with no pair: guess: they don't know :SYSTem:ONOFFSync? and :SYSTem:TRACKMode?,
+which the guide describes for models that track (DP800 PG pp. 2-122, 2-126). Not yet
+settled on the bench.
+
 Power-up: the outputs come up off. With DEFault every setting but the marked ones is the
 factory's, protection off included. With LAST everything but the outputs' switches comes
 back (DP800 PG pp. 2-123, 5-7 to 5-11). Not yet settled on the bench.

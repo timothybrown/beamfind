@@ -8,8 +8,8 @@ is the list of them, each with its page, in ``tests/sim/assumptions/rigol_dp800.
 ``SimRigolDP800`` is a DP832, DP822 or DP821, each with or without the A. The DP831,
 DP811 and DP813 answer ``*IDN?`` and nothing else.
 
-Several things here move an output with no command from the server: a trip and the
-panel. The ``log`` says for each change who caused it.
+Several things here move an output with no command from the server: tracking, on/off
+sync, a trip and the panel. The ``log`` says for each change who caused it.
 """
 
 import errno
@@ -54,8 +54,9 @@ Protection = Literal["OVP", "OCP"]
 class SimEvent:
     """One entry of the log, in the order things happened.
 
-    ``origin`` is who caused it: the ``server`` , the ``panel`` (also a load that a test
-    connects), the ``supply`` by itself or the ``power`` switch.
+    ``origin`` is who caused it: the ``server`` (also for what tracking and sync copy
+    from its command), the ``panel`` (also a load that a test connects), the ``supply``
+    by itself or the ``power`` switch.
 
     Kinds: ``write`` and ``query`` (a command as received, before it acts),
     ``refused`` (the last one did nothing, with the error's code), ``key``, ``clear``
@@ -90,6 +91,7 @@ class _Rating:
 @dataclass(frozen=True)
 class _Model:
     channels: tuple[_Rating, ...] = ()  # none: only *IDN? is modelled
+    pair: tuple[str, ...] = ()  # the channels that can track each other
     all_options: bool = False
 
 
@@ -103,7 +105,7 @@ _60V = _Rating("1", "63", "1.05", "66", "1.1", ("0.0001", "0.001"), ("0.0001", "
 _8V = _Rating("10", "8.4", "10.5", "8.8", "11", ("0.001", "0.01"), ("0.001", "0.01"))
 
 _BASE_MODELS = {
-    "DP832": _Model((_30V, _30V, _5V)),
+    "DP832": _Model((_30V, _30V, _5V), pair=("CH1", "CH2")),
     "DP822": _Model((_20V, _5V_16A)),
     "DP821": _Model((_60V, _8V)),
     "DP831": _Model(),
@@ -127,6 +129,7 @@ class _Channel:
     ocp_on: bool = False
     tripped: frozenset[str] = frozenset()  # what QUES? answers YES to
     latched: bool = False  # the trip itself, which blocks an ON
+    track: bool = False
 
 
 class _Refused(Exception):
@@ -180,6 +183,9 @@ _COMMANDS = tuple(
         (":OUTPut:OCP:ALAR", None, ("_q_tripped", "OCP")),
         (":OUTPut:OVP:CLEAR", ("_s_clear", "OVP"), None),
         (":OUTPut:OCP:CLEAR", ("_s_clear", "OCP"), None),
+        (":OUTPut:TRACk", ("_s_track",), ("_q_track",)),
+        (":SYSTem:ONOFFSync", ("_s_sync",), ("_q_sync",)),
+        (":SYSTem:TRACKMode", ("_s_track_mode",), ("_q_track_mode",)),
         (":SYSTem:ERRor", None, ("_q_error",)),
         (":SYSTem:LOCal", ("_s_remote", False), None),
         (":SYSTem:REMote", ("_s_remote", True), None),
@@ -264,6 +270,8 @@ class SimRigolDP800:
             for name, rating in self._ratings.items()
         }
         self.selected = "CH1"
+        self.sync = False
+        self.track_together = True
 
     # --- What tests read --------------------------------------------------------
 
@@ -343,12 +351,35 @@ class SimRigolDP800:
                 self._set(name, "latched", True)
                 self._switch(name, False)
 
+    def _partner(self, name: str) -> str | None:
+        pair = self._row.pair
+        return pair[1 - pair.index(name)] if name in pair else None
+
     def _switch(self, name: str, on: bool) -> None:
-        """Switch one output. An ON does nothing while a trip blocks it."""
+        """Switch one output, and with sync its partner as well. An ON is copied even
+        if this one was on already."""
+        changes = self._channels[name].output != on
+        self._switch_one(name, on)
+        partner = self._partner(name)
+        if self.sync and partner and (on or changes):
+            self._switch_one(partner, on)
+
+    def _switch_one(self, name: str, on: bool) -> None:
         channel = self._channels[name]
         if channel.output == on or (on and channel.latched):
             return
         self._set(name, "output", on)
+
+    def _set_volts(self, name: str, volts: Decimal) -> None:
+        """Set one channel's volts, and its partner's if this one is tracked."""
+        partner = self._partner(name)
+        copied = partner is not None and self._channels[name].track
+        for each in (name, partner) if copied else (name,):
+            self._set(each, "volts", volts)
+
+    def _set_track(self, name: str, on: bool) -> None:
+        for each in self._row.pair if self.track_together else (name,):
+            self._set(each, "track", on)
 
     # --- The link (SimDevice) ---------------------------------------------------
 
@@ -462,6 +493,10 @@ class SimRigolDP800:
         if args:
             raise _Refused(-224)
 
+    def _paired(self) -> None:
+        if not self._row.pair:
+            raise _Refused(-113)
+
     def _step(self, name: str, quantity: str) -> Decimal:
         if quantity in ("volts", "ovp"):
             return self.volts_step
@@ -533,7 +568,10 @@ class SimRigolDP800:
     def _s_setpoint(self, args: list[str], quantity: str) -> None:
         name = self._name(args)
         value = self._value(args, name, quantity)
-        self._set(name, quantity, value)
+        if quantity == "volts":
+            self._set_volts(name, value)
+        else:
+            self._set(name, "amps", value)
 
     def _q_setpoint(self, args: list[str], quantity: str) -> str:
         return self._q_level(args, quantity)
@@ -602,6 +640,39 @@ class SimRigolDP800:
         self._clear_label(name, which)
         self._switch(name, True)
 
+    def _s_track(self, args: list[str]) -> None:
+        name = self._name(args)
+        on = _SWITCH[self._last(args, _SWITCH)]
+        if self._partner(name) is None:
+            raise _Refused(-221)
+        self._set_track(name, on)
+
+    def _q_track(self, args: list[str]) -> str:
+        name = self._name(args)
+        self._end(args)
+        if self._partner(name) is None:
+            return "NONE"
+        return "ON" if self._channels[name].track else "OFF"
+
+    def _s_sync(self, args: list[str]) -> None:
+        self._paired()
+        self._set(None, "sync", _SWITCH[self._last(args, _SWITCH)])
+
+    def _q_sync(self, args: list[str]) -> str:
+        self._paired()
+        self._end(args)
+        return "ON" if self.sync else "OFF"
+
+    def _s_track_mode(self, args: list[str]) -> None:
+        self._paired()
+        together = self._last(args, ("SYNC", "INDE")) == "SYNC"
+        self._set(None, "track_together", together)
+
+    def _q_track_mode(self, args: list[str]) -> str:
+        self._paired()
+        self._end(args)
+        return "SYNC" if self.track_together else "INDE"
+
     # --- The panel, the loads and the power switch --------------------------------
 
     def _press(self, key: str) -> None:
@@ -634,7 +705,7 @@ class SimRigolDP800:
             if amps is not None:
                 self._set(name, "amps", self._checked(name, "amps", Decimal(amps)))
             if volts is not None:
-                self._set(name, "volts", self._checked(name, "volts", Decimal(volts)))
+                self._set_volts(name, self._checked(name, "volts", Decimal(volts)))
 
     def panel_set_protection(
         self,
@@ -657,6 +728,24 @@ class SimRigolDP800:
         with self._panel(f"{name} clear"):
             self._set(name, "tripped", frozenset())
             self._set(name, "latched", False)
+
+    def panel_set_track(self, name: str, on: bool) -> None:
+        if self._partner(name) is None:
+            raise ValueError(f"{name} has no partner to track")
+        with self._panel(f"{name} track"):
+            self._set_track(name, on)
+
+    def panel_set_pair(
+        self, *, sync: bool | None = None, track_together: bool | None = None
+    ) -> None:
+        """The on/off sync, and whether tracking is set for both channels at once."""
+        if not self._row.pair:
+            raise ValueError(f"a {self.model} has no pair")
+        with self._panel("pair"):
+            if sync is not None:
+                self._set(None, "sync", sync)
+            if track_together is not None:
+                self._set(None, "track_together", track_together)
 
     def panel_set_power_on(self, *, last: bool) -> None:
         with self._panel("power-on"):

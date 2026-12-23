@@ -219,6 +219,48 @@ def test_a_trip_blocks_an_on_until_it_is_cleared(which, source, level, over):
     assert supply.ask(tripped) == "NO" and supply.on() == ["CH2", "CH3"]
 
 
+def test_tracking_copies_the_volts_and_sync_the_switch():
+    supply = Supply()
+
+    def volts():
+        return [supply.ask(f":SOUR{n}:VOLT?") for n in "123"]
+
+    supply.sim.panel_set_track("CH2", True)
+    assert [supply.ask(f":OUTP:TRAC? CH{n}") for n in "123"] == ["ON", "ON", "NONE"]
+    supply.send(":SOUR1:VOLT 5", ":SOUR1:CURR 1", ":OUTP:OVP:VAL CH1,6")
+    supply.send(":OUTP:OVP CH1,ON", ":OUTP CH1,ON", ":SOUR3:VOLT 1")
+    assert volts() == ["5.00", "5.00", "1.00"] and supply.on() == ["CH1"]
+    assert supply.ask(":SOUR2:CURR?") == "3.000"
+    assert supply.ask(":OUTP:OVP:VAL? CH2") == "33.00"
+    assert supply.ask(":OUTP:OVP? CH2") == "OFF"
+
+    # One way only. The partner is live and moves, and writing the same value counts.
+    supply.send(":OUTP CH1,OFF", ":OUTP CH2,ON")
+    supply.sim.panel_set_pair(track_together=False)
+    supply.sim.panel_set_track("CH2", False)
+    assert supply.ask(":SYST:TRACKM?") == "INDE"
+    supply.send(":SOUR2:VOLT 7")
+    assert volts() == ["5.00", "7.00", "1.00"]
+    supply.send(":SOUR1:VOLT 5")
+    assert volts() == ["5.00", "5.00", "1.00"]
+    assert supply.sim.measured("CH2") == (5.0, 0.0)
+    assert supply.changes("volts")[-1] == ("server", "CH2", Decimal("5.00"))
+
+    supply.sim.panel_set_track("CH1", False)
+    supply.sim.panel_set_pair(sync=True)
+    assert supply.ask(":SYST:ONOFFS?") == "ON"
+    supply.send(":OUTP CH1,OFF")
+    assert supply.on() == ["CH2"]  # it was off already: nothing to copy
+    supply.send(":OUTP CH2,OFF", ":OUTP CH3,ON", ":OUTP CH1,ON")
+    assert supply.on() == ["CH1", "CH2", "CH3"]
+    supply.send(":SOUR1:VOLT 7")
+    assert supply.on() == ["CH3"]  # CH1 trips, and CH2 goes with it
+
+    without = Supply("DP822A")
+    assert without.ask(":OUTP:TRAC? CH1") == "NONE"
+    assert without.error_after(":SYST:ONOFFS?") == UNKNOWN
+
+
 @pytest.mark.parametrize(
     "text",
     [
