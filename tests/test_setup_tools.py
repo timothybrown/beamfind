@@ -393,6 +393,9 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
             ),
             ({"driver": "keithley2230"}, {"driver": "tek_mso2000"}, SERIALS_REFUSAL),
         ]
+        # Each is refused beside a change that is allowed too.
+        old, new = ({"wiring": {"CH1": ch1}} for ch1 in (OLD_CH1, "nothing"))
+        cases += [(before | old, after | new, says) for before, after, says in cases]
         for before, after, refusal in cases:
             result = await edit(client, "supply", before=before, after=after)
             assert result.is_error, after

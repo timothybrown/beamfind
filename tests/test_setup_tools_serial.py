@@ -127,7 +127,7 @@ async def the_rename_fails(app, client, monkeypatch):
     monkeypatch.setattr(os, "replace", full)
 
 
-def operated(unit, detail):
+def operated(unit, detail, effect=Effect.ENERGIZE):
     async def operation(app, client, monkeypatch):
         """An operation that failed before anything was sent counts too."""
         op_id = app.journal.new_op_id()
@@ -137,7 +137,7 @@ def operated(unit, detail):
             label="an earlier session",
             unit=unit,
             generation=1,
-            effect=Effect.ENERGIZE,
+            effect=effect,
             route="prompt",
             grant_id=None,
             channels=[],
@@ -184,6 +184,8 @@ CASES = [
     (passes_in_the_last_check, "afg has passed its identity check since"),
     (the_rename_fails, "no room for the bench file"),
     (operated("afg", {"serial": "7654322"}), "an operation on afg"),
+    # Such as a setup saved, which the instrument may start with later.
+    (operated("afg", {}, Effect.DESTRUCTIVE), "an operation on afg"),
     (operated("old", {"serial": WRONG}), f"an operation on serial {WRONG}"),
     (operated("old", {}), "doesn't say which serial"),
     (a_timer, "afg CH1's timer is pending"),
