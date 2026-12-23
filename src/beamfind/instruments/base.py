@@ -56,6 +56,7 @@ from mcp_types import ImageContent
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from beamfind.arming import LevelRange
+from beamfind.bridge import is_turn_off
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
@@ -613,6 +614,11 @@ def tool[F: Callable[..., Awaitable[Any]]](
         raise ValueError(
             f"the tool name {name!r} must be lower-case words joined by single"
             f" underscores, at most {MAX_TOOL_PART} characters"
+        )
+    if effect in MARKED_EFFECTS and is_turn_off(f"_{name}"):
+        raise ValueError(
+            f"tool {name}: a tool that needs approval can't have a name ending in"
+            " off, since the bridge passes a call of that name on however late"
         )
     if read_only is not None and (
         read_only is not False or effect is not Effect.PASSIVE
@@ -1433,6 +1439,11 @@ def check_driver(cls: type) -> None:
             _spec(found, "instrument", None)
         except (TypeError, ValueError) as e:
             raise TypeError(f"{found.where}: {e}") from e
+    if cls.output_bearing and cls.turn_off_suffix not in tool_effects(cls):
+        raise TypeError(
+            f"{cls.__qualname__} is output-bearing, so it must have the turn-off its"
+            f" turn_off_suffix names, a tool {cls.turn_off_suffix!r}"
+        )
 
 
 def _check_framework(cls: type[Driver]) -> None:
@@ -1775,6 +1786,13 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "stb_mode": ("a StbMode", lambda v: isinstance(v, StbMode)),
     "output_bearing": ("True or False", lambda v: type(v) is bool),
+    "turn_off_suffix": (
+        (
+            '"off" or a name ending in "_off": the bridge knows a turn-off by that, and'
+            " passes it on however late"
+        ),
+        lambda v: isinstance(v, str) and is_turn_off(f"_{v}"),
+    ),
     "local_key": (
         "None or non-empty text",
         lambda v: v is None or (isinstance(v, str) and bool(v.strip())),

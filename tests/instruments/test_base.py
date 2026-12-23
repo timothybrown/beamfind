@@ -148,6 +148,11 @@ class Framed(Psu):
     model = "framed"
     output_bearing = True
 
+    @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
+    async def output_off(self, call: CallContext, args: NoArgs) -> Reading:
+        """Turns the output off."""
+        return Reading()
+
     def begin_write(self, ctx, *, turning_off: bool = False) -> list[str]:
         ctx.send("system.remote")
         return [f"turning_off={turning_off}"]
@@ -1312,6 +1317,7 @@ def _declare_twice() -> None:
         (_declared(effect=Effect.ENERGIZE, read_only=False), "read_only"),
         (lambda: tool(name="Output-On", title="X", effect=Effect.PASSIVE), "name"),
         (lambda: tool(name="x" * 33, title="X", effect=Effect.PASSIVE), "name"),
+        (lambda: tool(name="cap_off", title="X", effect=Effect.ENERGIZE), "late"),
         (_declared(title=" "), "title"),
         (_declared(always_load=1), "always_load"),
         (_declared(on_invalid=1), "on_invalid must be callable"),
@@ -1342,6 +1348,7 @@ def _declare_twice() -> None:
         "read_only on a tool that writes",
         "bad name",
         "long name",
+        "marked, with a turn-off's name",
         "blank title",
         "always_load not bool",
         "invalid argument handler",
@@ -1477,6 +1484,8 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("catalog_file", "keithley2230.toml"),
         ("stb_mode", "none"),
         ("output_bearing", 1),
+        ("turn_off_suffix", "output_stop"),
+        ("turn_off_suffix", "poweroff"),  # its tool's name wouldn't end in _off
         ("predicates", ["selected_channel_live"]),
         ("family_label", ""),
         ("family_label", None),
@@ -1545,6 +1554,9 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
     ):
         assert hook in str(caught.value)
     check_driver(Framed)
+    # And the off tool it names: the bridge, setup and the worker go by that name.
+    with pytest.raises(TypeError, match="'input_off'"):
+        check_driver(type("NoOff", (Framed,), {"turn_off_suffix": "input_off"}))
 
 
 def test_an_output_bearing_driver_keeps_the_base_before_write():
