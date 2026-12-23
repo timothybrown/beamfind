@@ -736,8 +736,8 @@ REPLUG = (
     " again."
 )
 IF_SILENT = (
-    f"{REPLUG} If it's silent again, stop. bench_file_edit won't add it, but the user can"
-    " put it in the bench file by hand, with the serial number from its label."
+    f"{REPLUG} If it's silent again, stop. Have the user check in the instrument's menu"
+    " that USB is its remote interface, and that no other program is using it."
 )
 # Why one isn't asked again, by the outcome on record. A result that couldn't be written
 # leaves "asking" too, without a stop.

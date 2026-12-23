@@ -748,6 +748,8 @@ async def test_an_instrument_that_gave_no_answer_cant_be_added(tmp_path, bus):
             for _ in range(2):
                 refused = await edit(client, "scope2", after=entry)
                 assert refused.is_error and "unplug its USB cable" in text(refused)
+                assert "USB is its remote interface" in text(refused)
+                assert "by hand" not in text(refused)
             assert silent.received == [b"*IDN?\n"] and not bench_edits(app)
             if when == "crashed":
                 answered = {**entry, "usb_serial": "A3"}
