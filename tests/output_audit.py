@@ -1,5 +1,6 @@
 """Independent checks for supply sequences, at the simulator and tool result."""
 
+import math
 from functools import cache, wraps
 
 from beamfind.catalog.model import load_catalog
@@ -210,11 +211,16 @@ class OutputAudit:
                 and entry == f"instrument.combine.{combine}"
             ):
                 # One requested mode change with no rise. Check the actual
-                # replies in this call, independently of the driver's verdict.
+                # replies in this call, independently of the driver's verdict:
+                # a number for every channel, and CH1 and CH2, which the change
+                # joins or parts, under 0.1 V. CH3 is off with the master.
                 try:
-                    volts = replies["MEASURE:VOLTAGE? ALL"].split(b",")
-                    off = len(volts) == len(sim.channels) and all(
-                        abs(float(v)) < 0.1 for v in volts
+                    reply = replies["MEASURE:VOLTAGE? ALL"].split(b",")
+                    volts = [float(v) for v in reply]
+                    off = (
+                        len(volts) == len(sim.channels)
+                        and all(map(math.isfinite, volts))
+                        and all(abs(v) < 0.1 for v in volts[:2])
                     )
                 except KeyError, ValueError:
                     return None

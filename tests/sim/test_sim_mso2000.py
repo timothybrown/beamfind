@@ -2287,7 +2287,7 @@ SETTLED_BY = {
     "Acquisition timing:": None,
     "Triggering:": None,
     "Logic settings:": "2026-12-21 and 2026-12-22",
-    "Logic firing:": "2026-12-22",
+    "Logic firing:": "2026-12-22 and 2026-12-23",
     "Logic triggering:": None,
     "Other changes:": None,
     "Stops and runs:": None,

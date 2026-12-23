@@ -24,7 +24,7 @@ NEVER_CONTROLLED = (
 )
 
 
-async def remove_unread(client, unit):
+async def remove_unread(client, unit, **more):
     return await client.call_tool(
         "bench_file_edit",
         {
@@ -32,6 +32,7 @@ async def remove_unread(client, unit):
             "before": await table(client, unit),
             "without_reading_outputs": True,
             "reason": REASON,
+            **more,
         },
     )
 
@@ -41,13 +42,20 @@ async def change(client, unit, old, new, **more):
     return await edit(client, unit, before=before, after=after, **more)
 
 
+UNREACHED = ["supply: hasn't been reached. Its outputs are unknown and may be on."]
+
+
 async def restarting(**_) -> dict:
     """A restart's answer, with no restart."""
-    return {"restarting": True, "unreached": []}
+    return {"restarting": True, "unreached": UNREACHED}
 
 
 @pytest.mark.parametrize(
-    "way", ["change", "restart", "swapped", "failed", "added", "remove"]
+    "way",
+    [
+        *("change", "restart", "swapped", "failed", "added", "remove"),
+        "remove, with a restart that's refused",
+    ],
 )
 async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
     tmp_path, monkeypatch, way
@@ -70,9 +78,12 @@ async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
             edited(await edit(client, "scope2", after=new))
             done = edited(await change(client, "scope2", WRONG, RIGHT))
             assert "outputs" not in done["next"]
-        if way == "remove":
+        refused = "refused" in way
+        if way.startswith("remove"):
             assert (await edit(client, "supply", before=whole)).is_error
-            done = edited(await remove_unread(client, "supply"))
+            asked = {"restart": True} if refused else {}
+            done = edited(await remove_unread(client, "supply", **asked))
+            assert done.get("restarting") == (False if refused else None)
             after = {**whole, "instrument_serial": RIGHT}
             edited(await edit(client, "supply", after=after))
         else:
@@ -82,8 +93,8 @@ async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
             for old, new in ((WRONG, STILL_WRONG), (STILL_WRONG, RIGHT)):
                 done = edited(await change(client, "supply", old, new, **asked))
                 assert done["changes"] == [f'instrument_serial: "{old}" → "{new}"']
-        told = done["notes"] if way == "restart" else [done["next"]]
-        assert NEVER_CONTROLLED in "\n".join(told)
+        assert NEVER_CONTROLLED in done["saved" if "restart" in way else "next"]
+        assert done.get("unreached") == (UNREACHED if way == "restart" else None)
         if way == "failed":  # one more edit, which changes nothing
             await the_rename_fails(app, client, monkeypatch)
             assert "no room" in text(await change(client, "supply", RIGHT, WRONG))

@@ -161,6 +161,13 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    `bench_identify_port` since its cable was plugged in, with the same driver and
    line settings. If it's refused, follow the next step in the refusal.
 
+   Before the last edit of a set, offer to restart Beamfind with it. Tell the
+   user first that it applies every waiting edit and briefly disconnects every
+   session. If the bench has a load, give the panel warning in step 5 first too.
+   If they agree, use `bench_release` to give back any instrument this session
+   holds, then set `restart` to true in that edit. Leave it out of every other
+   one.
+
    Tell the user to read every value in Claude Code's permission prompt
    before approving. Call `bench_file_edit` with a short reason.
    Give the instrument's name in `instrument`. To add an instrument, put
@@ -173,19 +180,14 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    Save the returned `allow_rules` for later. Never treat the chat as approval.
    Never answer the prompt yourself or edit `bench.toml` by hand.
 
-   Offer to restart Beamfind with the last edit of a set. Tell the user first
-   that it applies every waiting edit and briefly disconnects every session.
-   If the bench has a load, give the panel warning in step 5 first too. If they
-   agree, use `bench_release` to give back any instrument this session holds,
-   then set `restart` to true in that edit. Leave it out of every other one.
-
 5. If the bench has a load, warn the user first that a restart and each reading
    send its panel to the home screen and cancel an edit there.
    If the last edit's result says `restarting: true`, Beamfind is already
    restarting. If it says `false`, the edit is saved, so don't send it again.
-   Explain its `reasons` and follow its `next`. If the edit had no `restart`,
-   use `bench_release` to give back any instrument this session holds, and call
-   `bench_restart` when the bench is idle. If refused, explain why and wait.
+   Explain its `reasons` and wait, then follow its `next`. If the edit had no
+   `restart`, use `bench_release` to give back any instrument this session holds,
+   and call `bench_restart` when the bench is idle. If refused, explain why and
+   wait.
    Never restart another way. After reconnecting, check `bench_status`. Ask the
    user to type `/mcp` in Claude Code, pick `beamfind` and choose **Reconnect**
    to see a new instrument's tools. Show the user
@@ -224,15 +226,17 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      `before` and proposed `after` tables. Check the wiring again before
      asking for approval.
    - If a load has moved to another USB port, suggest moving it back. To keep
-     the new port, run `bench_scan`, ask the load there who it is with
-     `bench_identify_port`, and change `usb_port` with `bench_file_edit`. Have the user check at the load's panel that its input is
-     off, then call `bench_restart`. It says that it couldn't reach the load at
-     the old port, and refuses only if the input last read on or was being turned
-     on or changed, if a timer is pending, or if something else is busy. If only
-     the load is in the way, first finish other calls, run `bench_safe` to end
-     every grant, verify that every other output reads off and release every
-     hold. Then ask the user to run `beamfind restart --force` on the lab machine,
-     which can restart a busy bench. Check the bench again.
+     the new port, run `bench_scan`. Have the user check at the load's panel that
+     its input is off. Ask the load there who it is with `bench_identify_port`,
+     then change `usb_port` with `bench_file_edit` and restart as in step 5. If
+     the restart comes later than the edit, have them check the input again just
+     before it. The restart's result says that it couldn't reach the load at the
+     old port. It refuses only if the input last read on or was being turned on
+     or changed, if a timer is pending, or if something else is busy. If only the
+     load is in the way, first finish other calls, run `bench_safe` to end every
+     grant, verify that every other output reads off and release every hold. Then
+     ask the user to run `beamfind restart --force` on the lab machine, which can
+     restart a busy bench. Check the bench again.
    - If a load doesn't answer, ask the user whether it's switched on. If it is,
      treat its input as on and have the user stop it at the panel. If it was
      off, have them switch it on, then call its status tool.

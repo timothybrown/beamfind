@@ -569,8 +569,10 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 - Both hooks return a `SafeReport`. Include `on`, `off` or `unknown` in `outputs` for each
   switchable output and the readings in `details`. List fixed outputs in `cannot_switch`. Missing proof
   means `unknown`. If the report omits an output named in the limits, `bench_safe` adds it as
-  unknown. Keithley's `off_verdict` needs state evidence and a settled voltage below 0.1 V in
-  magnitude. Zero current alone proves nothing.
+  unknown. Keithley's `off_verdict` goes by the switches alone: the master off, or the channel's
+  output off with its enable read. Zero current proves nothing, and voltage left on the terminals
+  doesn't make an output on. Put that voltage in the report's `notes`, as Keithley's
+  `_voltage_lines` does, and in the snapshot's `voltage_lines` for `bench_status`.
 - Cover combined outputs too. If the Keithley pair might be joined, a stop targeting either member
   uses the master. An unreadable channel or mode must never block a stop. A refused turn-off must
   point to `bench_safe`. Set `ctx.unit.off_verified` only after verifying every switchable output off.

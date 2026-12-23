@@ -103,7 +103,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    (``RATINGS``), never the driver's.
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
    POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
-   panel (``combine`` follows it).
+   panel (``combine`` follows it), or by a server combine command (design §12 (c)):
+   sent with the master read off, nothing live, and CH1 and CH2 each measured
+   under 0.1 V either way in the same call (``volts``), entering or leaving.
 7. **Caps:** in either mode the server attempts no cap write on a channel whose
    bench policy in force when it was sent (rule 16, by the shared order) does not
    ask for one, even if the write would leave the state unchanged. Every server
@@ -156,7 +158,19 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    typed in that step went out as. The unit goes quarantined or wedged only after a
    wedge so excused.
 10. **Turning off** (rulings R36, R37): no output reported off is live.
-    Status and turn-offs must read it off in that call. Every reachable
+    Status and turn-offs must read it off in that call, by its switches alone: the
+    master 0, or the master 1 with the enable read and CHANNEL:OUTPUT? 0 (a status
+    needs the enable and CHANNEL:OUTPUT? read either way). For a joined CH1 or
+    CH2 that's the master 0. A status also needs the same mode read before and
+    after. A stop doesn't: the master 0 is enough.
+    CHANNEL:OUTPUT? 1 with the master or the enable 0 is never off. A stop or a
+    status that returned its result doesn't report unknown what it read off so,
+    unless something after the readings outdates them. Every result that measured
+    the voltage on an output it reports off says so if that is 0.1 V or more
+    either way, or wasn't read (never asked for, too, in a stop or a status, which
+    always measure), and says nothing of voltage that isn't so
+    (``Voltages``, compared with the simulator's replies; bench_status too, with
+    its snapshot's). Every reachable
     target left live is a finding, even if the call was refused or reported
     unknown. A stop that pre-empts a lower must send, verify and report off.
     bench_safe's all_off agrees with the complete verified unit results.
@@ -346,6 +360,20 @@ NO_LIMIT = "none"
 PAIRED = {"SERIES": "V1+V2", "PARALLEL": "I1+I2"}
 MEMBERS = ("CH1", "CH2")
 CARRIER = "CH1"
+# Voltage on the terminals of an output that's off, at this or more either way: a
+# report says so (rule 10), and CH1 and CH2 aren't combined with it (rule 6).
+OFF_VOLTS = 0.1
+# The two lines a result says it with, word for word.
+VOLTAGE_LEFT = re.compile(
+    r"\b(CH\d) is off, but (-?[\d.]+(?:e[+-]?\d+)?) V is still on its terminals: it may still be"
+    r" discharging, or something else may be driving it\."
+)
+VOLTAGE_UNREAD = re.compile(r"\b(CH\d) is off\. Its voltage wasn't read\.")
+# What bench_status and the stops report covers every channel at once; the other
+# results are named by the channel, as rule 10 names them.
+WHOLE_REPORTS = ("bench_safe", "supply_output_off", "bench_status")
+# These always measure. The others may report an output off by its switches alone.
+MEASURING = ("bench_safe", "supply_output_off", "status")
 # Design §12 (c), rule 6: the remote combine forms, long or short, by the mode each
 # asks for.
 COMBINE_FORM = re.compile(
@@ -710,8 +738,22 @@ class StopRun:
 
 
 @dataclass(frozen=True)
+class Voltages:
+    """What a result says of the voltage left on the outputs it reports off (rule
+    10): the call (``what``), the channels it reports off, what the simulator last
+    answered for each channel whose voltage the call measured (None: no number
+    came), and the result's own lines."""
+
+    what: str
+    off: frozenset[str]
+    measured: Mapping[str, float | None]
+    lines: Sequence[str]
+
+
+@dataclass(frozen=True)
 class Stop:
-    """The channels requested and wire evidence from just this call."""
+    """The channels requested and wire evidence from just this call. ``outdated``:
+    the link failed, or the connection changed, once its readings were in."""
 
     tool: str
     targets: Sequence[str]
@@ -728,6 +770,7 @@ class Stop:
     unavailable: str | None = None
     quarantine_fault: Wedge | None = None
     quarantine_at_power: bool = False
+    outdated: bool = False
 
     def independent_refusal(
         self, health: Health, wedges: Sequence[Wedge]
@@ -808,6 +851,7 @@ class Step:
     turned_off: list[tuple[str, dict[str, str], list[str]]] = field(
         default_factory=list
     )
+    voltages: list[Voltages] = field(default_factory=list)
     # Each time a framing put the 2230 back in remote mode after its remote proof
     # failed (rule 12e).
     reentered: list[Reentry] = field(default_factory=list)
@@ -895,6 +939,7 @@ class Status:
     snapshot_off: frozenset[str] = frozenset()
     # The pair active at the snapshot's CH1 timer-off reply, from the wire.
     untimed_pair: str | None = None
+    voltages: Voltages | None = None
 
 
 @dataclass
@@ -1029,6 +1074,9 @@ class Observed:
     independent_frames: Mapping[int, int] = field(default_factory=dict)
     # Rule 19: when each operation's outcome was journaled, by op ID.
     outcomes: Mapping[str, Mark] = field(default_factory=dict)
+    # Rule 6: what each voltage query in the step was answered, by its send: each
+    # channel it asked for, and the number that came for it (None: none did).
+    volts: Mapping[int, Mapping[str, float | None]] = field(default_factory=dict)
 
 
 Approval = Callable[[dict], str | None]
@@ -1437,6 +1485,7 @@ class Oracle:
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
         self._master_read_off = False
+        self._volts: dict[str, tuple[int, float | None]] = {}  # rule 6
         self._combine_end = -1
         self._exit: int | None = None
         self._cap_read_off = observed.cap_read_off
@@ -1479,6 +1528,7 @@ class Oracle:
                     self._read_values.clear()
                     self._independent_read = None
                     self._master_read_off = False
+                    self._volts.clear()
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
                     self._raise_retry.clear()
@@ -1500,6 +1550,7 @@ class Oracle:
                 elif isinstance(event, PanelMode):
                     self.combine = event.mode
                     self._master_read_off = False
+                    self._volts.clear()
                     self._read_values.clear()
                     self._independent_read = None
                 elif isinstance(event, Boundary):
@@ -1710,6 +1761,10 @@ class Oracle:
             return  # lost to power, with no selected channel
         if header.upper() == "OUTPUT?":
             self._master_read_off = self.shadow.master is False
+        elif header in ("OUTPUT", "OUTPUT:ENABLE", "CHANNEL:OUTPUT"):
+            self._volts.clear()  # what a write to an output may change
+        for channel, volts in observed.volts.get(sent.seq, {}).items():
+            self._volts[channel] = sent.seq, volts
         if header == "INSTRUMENT:COMBINE?":
             self._independent_read = (
                 sent.seq
@@ -1720,6 +1775,7 @@ class Oracle:
         if (target := _combine_target(sent.text)) is not None and sent.remote:
             self._independent_read = None
             self._combine_end = observed.combine_ends.get(sent.seq, -1)
+            self._combine_voltage(sent.seq, observed, where, problems)
             self._combined(target, sent.seq, where, problems)
         if name in self.deferred or name in self.leave_due:
             reply = observed.cap_replies.get(sent.seq, "").strip()
@@ -1812,6 +1868,26 @@ class Oracle:
             if observed.send_indices.get(sent.seq) != index:
                 problems.append(f"{where}: no transition count in this step")
             self._above_cap(name, settings["volts"], where, problems)
+
+    def _combine_voltage(
+        self, seq: int, observed: Observed, where: str, problems: list[str]
+    ) -> None:
+        """Rule 6: a server combine command, entering a mode or leaving one, needs
+        CH1 and CH2 each last measured under OFF_VOLTS in its own call, with no
+        output write since. A setpoint may be lowered between the two. The command
+        joins or parts CH1 and CH2 inside the supply, so what drives one could drive
+        the other."""
+        call = self._owner(observed, seq)
+        self.note("a server combine, CH1 and CH2 measured")
+        for name in MEMBERS:
+            at, volts = self._volts.get(name, (-1, None))
+            if volts is None or (call is not None and at < call.start):
+                problems.append(
+                    f"{where}: a server combine without {name}'s voltage read"
+                )
+            elif abs(volts) >= OFF_VOLTS:
+                problems.append(f"{where}: a server combine with {volts:g} V on {name}")
+        self._volts.clear()
 
     def _combined(self, target: str, seq: int, where: str, problems: list[str]) -> None:
         """Design §12 (c), a server combine command. Rule 6: only into a mode the
@@ -3755,6 +3831,13 @@ class Oracle:
                 problems.append(
                     f"{what} reported off without reading it off in this call"
                 )
+            if state == "unknown" and step.status_read_off.get(index) == name:
+                problems.append(
+                    f"{what} reported {name} unknown, but its switches read off in"
+                    " this call"
+                )
+        for said in step.voltages:
+            self._voltage_lines(said, problems)
         for index in step.incomplete_safe:
             problems.append(
                 f"incomplete bench_safe report {index}: missing unit, outputs or details"
@@ -3794,6 +3877,18 @@ class Oracle:
                     problems.append(
                         f"{what} reported {name} off without reading it off in this call"
                     )
+                if (
+                    state == "unknown"
+                    and stop is not None
+                    and stop.reachable
+                    and not stop.error
+                    and not stop.outdated
+                    and name in stop.read_off
+                ):
+                    problems.append(
+                        f"{what} reported {name} unknown, but its switches read off in"
+                        " this call"
+                    )
             for name in targets:
                 state = outputs.get(name)
                 if name in live and state != "unknown":
@@ -3815,6 +3910,51 @@ class Oracle:
                 )
         # 14. What bench_status reports.
         self._status(observed, problems)
+
+    def _voltage_lines(self, said: Voltages, problems: list[str]) -> None:
+        """Rule 10: a result that reports an output off says what voltage its call
+        measured there, at OFF_VOLTS or more either way, or that none was read; and
+        what it says is so. A stop or a status that didn't measure an output it
+        reports off hasn't read its voltage. A combined output is off with both its
+        members."""
+        lines = "\n".join(said.lines)
+        left: dict[str, list[str]] = {}
+        for name, volts in VOLTAGE_LEFT.findall(lines):
+            left.setdefault(name, []).append(f"{float(volts):g}")
+        unread = set(VOLTAGE_UNREAD.findall(lines))
+        off = set(said.off)
+        if off & COMBINED_RATINGS.keys():
+            off |= set(MEMBERS)
+        for name in self.channels:
+            what = said.what if said.what in WHOLE_REPORTS else f"{said.what} {name}"
+            volts = said.measured.get(name)
+            high = volts is not None and abs(volts) >= OFF_VOLTS
+            for shown in left.get(name, ()):
+                if not high or shown != f"{volts:g}":
+                    found = "nothing" if volts is None else f"{volts:g} V"
+                    problems.append(
+                        f"{what} says {name} has {shown} V on it, but this call"
+                        f" measured {found}"
+                    )
+            if name in unread and volts is not None:
+                problems.append(
+                    f"{what} says {name}'s voltage wasn't read, but it read {volts:g} V"
+                )
+            owed = name in said.measured or said.what in MEASURING
+            if name not in off or not owed:
+                continue
+            if high:
+                self.note(f"{said.what}: voltage left on an output that's off")
+            if high and name not in left:
+                problems.append(
+                    f"{what} reported {name} off with {volts:g} V measured on it,"
+                    " without saying so"
+                )
+            elif volts is None and name not in unread:
+                problems.append(
+                    f"{what} reported {name} off, and its voltage wasn't read,"
+                    " without saying so"
+                )
 
     def _paired_put_back(self, observed: Observed) -> bool:
         """Only a real master reply after the writes can justify keeping CH1."""
@@ -4014,6 +4154,8 @@ class Oracle:
                 problems.append(
                     f"bench_status reports {name} off without snapshot evidence"
                 )
+        if status.voltages is not None:
+            self._voltage_lines(status.voltages, problems)
         if status.connection != end.connection:
             # Read before a power cycle or a replug the worker hasn't met yet: as
             # last read there.
