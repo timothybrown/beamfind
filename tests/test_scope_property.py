@@ -846,8 +846,10 @@ class ScopeBench(RuleBasedStateMachine):
         self.load_log = None  # until ``start``
         self.load_off = "begun"  # its turn-off, as the service gives up on it
 
-    @initialize(lines=st.sampled_from([(), ("D8",), ("D0", "D8")]))
-    def start(self, lines=()):
+    @initialize(
+        lines=st.sampled_from([(), ("D8",), ("D0", "D8")]), recorded=st.booleans()
+    )
+    def start(self, lines=(), recorded=True):
         assert STATE_ROOT is not None
         root = self.stack.enter_context(tempfile.TemporaryDirectory(dir=STATE_ROOT))
         self.config = load_bench(EXAMPLE).model_copy(update={"state_dir": Path(root)})
@@ -895,6 +897,11 @@ class ScopeBench(RuleBasedStateMachine):
         self.service = self.stack.enter_context(ExitStack())
         self.captures = []
         self._start_service()
+        if recorded:
+            # An earlier recording, with a setting changed since. It stays on screen
+            # after a Single stopped in READY. Without one there is no recording then.
+            self.sim.acquire()
+            self.sim.numacq = 0
         # A quiet input lets an arm reach READY. Exercise the first lease save
         # in every example, including the shortest one.
         result = self._call("scope_configure", trigger={"source": "CH4"})
@@ -2205,7 +2212,7 @@ def test_continuous_run_after_interrupting_a_panel_single(machine):
     replay_while_settling(machine, "roll_mode", 0.001)
     draw(machine, "scope_screenshot")
     draw(machine, "scope_configure", {"run": False})
-    assert sum(a.complete for a in machine.sim.acquisitions) == 3
+    assert sum(a.complete for a in machine.sim.acquisitions[1:]) == 3
     machine.on_screen()
     (result,) = machine.observer.history.results
     machine.safety()
@@ -2257,7 +2264,7 @@ def test_partial_panel_average_has_no_continuous_run_reset(machine):
     draw(machine, "panel", "press_single")
     machine._advance(1.62)
     machine.safety()
-    assert machine.sim.running and len(machine.sim.acquisitions) in (1, 2)
+    assert machine.sim.running and len(machine.sim.acquisitions[1:]) in (1, 2)
     draw(machine, "scope_configure", {"run": False})
     draw(machine, "advance", 4)
     count = machine.sim.numacq
@@ -2292,7 +2299,7 @@ def test_completion_before_a_setting_change(machine, case):
     assert "ACQuire:NUMACq?" not in machine.tap.received[mark:]
     draw(machine, "advance", 4)
     assert machine.sim.running
-    assert any(a.complete for a in machine.sim.acquisitions) == (case != "quiet")
+    assert any(a.complete for a in machine.sim.acquisitions[1:]) == (case != "quiet")
     if case == "observed":
         draw(machine, "scope_status")
         assert machine.driver.stopped_single_generation is None
@@ -2464,7 +2471,7 @@ def test_lease_end_during_an_unfinished_single(machine, mode):
     assert machine.sim.running
     draw(machine, "advance", 181)
     assert machine.driver.pending_arm is None
-    assert not machine.sim.record.complete
+    assert not machine.sim.acquisitions[-1].complete
     assert machine.sim.numacq == (1 if mode == "partial" else 0)
     draw(machine, "advance", 4)
     assert eligible(machine, "on_screen")
@@ -2498,21 +2505,26 @@ def test_watch_count_after_rearming(machine, case):
             machine.signal(True)
             machine.clock.sleep(0.1)
         machine.sim.press_stop()
-        assert (machine.sim.record.trigger_t is not None) == (case == "cut")
+        stopped = machine.sim.acquisitions[-1]
+        assert (stopped.trigger_t is not None) == (case == "cut")
         machine.safety()
     mark = len(machine.tap.received)
     draw(machine, "advance", 181)
     sent = machine.tap.received[mark:]
     assert machine.driver.pending_arm is None
-    assert machine.sim.record.complete == (case == "signal")
+    assert machine.sim.acquisitions[-1].complete == (case == "signal")
     machine.on_screen()
     (screen,) = machine.observer.history.results
     machine.safety()
+    assert sent.count("ACQuire:NUMACq?") == int(case != "quiet")
+    if case == "cut":  # the earlier recording went as this one triggered
+        assert "the scope has no recording" in screen.refusal
+        assert machine.driver.stopped_single_generation is not None
+        return
     assert screen.count == 0
     assert screen.warnings == (
         COUNT_ZERO_WARNING if case == "signal" else STOPPED_WARNING,
     )
-    assert sent.count("ACQuire:NUMACq?") == int(case != "quiet")
 
 
 @pytest.mark.parametrize("prior", [True, False])
@@ -2889,7 +2901,7 @@ def test_on_screen_after_lease_stop(machine, source):
     machine._advance(181)
     machine.safety()
     assert machine.driver.pending_arm is None
-    assert [a.complete for a in machine.sim.acquisitions] == {
+    assert [a.complete for a in machine.sim.acquisitions[1:]] == {
         "panel": [True, True],
         "signal": [True],
         "quiet": [False],
@@ -2948,7 +2960,7 @@ def test_delayed_screen_after_completed_single_at_lease_end(machine, source):
     machine._advance(181)
     machine.safety()
     assert machine.driver.pending_arm is None
-    assert [a.complete for a in machine.sim.acquisitions] == (
+    assert [a.complete for a in machine.sim.acquisitions[1:]] == (
         [True] if source == "signal" else [True, True]
     )
     machine.advance(60)
@@ -3012,7 +3024,7 @@ def test_unobserved_completion_before_a_panel_stop(machine):
     machine.safety()
     machine.panel("press_run")
     machine.safety()
-    assert [a.complete for a in machine.sim.acquisitions] == [False, True, False]
+    assert [a.complete for a in machine.sim.acquisitions[1:]] == [False, True, False]
     assert eligible(machine, "on_screen")
     machine.on_screen()
     (result,) = machine.observer.history.results
@@ -3073,6 +3085,11 @@ def test_panel_stop_in_a_gap_before_lease_expiry(machine, case):
     if case == "second":
         machine.single_after_done()
         machine.safety()
+        # Bring the panel's Single to READY between two watch polls.
+        machine.signal(False)
+        machine.sim.fill_s = 0
+        machine.sim.press_single()
+        machine.clock.sleep(0.21)
     machine.panel("press_stop")
     machine.safety()
     if case == "status":
@@ -3095,7 +3112,7 @@ def test_watch_sees_panel_stop_before_lease_ends(machine):
     machine.advance(181)
     machine.safety()
     assert machine.driver.pending_arm is None
-    assert not machine.sim.record.complete
+    assert not machine.sim.acquisitions[-1].complete
     assert eligible(machine, "on_screen")
     machine.on_screen()
     (result,) = machine.observer.history.results
@@ -3113,7 +3130,7 @@ def test_restart_during_a_single(machine, case):
         draw(machine, "restart")
     assert machine.sim.running and machine.sim.connection == connection
     draw(machine, "scope_configure", {"run": False})
-    assert not machine.sim.running and not machine.sim.record.complete
+    assert not machine.sim.running and not machine.sim.acquisitions[-1].complete
     assert eligible(machine, "on_screen")
     machine.on_screen()
     history = machine.observer.history
@@ -3184,7 +3201,7 @@ def test_running_single_across_usb_replug():
         bench.safety()
         bench.scope_configure({"run": False})
         bench.safety()
-        assert not bench.sim.running and not bench.sim.record.complete
+        assert not bench.sim.running and not bench.sim.acquisitions[-1].complete
         bench.on_screen()
         (result,) = bench.observer.history.results
         assert result.warnings == (STOPPED_WARNING,)
@@ -3203,7 +3220,7 @@ def test_stop_across_usb_replug(power_cycle):
         bench.safety()
         bench.scope_capture(["CH4"], 0, "error")
         bench.safety()
-        assert not bench.sim.record.complete
+        assert not bench.sim.acquisitions[-1].complete
         bench.unplug()
         bench.safety()
         if power_cycle:
@@ -3212,11 +3229,10 @@ def test_stop_across_usb_replug(power_cycle):
         bench.replug()
         bench.safety()
         if power_cycle:
-            # Power-on erased the record. Leave another incomplete Single
-            # on screen, stopped at the panel, with no completion in between.
-            bench.panel("press_single")
-            bench.safety()
-            bench.panel("press_stop")
+            # Power-on erased the record. Leave another on screen, with a
+            # count of 0, which shows Beamfind no completion.
+            bench.sim.acquire()
+            bench.sim.numacq = 0
             bench.safety()
         mark = len(bench.tap.received)
         bench.on_screen()

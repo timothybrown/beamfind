@@ -1549,8 +1549,8 @@ def test_stop_in_ready_leaves_a_new_incomplete_record():
     scope = Scope(keep_ready_record=False)
     # Bench 2026-12-13 13:06Z: after a Single stopped in READY, WAVFrm? returned
     # data that wasn't the previous record's, its first codes -128 (the sim's are
-    # all -128), with DATa:COMPosition:AVAILable? listing COMPOSITE_YT alone, and
-    # the preamble describing the settings of the time.
+    # all -128), with DATa:COMPosition:AVAILable? listing COMPOSITE_YT alone. The
+    # preamble gave the placeholder's own times, not the settings (2026-12-22).
     setup(scope, tdiv="0.1")
     scope.sim.signals["CH1"] = Signal("dc", amplitude_v=0.5)
     old = scope.sim.acquire()
@@ -1564,9 +1564,9 @@ def test_stop_in_ready_leaves_a_new_incomplete_record():
     assert record.start_t == pytest.approx(start)
     assert scope.ask("DATa:COMPosition:AVAILable?") == "COMPOSITE_YT"
     fields, data = fetch(scope)
-    assert data == b"\x80" * 125000 and data != before
+    assert data == b"\x80" * 100000 and data != before
     assert fields[5] == (
-        '"Ch1, DC coupling, 500.0mV/div, 100.0ms/div, 125000 points, Sample mode"'
+        '"Ch1, DC coupling, 500.0mV/div, 10.00us/div, 100000 points, Sample mode"'
     )
     [stop] = kinds(scope.sim, "stop")
     assert stop.detail == {"origin": "remote", "record": record.id}
@@ -2279,6 +2279,8 @@ SETTLED_BY = {
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
     "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z, and 2026-12-22",
     "Stop in READY:": None,
+    "No recording:": "2026-12-22",
+    "No recording, guesses:": None,
     "USB replug:": "2026-12-19",
     "Records as acquired:": "2026-12-13 13:29Z and 13:41Z",
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",

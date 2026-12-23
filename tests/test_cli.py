@@ -38,6 +38,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 
 import anyio
@@ -329,7 +330,8 @@ class FakeService:
             if answer is None:
                 self._closed.wait(WAIT_S)  # never answers
                 return
-            conn.sendall(json.dumps(answer).encode() + b"\n")
+            with suppress(BrokenPipeError):  # the command had stopped waiting
+                conn.sendall(json.dumps(answer).encode() + b"\n")
 
     def _answer(self, request: dict) -> dict | None:
         op = request.get("op")
