@@ -107,7 +107,7 @@ def make_directories(path, *, mode: int = 0o700) -> None:
     the OSError ``mkdir`` raises."""
     path = Path(path)
     missing = []
-    while not path.exists():
+    while not path.is_dir():
         missing.append(path)
         if path.parent == path:
             break
@@ -116,7 +116,9 @@ def make_directories(path, *, mode: int = 0o700) -> None:
         try:
             directory.mkdir(mode=mode)
         except FileExistsError:
-            continue  # made meanwhile; mkdir below it refuses if it isn't one
+            if not directory.is_dir():
+                raise
+            continue  # made meanwhile
         _sync_directory(directory.parent)
 
 

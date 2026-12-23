@@ -1558,19 +1558,13 @@ MUTANTS = (
     ),
     Mutant(
         "SETUP_WRITE_OVER_CHANGED",
-        "the writer doesn't check the bench file again just before its rename (its"
-        " hash or its identity), so a hand edit saved while the new file is written"
-        " is overwritten",
+        "the writer doesn't check the bench file again just before its rename, so a"
+        " hand edit saved while the new file is written is overwritten",
         None,
         (
             (
                 "src/beamfind/benchfile.py",
-                "                    final = self._still(candidate)\n",
-                "                    final = first\n",
-            ),
-            (
-                "src/beamfind/benchfile.py",
-                "                    self._unmoved(final)\n",
+                "                    self._still(candidate)\n",
                 "",
             ),
         ),

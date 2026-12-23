@@ -17,9 +17,8 @@ App is built once, before the first is accepted (Design 5.1).
   ``drivers_dir`` (Design 6). The daemon passes the ``instruments`` folder beside
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
   with None there are no drop-ins.
-- **start()** creates the state directory and syncs its entry and its ancestors'
-  (an ancestor that can't be opened is skipped), creates the journal and the lease
-  manager, reads the journal's incomplete intents (for bench_status), compares the
+- **start()** creates the state directory, the journal and the lease manager,
+  reads the journal's incomplete intents (for bench_status), compares the
   loaded limits with ``limits-written.json``, and opens the capture store.
   Opening the store writes nothing (it only checks its folders' types), so a disk
   that stalls writes can't hold up start-up and bench_safe with it: the store's
@@ -190,6 +189,7 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
+from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb
 from beamfind.transports.serial import SerialTransport
@@ -563,13 +563,11 @@ class App:
         return timers
 
     def _open_state(self) -> None:
-        """The state directory, made if missing, with its entry and those of its
-        ancestors synced (``benchfile._make_folder``: an ancestor that can't be
-        opened is skipped); the journal, the leases, captures and incomplete intents; and,
-        with a bench file, the limits record (``_open_limits_record``). File I/O,
-        so start() runs it on a thread."""
+        """The state directory, made if missing; the journal, the leases, captures
+        and incomplete intents; and, with a bench file, the limits record
+        (``_open_limits_record``). File I/O, so start() runs it on a thread."""
         state_dir = self.config.state_dir
-        benchfile._make_folder(state_dir, sync_ancestors=True)
+        make_directories(state_dir)
         if self._sim_state_dir is not None:
             self._sim_state_dir.mkdir(parents=True, exist_ok=True)
         self.journal = Journal(state_dir)
@@ -750,7 +748,7 @@ class App:
         temporary = benchfile._write_beside(path, data, sync=True)
         try:
             os.replace(temporary, path)
-            benchfile._sync_folder(path.parent)
+            sync_directory(path.parent)
         finally:
             temporary.unlink(missing_ok=True)
 

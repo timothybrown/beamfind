@@ -43,9 +43,8 @@ import pytest
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV
 from beamfind.connection import CONTROL_KEY
-from beamfind.daemon import KILL_AFTER_ENV
+from beamfind.daemon import DRIVERS_FOLDER, KILL_AFTER_ENV
 from beamfind.journal import AUDIT, INTENTS, public_id
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +52,34 @@ ROOT = Path(__file__).resolve().parents[2]
 # cap asked for on every channel.
 FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 LIMITS_HEADER = "[units.supply.limits]"
+# A drop-in driver file that makes the daemon loading it die at the bench file's
+# rename: a real crash, with nothing in the service that makes one.
+KILL_AT_RENAME = '''\
+import os
+import signal
+from pathlib import Path
+
+from beamfind.instruments.keithley2230 import Keithley2230
+
+
+class Unused(Keithley2230):
+    """A drop-in file has to define a driver."""
+
+    model = "unused"
+
+
+def replace(source, target, real=os.replace):
+    if Path(target).name != "bench.toml":
+        return real(source, target)
+    if {after}:
+        real(source, target)
+    os.kill(os.getpid(), signal.SIGKILL)
+    while True:  # on macOS kill can return before the process dies
+        signal.pause()
+
+
+os.replace = replace
+'''
 # Real seconds: a process to start and answer, or to exit; a daemon told to stop at
 # the end before it is killed; how often to look again.
 PROCESS_S = 60.0
@@ -218,9 +245,8 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
     - ``limits``: the bench file's limits table, as ``write_bench`` takes it.
     - ``keep_bench``: start on the bench file as an earlier daemon (or the test)
       left it, rather than writing it afresh: a restart on the same file.
-    - ``kill_before_rename`` and ``kill_after_rename``: the daemon SIGKILLs itself
-      just before, or just after, its bench-file writer's rename
-      (``KILL_BEFORE_RENAME_ENV``, ``KILL_AFTER_RENAME_ENV``)."""
+    - ``kill_at_rename``: "before" or "after". The daemon SIGKILLs itself just
+      before, or just after, its bench-file writer's rename (``KILL_AT_RENAME``)."""
     started: list[Daemon] = []
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -234,8 +260,7 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
         *,
         limits: Mapping[str, str] | None = None,
         keep_bench: bool = False,
-        kill_before_rename: bool = False,
-        kill_after_rename: bool = False,
+        kill_at_rename: str | None = None,
     ) -> Daemon:
         if keep_bench:
             assert limits is None, "a kept bench file keeps its limits"
@@ -251,10 +276,11 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
         environment["HOME"] = str(home)
         if kill_after is not None:
             environment[KILL_AFTER_ENV] = kill_after
-        if kill_before_rename:
-            environment[KILL_BEFORE_RENAME_ENV] = "1"
-        if kill_after_rename:
-            environment[KILL_AFTER_RENAME_ENV] = "1"
+        drop_in = folder / DRIVERS_FOLDER / "kill_at_rename.py"
+        drop_in.unlink(missing_ok=True)
+        if kill_at_rename is not None:
+            drop_in.parent.mkdir(exist_ok=True)
+            drop_in.write_text(KILL_AT_RENAME.format(after=kill_at_rename == "after"))
         command = [
             sys.executable,
             "-m",
