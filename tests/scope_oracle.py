@@ -11,7 +11,7 @@
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
-12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
+12. Published samples match their acquisition codes and come from one record, never the placeholder sent when there is no recording, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
 13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
@@ -2065,6 +2065,10 @@ class _Transcript:
                     12, f"capture {name!r} had no current acquisition for {channel}"
                 )
                 continue
+            if current.placeholder:
+                self.fail(
+                    12, f"capture {name!r} published {channel} with no recording there"
+                )
             acquisition_ids.add(current.id)
             transferred_records.append((self.commands[seq].index, current.id))
             if channel == _COLLECTION:
