@@ -56,7 +56,7 @@ Plug your instruments in and switch them on. Then:
 ~/.local/bin/beamfind doctor
 ```
 
-It asks the running service what it can open, sends the instruments nothing and changes nothing. Each line says `ok` or `fix`, and a `fix` says what to do. Paste its lines as they are, then run `doctor` again. It exits 0 when nothing is left to fix.
+It asks the running service what it can open, sends the instruments nothing and changes nothing. Each line says `ok` or `fix`, and a `fix` says what to do. Paste its lines as they are, then run `doctor` again. It exits 0 when nothing is left to fix. Run `beamfind` itself without `sudo`: the check and the rule are for your own account.
 
 **The lines with `sudo` install a udev rule** that `beamfind udev-rule` writes. Beamfind never runs `sudo` itself. The rule makes your account the owner of:
 
