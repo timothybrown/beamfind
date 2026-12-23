@@ -34,7 +34,7 @@ import os
 import termios
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -137,6 +137,7 @@ class SerialPort(Protocol):
 
     timeout: float | None  # how long read() waits; 0 returns at once
     write_timeout: float | None  # how long write() waits; past it, an OSError
+    baudrate: int  # setting it changes an open port's speed, and not DTR or RTS
 
     @property
     def in_waiting(self) -> int:
@@ -348,22 +349,8 @@ class SerialTransport(Transport):
         begun, ``opening_clear`` reports it, with the error that ended it if any,
         whether or not open() returns.
         """
-        if self._port is not None:
-            raise TransportError("already open")
-        self.opening_clear = None
-        port = self._open_port()
-        self._port = port
-        self.poisoned = False
-        self._why = ""
-        self._buffer.clear()
-        self._partial_drained = False
-        self.opened_with = None
-        self.just_cleared = False
-        # A new connection starts clean: the family detects echo and any stream anew.
-        self.echo = False
-        self._filtering = True
-        self._unsolicited.clear()
-        self.unsolicited_dropped = 0
+        self.open_unsent()
+        port = self._require_open()
         framing = self.settings.framing
         if framing.clear_byte is None:
             return
@@ -392,6 +379,52 @@ class SerialTransport(Transport):
         self.opening_clear = ClearAttempt(name)
         self.opened_with = framing.clear_byte
         self.just_cleared = True
+
+    def open_unsent(self) -> None:
+        """Open the port and send nothing, for ``clear_at``."""
+        if self._port is not None:
+            raise TransportError("already open")
+        self.opening_clear = None
+        port = self._open_port()
+        self._port = port
+        self.poisoned = False
+        self._why = ""
+        self._buffer.clear()
+        self._partial_drained = False
+        self.opened_with = None
+        self.just_cleared = False
+        # A new connection starts clean: the family detects echo and any stream anew.
+        self.echo = False
+        self._filtering = True
+        self._unsolicited.clear()
+        self.unsolicited_dropped = 0
+
+    def clear_at(self, baud: int) -> bytes | None:
+        """For setup, which looks for a meter's speed on a port it opened once: change
+        the open port to ``baud``, then send the clear byte once. None if its ``=>``
+        came within OPEN_CLEAR_S, else what came instead, and the transport stays
+        poisoned."""
+        port = self._require_open()
+        clear_byte = self.settings.framing.clear_byte
+        assert clear_byte is not None
+        deadline = self._clock() + OPEN_CLEAR_S
+        self._command = _clear_name(clear_byte)
+        self._poison("a clear did not finish")
+        if baud != self.settings.baud:
+            try:
+                port.baudrate = baud
+            except _PORT_ERRORS as error:
+                raise self._failed("write", _as_oserror(error)) from error
+            self.settings = replace(self.settings, baud=baud)
+        self._discard_until_quiet(port, deadline)
+        self._write_clear_byte(port, clear_byte, deadline)
+        instead: list[bytes] = []
+        if not self._await_ready(port, deadline, instead):
+            return b"\n".join([*instead, bytes(self._buffer)])
+        self._unpoison()
+        self.opened_with = clear_byte
+        self.just_cleared = True
+        return None
 
     @property
     def prompt_dialect(self) -> bool:
@@ -636,11 +669,16 @@ class SerialTransport(Transport):
             detail = "deadline passed before the clear byte was sent"
             raise self._ambiguous("read", detail) from None
 
-    def _await_ready(self, port: SerialPort, deadline: float) -> bool:
-        """Read lines until one is exactly ``=>``, dropping those before it."""
+    def _await_ready(
+        self, port: SerialPort, deadline: float, instead: list[bytes] | None = None
+    ) -> bool:
+        """Read lines until one is exactly ``=>``. Those before it are dropped, or go
+        in ``instead``."""
         while (line := self._next_line(port, deadline)) is not None:
             if line == _READY:
                 return True
+            if instead is not None:
+                instead.append(line)
         return False
 
     def _write(self, port: SerialPort, data: bytes, deadline: float) -> None:
