@@ -448,8 +448,8 @@ class BenchStatus(ToolResult):
         None,
         exclude_if=lambda line: line is None,
         description=(
-            "USB instruments that are plugged in and could be added to the bench file,"
-            " or that Beamfind couldn't look. They were sent nothing"
+            "USB instruments that are plugged in and aren't in the bench file, or that"
+            " Beamfind couldn't look. They were sent nothing"
         ),
     )
 

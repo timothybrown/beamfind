@@ -63,7 +63,7 @@ import os
 import re
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
@@ -311,10 +311,14 @@ class ScanResult(ToolResult):
             parts.append(f"USB details matched {', '.join(units)} in the bench file.")
         else:
             parts.append("No bench file entries matched.")
+        advice = NO_ACCESS  # once in full
         for device in self.devices:
             if device.unit is None or device.can_open is False:
-                named = _usb_name(device)
-                parts.append(f"{named} (USB path {device.usb_path}): {device.note}")
+                named = _usb_name(device, device.models)
+                note = device.note.replace(NO_ACCESS, advice)
+                parts.append(f"{named} (USB path {device.usb_path}): {note}")
+                if advice in note:
+                    advice = "Beamfind isn't allowed to open this one yet either."
             if device.support_request is not None:
                 parts.append(
                     "Its support_request is ready. The user can check it for serial"
@@ -353,15 +357,16 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
             problem = e.what
     if said is not None:
         problem = _BEFORE[said.outcome]
+    found = problem  # what's known without asking
     if before is not None:
         when = f"It said who it is {_when(app, before[1])}."
-        about = [f"{when} bench_identify gives that again and sends it nothing."]
-    else:
-        about = [problem or "bench_identify can ask it who it is."]
+        found = f"{when} bench_identify gives that again and sends it nothing."
+    about = [found or "bench_identify can ask it who it is."]
     if drivers and can_open is False:
-        about = [*about, NO_ACCESS] if problem or before else [NO_ACCESS]
+        about = [found, NO_ACCESS] if found else [NO_ACCESS]
     elif drivers and can_open is None:
-        about.append(_no_access(Path(node.node), None))
+        trying = found or "bench_identify can try to ask it who it is."
+        about = [trying, _no_access(Path(node.node), None)]
     scanned = partial(
         ScannedDevice,
         **asdict(node),
@@ -396,10 +401,14 @@ def _usb_device(node: ScannedNode) -> UsbDevice | None:
     return UsbDevice(node.usb_path, node.vid, node.pid, node.usb_serial, node.devnum)
 
 
-def _usb_name(node: ScannedNode) -> str:
-    """What the instrument calls itself over USB, on one line."""
-    names = " ".join(filter(None, (node.manufacturer, node.product)))
-    return _printable(names) or f"USB instrument {node.vid}:{node.pid}"
+def _usb_name(node: ScannedNode, models: Sequence[str]) -> str:
+    """What the instrument calls itself over USB, on one short line. An AFG2021 gives no
+    name, so then it's the ``models`` its USB IDs stand for."""
+    names = _printable(" ".join(filter(None, (node.manufacturer, node.product))))
+    if names:
+        return names if len(names) <= 40 else f"{names[:39]}…"
+    perhaps = f", perhaps {' or '.join(models[:3])}" if models else ""
+    return f"USB instrument {node.vid}:{node.pid}{perhaps}"
 
 
 def _printable(text: str) -> str:
@@ -420,7 +429,9 @@ def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
         text = _printable(", ".join(field for field in fields if field))
         serial = node.usb_serial
         # A shorter one could be part of any name.
-        return text.replace(serial, "").strip() if len(serial) > 3 else text
+        if len(serial) > 3:
+            text = re.sub(re.escape(serial), "", text, flags=re.IGNORECASE)
+        return text.strip()
 
     names = public(node.manufacturer, node.product) or "none"
     lines = [
@@ -452,16 +463,19 @@ def found_not_set_up(app: App) -> str | None:
             unread += 1
             continue
         try:
-            _may_be_asked(app, device)
+            drivers = _may_be_asked(app, device)
         except NothingSent:
             continue
-        found.append(f"{_usb_name(node)} (USB path {node.usb_path})")
+        models = [
+            row.idn_model for cls in drivers for row in cls.rows_for_pid(node.pid)
+        ]
+        found.append(f"{_usb_name(node, models)} (USB path {node.usb_path})")
     parts = []
     if found:
         more = [f"{len(found) - 3} more"] if len(found) > 3 else []
         parts.append(
-            f"Found, not set up: {', '.join([*found[:3], *more])}. To add what's there,"
-            " ask Claude to set up the bench."
+            f"Found, not set up: {', '.join([*found[:3], *more])}. Ask Claude to set up"
+            " the bench to see what Beamfind can use."
         )
     if unread:
         parts.append(

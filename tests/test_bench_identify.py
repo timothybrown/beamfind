@@ -400,7 +400,7 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     again, _ = await ask("identified", "not_asked")
     assert again["serial"] == "C1" and scope.received == [b"*IDN?\n"]
     assert re.search(r"this at \d\d:\d\d. Nothing was sent now", again["notes"][0])
-    assert "can ask it" in seen[0] and "sends it nothing" in seen[1]
+    assert "ask it who it is" in seen[0] and "sends it nothing" in seen[1]
     boot.write_text("the next start of the computer")  # with the devnums as before
     asking = []
     scope.handle = lambda _: asking.append(record.read_text())  # and no reply
@@ -511,6 +511,7 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
         bus.plug(5, "2-6", supply(), serial="A6"),
     ]
     bus.set_attribute("2-3", "manufacturer", "RIGOL TECHNOLOGIES")
+    bus.set_attribute("2-3", "product", "DP832 r0001")
     bus.dev.mkdir()
     for minor in range(6):
         (bus.dev / f"usbtmc{minor}").touch()
@@ -527,10 +528,12 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
             raise PermissionError(errno.EACCES, "Permission denied")
 
         bus.as_it_opens = closed
-        scanned = edited(await client.call_tool("bench_scan"))
+        result = await client.call_tool("bench_scan")
+        scanned, told = edited(result), text(result)
         *others, new = scanned["devices"]
         answers = await identify(client, "2-1", "2-2", "2-3", "2-4", "2-5")
     assert [d["note"] for d in others] == [answer["reason"] for answer in answers]
+    assert all(d["note"] in told for d in (*others[1:], new))
     assert [d["can_be_asked"] for d in others] == [False] * 5
     assert [d["can_open"] for d in others] == [True, True, True, False, True]
     assert new["can_be_asked"] and "can ask it who it is" in new["note"]
@@ -540,7 +543,7 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
     assert "2231A-30-3" in refused and "1.15-1.03" in refused
     assert "7000001" not in refused and "A2" not in refused
     assert "1ab1:0e11" in rigol and "RIGOL TECHNOLOGIES, DP832" in rigol
-    assert "R0001" not in rigol
+    assert "r0001" not in rigol.casefold()
     assert scanned["bench_file"].startswith("The bench file lists scope, supply")
     assert [len(sim.received) for sim in sims] == [0, 1, 0, 0, 0, 0]
 
