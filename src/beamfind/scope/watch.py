@@ -354,8 +354,8 @@ def verdict(
     Beamfind forced it; refused when the bracket ends before every stimulus;
     triggered otherwise. The note gives the times: the last stimulus before the
     bracket, those inside it, which may have come before the trigger or after it, and
-    whether others followed. It adds ``LATER`` if the trigger may have come after
-    ``began``, the fetch's start."""
+    whether others followed. If the trigger may have come after ``began``, the
+    fetch's start, it adds ``LATER``, and no stimulus is called the last before it."""
     bracket = arm.watch.bracket
     later = f" {LATER}" if bracket is None or bracket[1] > began else ""
     if forced:
@@ -396,8 +396,8 @@ def verdict(
     note = f"The trigger came between {_hms(lower)} and {_hms(upper)}"
     if before:
         note += f", after {_named(before[-1])}"
-        if not inside and not gap:
-            note += ", the last stimulus before it"
+        if not (inside or gap or later):
+            note += ", the last that this session or a Beamfind timer sent before it"
     note += "."
     if inside:
         note += (
@@ -414,7 +414,7 @@ def verdict(
         note += f" {_named(followed[0])} followed the trigger."
     elif followed:
         note += f" Others followed the trigger, the last {_named(followed[-1])}."
-    known = before[-1] if before and not gap else None
+    known = before[-1] if before and not (gap or later) else None
     return Verdict("triggered", None, note + later, known)
 
 

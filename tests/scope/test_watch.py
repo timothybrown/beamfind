@@ -427,10 +427,19 @@ async def test_straddle_triggered_with_window_note(bench):
         assert data["stimulus"] is None
 
 
-@pytest.mark.parametrize("waiting", [False, True], ids=["seen_before", "during"])
-async def test_no_stimulus_triggered_with_note(bench, waiting):
+@pytest.mark.parametrize(
+    ("waiting", "stimulus"),
+    [(False, False), (True, False), (True, True)],
+    ids=["seen_before", "during", "during_after_a_stimulus"],
+)
+async def test_no_stimulus_triggered_with_note(bench, waiting, stimulus):
+    """A trigger that came as the fetch waited isn't put down to any stimulus: a timer
+    can have sent a later one meanwhile."""
     async with bench() as r:
         await armed(r)
+        if stimulus:
+            stamp(r, r.clock.wall())
+            await poll(r)
         if waiting:
             r.sim.signals["CH4"] = LINE
         else:
@@ -438,12 +447,17 @@ async def test_no_stimulus_triggered_with_note(bench, waiting):
         data = await tool(r, "scope_fetch")
         assert data["trigger"] == "triggered" and data["stimulus"] is None
         notes = " ".join(data["notes"])
+        assert (LATER in notes) == waiting
+        if stimulus:
+            assert ", after psu_output_on at" in notes and "the last" not in notes
+            return
         assert NO_STIMULUS in notes and "not yet admitted" in notes
-        assert "the start of this fetch" in notes and (LATER in notes) == waiting
+        assert "the start of this fetch" in notes
 
 
 ON, OFF = "psu_output_on", "psu_output_off"
 INSIDE = "What falls inside that window may have come before the trigger or after it: "
+LAST = "the last that this session or a Beamfind timer sent before it"
 KEPT_NOTE = "Beamfind keeps the first stimulus since the arm and the newest 15."
 
 
@@ -452,10 +466,10 @@ KEPT_NOTE = "Beamfind keeps the first stimulus since the arm and the newest 15."
     [
         (
             [ON, "trigger", OFF],
-            ", after {0}, the last stimulus before it. {1} followed the trigger.",
+            ", after {0}, " + LAST + ". {1} followed the trigger.",
             0,
         ),
-        ([ON, OFF, "trigger"], ", after {1}, the last stimulus before it.", 1),
+        ([ON, OFF, "trigger"], ", after {1}, " + LAST + ".", 1),
         (["trigger", ON, OFF], None, None),
         (
             [f"inside {ON}", "trigger", OFF],
@@ -469,7 +483,9 @@ KEPT_NOTE = "Beamfind keeps the first stimulus since the arm and the newest 15."
         ),
         (
             [ON, "load_input_on", "trigger", "load_input_off", OFF],
-            ", after {1}, the last stimulus before it."
+            ", after {1}, "
+            + LAST
+            + "."
             + " Others followed the trigger, the last {3}.",
             1,
         ),
@@ -480,7 +496,8 @@ KEPT_NOTE = "Beamfind keeps the first stimulus since the arm and the newest 15."
             + " Others followed the trigger, the last {20}.",
             None,
         ),
-        ([ON] * 20 + ["trigger"], ", after {19}, the last stimulus before it.", 19),
+        ([ON] * 20 + ["trigger"], ", after {19}, " + LAST + ".", 19),
+        ([OFF, f"earlier {ON}", "trigger"], ", after {0}, " + LAST + ".", 0),
         ([ON, "arm", "trigger"], NO_STIMULUS, None),
         ([f"another session's {ON}", "scope_screenshot", "trigger"], NO_STIMULUS, None),
     ],
@@ -493,6 +510,7 @@ KEPT_NOTE = "Beamfind keeps the first stimulus since the arm and the newest 15."
         "two_instruments",
         "more_than_kept",
         "more_than_kept_before",
+        "ended_out_of_order",
         "second_arm",
         "not_its_own",
     ],
@@ -515,6 +533,8 @@ async def test_a_trigger_after_any_stimulus_is_taken(bench, steps, says, named):
                 at, unit = r.clock.wall(), label.split("_")[0]
                 if where == ["inside"]:
                     at = r.driver.pending_arm.watch.last_ready_wall + 0.05
+                elif where == ["earlier"]:  # than the call that ended before it
+                    at = sent[-1][1] - 0.01
                 session = srv.new_session("B") if len(where) > 1 else r.session
                 finish(r.app, session.token, unit, at, label)
                 sent.append((unit, at, label))
