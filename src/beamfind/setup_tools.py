@@ -553,9 +553,10 @@ class AskedDevice(BaseModel):
     add: NewEntry | None = Field(
         None, description="Copy these into after in bench_file_edit to add it"
     )
-    errors_read_and_removed: list[str] = Field(
-        default_factory=list,
-        description="Errors that were waiting in its error list, which is empty now",
+    errors_read_and_removed: list[str] | None = Field(
+        None,
+        description="Errors that were in its error list. They were there before this"
+        " question, and reading them removed them. Null if its list wasn't read.",
     )
     notes: list[str] = Field(default_factory=list)
 
@@ -571,8 +572,8 @@ class AskedDevice(BaseModel):
                 f"{where}: {self.maker} {self.model}, serial {self.serial}, firmware"
                 f" {self.firmware}, {tried}tried on a bench."
             )
-        errors = "; ".join(self.errors_read_and_removed)
-        read = [f"Errors read and removed: {errors}"] if errors else []
+        errors = "; ".join(self.errors_read_and_removed or ())
+        read = [f"Read and removed from its error list: {errors}."] if errors else []
         return " ".join([head, *read, *self.notes])
 
 
@@ -746,12 +747,27 @@ def _identify_one(
         )
     except NoFullAnswer as e:
         reason = f"{e.what.removesuffix('.')}. {ASK_AGAIN_AFTER}"
-        return answer(outcome="no_answer", reason=reason, notes=notes)
+        if e.errors is not None:
+            notes.append(
+                "It stopped partway through its error list, so one more error may have"
+                " been removed."
+            )
+        return answer(
+            outcome="no_answer",
+            reason=reason,
+            errors_read_and_removed=e.errors,
+            notes=notes,
+        )
     except NothingSent as e:
         return answer(outcome="not_asked", reason=e.what, notes=notes)
     identity, driver = found.identity, found.driver
     untested = driver.untested(identity)
     notes = [*notes, *identity.notes, *([] if untested is None else [untested])]
+    if found.unread is not None:
+        notes.append(
+            f"Beamfind couldn't read the list to its end ({found.unread.rstrip('.')}), so"
+            " more may be there."
+        )
     problem = _cant_be_added(app, device)
     entry = NewEntry(
         driver=driver.model,
@@ -768,7 +784,7 @@ def _identify_one(
         channels=list(identity.row.channel_names()),
         suggested_name=_suggested_name(driver, taken),
         add=entry if problem is None else None,
-        errors_read_and_removed=list(found.errors),
+        errors_read_and_removed=found.errors,
         notes=notes if problem is None else [*notes, problem],
     )
 

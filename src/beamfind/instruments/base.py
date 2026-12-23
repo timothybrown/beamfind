@@ -294,7 +294,8 @@ class IdentitySequence:
     2. ``*IDN?``, once, and once more only if the reply raised one of ``again_after``,
        which are replies read to their end, so nothing is left unread;
     3. the error list, if ``error_list`` names its catalog entry: ``read_errors``
-       asks until it is empty, and returns what was in it from before.
+       asks until it is empty, and yields each error from before as it takes it out,
+       so none is lost if a later one can't be read (``ErrorsRemain``).
 
     Setup's first contact sends it whole (``first_contact``), to an instrument that
     isn't in the bench file yet. An ordinary connection sends the same through the same
@@ -304,7 +305,12 @@ class IdentitySequence:
     opening: str | None = None
     again_after: tuple[type[ContractViolation], ...] = ()
     error_list: str | None = None
-    read_errors: Callable[[Callable[[], str]], list[str]] | None = None
+    read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
+
+
+class ErrorsRemain(Exception):
+    """An error list couldn't be read to its end, though every question was answered.
+    Its text says why."""
 
 
 def declared_sequence(cls: type[Driver]) -> IdentitySequence | None:

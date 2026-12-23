@@ -19,6 +19,7 @@ from beamfind.transports import discovery, tek_afg
 from beamfind.transports.base import TransportError
 from tests.conftest import FakeSysfs, ScriptedDevice
 from tests.test_benchfile_units import example_path
+from tests.test_first_contact import second_error
 from tests.test_server import (
     WAIT_S,
     connected,
@@ -102,7 +103,7 @@ async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus
     )
     # The bench's supply has this USB serial too, under other USB IDs.
     afg = SimTekAFG(serial="C000001")
-    afg.handle(b"NONSENSE\n")
+    second_error("garbled")(afg)
     bus.plug(1, "2-2", afg, serial="1234567", **AFG)
     silent = {
         "2-3": bus.plug(2, "2-3", supply(), serial="A2"),  # not named
@@ -130,6 +131,8 @@ async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus
         assert generator["outcome"] == "identified", generator["reason"]
         [error] = generator["errors_read_and_removed"]
         assert error.startswith("-113") and generator["channels"] == ["CH1"]
+        assert "more may be there" in generator["notes"][0]
+        assert found["errors_read_and_removed"] is None  # its list isn't read
         assert not [name for name, sim in silent.items() if sim.received]
         assert {other["outcome"] for other in others} == {"not_asked"}
         for other, why in zip(

@@ -8,7 +8,7 @@ import math
 import re
 import struct
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from functools import partial
@@ -29,7 +29,12 @@ from beamfind.generator.levels import (
     at_load,
 )
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
+from beamfind.instruments.base import (
+    ErrorsRemain,
+    IdentitySequence,
+    OutputState,
+    ToolError,
+)
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.discovery import DeviceNode, open_usbtmc
 from beamfind.transports.serial import LineSettings
@@ -406,38 +411,30 @@ def _resyncing(found: UsbtmcTransport) -> TekAFGTransport:
     )
 
 
-def _error_list(ask: Callable[[], str], interrupted: bool) -> list[InstrumentError]:
-    """Read the error list until it's empty, one entry for each ``ask``.
-    ``interrupted`` allows for the one unread identity reply a resync leaves. Never
-    ignore a later interruption."""
-    errors = []
+def _taken_out(ask: Callable[[], str], interrupted: bool) -> Iterator[InstrumentError]:
+    """Read the error list until it's empty, one entry for each ``ask``. ErrorsRemain if
+    it can't be. ``interrupted`` allows for the one unread identity reply a resync
+    leaves. Never ignore a later interruption."""
     for _ in range(65):
         reply = ask()
         match = re.fullmatch(r'([+-]?[0-9]+),\s*"(.+)"', reply.strip(_SPACE))
         if not match:
-            errors.append(
-                InstrumentError("fault", f"Unreadable generator error {reply!r}")
-            )
-            break
+            raise ErrorsRemain(f"Unreadable generator error {reply!r}")
         code, message = int(match[1]), match[2]
         if code == 0:
-            break
+            return
         if code == -500 and message == "Power on":
             continue
         if code == -410 and interrupted:
             interrupted = False
             continue
         kind = "refusal" if code in (-221, -222) else "fault"
-        errors.append(InstrumentError(kind, reply))
-    else:
-        errors.append(
-            InstrumentError("fault", "The generator error queue did not empty.")
-        )
-    return errors
+        yield InstrumentError(kind, reply)
+    raise ErrorsRemain("The generator error queue did not empty.")
 
 
-def _errors_after_resync(ask: Callable[[], str]) -> list[str]:
-    return [error.text for error in _error_list(ask, interrupted=True)]
+def _errors_after_resync(ask: Callable[[], str]) -> Iterator[str]:
+    return (error.text for error in _taken_out(ask, interrupted=True))
 
 
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
@@ -549,7 +546,13 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     def read_errors(
         self, ctx: SequenceContext, connecting: bool
     ) -> list[InstrumentError]:
-        return _error_list(partial(ctx.query, "system.error"), connecting)
+        errors = []
+        try:
+            for error in _taken_out(partial(ctx.query, "system.error"), connecting):
+                errors.append(error)  # noqa: PERF402 - kept if the next one fails
+        except ErrorsRemain as e:
+            errors.append(InstrumentError("fault", str(e)))
+        return errors
 
     def _check_channel(self, channel: str) -> None:
         if channel not in AFG2021.channels:

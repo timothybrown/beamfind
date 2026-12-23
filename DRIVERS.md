@@ -461,8 +461,9 @@ the default, each connection asks `*IDN?` once and setup can't identify the inst
   and lets the instrument be asked again.
 - `again_after` lists the errors after which `*IDN?` is sent once more. Each must mean that the spoiled
   reply was read to its end.
-- `error_list` and `read_errors` empty the error list afterwards. Use them only if identifying leaves an
-  error there that the next connection would report. A family whose connection empties an error list for
+- `error_list` and `read_errors` empty the error list afterwards. `read_errors` yields each error as it
+  takes it out, and raises `ErrorsRemain` if it can't read the list to its end. Use them only if
+  identifying leaves an error there that the next connection would report. A family whose connection empties an error list for
   that reason must declare it.
 
 **Setup and an ordinary connection must send the same.** An `identify` or `read_identity` of the family's

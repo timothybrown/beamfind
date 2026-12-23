@@ -25,6 +25,7 @@ from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     Driver,
+    ErrorsRemain,
     Identity,
     ToolError,
     ask_identity,
@@ -56,12 +57,14 @@ class FirstContact:
     """``driver`` is the one that knows the instrument. ``identity``'s serial is what the
     entry's ``instrument_serial`` must say, and ``reply`` the ``*IDN?`` reply as it was
     read, for that entry's own ``check_identity``. ``errors`` were waiting in the
-    instrument's error list, and reading took them out."""
+    instrument's error list, and reading took them out: None for a family whose list
+    isn't read. ``unread`` says why that list couldn't be read to its end, if so."""
 
     driver: type[Driver]
     identity: Identity
     reply: str
-    errors: tuple[str, ...] = ()
+    errors: tuple[str, ...] | None = None
+    unread: str | None = None
 
 
 class NothingSent(ToolError):
@@ -71,7 +74,10 @@ class NothingSent(ToolError):
 class NoFullAnswer(ToolError):
     """Something was sent, or may have been, and no full answer came. Asking again could
     hang the instrument until its link is new: it's plugged in again or switched off and
-    on. A failure that could be either is this one."""
+    on. A failure that could be either is this one. ``errors`` had already been taken out
+    of the instrument's error list, as in FirstContact."""
+
+    errors: tuple[str, ...] | None = None
 
 
 class AnswerRefused(ToolError):
@@ -148,7 +154,7 @@ def first_contact(
         record(text, reply, [])
         return reply.decode("latin-1")
 
-    transport = None
+    transport = waiting = unread = None
     try:
         if not asks_alike(drivers):
             raise ToolError(_not_alike(drivers))
@@ -172,14 +178,23 @@ def first_contact(
         reply = ask_identity(sequence, lambda: ask(identify))
         # Nothing but *IDN? goes to an instrument these drivers don't know.
         driver, identity = _known_to(drivers, reply)
-        waiting = [] if errors is None else sequence.read_errors(lambda: ask(errors))
-        return FirstContact(driver, identity, reply, tuple(waiting))
+        if errors is not None:
+            waiting = ()
+            try:
+                for error in sequence.read_errors(lambda: ask(errors)):
+                    waiting += (error,)
+            except ErrorsRemain as error:
+                unread = str(error)
+        return FirstContact(driver, identity, reply, waiting, unread)
     except AnswerRefused:
         raise
     except Exception as error:
         kind = NoFullAnswer if sent or isinstance(error, AmbiguousIO) else NothingSent
         what = error.what if isinstance(error, ToolError) else _describe(error)
-        raise kind(what) from error
+        failure = kind(what)
+        if isinstance(failure, NoFullAnswer):
+            failure.errors = waiting
+        raise failure from error
     finally:
         try:
             if transport is not None:

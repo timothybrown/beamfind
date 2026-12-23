@@ -77,6 +77,23 @@ def serial_reads(serial, model="DMM4020"):
     return change
 
 
+def second_error(answer):
+    """An error waits from before, behind the one that every power-up leaves. What's read
+    after it is ``answer``, or no reply."""
+
+    def change(sim):
+        sim.handle(b"NONSENSE\n")
+        read, asked = sim._q_error, []
+
+        def reply(unit):
+            asked.append(unit)
+            return read(unit) if len(asked) <= 2 else answer
+
+        sim._q_error = reply
+
+    return change
+
+
 class Case(NamedTuple):
     unit: str
     change: object  # what is done to the simulated instrument first
@@ -85,6 +102,7 @@ class Case(NamedTuple):
     setup: list[str]  # and setup's, which is all that it sends
     failure: type[Exception] | None = None  # what setup raises
     errors: tuple[str, ...] = ()  # the codes setup found waiting
+    emptied: bool = True  # whether it read the list to its end
 
 
 def error_reads(at, limit, count):
@@ -205,6 +223,38 @@ BEFORE = {
         ],
         [*error_reads(6.36, 23.64, 4), "6.40 close"],
         errors=("-113",),  # and never the resync's own -410
+    ),
+    "afg, an unreadable error": Case(
+        "afg",
+        second_error("garbled"),
+        RESYNC,
+        [
+            r"6.36 write b'SYSTem:KLOCk?\n' 23.64",
+            "6.37 read 257 2.00",
+            r"6.37 write b'MEMory:STATe:RECall:AUTo?\n' 23.63",
+            "6.38 read 257 2.00",
+            *error_reads(6.38, 23.62, 3),
+            r"6.41 write b'OUTPut1?\n' 30.00",
+        ],
+        [*error_reads(6.36, 23.64, 3), "6.39 close"],
+        errors=("-113",),
+        emptied=False,
+    ),
+    "afg, silent after an error": Case(
+        "afg",
+        second_error(None),
+        RESYNC,
+        [
+            r"6.36 write b'SYSTem:KLOCk?\n' 23.64",
+            "6.37 read 257 2.00",
+            r"6.37 write b'MEMory:STATe:RECall:AUTo?\n' 23.63",
+            "6.38 read 257 2.00",
+            *error_reads(6.38, 23.62, 3)[:-1],
+            "8.40 read 4097 2.00",
+        ],
+        [*error_reads(6.36, 23.64, 3)[:-1], "8.38 read 4097 2.00", "8.38 close"],
+        NoFullAnswer,
+        errors=("-113",),
     ),
     "afg, unreadable firmware": Case(
         "afg",
@@ -462,7 +512,7 @@ def test_setup_sends_the_same_and_nothing_else(
     cls, sim = type(app.drivers[case.unit]), app.sims[case.unit]
     if case.change is not None:
         case.change(sim)
-    audited = []
+    audited, errors = [], ()
 
     def audit(*sent):
         audited.append(sent)
@@ -475,13 +525,18 @@ def test_setup_sends_the_same_and_nothing_else(
             row = cls.row_for(*named[:2])
             assert row is not None and sim.serial not in named
             assert failed.value.error_left is (case.unit == "afg")
+        else:
+            errors = failed.value.errors or ()
     else:
         found = ask(cls, sim, clock, monkeypatch, audit)
-        codes = tuple(error.partition(",")[0] for error in found.errors)
-        assert codes == case.errors
+        assert (found.errors is not None) is (case.unit == "afg")
+        assert (found.unread is None) is case.emptied
+        errors = found.errors or ()
         # As it was read, for the entry's own check once there is one.
         checked = app.drivers[case.unit].check_identity(found.reply)
         assert checked == found.identity
+    # Also what it had taken out of the list when it had to stop.
+    assert tuple(error.partition(",")[0] for error in errors) == case.errors
     assert link == case.asked + case.setup
     # Audited as on a connection: what opening the link sent, and a command or an
     # opening that failed. A ToolError refuses a reply that came.
