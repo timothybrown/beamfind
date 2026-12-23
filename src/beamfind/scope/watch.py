@@ -290,10 +290,10 @@ def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> No
     sent = (
         "the scope was sent a STOP and its trigger mode"
         if stop
-        else "the scope was seen stopped, and its trigger mode"
+        else "the scope was seen stopped, and was sent its trigger mode"
     )
     driver.leave_arm_notice(
-        f"{ended} Beamfind cleaned up: {sent} ({mode}) was put back, neither read back."
+        f"{ended} Beamfind cleaned up: {sent} ({mode}). What was sent wasn't read back."
     )
 
 
