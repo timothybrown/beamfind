@@ -1069,6 +1069,42 @@ def test_6_what_never_happens(end, phrase, sends, live):
     fails(step.check(**end), phrase)
 
 
+@pytest.mark.parametrize("target", ["SERIES", "PARALLEL", "NONE"])
+@pytest.mark.parametrize(
+    ("volts", "phrase"),
+    [
+        ((0.0999, -0.0999, 5), None),  # CH3's doesn't matter
+        ((0.1, 0, 0), "a server combine with 0.1 V on CH1"),
+        ((0, -3.7, 0), "a server combine with -3.7 V on CH2"),
+        ((0, None, 0), "a server combine without CH2's voltage read"),
+        ("another call", "a server combine without CH1's voltage read"),
+        ("before a combine", "a server combine without CH1's voltage read"),
+    ],
+)
+def test_6_a_combine_needs_ch1_and_ch2_read_under_a_tenth_of_a_volt(
+    target, volts, phrase
+):
+    step = Wire()
+    step.oracle.combine = "SERIES" if target == "NONE" else "NONE"
+    step.measure(*((0, 0, 0) if isinstance(volts, str) else volts))
+    start = -1
+    if volts == "another call":
+        start = next(step.order)
+    elif volts == "before a combine":
+        step.send("OUTPUT?")
+        step.send("INSTRUMENT:COMBINE:PARALLEL")
+    step.send("OUTPUT?")
+    step.send(f"INSTRUMENT:COMBINE:{'OFF' if target == 'NONE' else target}")
+    end = safety_oracle.Boundary(next(step.order), 0)
+    step.cap_calls.append(safety_oracle.CapCall("configure", start, end))
+    notices = [standing("CH1", "12"), standing("CH2", "6")]
+    problems = step.check(combine=target, notices=notices)
+    if phrase is None:
+        assert not problems, problems
+    else:
+        fails(problems, phrase)
+
+
 # 7. Caps
 
 
@@ -3267,6 +3303,12 @@ class Wire(Transcript):
         self.outcomes: dict[str, Mark] = {}
         self.cap_calls: list[safety_oracle.CapCall] = []
         self.connection_seqs: dict[int, int] = {}
+        self.volts: dict[int, dict[str, float | None]] = {}
+
+    def measure(self, *volts: float | None) -> None:
+        """MEASURE:VOLTAGE? ALL, answered with ``volts`` (None: no number)."""
+        sent = self.send("MEASURE:VOLTAGE? ALL")
+        self.volts[sent.seq] = dict(zip(self.names, volts, strict=True))
 
     def send(
         self, text: str, channel: str | None = "CH1", *, indexed=True, remote=True
@@ -3293,6 +3335,7 @@ class Wire(Transcript):
             sends=list(self.sends),
             send_indices=dict(self.send_indices),
             cap_calls=list(self.cap_calls),
+            volts=dict(self.volts),
             **extra,
         )
         self.sends.clear()

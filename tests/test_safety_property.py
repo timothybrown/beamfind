@@ -1235,6 +1235,21 @@ def _volts(text: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _measured(
+    text: str, reply: str | None, channels: tuple[str, ...]
+) -> dict[str, float | None]:
+    """Each channel whose voltage ``text`` asks for, and the number that came for it
+    in ``reply``, or None. Nothing for any other message."""
+    query, _, target = text.partition(" ")
+    names = channels if target == "ALL" else (target,)
+    if query != "MEASURE:VOLTAGE?" or not set(names) <= set(channels):
+        return {}
+    parts = (reply or "").split(",")
+    if len(parts) != len(names):
+        return dict.fromkeys(names)
+    return {name: _volts(part) for name, part in zip(names, parts, strict=True)}
+
+
 def _reads_off(
     master: bool | None,
     enabled: bool | None,
@@ -3661,11 +3676,22 @@ class Bench(RuleBasedStateMachine):
             if (query := self.witness.queries[seq]).mode == "NONE"
             and query.framing is not None
         }
-        self.witness.queries.clear()
+        queries = self.witness.queries
+        volts = {
+            send.seq: _measured(
+                send.text,
+                queries[send.seq].reply if send.seq in queries else None,
+                self.LAYOUT.channels,
+            )
+            for send in sends
+            if send.text.startswith("MEASURE:VOLTAGE? ")
+        }
+        queries.clear()
         failure, self.publication_failed = self.publication_failed, None
         calls, self.cap_calls = self.cap_calls, []
         installs, self.installs = self.installs, []
         return Observed(
+            volts=volts,
             cap_replies=cap_replies,
             independent_frames=independent_frames,
             cap_calls=calls,

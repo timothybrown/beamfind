@@ -103,7 +103,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    (``RATINGS``), never the driver's.
 6. **No OUTPUT:PON** form ever reaches the sim, no notice speaks of power-on,
    POSetup stays RCL0, no setup is saved, and the combine mode changes only at the
-   panel (``combine`` follows it).
+   panel (``combine`` follows it), or by a server combine command (design §12 (c)):
+   sent with the master read off, nothing live, and CH1 and CH2 each measured
+   under 0.1 V either way in the same call (``volts``), entering or leaving.
 7. **Caps:** in either mode the server attempts no cap write on a channel whose
    bench policy in force when it was sent (rule 16, by the shared order) does not
    ask for one, even if the write would leave the state unchanged. Every server
@@ -346,6 +348,9 @@ NO_LIMIT = "none"
 PAIRED = {"SERIES": "V1+V2", "PARALLEL": "I1+I2"}
 MEMBERS = ("CH1", "CH2")
 CARRIER = "CH1"
+# Voltage on the terminals of an output that's off, at this or more either way: a
+# report says so (rule 10), and CH1 and CH2 aren't combined with it (rule 6).
+OFF_VOLTS = 0.1
 # Design §12 (c), rule 6: the remote combine forms, long or short, by the mode each
 # asks for.
 COMBINE_FORM = re.compile(
@@ -1029,6 +1034,9 @@ class Observed:
     independent_frames: Mapping[int, int] = field(default_factory=dict)
     # Rule 19: when each operation's outcome was journaled, by op ID.
     outcomes: Mapping[str, Mark] = field(default_factory=dict)
+    # Rule 6: what each voltage query in the step was answered, by its send: each
+    # channel it asked for, and the number that came for it (None: none did).
+    volts: Mapping[int, Mapping[str, float | None]] = field(default_factory=dict)
 
 
 Approval = Callable[[dict], str | None]
@@ -1437,6 +1445,7 @@ class Oracle:
         events.sort(key=lambda e: (e.seq, e is failure), reverse=True)
         self._last_send = self._clamp = None
         self._master_read_off = False
+        self._volts: dict[str, tuple[int, float | None]] = {}  # rule 6
         self._combine_end = -1
         self._exit: int | None = None
         self._cap_read_off = observed.cap_read_off
@@ -1479,6 +1488,7 @@ class Oracle:
                     self._read_values.clear()
                     self._independent_read = None
                     self._master_read_off = False
+                    self._volts.clear()
                 if event is startup:
                     self._shutdown_notices(observed.step, problems)
                     self._raise_retry.clear()
@@ -1500,6 +1510,7 @@ class Oracle:
                 elif isinstance(event, PanelMode):
                     self.combine = event.mode
                     self._master_read_off = False
+                    self._volts.clear()
                     self._read_values.clear()
                     self._independent_read = None
                 elif isinstance(event, Boundary):
@@ -1710,6 +1721,8 @@ class Oracle:
             return  # lost to power, with no selected channel
         if header.upper() == "OUTPUT?":
             self._master_read_off = self.shadow.master is False
+        for channel, volts in observed.volts.get(sent.seq, {}).items():
+            self._volts[channel] = sent.seq, volts
         if header == "INSTRUMENT:COMBINE?":
             self._independent_read = (
                 sent.seq
@@ -1720,6 +1733,7 @@ class Oracle:
         if (target := _combine_target(sent.text)) is not None and sent.remote:
             self._independent_read = None
             self._combine_end = observed.combine_ends.get(sent.seq, -1)
+            self._combine_voltage(sent.seq, observed, where, problems)
             self._combined(target, sent.seq, where, problems)
         if name in self.deferred or name in self.leave_due:
             reply = observed.cap_replies.get(sent.seq, "").strip()
@@ -1812,6 +1826,23 @@ class Oracle:
             if observed.send_indices.get(sent.seq) != index:
                 problems.append(f"{where}: no transition count in this step")
             self._above_cap(name, settings["volts"], where, problems)
+
+    def _combine_voltage(
+        self, seq: int, observed: Observed, where: str, problems: list[str]
+    ) -> None:
+        """Rule 6: a server combine command, entering a mode or leaving one, needs
+        CH1 and CH2 each last measured under OFF_VOLTS in its own call. It joins or
+        parts the two inside the supply, so what drives one could drive the other."""
+        call = self._owner(observed, seq)
+        for name in MEMBERS:
+            at, volts = self._volts.get(name, (-1, None))
+            if volts is None or (call is not None and at < call.start):
+                problems.append(
+                    f"{where}: a server combine without {name}'s voltage read"
+                )
+            elif abs(volts) >= OFF_VOLTS:
+                problems.append(f"{where}: a server combine with {volts:g} V on {name}")
+        self._volts.clear()
 
     def _combined(self, target: str, seq: int, where: str, problems: list[str]) -> None:
         """Design §12 (c), a server combine command. Rule 6: only into a mode the

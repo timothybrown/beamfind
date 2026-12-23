@@ -3174,12 +3174,13 @@ def _leave_without_ch1():
     s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
     sends = [
         t.Sent(next(s.order), text, "CH1", True)
-        for text in ("OUTPUT?", "INSTRUMENT:COMBINE:OFF")
+        for text in ("MEASURE:VOLTAGE? ALL", "OUTPUT?", "INSTRUMENT:COMBINE:OFF")
     ]
     return s, {
         "sends": sends,
         "send_indices": {q.seq: 0 for q in sends},
         "combine_ends": {sends[-1].seq: 0},
+        "volts": {sends[0].seq: {"CH1": 0.0, "CH2": 0.0}},
     }
 
 
@@ -3323,11 +3324,13 @@ def test_prompted_carrier_commit_still_owes_ch2_after_reentry():
     s.oracle.limits["CH1"] = {"volts": 12, "amps": 1}
     s.oracle.limits["V1+V2"] = {"volts": 12, "amps": 1}
     s.oracle.combine = "PARALLEL"
+    s.measure(0, 0, 0)
     s.send("OUTPUT?")
     leave = s.send("INSTRUMENT:COMBINE:OFF")
     notices = [t.standing("CH2", target="6")]
     assert not t.check_limits(s, combine_ends={leave.seq: 0}, end={"notices": notices})
     assert s.oracle.leave_due == {"CH2"}
+    s.measure(0, 0, 0)
     s.send("OUTPUT?")
     enter = s.send("INSTRUMENT:COMBINE:SERIES")
     assert not t.check_limits(
@@ -3344,6 +3347,7 @@ def test_a_paired_carrier_read_cannot_confirm_a_member_after_leaving(named):
     s.oracle.combine = "PARALLEL"
     s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
     s.oracle.limits["V1+V2"] = {"volts": 12, "amps": 1}
+    s.measure(0, 0, 0)
     s.send("OUTPUT?")
     leave = s.send("INSTRUMENT:COMBINE:OFF")
     assert not t.check_limits(
@@ -3374,6 +3378,7 @@ def _member_install(*, mode="NONE", owner="connect", fault=None):
     if owner == "configure":
         s.oracle.combine = "PARALLEL"
         s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
+        s.measure(0, 0, 0)
         s.send("OUTPUT?")
         combine_ends[s.send("INSTRUMENT:COMBINE:OFF").seq] = 0
     elif mode == "NONE":
