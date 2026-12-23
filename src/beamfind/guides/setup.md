@@ -159,7 +159,8 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    Use `bench_release` to give back any instrument this session holds. When the
    bench is idle, call `bench_restart`. If refused, explain why and wait. Never
    restart another way. After reconnecting, check `bench_status`. Ask the user
-   to run `/mcp` in Claude Code to see a new instrument's tools. Show the user
+   to type `/mcp` in Claude Code, pick `beamfind` and choose **Reconnect** to see a
+   new instrument's tools. Show the user
    its status using its status tool. Offer the permission settings in
    `allow_rules` for the instrument's unmarked tools. Explain that meter
    settings can pass measuring current or change a circuit under the 10 A

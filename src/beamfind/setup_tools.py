@@ -193,8 +193,8 @@ NOT_ACTIVATED = (
 )
 RESTART_NEXT = (
     "Beamfind is restarting to load the bench file. Claude Code reconnects"
-    " automatically within seconds. Check bench_status, then ask the user to run /mcp"
-    " to see a new instrument's tools."
+    " automatically within seconds. Check bench_status, then ask the user to type /mcp,"
+    " pick beamfind and choose Reconnect to see a new instrument's tools."
 )
 # The real seconds a removal's item may take: a read of the unit, then the check,
 # which builds the whole service over the edited file.
@@ -2576,7 +2576,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " that's off. If the file was edited by hand, only the user should"
                 " run beamfind restart on the lab machine. After Claude Code"
                 " reconnects automatically, check bench_status. Ask the user to"
-                " run /mcp to see new tools."
+                " type /mcp, pick beamfind and choose Reconnect to see new tools."
             ),
             input_model=NoArgs,
             output_model=RestartResult,
