@@ -385,7 +385,7 @@ GAPS = {
     "not loaded": (lambda m: m.no_node(dep=f"{MODULE}.zst: a.ko"), 1, [MODPROBE], []),
     "no such module": (
         lambda m: m.no_node(dep="kernel/a.ko: kernel/notusbtmc.ko", builtin="b.ko"),
-        *(1, ["has no usbtmc module"], ["sudo", "Reboot"]),
+        *(1, ["has no usbtmc module", "linux-modules-extra-"], ["sudo", "Reboot"]),
     ),
     "an updated kernel": (
         lambda m: (m.no_node(), m.modules.rmdir()),

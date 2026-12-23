@@ -725,7 +725,9 @@ def _no_node(report: Report, name: str, module: str) -> None:
     elif module == "absent":
         report.fix(
             f"{seen} this computer's kernel has no usbtmc module, so Beamfind can't reach"
-            " USB instruments with it. It needs a kernel that has the module."
+            " USB instruments with it. On Ubuntu, the module may be in the package"
+            f" linux-modules-extra-{os.uname().release}. Otherwise it needs a kernel that"
+            " has the module."
         )
     elif module == "unknown":
         report.fix(
