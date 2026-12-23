@@ -836,9 +836,13 @@ def test_the_guide_and_instructions_name_only_real_tools_and_arguments(tmp_path)
         learn(spec.output_model.model_json_schema())
     for unit in config.units.values():
         known.update(*unit.limits.values())  # their schema doesn't name the fields
-    allowed = re.findall(r"mcp__beamfind__(\w+)\"", SETUP_GUIDE)
-    assert "bench_safe" in allowed
-    assert not [name for name in allowed if specs[name].marked]
+    blocks = re.findall(r"```json\n(.*?)```", SETUP_GUIDE, re.DOTALL)
+    rules, *previews = map(json.loads, blocks)
+    stops = ["bench_safe", "supply_output_off"]
+    assert rules["permissions"]["allow"] == [f"mcp__beamfind__{s}" for s in stops]
+    assert len(previews) == 2
+    for preview in previews:
+        specs["bench_file_read"].input_model.model_validate(preview)
     said = f"{SETUP_GUIDE}\n{INSTRUCTIONS}".replace("mcp__beamfind__", "")
     words = set(re.findall(r"(?<!\w)[a-z0-9]+(?:_[a-z0-9]+)+(?!\w)", said))
     assert {"bench_identify", "bench_identify_port", "bench_arm"} <= words
