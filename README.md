@@ -63,7 +63,7 @@ cd demo && claude
 
 **1. Ask Claude:** "What's on the demo bench?" Claude Code asks its ordinary permission, as for any new tool. It worked if Claude lists the five instruments, with every switchable output off.
 
-**2. Then ask:** "On the demo bench, set CH1 to 3.3 V and 0.5 A and turn it on for ten minutes." This time Claude Code should ask you to approve `demosupply_output_on`. **That prompt is Beamfind's approval.** It is what stands between Claude and a real output, so read the channel, volts, amps and seconds in it, then approve. Claude should report about 3.3 V and 0.33 A, because a simulated 10 Ω resistor is on CH1.
+**2. Then ask:** "On the demo bench, set CH1 to 3.3 V and 0.5 A and turn it on for ten minutes." This time Claude Code asks you to approve `demosupply_output_on`, in auto mode too. **That prompt is Beamfind's approval.** It is what stands between Claude and a real output, so read the channel, volts, amps and seconds in it, then approve. Claude should report about 3.3 V and 0.33 A, because a simulated 10 Ω resistor is on CH1.
 
 **More to try:** "Put a 1 kHz sine from the demo generator on the demo scope and show me", or "Draw 0.3 A from the demo supply's CH2 with the demo load".
 
