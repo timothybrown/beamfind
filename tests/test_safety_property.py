@@ -3134,9 +3134,10 @@ class Bench(RuleBasedStateMachine):
         the voltage is judged apart (``_voltages``). CH1 and CH2 are off only by
         the master while they are joined, or may be. A status needs all three state
         bits, and of a joined pair the mode read the same again afterwards; CH2 has
-        no bits of its own then. In a stop, a target skipped by the turn-off, or
-        whose selection failed in its check, needs the master read off (ruling
-        R37). A snapshot's record is judged by the Verdict its writer bound to it
+        no bits of its own then. A stop asks for no mode after its master read off:
+        the pair is off then in any mode. In a stop, a target skipped by the
+        turn-off, or whose selection failed in its check, needs the master read off
+        (ruling R37). A snapshot's record is judged by the Verdict its writer bound to it
         (``verdicts``, by channel), on the wire from its start: by the kind of
         verdict that wrote it. A record with none is never off."""
         channels = self.LAYOUT.channels

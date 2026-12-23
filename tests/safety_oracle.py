@@ -161,7 +161,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     Status and turn-offs must read it off in that call, by its switches alone: the
     master 0, or the master 1 with the enable read and CHANNEL:OUTPUT? 0 (a status
     needs the enable and CHANNEL:OUTPUT? read either way). For a joined CH1 or
-    CH2 that's the master 0, with the same mode read before and after.
+    CH2 that's the master 0. A status also needs the same mode read before and
+    after. A stop doesn't: once the master reads 0 after its own OUTPUT OFF, the
+    pair is off.
     CHANNEL:OUTPUT? 1 with the master or the enable 0 is never off. A stop or a
     status that returned its result doesn't report unknown what it read off so,
     unless something after the readings outdates them. Every result that measured
