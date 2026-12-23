@@ -3086,6 +3086,7 @@ def test_02_only_the_panel_explains_a_line_off_after_its_check(
 WRONG_WORDS = "digital words different from the record's"
 AMBIGUOUS = "has incomplete or ambiguous per-channel transfer evidence"
 ANOTHER_RECORD = "transferred DIG from a different acquisition"
+NO_RECORDING = "published DIG with no recording there"
 
 
 @pytest.mark.parametrize(
@@ -3114,12 +3115,14 @@ ANOTHER_RECORD = "transferred DIG from a different acquisition"
         ),
         pytest.param({"samples": {}}, AMBIGUOUS, id="transfer_not_published"),
         pytest.param({}, ANOTHER_RECORD, id="the_record_before"),
+        pytest.param({}, NO_RECORDING, id="a_placeholder"),
     ],
 )
 def test_12_digital_words_lines_and_times_match_the_record(catalog, published, reason):
     t = Transcript(catalog)
     call = on_screen_lines(t)
-    digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
+    record = digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
+    record.placeholder = reason == NO_RECORDING
     if reason == ANOTHER_RECORD:  # with every line off as it was taken
         digital_record(t, 2, on=())
     digital_transfer(t, call, current=len(t.observed.records))
