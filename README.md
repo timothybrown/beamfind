@@ -37,12 +37,12 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Kind | Models | Tried on a real bench |
 |---|---|---|
 | Supply | Keithley 2220-30-1 and 2230-30-1, and their G, J and GJ versions | 2230-30-1, firmware 1.15-1.03 |
-| Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included, but not decoding GPIB from them |
+| Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
 | Meter | Tektronix DMM4020, Fluke 8808A, Fluke 45 | DMM4020, firmware 2.5 D2.0 |
 | Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning), Claude Code on the lab machine itself, and any Linux but Arch. The OEL85 load isn't supported. Only a Mac over ssh was tested. Version 0.1.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning), Claude Code on the lab machine itself, and any Linux but Arch. The OEL85 load isn't supported. Only a Mac over ssh was tested. Version 0.2.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
@@ -63,7 +63,7 @@ cd demo && claude
 
 **1. Ask Claude:** "What's on the demo bench?" Claude Code asks its ordinary permission, as for any new tool. It worked if Claude lists the five instruments, with every switchable output off.
 
-**2. Then ask:** "On the demo bench, set CH1 to 3.3 V and 0.5 A and turn it on for ten minutes." This time Claude Code should ask you to approve `demosupply_output_on`. **That prompt is Beamfind's approval.** It is what stands between Claude and a real output, so read the channel, volts, amps and seconds in it, then approve. Claude should report about 3.3 V and 0.33 A, because a simulated 10 Ω resistor is on CH1.
+**2. Then ask:** "On the demo bench, set CH1 to 3.3 V and 0.5 A and turn it on for ten minutes." This time Claude Code asks you to approve `demosupply_output_on`, in auto mode too. **That prompt is Beamfind's approval.** It is what stands between Claude and a real output, so read the channel, volts, amps and seconds in it, then approve. Claude should report about 3.3 V and 0.33 A, because a simulated 10 Ω resistor is on CH1.
 
 **More to try:** "Put a 1 kHz sine from the demo generator on the demo scope and show me", or "Draw 0.3 A from the demo supply's CH2 with the demo load".
 
@@ -108,13 +108,13 @@ claude mcp add --scope user beamfind -- "$HOME/.local/bin/beamfind-bridge"
 claude
 ```
 
-**4. Add the supply.** Run `/mcp__beamfind__setup` and answer its questions.
+**4. Add the supply.** Run `/mcp__beamfind__setup`, or ask Claude to set up the bench, and answer its questions.
 
 - **Give the supply's own serial number,** from its label or menus. Claude finds the USB one. Check it now: a wrong one is [easy to correct](guide/bench-file.md#changing-the-bench-with-claude) only until Beamfind has used the supply.
 - **Say nothing is connected,** and choose low limits, such as 5.5 V and 0.5 A. Don't ask for the supply's own voltage cap: with one, even a read can lower the setpoint of a channel that's off.
 - **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file and turns nothing on. Approve nothing else for now.
 
-**5. Let Claude restart the service.** Beamfind refuses if an output reads anything but off, or if its instrument has gone missing and the output last read on or was being turned on. It also refuses while a call is running, a timer is pending, or anything is reserved or under a grant (explained below). Read the refusal. If it names an output that's on or unknown, or a missing instrument, check at the instrument first. Then have Claude clear what's left, and try again. Run `/mcp` to refresh the tools.
+**5. Let Claude restart the service.** Beamfind refuses if an output reads anything but off, or if its instrument has gone missing and the output last read on or was being turned on. It also refuses while a call is running, a timer is pending, or anything is reserved or under a grant (explained below). Read the refusal. If it names an output that's on or unknown, or a missing instrument, check at the instrument first. Then have Claude clear what's left, and try again. Then type `/mcp`, pick `beamfind` and choose **Reconnect**: Claude Code doesn't see the new tools until you do.
 
 **6. Ask Claude:** "Show me the supply's status." It worked if Claude gives the supply's model and firmware and says every channel is off, as its display does. It may show REM for a moment. If they disagree, believe the display, approve nothing and [report it](#contributing).
 
