@@ -378,13 +378,15 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
     original = path.read_bytes()
     async with served(path) as (app, client):
         await settle(app)
-        ch1 = (await table(client, "supply"))["limits"]["CH1"]
+        # The whole table, as a change that could be written would give it.
+        limits = (await table(client, "supply"))["limits"]
+        lower, higher = (
+            {**limits, "CH1": {**limits["CH1"], "volts": volts}} for volts in (5, 6)
+        )
+        assert limits["CH1"]["volts"] == 5.5
         cases = [
-            (
-                {"limits": {"CH1": ch1}},
-                {"limits": {"CH1": {**ch1, "volts": 5}}},
-                LIMITS_REFUSAL,
-            ),
+            ({"limits": limits}, {"limits": lower}, LIMITS_REFUSAL),
+            ({"limits": limits}, {"limits": higher}, LIMITS_REFUSAL),
             ({"usb_serial": "1234567"}, {"usb_serial": "7654321"}, SERIALS_REFUSAL),
             (
                 {"instrument_serial": "1234567"},
@@ -393,9 +395,12 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
             ),
             ({"driver": "keithley2230"}, {"driver": "tek_mso2000"}, SERIALS_REFUSAL),
         ]
+        # Each is refused beside a change that is allowed too.
+        old, new = ({"wiring": {"CH1": ch1}} for ch1 in (OLD_CH1, "nothing"))
+        cases += [(before | old, after | new, says) for before, after, says in cases]
         for before, after, refusal in cases:
             result = await edit(client, "supply", before=before, after=after)
-            assert result.is_error, after
+            assert result.is_error and path.read_bytes() == original, after
             assert text(result) == refusal, after
         assert bench_edits(app) == []
     assert path.read_bytes() == original

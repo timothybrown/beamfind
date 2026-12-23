@@ -78,7 +78,7 @@ async def test_a_single_started_during_the_save_is_not_said_kept(bench):
         r.after("SET?", during_save)
         out = await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
         assert r.sim.record is not old and not r.sim.record.complete
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
         assert out["notes"] == [
             (
                 "scope read stopped before the restore, but running just before the"
@@ -104,7 +104,7 @@ async def test_a_garbled_run_state_at_the_write_is_not_said_kept(bench):
         r.reply(STATE, b"??", when=at_the_write)
         out = await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
         assert not r.sim.running
-        assert not r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is None
         assert out["notes"] == [
             (
                 "scope read stopped before the restore, but its run state wasn't"

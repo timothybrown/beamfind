@@ -690,27 +690,14 @@ class TekMSO2000Family(ScopeDriver):
         " answer a query, Beamfind quarantines it and tries to recover it."
     )
     capabilities: ClassVar[ScopeCapabilities] = ScopeCapabilities(
-        clear_safe_when_busy=False,
         header_mode="off_command",
-        error_model="queue",
-        single_style="stopafter_sequence",
-        done_check="acq_state",
-        acq_counter=True,
-        counter_resets_on_single=True,
-        force_needs_ready=True,
-        preamble_kind="tek_wfmoutpre",
         probe_convention="gain",
-        record_length_actual_differs=True,
-        max_points_per_read=None,
-        panel_lock="query_and_release",
         sentinels=SENTINELS,
         # Prog 2-102: +/-1 V from 2 to 200 mV/div, +/-25 V above, to 5 V/div.
         offset_ranges=((0.2, 1.0), (math.inf, 25.0)),
         # Prog 2-61.
         average_counts=(2, 4, 8, 16, 32, 64, 128, 256, 512),
         bw_limits=("20mhz", "full"),
-        supports_setups=True,
-        supports_screenshots=True,
     )
 
     # Identity

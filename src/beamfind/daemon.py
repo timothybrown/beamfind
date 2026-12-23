@@ -76,8 +76,9 @@ A unit that can't be reached (``UnitState.unreachable``) has unknown outputs, wh
 alone don't keep the bench busy: the answer says so under ``unreached``. It is busy
 if this run last read an output of it on, or began to turn one on or change it live
 and has no reading since (``UnitState.maybe_on``), or if a timer stands.
-Before the final check, a free instrument whose driver has an ``idle_read`` and whose
-panel was handed back is read through its worker. The final check reads memory only.
+Before the final check, a free instrument whose driver has an ``idle_read`` (a supply's,
+a generator's and a load's do) and whose panel isn't held in remote is read through its
+worker. The final check reads memory only.
 The lock is tried without blocking (a thread may hold it saving the leases), again
 every ``POLL_S``, and after ``LEASES_WAIT_S`` the answer is not idle.
 

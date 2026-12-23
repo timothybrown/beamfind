@@ -13,7 +13,7 @@ from tests.instruments.test_supply_limits_raise import (
     raise_to,
     with_a_turn_off_waiting,
 )
-from tests.output_audit import check_stop
+from tests.output_audit import check_off, check_stop
 from tests.test_server import text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
@@ -362,25 +362,43 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
         assert targets(await supply_notices(client)) == [f"{value} V"]
 
 
-async def test_a_raise_does_not_move_a_cap_once_its_channel_is_live(bench, monkeypatch):
-    """CH1 reads off, then is turned on at the panel just before the raise would
-    write its cap: the cap keeps its value, and is said to be missing."""
+@pytest.mark.parametrize(
+    ("found", "change", "missing"),
+    [
+        (6, {"volts": 4}, ["4 V"]),
+        (3, {"volts": 4}, []),  # within the new limit as it is
+        (6, {"supply_volts_cap": False}, []),
+    ],
+    ids=["down", "up", "drop"],
+)
+@pytest.mark.parametrize("last", ["CHANNEL:OUTPUT?", "OUTPUT?", "live"])
+async def test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off(
+    bench, monkeypatch, last, found, change, missing
+):
+    """CH1 reads off. Just before the raise would write its cap, CH1 can't be read, or
+    is turned on at the panel: the cap stays as it was, and is said to be missing if
+    it is looser than the bench file asks."""
     async with bench(audit=True, volts=3) as (app, sim, _, client):
-        sim.panel_set_vlimit("CH1", 6, True)
+        sim.panel_set_vlimit("CH1", found, True)
         query = SequenceContext.query
 
         def on_after_its_reading(ctx, entry, *args):
             reply = query(ctx, entry, *args)
             if entry == "measure.voltage" and app.limits_revision["supply"]:
-                sim.panel_enable("CH1", True)
-                sim.panel_on("CH1")
+                if last != "live":
+                    sim.garble_next(last)
+                else:
+                    sim.panel_enable("CH1", True)
+                    sim.panel_on("CH1")
             return reply
 
         monkeypatch.setattr(SequenceContext, "query", on_after_its_reading)
-        result = await raise_to(app, client, {"CH1": {"volts": 4}})
-        assert sim.channels["CH1"].vlimit == 6
-        assert not result.is_error and sim.live() == {"CH1"}, text(result)
-        assert targets(await supply_notices(client)) == ["4 V"]
+        result = await raise_to(app, client, {"CH1": change})
+        cap = sim.channels["CH1"]
+        assert (cap.vlimit, cap.vlimit_on) == (found, True)
+        assert not result.is_error, text(result)
+        assert sim.live() == ({"CH1"} if last == "live" else set())
+        assert targets(await supply_notices(client)) == missing
 
 
 @pytest.mark.parametrize("last", ["unknown", "live"])
@@ -494,6 +512,67 @@ async def test_a_kept_cap_does_not_hold_back_the_next_channels(bench):
         assert not (await raise_to(app, client, limits)).is_error
         caps = [(ch.vlimit, ch.vlimit_on) for ch in map(sim.channels.get, limits)]
         assert caps == [(3, True), (4, True)]
+
+
+@pytest.mark.parametrize("quantity,value", [("amps", 1.2), ("volts", 5.5)])
+@pytest.mark.parametrize("start_live", [True, False])
+async def test_advice(bench, quantity, value, start_live):
+    async with bench(audit=True) as (app, sim, _, client):
+        if quantity == "volts":
+            sim.panel_set_vlimit("CH1", 6, True)
+        sim.panel_set("CH1", **{quantity: value})
+        sim.panel_enable("CH1", True)
+        if start_live:
+            sim.panel_on("CH1")
+        assert not (await client.call_tool("supply_status", {})).is_error
+        [initial] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
+        assert ("while it is on" in initial) == start_live
+        for _ in range(2):
+            safe = await client.call_tool("bench_safe", {})
+            assert not safe.is_error and not sim.master
+            check_stop(sim, safe, "bench_safe")
+            [off] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
+            assert "supply_configure" in off and "while it is on" not in off
+            sim.panel_on("CH1")
+            assert sim.live() == {"CH1"}
+            off = await client.call_tool("supply_output_off", {"channels": ["CH2"]})
+            assert not off.is_error
+            check_off(sim, off.structured_content["outputs"], ["CH2"])
+            channel = app.workers["supply"].state.snapshot["channels"]["CH1"]
+            assert channel["live"] == "on" and channel[f"{quantity}_set"] is None
+            [live] = [n for n in await supply_notices(client) if "CH1's setpoint" in n]
+            assert "while it is on" in live and "supply_set_live" in live
+            if start_live:
+                assert live == initial
+        change = {"channels": {"CH1": {"amps": 0.5}}}
+        assert (await client.call_tool("supply_configure", change)).is_error
+        sim.panel_set("CH1", **{quantity: 0.5})
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert not any("CH1's setpoint" in n for n in await supply_notices(client))
+
+
+@pytest.mark.parametrize(
+    "garble,value,active",
+    [
+        ("VOLTAGE:LIMIT:STATE?", 4, True),
+        ("VOLTAGE:LIMIT?", 3, False),
+    ],
+)
+async def test_partial_read_cannot_keep_a_contradicted_value(
+    bench, garble, value, active
+):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set_vlimit("CH1", 3, True)
+        sim.gone = True
+        sim.gone = False
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert any("CH1 cap 3.0 V on" in n for n in await supply_notices(client))
+        sim.panel_set_vlimit("CH1", value, active)
+        sim.garble_next(garble)
+        assert not (await client.call_tool("supply_status", {})).is_error
+        lines = await supply_notices(client)
+        assert targets(lines) == ["5 V"]
+        assert not any("CH1 cap" in n and "tighter" in n for n in lines)
 
 
 async def test_dropping_management_leaves_only_the_history_of_the_kept_cap(bench):

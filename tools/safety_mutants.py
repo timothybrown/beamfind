@@ -1805,10 +1805,11 @@ MUTANTS = (
         (
             (
                 "tests/instruments/test_supply_cap_notices.py"
-                "::test_a_raise_does_not_move_a_cap_once_its_channel_is_live[2230]"
+                "::test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off"
+                "[2230-live-down]"
             ),
         ),
-        'assert sim.channels["CH1"].vlimit == 6',
+        "assert (cap.vlimit, cap.vlimit_on) == (found, True)",
     ),
     Mutant(
         "SUPPLY_CONFIGURE_LIVE",
@@ -2102,7 +2103,7 @@ MUTANTS = (
         ),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_a_cap_unread_in_the_follow_gets_the_step_of_its"
-            "_read_back[{layout}]"
+            "_read_back[{layout}-VOLTAGE:LIMIT?]"
         ),
         "assert step is not None and float(step[1]) == 2.0, notice",
     ),
@@ -2554,7 +2555,7 @@ MUTANTS = (
         "SCOPE_COUNT_ZERO",
         "drop the warning when the count on screen is zero",
         None,
-        ((_CAPTURE, "warning = COUNT_ZERO", "warning = None"),),
+        ((_CAPTURE, "warnings.append(COUNT_ZERO)", "pass"),),
         tests=(f"{_GUARDS}::test_zero_count_warning",),
         expect='assert ZERO in out.structured_content["warnings"]',
     ),

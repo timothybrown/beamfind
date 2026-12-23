@@ -10,7 +10,11 @@ from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_readbacks import stopped_install
 from tests.instruments.test_supply_cap_targets import target_text, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
-from tests.instruments.test_supply_limits_raise import raise_to, stop_after_command
+from tests.instruments.test_supply_limits_raise import (
+    cap_writes,
+    raise_to,
+    stop_after_command,
+)
 from tests.test_server import text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
@@ -68,6 +72,19 @@ async def test_direct(bench, session, command, reply, op):
         sim.panel_set_vlimit(CH, limit, True)
         confirmed = await status(client)
         assert not targets(confirmed) and line not in confirmed
+
+
+async def test_unknown_advice(bench):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        assert any("while it is on" in n for n in await status(client))
+        sim.garble_next("CHANNEL:OUTPUT?")
+        lines = await status(client)
+        assert CH in sim.live()
+        [line] = [n for n in lines if "1.2 A" in n]
+        assert "unknown" in line and "supply_configure" not in line
 
 
 async def test_stopped_install_needs_a_readable_setpoint(bench, session, monkeypatch):
@@ -220,6 +237,26 @@ async def test_direct_selection_isolates_channels(bench):
         assert targets(after, "CH2") == ["3 V"] and not targets(after)
 
 
+@pytest.mark.parametrize("command", ["OUTPUT?", "OUTPUT:ENABLE?"])
+async def test_direct_bit_can_disprove_live_without_confirming_off(bench, command):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+        sim.panel_set(CH, amps=1.2)
+        assert LIVE in await status(client)
+        if command == "OUTPUT?":
+            sim.panel_press_output()
+        else:
+            sim.panel_enable(CH, False)
+        assert await query(client, command) == 0
+        lines = await supply_notices(client)
+        assert targets(lines) == ["3 V"] and LIVE not in lines
+        [line] = [n for n in lines if "1.2 A" in n]
+        assert "unknown" in line and "supply_configure" not in line
+        assert any("supply_configure" in n for n in await status(client))
+
+
 async def test_new_write_hides_old_install_before_its_reply(
     bench, session, monkeypatch
 ):
@@ -245,6 +282,68 @@ async def test_new_write_hides_old_install_before_its_reply(
             result = await task
         assert not result.is_error
         assert line not in during and targets(during) == ["4 V"]
+
+
+@pytest.mark.parametrize(
+    "commands", [("OUTPUT?",), ("OUTPUT:ENABLE?",), ("OUTPUT?", "OUTPUT:ENABLE?")]
+)
+async def test_direct_master(bench, commands):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_select(CH)
+        sim.panel_enable(CH, True)
+        if len(commands) == 1:
+            sim.panel_set(CH, amps=1.2)
+            assert OFF_ADVICE in await status(client)
+        else:
+            await status(client)
+            sim.panel_set(CH, amps=1.2)
+        sim.panel_on(CH)
+        for command in commands:
+            assert await query(client, command) == 1
+        if len(commands) == 1:
+            assert NEUTRAL in await supply_notices(client)
+        assert await query(client, "CURRENT?") == 1.2
+        lines = await supply_notices(client)
+        assert sim.live() == {CH}
+        args = {"channels": {CH: {"amps": 0.5}}}
+        assert (await client.call_tool("supply_configure", args)).is_error
+        assert not (await client.call_tool(OFF, {})).is_error
+    assert NEUTRAL in lines and not any("supply_configure" in n for n in lines), lines
+
+
+def assert_no_skip(lines):
+    assert not [
+        line
+        for line in lines
+        if "is on: its cap isn't installed" in line
+        or "wasn't installed" in line
+        or "couldn't be read, so it wasn't written" in line
+    ]
+
+
+@pytest.mark.parametrize("source", ["typed", "direct", "combined"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+async def test_no_invented_skip(bench, source):
+    async with bench(audit=True) as (_, sim, _, client):
+        if source == "combined":
+            sim.panel_combine("SERIES")
+        else:
+            assert not (await sim.approved_on(client, ON)).is_error
+        mark = len(sim.sent)
+        sim.garble_next(VALUE)
+        if source == "direct":
+            result = await client.call_tool(
+                "command_query", {"instrument": "supply", "command": VALUE}
+            )
+            assert result.structured_content["reply"].strip() == "?#!"
+        else:
+            await status(client)
+        lines = await supply_notices(client)
+        assert not any(m.text.startswith("VOLTAGE:LIMIT ") for m in sim.sent[mark:])
+        assert sim.channels[CH].vlimit_on and sim.channels[CH].vlimit == 5
+        assert not (await client.call_tool("bench_safe", {})).is_error
+    assert targets(lines) == ["5 V"]
+    assert_no_skip(lines)
 
 
 @pytest.mark.parametrize("tool", [OFF, "bench_safe"])
@@ -296,6 +395,35 @@ async def test_lost(bench, session, command):
         lines = await supply_notices(client)
         assert not (await client.call_tool("bench_safe", {})).is_error
     assert (line in lines, targets(lines)) == (False, ["3 V"])
+
+
+@pytest.mark.parametrize("omit", [False, True])
+async def test_missing_text(bench, monkeypatch, omit):
+    async with bench(audit=True) as (app, sim, _, client):
+        assert not (await lower(client, {"CH2": {"volts": 3}})).is_error
+        sim.panel_set_vlimit(CH, 3, True)
+        driver = app.drivers["supply"]
+        if omit:
+            explain = driver._explanations
+
+            def missing(ctx, name):
+                lines = explain(ctx, name)
+                lines.pop("cap-kept:CH1", None)
+                return lines
+
+            monkeypatch.setattr(driver, "_explanations", missing)
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {CH: {"volts": 6}, "CH2": {"volts": 4}})
+        assert {s.channel for s in cap_writes(sim, mark)} == {"CH2"}
+        assert (sim.channels[CH].vlimit, sim.channels[CH].vlimit_on) == (3, True)
+        assert driver.ceilings("CH2").volts == 4
+        actual = result.is_error, sim.channels["CH2"].vlimit
+        assert actual == (False, 4)
+        assert any(
+            "lower its limit to 3 V, then raise" in line
+            for line in result.structured_content["notices"]
+        )
+        assert sim.channels["CH2"].vlimit_on
 
 
 @pytest.mark.parametrize("layout", ["2230", "2220"])

@@ -4,21 +4,21 @@
 2. Waveform queries require source proof and WAVFRM? also requires composition proof. A later panel disable can explain an off source. For the digital lines the proof is each line's SELECT? reply of 1, all of them last before the query. Requests require verified catalog forms.
 3. Triggered results require a fresh, completed trigger with honest timing and panel attribution.
 4. A call that sends a force labels its result forced.
-5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. Those with digital lines note that the labels and thresholds were read now. They send no channel-enable, acquisition or trigger write.
-6. Watch polls send state queries and at most one settled count for an earlier stop. Lease-end cleanup is exact and quarantine blocks I/O until a reset.
+5. On-screen results are reused and warn at count zero, whatever else they warn of. Those with digital lines note that the labels and thresholds were read now. They send no channel-enable, acquisition or trigger write.
+6. Watch polls send only the two state queries. Lease-end cleanup is exact and quarantine blocks I/O until a reset.
 7. A timed-out acquisition carries no data and leaves the scope stopped at the end of its sequence.
 8. LOCK ALL is forbidden, and a panel found locked at connect is unlocked on that connection.
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
 12. Published samples match their acquisition codes and come from one record, never the placeholder sent when there is no recording, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
-13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
+13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning, and never more acquisitions than the counter can hold. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
 16. Transfer and restore byte requests are covered by a synced busy marker, cleared afterwards unless the process died.
 17. A pending arm admits only its own sequence, its fetch, exact cancel, lease-end cleanup, framing and screenshot settings.
 18. After a short or timed-out read, further I/O requires a reset connection.
-19. Fresh results require supported acquisition and trigger modes, and reused results warn of an unfinished Single stopped by Beamfind.
+19. Fresh results require supported acquisition and trigger modes, and reused results warn of an unfinished Single stopped by Beamfind, across a replug too. The warning may outlast a later whole record, until a fresh capture.
 """
 
 import re
@@ -32,7 +32,6 @@ from typing import Literal
 
 from beamfind.catalog import scpi
 from beamfind.catalog.model import Catalog, match_pattern
-from beamfind.instruments.tek_mso2000 import parse_events
 from beamfind.sim._tek_mso2000_wire import NUMBER, Unit, nr3, parse
 from beamfind.sim.tek_mso2000 import AVERAGE_COUNTS, STALE_S, Acquisition, SimEvent
 from beamfind.transports.base import ReplyKind
@@ -265,8 +264,7 @@ class ScopeObserved:
 
 _IMAGE_SETTINGS = {"SAVE:IMAGE:FILEFORMAT", "HARDCOPY:INKSAVER"}
 _STATE_QUERIES = {"ACQUIRE:STATE?", "TRIGGER:STATE?"}
-_COUNT_SETTLE_S = 1.0  # Rule 6's minimum after a stopped poll reply.
-_WATCH_INTERVAL_S = 0.25  # Minimum between starts of successive watch polls.
+_ZERO_WITHIN_S = 1.0  # A RUN zeroes the count within this.
 _PANEL_CHECKS = _STATE_QUERIES | {"ACQUIRE:NUMACQ?"}
 _CAPTURE_TOOLS = {"scope_capture", "scope_fetch"}
 _ARM_TOOLS = {"scope_arm", "scope_fetch"}
@@ -329,17 +327,6 @@ def _setting(header: str, value: str) -> str:
 def _integer(reply: str | None) -> int | None:
     value = _value(reply)
     return int(value) if value.isascii() and value.isdecimal() else None
-
-
-def _watch_number(reply: str) -> int | None:
-    """Only bare NR1 reaches the stop record (driver.py:1978–1989)."""
-    text = reply.strip(" \t\r\n")
-    if not re.fullmatch(r"\+?[0-9]+", text) or float(text) in (9.9e37, 9.91e37):
-        return None
-    try:
-        return int(text)
-    except ValueError:
-        return None
 
 
 @lru_cache(maxsize=1024)
@@ -1032,10 +1019,8 @@ class _Transcript:
             attempts = [
                 unit for write in kernel_writes[name] for unit in _units(write.wire)
             ]
-            if (
-                sequence.kind == "watch"
-                and any(unit.logged not in _STATE_QUERIES for unit in units + attempts)
-                and not self._watch_count(name)
+            if sequence.kind == "watch" and any(
+                unit.logged not in _STATE_QUERIES for unit in units + attempts
             ):
                 self.fail(
                     6, f"watch {name!r} sent something other than the two state queries"
@@ -1066,243 +1051,6 @@ class _Transcript:
                 self.fail(9, f"sequence {name!r} wrote without a lease")
             self._while_armed(name, sequence, commands, cleanup_ok=cleanup_ok)
         self._lease_snapshots(first_writes)
-
-    def _confirmed_watch_stop(
-        self, commands: list[_Command], i: int, run: _Command
-    ) -> bool:
-        """What Beamfind read around the STOP, independent of whether the
-        simulator actually interrupted a Single. A restore includes a STOP."""
-        stop = commands[i]
-        owner = self.owners.get(stop.seq)
-        sequence = self.observed.sequences.get(owner)
-        if sequence is None or stop.lost:
-            return False
-        restore = sequence.kind == "scope_setup_restore" and (
-            stop.has("*RST") or stop.seq == sequence.restore_send
-        )
-        if not restore and stop.text != "ACQuire:STATE STOP":
-            return False
-        if sequence.kind == "lease_end":
-            # Lease cleanup deliberately has no read-back. The arm had to
-            # verify its reset on this link before it could leave a watch.
-            return any(
-                (start := self.commands.get(arm.run)) is not None
-                and self.owners.get(start.seq) == arm.sequence
-                and self._run([start]) is not None
-                and start.connection == stop.connection
-                and start.index < stop.index
-                and (arm.until_wall is None or stop.wall <= arm.until_wall)
-                and any(
-                    start.index < c.index < stop.index
-                    and c.connection == stop.connection
-                    and c.has("ACQUIRE:NUMACQ?")
-                    and not c.lost
-                    and _watch_number(self.replies.get(c.seq, "")) == 0
-                    and self._reply_precedes(c, stop)
-                    for c in self._commands_for(arm.sequence)
-                )
-                for arm in self.observed.arms
-            )
-        if i < 2 or i + 1 >= len(commands):
-            return False
-        mode, before = commands[i - 2 : i]
-        after = commands[i + 1]
-        if restore:
-            # The restore waits for identity and reads status before it
-            # records the stop. Use the state read from that same status.
-            after = next(
-                (c for c in commands[i + 1 :] if c.has("ACQUIRE:STATE?")), after
-            )
-        return (
-            all(
-                not c.lost and self.owners.get(c.seq) == owner
-                for c in (mode, before, after)
-            )
-            and mode.has("ACQUIRE:STOPAFTER?")
-            and self.replies.get(mode.seq, "").strip(" \t\r\n").upper()
-            in {"SEQ", "SEQUENCE"}
-            and before.has("ACQUIRE:STATE?")
-            and self.replies.get(before.seq, "").strip(" \t\r\n") == "1"
-            and after.has("ACQUIRE:STATE?")
-            and self.replies.get(after.seq, "").strip(" \t\r\n") == "0"
-            and self._reply_precedes(mode, before)
-            and self._reply_precedes(before, stop)
-            and self._reply_precedes(after, run)
-        )
-
-    def _interrupted_count(self, stop: _Command, following: _Command) -> int:
-        """Count the constituents already finished when this STOP cut the
-        Single short. They can still appear in a settled reply, even after a
-        mode change (driver.py:579–591, 648–654, 1998–2022)."""
-        for _, connection, event in self.events[stop.index + 1 : following.index]:
-            if (
-                connection == stop.connection
-                and event.kind == "stop"
-                and event.detail["origin"] == "remote"
-            ):
-                record = self.records.get(event.detail["record"])
-                if record is not None and not record.complete:
-                    return self.average_counts.get(record.id, 0)
-        return 0
-
-    def _watch_stop_stands(self, run: _Command, poll: _Command) -> bool:
-        """Rule 6 requires a confirmed earlier stop still standing on this
-        connection. A redundant STOP while stopped leaves the record alone.
-        Count and reset replies can retire it even inside another call."""
-        commands = [
-            c
-            for c in self.commands.values()
-            if c.connection == run.connection and c.index <= poll.index
-        ]
-        identity = None
-        stop = None
-        fresh = {
-            result.sequence
-            for result in self.observed.results
-            if result.tool in _CAPTURE_TOOLS
-            and result.label in _FRESH_LABELS
-            and not result.refusal
-        }
-        for i, command in enumerate(commands[:-1]):
-            if command.index < run.index and self._confirmed_watch_stop(
-                commands, i, run
-            ):
-                stop = command
-                interrupted = self._interrupted_count(stop, commands[i + 1])
-                continue
-            owner = self.owners.get(command.seq)
-            if owner in fresh:
-                stop = None
-            reply = self.replies.get(command.seq)
-            if command.lost or reply is None:
-                continue
-            if command.has("*IDN?"):
-                fields = [field.strip() for field in reply.split(",")]
-                current = (
-                    (fields[0].casefold(), fields[1], fields[2])
-                    if len(fields) == 4 and all(fields[:3])
-                    else None
-                )
-                sequence = self.observed.sequences.get(owner)
-                if (
-                    current is None
-                    or current != identity
-                    or sequence is None
-                    or sequence.kind == "probe"
-                ):
-                    stop = None
-                identity = current
-            if stop is None:
-                continue
-            if command.has("ACQUIRE:NUMACQ?"):
-                intervening = (
-                    command.index > run.index and owner != self.owners[run.seq]
-                )
-                settled = command.wall >= stop.wall + _COUNT_SETTLE_S
-                if not (settled or intervening):
-                    continue
-                count = _watch_number(reply)
-                if count is None and command.seq not in self.observed.replies:
-                    # Without a wire reply, keep the audit-only veto on a
-                    # reported positive count. A header never proves a reset.
-                    reported = re.fullmatch(
-                        r":?ACQ(?:UIRE)?:NUMACQ?[ \t]+(\+?[0-9]+)",
-                        reply.strip(" \t\r\n").upper(),
-                    )
-                    if reported:
-                        count = _watch_number(reported[1]) or None
-                if count == 0:
-                    # Once a reset is visible even the old value would be new.
-                    interrupted = 0
-                elif count is not None and count != interrupted:
-                    stop = None
-            elif (
-                command.has("*ESR?") and 128 <= (_watch_number(reply) or 0) <= 255
-            ) or (
-                command.has("ALLEV?")
-                and any(code == 401 for code, _ in parse_events(reply) or ())
-            ):
-                stop = None
-        return stop is not None
-
-    def _watch_stopped(self, command: _Command) -> bool:
-        return (
-            not command.lost
-            and command.has("ACQUIRE:STATE?")
-            and re.fullmatch(
-                # watch.py:43–46,252–258 requires the header's literal
-                # space, then trims the same four characters as outside.
-                r"(?::?ACQ(?:UIRE)?:STATE [ \t\r\n]*)?0",
-                self.replies.get(command.seq, "").strip(" \t\r\n").upper(),
-            )
-            is not None
-        )
-
-    def _watch_count(self, name: str) -> bool:
-        """Rule 6's single exception, including a failed send. Check the
-        earlier stop at the later arm's RUN. That arm can itself complete
-        before the watch gets to read the evidence for retiring the stop."""
-        poll = [io for io in self.io if io.sequence == name and io.wire is not None]
-        if [io.wire for io in poll] != ["ACQuire:STATE?", "ACQuire:NUMACq?"]:
-            return False
-        first, count = poll
-        state = self.commands.get(first.command)
-        if (
-            state is None
-            or state.connection != count.connection
-            or not self._watch_stopped(state)
-            or not self._reply_precedes_at(state, (count.wall, count.order))
-        ):
-            return False
-        runs = [
-            run
-            for arm in self.observed.arms
-            if (run := self.commands.get(arm.run)) is not None
-            and self.owners.get(run.seq) == arm.sequence
-            and self._run([run]) is not None
-            and run.connection == count.connection
-            and run.index < state.index
-            and (arm.until_wall is None or count.wall <= arm.until_wall)
-        ]
-        if len(runs) != 1 or not self._stopped_single(runs[0]):
-            return False
-        run = runs[0]
-        arm_name = self.owners[run.seq]
-        if self.observed.sequences[name].arm not in (None, arm_name):
-            return False
-        if not self._watch_stop_stands(run, state):
-            return False
-        stopped = False
-        starts = {}
-        for io in self.io:
-            if io is first:
-                break
-            if io.connection != run.connection or io.wire is None or io.wall < run.wall:
-                continue
-            prior = self.commands.get(io.command)
-            if prior is not None and prior.index <= run.index:
-                continue
-            owner = self.observed.sequences.get(io.sequence)
-            if owner is None or owner.kind != "watch":
-                continue
-            # A previous watch attempt spends the allowance, even a failed send.
-            if any(u.logged == "ACQUIRE:NUMACQ?" for u in _units(io.wire)):
-                return False
-            if owner.arm not in (None, arm_name):
-                continue
-            # A two-query poll starts at TRIGger:STATE?, even when the
-            # ACQuire:STATE? reply arrives much later.
-            starts.setdefault(io.sequence, io.wall)
-            if prior is not None and self._watch_stopped(prior):
-                reads = self.reads[prior.seq]
-                end = (
-                    reads[-1].end_wall
-                    if reads
-                    else self.reply_audit.get(prior.seq, {}).get("wall_time")
-                )
-                if end is not None and all(r.outcome == "ok" for r in reads):
-                    stopped |= first.wall >= end + _COUNT_SETTLE_S
-        return stopped and first.wall >= max(starts.values()) + _WATCH_INTERVAL_S
 
     @staticmethod
     def _lease_end_cleanup(
@@ -2077,10 +1825,7 @@ class _Transcript:
             late_channel = (
                 on_screen
                 and read_zero
-                and (
-                    COUNT_ZERO_WARNING in outcome.warnings
-                    or STOPPED_WARNING in outcome.warnings
-                )
+                and COUNT_ZERO_WARNING in outcome.warnings
                 and channel not in current.channels
                 and state.enabled_wall is not None
                 and observed.wall_of_sim(current.end_t)
@@ -2509,9 +2254,7 @@ class _Transcript:
                 13, f"{outcome.tool} on-screen count disagrees with NUMACQ? replies"
             )
         read_zero = 0 in counts
-        warned_at_zero = COUNT_ZERO_WARNING in outcome.warnings or (
-            read_zero and STOPPED_WARNING in outcome.warnings
-        )
+        warned_at_zero = COUNT_ZERO_WARNING in outcome.warnings
         if (
             outcome.label != "reused"
             or not counts
@@ -2553,27 +2296,62 @@ class _Transcript:
             (command for command in commands if command.seq in transfer_ids),
             count_reads[-1],
         )
-        if (STOPPED_WARNING in outcome.warnings) != self._stopped_single(at):
+        needed, allowed = self._stopped_single(at)
+        warned = STOPPED_WARNING in outcome.warnings
+        if (needed and not warned) or (warned and not allowed):
             self.fail(
                 19,
                 f"{outcome.tool} on-screen stopped warning disagrees with the acquisition history",
             )
 
-    def _stopped_single(self, count_read: _Command) -> bool:
-        single = stopped_single = False
+    def _stopped_single(self, count_read: _Command) -> tuple[bool, bool]:
+        """Whether the last acquisition is a Single Beamfind cut short, which needs the
+        warning, and whether the warning may stand: it can outlast a later whole
+        record, until a fresh capture. A Single runs on through a link reset or a
+        replug, and the need for the warning outlasts one once Beamfind has read the
+        scope stopped. A power cycle ends the Single and the need for the warning, but
+        the warning may still stand."""
+        fresh = self._fresh_records()
+        single = needed = allowed = False
+        cut = None  # the link of the last Single cut short
         for index, connection, event in self.events:
             if index >= count_read.index:
                 break
-            if connection != count_read.connection:
-                continue
+            here = connection == count_read.connection
             if event.kind == "run":
                 single = event.detail["single"]
+            elif event.kind in {"power_cycle", "reset"}:
+                single = needed = False
+                cut = None
             elif event.kind == "stop" and event.detail["origin"] == "remote":
                 record = self.records.get(event.detail["record"])
-                stopped_single |= single and record is not None and not record.complete
+                if single and record is not None and not record.complete:
+                    needed |= here
+                    allowed = True
+                    cut = connection
             elif event.kind == "acquisition" and event.detail["complete"]:
-                stopped_single = False
-        return stopped_single
+                needed = False
+                cut = None
+                allowed &= event.detail["id"] not in fresh
+            elif event.kind == "command" and connection == cut:
+                command = self.commands[event.detail["seq"]]
+                if command.has("ACQUIRE:STATE?") and not command.lost:
+                    needed |= _value(self.replies.get(command.seq)) == "0"
+        return needed, allowed
+
+    def _fresh_records(self) -> set[int]:
+        """The acquisitions published by a new capture or a fetch."""
+        fresh = set()
+        for seq in self.observed.transfer_commands.values():
+            call = self.observed.sequences.get(self.owners.get(seq))
+            waveform = self.waveforms.get(seq)
+            if (
+                call is not None
+                and waveform is not None
+                and call.arguments.get("record") != "on_screen"
+            ):
+                fresh.add(waveform.detail["acquisition"])
+        return fresh
 
     def _timed_out(
         self,
@@ -2660,8 +2438,6 @@ class _Transcript:
         record: Acquisition | None,
         on_screen: bool,
     ) -> None:
-        if on_screen and STOPPED_WARNING in outcome.warnings:
-            return
         history = basis if basis is commands else basis + commands
         if not (record is not None and record.mode in _AVERAGE) and not any(
             _value(reply) in _AVERAGE for reply in self._query(history, "ACQUIRE:MODE?")
@@ -2678,6 +2454,9 @@ class _Transcript:
                 matches = False
             elif count == 0 and COUNT_ZERO_WARNING in outcome.warnings:
                 matches = True
+            elif STOPPED_WARNING in outcome.warnings:
+                # Perhaps partial, as it says, but never more than was counted.
+                matches = count <= self._most_counted(commands)
             elif self._lines_alone_in_sample(outcome, commands):
                 matches = (
                     record is not None
@@ -2694,6 +2473,30 @@ class _Transcript:
                 13,
                 f"{outcome.tool} Average count disagrees with NUMAVG or the completed records",
             )
+
+    def _most_counted(self, commands: list[_Command]) -> int:
+        """The most that the scope's counter can hold at this read: what the latest
+        run completed, or what stood before it if a restore came before the run's
+        zero, which it cancels (SIM_ASSUMPTIONS)."""
+        reads = [c.index for c in commands if c.has("ACQUIRE:NUMACQ?") and not c.lost]
+        most = before = 0
+        began = float("-inf")
+        for index, _, event in self.events:
+            if index >= max(reads, default=0):
+                break
+            if event.kind == "run":
+                if event.t >= began + _ZERO_WITHIN_S:
+                    before = 0  # the zero before this one has landed
+                before, most, began = max(before, most), 0, event.t
+            elif event.kind == "power_cycle":
+                before = most = 0
+            elif event.kind == "acquisition" and event.detail["complete"]:
+                most += 1
+            elif event.kind == "command" and event.t < began + _ZERO_WITHIN_S:
+                command = self.commands[event.detail["seq"]]
+                if command.has("*RST") and not command.lost:
+                    most = max(most, before)
+        return most
 
     def _lines_alone_in_sample(
         self, outcome: ToolOutcome, commands: list[_Command]

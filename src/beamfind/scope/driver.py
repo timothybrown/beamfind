@@ -14,10 +14,9 @@ as Tek's MSO/DPO2000, subclasses it, names its model, gives its model table (one
 implements the hooks.
 
 - **Hooks** are plain sync methods. Those that talk to the scope take the
-  ``SequenceContext`` first. The required ones are abstract. Each optional one is
-  paired with a capability flag (``supports``) and by default raises
-  ``Unsupported``: the class checks the flag and never calls an absent hook, and a
-  flag that says a hook is there needs the family's own.
+  ``SequenceContext`` first. Those every family needs are abstract. The digital
+  lines' hooks raise ``Unsupported`` by default: only a model with digital lines
+  needs them.
 - **Read-backs never guess.** A hook returns None (or ``"unknown"``) for a reply in
   none of the family's known forms: "not read". Where a wait loop reads the run
   state, the trigger state or the acquisition counter (``poll_running``,
@@ -25,10 +24,10 @@ implements the hooks.
   I/O instead: the class poisons the transport, so nothing more is sent before
   recovery.
 - **Never clear.** A USBTMC clear sent while the MSO2024B was busy hung its USB link
-  until a power cycle (bench), so the class refuses a family whose capabilities say
-  a clear is safe while busy, and one that would poll the status byte (READ_STB is
-  a class control request too). Whatever a hook asks, the App bars the transport
-  a scope unit's worker uses, so that neither request reaches the device
+  until a power cycle (bench), so the class never clears a scope, and
+  refuses a family that would poll the status byte (READ_STB is a class control
+  request too). Whatever a hook asks, the App bars the transport a scope unit's
+  worker uses, so that neither request reaches the device
   (``bar_class_requests``); a family's own ``open_transport`` must return a
   UsbtmcTransport over the real node's port, or the unit fails closed. A scope has
   no outputs, so its quarantine ends by re-enumeration (a quarantine incident,
@@ -79,7 +78,7 @@ implements the hooks.
   (``<unit>_configure`` with ``{"run": false}`` alone) ends it, ``begin_write``
   refuses every write sequence without an arm permit. ``end_arm`` ends it, with no
   I/O; ``<unit>_status`` shows it (``ArmView``), and why it is lost, if it is.
-- **The class's own methods** (``attach``, ``supports``, the polls,
+- **The class's own methods** (``attach``, the polls,
   ``before_write``, the sequence wrapper, status, configure, capture, the arm and
   fetch, the screenshot and the setup tools) are the class's policy: a family
   doesn't override them.
@@ -89,15 +88,14 @@ import dataclasses
 import itertools
 import logging
 import math
-import re
 import threading
 import time
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from types import MappingProxyType
-from typing import ClassVar, Literal, get_args
+from typing import ClassVar, Literal, Self, get_args
 
 import anyio
 from pydantic import BaseModel, Field, PrivateAttr, field_serializer
@@ -117,14 +115,11 @@ from beamfind.instruments.base import (
     check_hooks,
     check_kept,
     equipment_class,
-    inherits,
     tool,
 )
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
 from beamfind.scope.capture import (
-    ARM_KEPT,
-    ARM_UNPUBLISHED,
     COUNT_SETTLE_S,
     LEASE_ENDED,
     MAX_SECONDS,
@@ -145,7 +140,6 @@ from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
     Setting,
-    _per_record,
     apply_changes,
     check_request,
 )
@@ -153,7 +147,6 @@ from beamfind.scope.setups import (
     SetupReason,
     SetupRecord,
     SetupStore,
-    SetupUncertain,
 )
 from beamfind.scope.types import (
     TRIGGER_STATES,
@@ -182,15 +175,12 @@ from beamfind.scope.types import (
 from beamfind.scope.watch import ArmView, PendingArm, start_watch
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
-from beamfind.transports.base import AmbiguousIO, ContractViolation
+from beamfind.transports.base import ContractViolation
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
-    IDN_ENTRY,
-    PROBE,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     Health,
-    Refused,
     SequenceContext,
 )
 
@@ -220,7 +210,7 @@ DOESNT_APPLY = "doesn't apply"
 
 
 class Unsupported(Exception):
-    """An optional hook the family doesn't have; its capability flag says so."""
+    """A digital hook, on a family with no digital lines."""
 
 
 def _real(value: object) -> bool:
@@ -310,51 +300,18 @@ class ScopeModelRow(ModelRow):
 # What each choice-valued capability may be.
 _CHOICES: dict[str, tuple[str, ...]] = {
     "header_mode": ("off_command", "none"),
-    "error_model": ("queue", "esr_only", "status_per_command", "none"),
-    "single_style": ("stopafter_sequence", "single_command"),
-    "done_check": ("acq_state", "trigger_status"),
-    "preamble_kind": ("tek_wfmoutpre", "ieee_preamble"),
     "probe_convention": ("gain", "attenuation"),
-    "panel_lock": ("query_and_release", "unknown"),
 }
-_FLAGS = (
-    "clear_safe_when_busy",
-    "acq_counter",
-    "counter_resets_on_single",
-    "force_needs_ready",
-    "record_length_actual_differs",
-    "supports_setups",
-    "supports_screenshots",
-)
 
 
 @dataclass(frozen=True)
 class ScopeCapabilities:
     """What a scope family can and can't do: data, never a brand.
 
-    - ``clear_safe_when_busy``: whether a USBTMC clear is safe while the scope is
-      busy. The class requires False: it never clears a scope.
     - ``header_mode``: how replies' headers are turned off (``"off_command"``, the
       Tek's ``HEADer OFF``), or ``"none"`` for a family whose replies carry none.
-    - ``error_model``: how errors are read: a queue, the event status register
-      only, a status after each command, or ``"none"`` (``read_errors`` absent).
-    - ``single_style``: how a single acquisition is armed: Tek's stop-after-sequence
-      then run, or one single command.
-    - ``done_check``: how a finished single shows: the acquisition state reads
-      stopped (``"acq_state"``), or the trigger status does (``"trigger_status"``).
-    - ``acq_counter``: whether the scope counts acquisitions (Tek's ``NUMACq``);
-      without one, ``done_check`` must be ``"trigger_status"``.
-    - ``counter_resets_on_single``: whether a single resets that count first.
-    - ``force_needs_ready``: whether a forced trigger needs the trigger ready.
-    - ``preamble_kind``: the waveform preamble's layout.
     - ``probe_convention``: whether the scope gives a probe's gain (output over
       input: a 10× probe is 0.1) or its attenuation (10).
-    - ``record_length_actual_differs``: whether the record acquired can differ from
-      the length set.
-    - ``max_points_per_read``: the most points one transfer may carry, or None for
-      no limit.
-    - ``panel_lock``: whether the panel lock can be read and released
-      (``"query_and_release"``; ``panel_release`` absent otherwise).
     - ``sentinels``: the family's sentinel values and what each means, for
       ``parse_nr3``.
     - ``offset_ranges``: (largest V/div, offset limit in V) pairs at the probe tip
@@ -362,48 +319,30 @@ class ScopeCapabilities:
     - ``average_counts``: the average counts the family takes, ascending.
     - ``bw_limits``: the family's bandwidth limit words, such as ``"20mhz"`` and
       ``"full"``.
-    - ``supports_setups``, ``supports_screenshots``: whether the setup hooks and
-      ``screen_image`` are present.
     """
 
-    clear_safe_when_busy: bool
     header_mode: Literal["off_command", "none"]
-    error_model: Literal["queue", "esr_only", "status_per_command", "none"]
-    single_style: Literal["stopafter_sequence", "single_command"]
-    done_check: Literal["acq_state", "trigger_status"]
-    acq_counter: bool
-    counter_resets_on_single: bool
-    force_needs_ready: bool
-    preamble_kind: Literal["tek_wfmoutpre", "ieee_preamble"]
     probe_convention: Literal["gain", "attenuation"]
-    record_length_actual_differs: bool
-    max_points_per_read: int | None
-    panel_lock: Literal["query_and_release", "unknown"]
     sentinels: Mapping[float, str]
     offset_ranges: tuple[tuple[float, float], ...]
     average_counts: tuple[int, ...]
     bw_limits: tuple[str, ...]
-    supports_setups: bool
-    supports_screenshots: bool
+
+    def __new__(cls, *args: object, **fields: object) -> Self:
+        if gone := sorted(fields.keys() - cls.__dataclass_fields__.keys()):
+            raise TypeError(
+                f"ScopeCapabilities has no field {', '.join(gone)}. DRIVERS.md lists the"
+                ' fields that are gone, under "Reuse the equipment class": remove them'
+            )
+        return super().__new__(cls)
 
     def __post_init__(self) -> None:
-        for name in _FLAGS:
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(
-                    f"{name} must be True or False, not {getattr(self, name)!r}"
-                )
         for name, choices in _CHOICES.items():
             if getattr(self, name) not in choices:
                 raise ValueError(
                     f"{name} must be one of {', '.join(map(repr, choices))}, not"
                     f" {getattr(self, name)!r}"
                 )
-        most = self.max_points_per_read
-        if most is not None and not (_whole(most) and most > 0):
-            raise ValueError(
-                f"max_points_per_read must be a whole number above 0, or None, not"
-                f" {most!r}"
-            )
         if not isinstance(self.sentinels, Mapping):
             raise TypeError(f"sentinels must be a mapping, not {self.sentinels!r}")
         # Copied once, and only the copy is checked and kept: the keys as given,
@@ -472,39 +411,10 @@ class ScopeCapabilities:
             )
 
 
-# Each optional hook, with the flag that says the family has it.
-_OPTIONAL: dict[str, tuple[str, Callable[[ScopeCapabilities], bool]]] = {
-    "read_errors": ('error_model != "none"', lambda c: c.error_model != "none"),
-    "panel_release": (
-        'panel_lock == "query_and_release"',
-        lambda c: c.panel_lock == "query_and_release",
-    ),
-    "acquisition_counter": ("acq_counter", lambda c: c.acq_counter),
-    "record_triggered": ("not acq_counter", lambda c: not c.acq_counter),
-    "setup_text": ("supports_setups", lambda c: c.supports_setups),
-    "learn_check": ("supports_setups", lambda c: c.supports_setups),
-    "setup_send": ("supports_setups", lambda c: c.supports_setups),
-    "screen_image": ("supports_screenshots", lambda c: c.supports_screenshots),
-}
-# The optional hooks a family whose flag says so must implement, with why where
-# it isn't plain.
-_NEEDED: dict[str, str] = {
-    "read_errors": "",
-    "panel_release": "",
-    "acquisition_counter": "",
-    "record_triggered": (
-        ", and a stop at the panel shows the same trigger status as a finished Single"
-    ),
-    "setup_text": "",
-    "learn_check": "",
-    "setup_send": "",
-    "screen_image": "",
-}
 # The class's own methods: its policy, which a family doesn't override.
 _CLASS_LAYER = (
     "attach",
     "services",
-    "supports",
     "_poll_read",
     "poll_running",
     "poll_trigger_state",
@@ -550,142 +460,44 @@ def unchanged(ctx: SequenceContext) -> str:
     return "no setting was changed"
 
 
-# The stop record's evidence: what each event the driver can observe establishes
-# about "an acquisition has completed since". ScopeDriver keeps two watches, each
-# a _Since: the stop record's (since Beamfind stopped an unfinished Single; while
-# it stands, an on-screen fetch carries the stopped warning) and the restore's
-# (since a restore that may have left channels out of the record; while it
-# stands, those channels are refused). A watch holds the counts NUMACq can read
-# if nothing has completed since its event. A settled count outside them ends it.
+# What the record on screen may be. Two of Beamfind's own events can leave data there
+# that isn't one new, whole record, and each leaves its sentence: stopping an
+# unfinished Single, a warning (``stopped_single_wall``), and a restore, a refusal of
+# each input it may have touched (``_restored_channels``). One count is kept beside
+# them (``_kept_count``): what NUMACq reads while nothing has completed since the last
+# of these events, or None if that isn't known, and then the next on-screen read
+# keeps its own.
 #
-# Bench facts (SIM_ASSUMPTIONS, settled): stopped, a change of mode, V/div,
-# time/div, channel-on or trigger mode zeroes NUMACq a moment after the write; a
-# restore keeps the count; a stop in READY gives 0, with data that isn't the
-# previous record; the count settles after a short lag (COUNT_SETTLE_S).
+# An on-screen read judges its count, read settled (``COUNT_SETTLE_S``). A whole
+# record's count that isn't the kept one shows a later record, and ends the warning
+# and the refusals. So does a verified new capture or fetch. Nothing else does: not a
+# 0, which any stopped change leaves, nor the kept count once more, a status or a
+# reconnection. So a sentence can outlast its cause, such as when a new Single brings
+# the count back to the kept one, but never goes before that cause does.
 #
-# - Beamfind's stop of a running Single (run state read running and sequence
-#   just before the STOP, stopped after it). Establishes: a stop record on this
-#   connection, the Single's counts left (Sample: 0; Average of n: 0 to n-1)
-#   from each source: the SET? save just before the STOP (fields by name), the
-#   targets configure reads before its acquisition writes and after STOP,
-#   the capture's armed target, a Sample reset seen; their union
-#   if several. Doesn't: any count with no source (the first settled read is
-#   then the reference); any read before COUNT_SETTLE_S after the STOP, nor the
-#   reply that crosses it. A stop not confirmed (unread or still running)
-#   records nothing. The bench hasn't settled whether changing mode or NUMAVG
-#   restarts a running Single. The old count can survive the writes, so
-#   neither target alone proves completion. A stale source in the union can
-#   only keep the watch longer.
-# - The lease-end clean-up's STOP of an arm's Single the watch didn't see done
-#   (or saw start again), nothing read (Design 5.4). Establishes: a stop record
-#   on this connection from the STOP's send, based on the Sample reset
-#   scope_arm verified. Let STOP settle before putting back the trigger mode. The
-#   panel can have changed to Average. Only a count reaching the target read
-#   with it (1 in Sample, NUMAVG in Average) proves completion until a zero
-#   read after both the STOP and put-back settle establishes a baseline. Then
-#   any later positive count proves completion. The transfer still requires
-#   every count to agree.
-#   Safe unread: a scope that ignored STOP still reads running, so an on-screen fetch
-#   refuses. Doesn't: a clean-up with no STOP, nor an arm from an earlier
-#   connection (no source here, so a record could never end: nothing).
-# - Beamfind's put-back of the arm's trigger mode, confirmed by its read-back,
-#   from the Normal it set, to another mode, after a confirmed stop. Establishes:
-#   a stopped trigger-mode change, so both watches hold only 0 once the settle
-#   interval has passed (applied at the first reply across it, which is dropped,
-#   or before a count query known to start after it). Doesn't: an unconfirmed
-#   put-back, a put-back to Normal (no change) or one without a confirmed stop:
-#   nothing (S2).
-# - A confirmed continuous RUN while the stop record stands. The count drops
-#   to zero after RUN (SIM_ASSUMPTIONS, Counting). Apply the same delayed zero
-#   as for the trigger put-back. An unconfirmed RUN establishes nothing.
-# - The automatic SET? save: only as a source above, when it is the STOP's own.
-#   An earlier save, or a later NUMAVG read, establishes nothing.
-# - A settled count read. Establishes: a completion, if outside a watch (the
-#   watch ends); otherwise the watch holds only 0 or that count from then on.
-#   Doesn't: an unread, garbled or sentinel reply (S2), nor a read within a
-#   settle interval.
-# - A restore. Establishes: the count kept (no change to either watch); a
-#   zero still to come may be cancelled, so a pending zero is dropped
-#   (the stricter guess). An offset sent again after it may zero the count, so
-#   the count is read again once settled. The restore watch, from the count read
-#   after the last write if that read began a settle interval after it, else
-#   from the first settled read: channels it turned on (or may have) and, if it
-#   found the scope running or couldn't read its run state, every channel and
-#   digital line. A Single it stopped is a stop record as above.
-# - A digital line turned on, by a restore or anything else. Establishes nothing:
-#   every acquisition records all sixteen, on or off (bench, 2026-12-22).
-# - A reconnect. The same maker, model and serial can still have the stopped
-#   record. A different scope, a recovery probe or a power-on report ends it.
-#   Exception: recovery from an unread watch count keeps the record on the
-#   same scope. The failed read establishes nothing about completion.
-#   The first error read can report a power-on from before a new stop on this
-#   connection. It only retires a stop carried over from before the reconnect.
-#   The restore watch stands.
-# - A verified fresh capture or fetch (completed_acquisition): ends both.
-# Where the evidence can't tell, a watch stands: the stopped warning stays, and
-# a partial Average the stop doesn't cover is refused.
-
-
-class _Since:
-    """The counts NUMACq can read if no acquisition has completed since an event
-    (``consistent``; None while any can). The table above has the sources."""
-
-    def __init__(self, *sources: Iterable[int]) -> None:
-        # Several sources describe the same Single: one wrong or stale source
-        # can only keep the watch longer.
-        self.consistent = frozenset().union(*sources) if sources else None
-
-    def completed(self, count: int) -> bool:
-        """Whether a settled count shows a completion since the event. If it
-        doesn't, only 0 (a stopped change) or the same count can follow."""
-        if self.consistent is not None and count not in self.consistent:
-            return True
-        self.consistent = frozenset((0, count))
-        return False
-
-    def zeroed(self) -> None:
-        """A stopped change zeroed the count: any positive count is now one."""
-        self.consistent = frozenset((0,))
-
-
-def _setup_target(reply: str, counts: Iterable[int]) -> int | None:
-    """A running Single's acquisitions per record from a SET? reply's :ACQ
-    group, read by field name (the bench puts NUME between MOD and NUMAV): 1
-    for Sample, NUMAVG for Average; None unless it shows a Single running
-    (STOPA SEQ, STATE 1) in a mode and count it can name."""
-    units = reply.strip().split(";")
-    if len(units) < 2 or units[0] != "*RST" or not units[1].startswith(":ACQ:"):
-        return None
-    fields: dict[str, str] = {}
-    for unit in [units[1].removeprefix(":ACQ:"), *units[2:]]:
-        if unit.startswith(":"):
-            break
-        name, _, value = unit.partition(" ")
-        if not value or name in fields:
-            return None
-        fields[name] = value
-    if fields.get("STOPA") != "SEQ" or fields.get("STATE") != "1":
-        return None
-    if fields.get("MOD") == "SAM":
-        return 1
-    numav = fields.get("NUMAV", "")
-    if fields.get("MOD") == "AVE" and re.fullmatch("[0-9]{1,3}", numav):
-        return int(numav) if int(numav) in counts else None
-    return None
+# The count kept (bench facts from SIM_ASSUMPTIONS, settled):
+# - a running Single stopped: 0 if a capture in Sample had just read 0 after its reset,
+#   since only a whole record would count. Otherwise unknown: an Average's last count
+#   can still be on its way, and the panel can have started an Average, even in place
+#   of a pending arm's Single.
+# - the lease-end clean-up's STOP of an arm's Single, which reads nothing: 0.
+# - the trigger mode put back from Normal on a stopped scope, or a RUN, each
+#   confirmed: 0. Either zeroes the count within the settle time.
+# - a restore: the count read after it, once settled, else unknown. The restore keeps
+#   the count, and can cancel a zero still to come.
+# - a settled 0 on screen: 0.
 
 
 @dataclass
 class _StopObservation:
     """Live state immediately before a STOP or a restore that includes one, and
-    whether it has been read (``read``); ``target``, the STOP's own SET?
-    save's (``_setup_target``)."""
+    whether it has been read (``read``)."""
 
     running: bool | None = None
     stop_after: StopAfter | None = None
     read: bool = False
     wall: float | None = None
     at: float | None = None
-    target: int | None = None
 
 
 @dataclass(frozen=True)
@@ -711,37 +523,19 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> None:
         super().__init__(unit, sleep=sleep)
         self._services: DriverServices | None = None
-        # A save before the first change whose folder couldn't be synced, by
-        # unit: its lease epoch and the record, which the next write in that
-        # lease syncs again rather than keeping another.
-        self._uncertain: dict[str, tuple[int, str]] = {}
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
-        # The stop record and the restore's channels, with their watches (the
-        # evidence table above _Since).
-        self.stopped_single_generation: int | None = None
-        self.stopped_single_wall: float | None = None
-        self._stop_identity: Identity | None = None
-        self._stop_reconnected = False
-        self._unread_watch_count = False
-        self._errors_generation: int | None = None
-        self._lease_mode_until: float | None = None
-        self._stop_since: _Since | None = None
-        # Counts read before this clock time may not have settled; the reply
-        # that crosses it is dropped too, then a pending zero applies.
-        self._settle_until: float | None = None
-        self._zero_pending = False
-        # At most one extra count query in a write sequence, even if the
-        # reply is unusable. A settled count already requested suffices.
-        self._count_checked = False
-        self.readback_reserve_s = 0.0
         self._stopping: _StopObservation | None = None
-        # Each refused channel's refusal. A restore keeps the record and even
-        # a positive count.
+        # Whether the running fetch got as far as sending its STOP.
+        self._stop_sent = False
+        # What the record on screen may be (the comment above _StopObservation):
+        # when Beamfind stopped a Single, each restored channel's refusal, and
+        # the count kept beside them.
+        self.stopped_single_wall: float | None = None
         self._restored_channels: dict[str, str] = {}
-        self._restore_since: _Since | None = None
-        # The unit's pending arm (Task 22), and the lock held only to swap it, so
-        # ending it waits on nothing else.
+        self._kept_count: int | None = None
+        # The unit's pending arm (Task 22), and the lock held only to swap it or to
+        # compare its lease's number, so ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
         self._arm_lock = threading.Lock()
         # How an arm ended away from its owner's calls (Task 23's watch), for
@@ -751,10 +545,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @classmethod
     def check_class(cls) -> None:
         """The class's rules for a family (``Driver.check_class``): no outputs;
-        capabilities given; never a clear, nor a status-byte poll; a done check a
-        stop at the panel can't pass for; no counter reset without a counter; a hook
-        behind each flag that says so; scope rows; each hook as the class declares
-        it; and the class's own methods left alone."""
+        capabilities given; never a status-byte poll; scope rows; each hook as the
+        class declares it; and the class's own methods left alone."""
         name = cls.__qualname__
         if cls.output_bearing is not False:
             raise TypeError(
@@ -767,37 +559,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise TypeError(
                 f"{name}.capabilities must be a ScopeCapabilities, not {capabilities!r}"
             )
-        if capabilities.clear_safe_when_busy:
-            raise TypeError(
-                f"{name}.capabilities.clear_safe_when_busy must be False: the class"
-                " never clears a scope (a clear sent while one was busy hung its"
-                " USB link until a power cycle)"
-            )
         if cls.stb_mode is not StbMode.NONE:
             raise TypeError(
                 f"{name}.stb_mode must be StbMode.NONE: polling the status byte"
                 " (READ_STB) is a class control request, which the class never"
                 " sends a scope"
             )
-        if not capabilities.acq_counter and capabilities.done_check != "trigger_status":
-            raise TypeError(
-                f"{name} has no acquisition counter, so its done_check must be"
-                ' "trigger_status": the acquisition state alone can\'t show a'
-                " Single finished rather than stopped"
-            )
-        if capabilities.counter_resets_on_single and not capabilities.acq_counter:
-            raise TypeError(
-                f"{name}.capabilities.counter_resets_on_single is True, but it has no"
-                " acquisition counter to reset"
-            )
-        for hook, why in _NEEDED.items():
-            flag, present = _OPTIONAL[hook]
-            if present(capabilities) and inherits(cls, ScopeDriver, hook):
-                raise TypeError(
-                    f"{name}'s capabilities say it has {hook} ({flag}),"
-                    f" so it must implement it: the class's own only raises"
-                    f" Unsupported{why}"
-                )
         rows = [row for row in cls.models if not isinstance(row, ScopeModelRow)]
         if rows:
             raise TypeError(
@@ -839,17 +606,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return self._services
 
-    @classmethod
-    def supports(cls, hook: str) -> bool:
-        """Whether the family has ``hook``: every required hook, and an optional one
-        whose capability flag says so. The class asks before calling an optional
-        hook. ValueError for a name that is no hook."""
-        if hook in _OPTIONAL:
-            return _OPTIONAL[hook][1](cls.capabilities)
-        if hook in _SCOPE_HOOKS:
-            return True
-        raise ValueError(f"{hook!r} isn't a scope hook")
-
     def _poll_read[T](
         self, ctx: SequenceContext, read: Callable[[], T], what: str
     ) -> T:
@@ -890,10 +646,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     def poll_acquisition_counter(self, ctx: SequenceContext) -> int:
         """``acquisition_counter`` for a wait loop: a reply in none of the known
-        forms is ambiguous I/O there, as in ``poll_running``. Unsupported, with
-        the hook never called, for a family without a counter."""
-        if not self.supports("acquisition_counter"):
-            raise Unsupported(self._absent("acquisition_counter"))
+        forms is ambiguous I/O there, as in ``poll_running``."""
         value = self._poll_read(
             ctx, lambda: self.acquisition_counter(ctx), "acquisition count"
         )
@@ -1027,8 +780,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             arm = None
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
-        self._count_checked = False
-        self.readback_reserve_s = 0.0
         return []
 
     def _armed(self, ctx: SequenceContext, arm: PendingArm) -> ToolError:
@@ -1058,9 +809,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """End the unit's pending arm, if any, and return it: a fetch's result or
         refusal, a cancel, a lost arm's next write, and Task 23's watch poll,
         ``on_drop`` and lease-end clean-up. With ``expected``, only that arm
-        ends (None returned otherwise). It only swaps the record under a lock
-        held for that alone: no I/O, no logging, no wait on the worker or the
-        event loop, so the worker's thread can call it from ``on_drop``.
+        ends (None returned otherwise). It only swaps the record, under a lock
+        never held for longer than a look at the leases: no I/O, no logging, no
+        wait on the worker or the event loop, so the worker's thread can call it
+        from ``on_drop``.
         ``reason`` is the caller's, for its own report."""
         del reason
         with self._arm_lock:
@@ -1099,39 +851,19 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return LEASE_ENDED
         return None
 
-    def _put_back(self, ctx: SequenceContext, mode: str, *, stop: bool) -> bool | None:
-        """A cancel's clean-up: stop first if ``stop``, then put the arm's trigger
-        mode back, both as a clean-up's put-backs, so they go on a call cancelled
-        meanwhile. The run state read after the stop (None without one, or
-        unread): only False says the scope stopped."""
-        running: bool | None = None
+    def _put_back(self, ctx: SequenceContext, mode: str) -> None:
+        """A cancel's last write: put the arm's trigger mode back on a scope confirmed
+        stopped, as a clean-up's put-back, so it goes on a call cancelled
+        meanwhile."""
         with ctx.cleanup():
-            if stop:
-                _, running = self.stop_and_check(ctx)
             accepted = self.trigger_set(ctx, TriggerChange(mode=mode))
         if accepted.mode != mode:
             raise ToolError(
                 "couldn't confirm the original trigger mode was restored",
                 unit=self.unit.name,
             )
-        # Without ``stop``, the cancel put it back only once confirmed stopped.
-        if not stop or running is False:
-            self.trigger_put_back(ctx, mode)
-        return running
-
-    def trigger_put_back(self, ctx: SequenceContext, mode: str) -> None:
-        """An arm's trigger mode put back from Normal and confirmed, with the
-        scope confirmed stopped: a stopped trigger-mode change, unless the mode
-        was Normal (the evidence table above _Since)."""
-        if mode == "normal":
-            return
-        self.count_reset_pending(ctx)
-
-    def count_reset_pending(self, ctx: SequenceContext) -> None:
-        """A confirmed change zeroes the count after a lag (see _Since)."""
-        settled = ctx.clock() + COUNT_SETTLE_S
-        self._settle_until = max(self._settle_until or settled, settled)
-        self._zero_pending = True
+        if mode != "normal":
+            self.count_restarted()
 
     def _cancel(
         self, ctx: SequenceContext, args: ConfigureIn, arm: PendingArm
@@ -1166,7 +898,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     )
             if running is False:
                 self.end_arm("cancelled")
-                self._put_back(ctx, mode, stop=False)
+                self._put_back(ctx, mode)
             elif result is None:
                 ctx.note(
                     f"The arm is still pending: {unit} wasn't confirmed stopped, so"
@@ -1239,13 +971,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         It saves nothing in the lease-end clean-up (``arm_permit`` "cleanup",
         Task 22), which only stops the scope and puts its trigger mode back once
         the lease has ended, and records nothing then, so the next lease's first
-        change still saves; nor for a family without setups (``supports_setups``
-        False); nor for a write with no session (``ctx.authority.session`` None),
-        which neither saves nor marks the lease, so the session's first write in
-        it still saves. A save that fails refuses the write: ToolError, nothing changed. A
-        save stored whose folder couldn't be synced refuses it too, naming the
-        record; the next write in the lease syncs that record again instead of
-        keeping another."""
+        change still saves; nor for a write with no session
+        (``ctx.authority.session`` None), which neither saves nor marks the lease, so
+        the session's first write in it still saves. A save that fails refuses the
+        write: ToolError, nothing changed, and the next write saves again."""
         saved = self._prepare_write(ctx)
         if self._stopping is not None:
             if saved or not self._stopping.read:
@@ -1262,32 +991,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # long silence. Only a confirmed stop keeps this observation.
             self._stopping.wall = self.services.wall()
             self._stopping.at = ctx.clock()
-        elif (
-            not ctx.cleaning
-            and not self._count_checked
-            and self.stopped_single(ctx.unit.generation)
-            and self.supports("acquisition_counter")
-            and (form.internal is None or form.wire == "ACQuire:STOPAfter")
-        ):
-            # The first setting (direct or typed), or the mode write before
-            # RUN, can be our last chance to see a completion. A restore
-            # already reads the count in its status before the write.
-            self._settle_counts(ctx)
-            if (
-                self._settle_until is None
-                and ctx.remaining_s() - self.readback_reserve_s
-                >= ctx._form("acquire.numacq", "query").deadline_s
-            ):
-                self._count_checked = True
-                try:
-                    # observe_reply applies the usual evidence rules. Never
-                    # poll, wait for settling or require a usable answer.
-                    self.acquisition_counter(ctx)
-                except ContractViolation, Refused:
-                    # A fully consumed bad reply or an unsent query is safe
-                    # to continue past. Ambiguous I/O still needs recovery.
-                    pass
-                self._check_held(ctx)
+            self._stop_sent = True
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
@@ -1341,65 +1045,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             ctx.check_cancelled()
         if session is None or kept == epoch:
             return False
-        if self._arm_permit == "cleanup" or not self.supports("setup_text"):
+        if self._arm_permit == "cleanup":
             return False
-        record = self._confirm_uncertain(ctx, epoch)
-        if record is None:
-            try:
-                if text is None:
-                    text = self.setup_text(ctx)
-                record = self._save_setup(ctx, "before the first change", text)
-            except SetupUncertain as e:
-                self._uncertain[unit] = (epoch, e.record.id)
-                raise self._uncertain_refusal(ctx, e) from e
-            except (StoreRefused, OSError) as e:
-                raise ToolError(
-                    f"couldn't keep {unit}'s setup before the first change in this"
-                    f" lease ({e}); {unchanged(ctx)}",
-                    unit=unit,
-                    command="SET?",
-                    next_step="check the state directory's disk, then call again",
-                ) from e
+        try:
+            if text is None:
+                text = self.setup_text(ctx)
+            record = self._save_setup(ctx, "before the first change", text)
+        except (StoreRefused, OSError) as e:
+            raise ToolError(
+                f"couldn't keep {unit}'s setup before the first change in this"
+                f" lease ({e}); {unchanged(ctx)}",
+                unit=unit,
+                command="SET?",
+                next_step="check the state directory's disk, then call again",
+            ) from e
         self.services.mark_setup_kept(unit, epoch, record.id)
         # SET? took seconds: a caller gone meanwhile gets no write.
         if not ctx.cleaning:
             ctx.check_cancelled()
         return True
-
-    def _confirm_uncertain(
-        self, ctx: SequenceContext, epoch: int
-    ) -> SetupRecord | None:
-        """Return the earlier save once its folder sync succeeds
-        (``SetupStore.confirm``). One that still
-        can't be synced refuses the write again; one that can't be read (gone,
-        or damaged) is forgotten, and the setup is read and kept anew."""
-        unit = self.unit.name
-        pending = self._uncertain.pop(unit, None)
-        if pending is None or pending[0] != epoch:
-            return None
-        try:
-            return self.setups.confirm(pending[1])
-        except SetupUncertain as e:
-            self._uncertain[unit] = pending
-            raise self._uncertain_refusal(ctx, e) from e
-        except StoreRefused as e:
-            log.warning("%s: %s; its setup is read again", unit, e)
-            return None
-
-    def _uncertain_refusal(
-        self, ctx: SequenceContext, error: SetupUncertain
-    ) -> ToolError:
-        unit = self.unit.name
-        return ToolError(
-            f"kept {unit}'s setup before the first change in this lease as"
-            f" {error.record.id}, but {error.uncertainty}; {unchanged(ctx)}",
-            unit=unit,
-            command="SET?",
-            next_step=(
-                "check the state directory's disk, then call again: the next write"
-                f" in this lease syncs {error.record.id} again before it is sent"
-            ),
-        )
 
     def _save_setup(
         self, ctx: SequenceContext, reason: SetupReason, text: str | None = None
@@ -1432,29 +1096,21 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             reason=reason,
         )
 
-    def _absent(self, hook: str) -> str:
-        flag = _OPTIONAL[hook][0]
-        return (
-            f"{self.unit.name}: the {self.family_label} family has no {hook}: its"
-            f" capabilities say so ({flag} doesn't hold)"
-        )
-
     # Session
 
+    @abstractmethod
     def read_errors(self, ctx: SequenceContext) -> list[str]:
         """The scope's errors since the last read, each as ``"<code> <text>"``,
-        clearing them. Optional: flag ``error_model != "none"``."""
-        raise Unsupported(self._absent("read_errors"))
+        clearing them."""
 
     @abstractmethod
     def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
         """Whether the front panel is locked; ``"unknown"`` where it can't be read
-        (``panel_lock == "unknown"``) or the reply is in none of the known forms."""
+        or the reply is in none of the known forms."""
 
+    @abstractmethod
     def panel_release(self, ctx: SequenceContext) -> None:
-        """Release a locked front panel (the class never locks one). Optional: flag
-        ``panel_lock == "query_and_release"``."""
-        raise Unsupported(self._absent("panel_release"))
+        """Release a locked front panel (the class never locks one)."""
 
     # Channels
 
@@ -1561,8 +1217,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def force_trigger(self, ctx: SequenceContext) -> None:
-        """Force a trigger (where ``force_needs_ready``, the class waits for the
-        trigger to be ready first)."""
+        """Force a trigger (the class waits for the trigger to be ready first)."""
 
     # Acquisition
 
@@ -1594,8 +1249,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def arm_single(self, ctx: SequenceContext) -> None:
-        """Arm one acquisition, which stops the scope once done
-        (``single_style``)."""
+        """Arm one acquisition, which stops the scope once done."""
 
     @abstractmethod
     def running(self, ctx: SequenceContext) -> bool | None:
@@ -1610,21 +1264,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         until stopped (``"runstop"``), so a Run pressed at the panel shows; None:
         not read."""
 
+    @abstractmethod
     def acquisition_counter(self, ctx: SequenceContext) -> int | None:
         """The acquisition count. On a reply in none of the known forms, return None
         (not read) at once, sending nothing more: in a wait loop the class reads it
-        with ``poll_acquisition_counter``, which treats that as ambiguous I/O.
-        Optional: flag ``acq_counter``."""
-        raise Unsupported(self._absent("acquisition_counter"))
-
-    def record_triggered(self, ctx: SequenceContext) -> bool | None:
-        """Once a single has ended, whether the record the scope holds came from a
-        trigger (or a force), so a stop at the panel isn't taken for a finished
-        Single; None: not read. Optional: a family without an acquisition counter
-        has it (flag ``not acq_counter``), such as the Rigol DS1000Z, whose
-        ``:TRIGger:POSition?`` reads -2 with no trigger (its programming guide,
-        p. 2-166)."""
-        raise Unsupported(self._absent("record_triggered"))
+        with ``poll_acquisition_counter``, which treats that as ambiguous I/O."""
 
     # Waveform
 
@@ -1663,27 +1307,23 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     # Setups
 
+    @abstractmethod
     def setup_text(self, ctx: SequenceContext) -> str:
-        """The scope's setup as text, to store. Optional: flag
-        ``supports_setups``."""
-        raise Unsupported(self._absent("setup_text"))
+        """The scope's setup as text, to store."""
 
+    @abstractmethod
     def learn_check(self, text: str) -> LearnCheck:
-        """Check a stored setup before it is sent back. No I/O. Optional: flag
-        ``supports_setups``."""
-        raise Unsupported(self._absent("learn_check"))
+        """Check a stored setup before it is sent back. No I/O."""
 
+    @abstractmethod
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
-        """Send a setup ``learn_check`` passed. Optional: flag
-        ``supports_setups``."""
-        raise Unsupported(self._absent("setup_send"))
+        """Send a setup ``learn_check`` passed."""
 
     # Screen
 
+    @abstractmethod
     def screen_image(self, ctx: SequenceContext) -> TimedScreenImage:
-        """The screen as a PNG, putting back what it changed. Optional: flag
-        ``supports_screenshots``."""
-        raise Unsupported(self._absent("screen_image"))
+        """The screen as a PNG, putting back what it changed."""
 
     # Outputs
 
@@ -1740,7 +1380,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         timebase = self.timebase_get(ctx)
         trigger = self.trigger_get(ctx)
         acquisition = self.acquisition_get(ctx)
-        self.observe_lease_acquisition(ctx, acquisition)
         state = self.trigger_state(ctx)
         # A Single can finish between queries. Both views use the same readings.
         snap = self._compact(channels, acquisition.running, state)
@@ -1935,154 +1574,33 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return result
 
-    def stopped_single(self, generation: int) -> bool:
-        """Whether we cut short a Single on this scope and have seen
-        no complete acquisition since."""
-        return self.stopped_single_generation == generation
-
     def completed_acquisition(self) -> None:
-        """A new capture or fetch verified the Single it armed."""
-        self._restored_channels.clear()
-        self._restore_since = None
-        self._forget_stop()
-
-    def _forget_stop(self) -> None:
-        self.stopped_single_generation = None
+        """A later record: a new capture or fetch verified the Single it armed, or
+        an on-screen read's count showed one."""
         self.stopped_single_wall = None
-        self._stop_identity = None
-        self._stop_reconnected = False
-        self._unread_watch_count = False
-        self._lease_mode_until = None
-        self._stop_since = None
+        self._restored_channels.clear()
 
-    def check_watch_count(self, ctx: SequenceContext) -> None:
-        """Only the settled reply can retire the earlier stop, via observe_reply."""
-        try:
-            self.poll_acquisition_counter(ctx)
-        except AmbiguousIO:
-            self._unread_watch_count = True
-            raise
+    def judge_count(self, count: int, target: int) -> bool:
+        """Judge an on-screen read's settled count (the comment above
+        _StopObservation), with ``target`` acquisitions to a whole record. Whether
+        the record can still be the one the warning and refusals are about."""
+        if self._kept_count is None or count == 0:
+            self._kept_count = count
+        if count == self._kept_count:
+            return True
+        if count >= target:
+            self.completed_acquisition()
+        return False
 
-    def check_stop_reset(self, ctx: SequenceContext) -> None:
-        """On the first fetch after reconnecting, collect the usual final
-        errors after the last transfer but before saving the warning."""
-        if self._stop_reconnected:
-            try:
-                with ctx.cleanup():
-                    for note in self.collect_errors(ctx):
-                        ctx.note(note)
-            finally:
-                ctx.skip_error_collection()
-
-    def _settle_counts(self, ctx: SequenceContext) -> None:
-        """Apply a pending reset once we know the next query starts settled."""
-        if self._settle_until is not None and ctx.clock() >= self._settle_until:
-            self._settle_until = None
-            if self._zero_pending:
-                self._zero_pending = False
-                for since in (self._stop_since, self._restore_since):
-                    if since is not None:
-                        since.zeroed()
+    def count_restarted(self) -> None:
+        """A confirmed change that zeroes the count within the settle time."""
+        self._kept_count = 0
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
-        """Use existing setup and count reads, including configure read-back,
-        both sides of a restore and counts during a refused transfer."""
+        """Show each reply to the pending arm's watch."""
         arm = self._pending_arm
         if arm is not None and arm.generation == ctx.unit.generation:
             arm.watch.observe_reply(entry_id, reply)
-        if entry_id == IDN_ENTRY and self._stop_identity is not None:
-            # The worker has already validated this identity against the bench.
-            old, new = self._stop_identity, ctx.unit.identity
-            unread = self._unread_watch_count
-            self._unread_watch_count = False
-            if (
-                (ctx.authority is PROBE and not unread)
-                or new is None
-                or (old.row, old.serial) != (new.row, new.serial)
-            ):
-                self._forget_stop()
-            elif not self.stopped_single(ctx.unit.generation):
-                self.stopped_single_generation = ctx.unit.generation
-                self._stop_reconnected = True
-        if entry_id in {"common.esr", "events.all"}:
-            # The register's power-on bit and event 401 describe the same
-            # reset, which may predate a stop made on the new connection.
-            if self._stop_reconnected or self._errors_generation == ctx.unit.generation:
-                # Use the same whole-reply parsers as the family's read_errors.
-                from beamfind.instruments.tek_mso2000 import _count, parse_events
-
-                if entry_id == "common.esr":
-                    register = _count(reply)
-                    if register is not None and 128 <= register <= 255:
-                        self._forget_stop()
-                elif any(code == 401 for code, _ in parse_events(reply) or ()):
-                    self._forget_stop()
-            if entry_id == "events.all":
-                self._errors_generation = ctx.unit.generation
-                self._stop_reconnected = False
-        if entry_id == "setup.read" and self._stopping is not None:
-            # The automatic save immediately before this STOP names the
-            # running Single's target. Never a previous save or a later NUMAVG.
-            self._stopping.target = _setup_target(
-                reply, self.capabilities.average_counts
-            )
-        if self._settle_until is not None:
-            # A late reply can carry a count sampled just after STOP, before
-            # the reset or the last Average constituent landed, or before a
-            # put-back's zero. Once a reply has crossed the settle interval,
-            # the *next* query is safe.
-            self._settle_counts(ctx)
-            return
-        if entry_id != "acquire.numacq":
-            return
-        self._count_checked = True
-        if not self._restored_channels and not self.stopped_single(ctx.unit.generation):
-            return
-        # As in the family's count hook (Prog 2-60).
-        word = reply.strip(" \t\r\n")
-        if (
-            not re.fullmatch(r"\+?[0-9]+", word)
-            or float(word) in self.capabilities.sentinels
-        ):
-            return
-        try:
-            count = int(word)
-        except ValueError:
-            return
-        self.observe_count(ctx, count)
-
-    def observe_lease_acquisition(
-        self, ctx: SequenceContext, read: AcquisitionSettings
-    ) -> None:
-        """Pair a lease stop's count with the mode from this read-back."""
-        if self._lease_mode_until is not None and read.numacq is not None:
-            self.observe_count(ctx, read.numacq, target=_per_record(self, read))
-
-    def observe_count(
-        self, ctx: SequenceContext, count: int, *, target: int | None = None
-    ) -> None:
-        """A settled count read, offered to both watches (the evidence table
-        above _Since). None is taken within a settle interval."""
-        if self._settle_until is not None:
-            return
-        if self._restored_channels:
-            if self._restore_since is None:
-                self._restore_since = _Since()
-            if self._restore_since.completed(count):
-                self._restored_channels.clear()
-                self._restore_since = None
-        if not self.stopped_single(ctx.unit.generation):
-            return
-        if self._lease_mode_until is not None:
-            if count == 0 and ctx.clock() >= self._lease_mode_until:
-                # No constituent from before the lease STOP can still land.
-                self._lease_mode_until = None
-            elif target is None or count < target:
-                return
-        if self._stop_since is None:
-            self._stop_since = _Since()
-        if self._stop_since.completed(count):
-            self._forget_stop()
 
     def _send_stop(
         self,
@@ -2109,116 +1627,33 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return observation
 
     def _record_stop(
-        self,
-        ctx: SequenceContext,
-        before: _StopObservation,
-        running: bool | None,
-        *,
-        count: int | None = None,
-        target: int | None = None,
+        self, before: _StopObservation, running: bool | None, *, count: int | None
     ) -> None:
-        """A stop record for a confirmed stop of a running Single, its counts
-        left from each source (the evidence table above _Since): the STOP's
-        own SET? save's target, ``target`` (a capture's armed one, or the
-        larger of configure's targets) and ``count`` (a Sample reset seen, or
-        the count a restore kept, settled)."""
+        """Warn from now on if this STOP, confirmed, cut a running Single short.
+        ``count`` is what it leaves the count at, if known."""
         if (
             before.running is True
             and before.stop_after == "sequence"
             and running is False
         ):
-            assert before.at is not None
-            sources: list[Iterable[int]] = [
-                range(t) for t in (before.target, target) if t is not None
-            ]
-            if count is not None:
-                sources.append((0, count))
-            self.stopped_single_generation = ctx.unit.generation
             self.stopped_single_wall = before.wall
-            self._stop_identity = ctx.unit.identity
-            self._stop_reconnected = False
-            self._lease_mode_until = None
-            self._stop_since = _Since(*sources)
-            settled = before.at + COUNT_SETTLE_S
-            self._settle_until = max(self._settle_until or settled, settled)
-            # A zero still to come may land before or after this STOP.
-            self._zero_pending = False
+            self._kept_count = count
 
-    def record_lease_stop(
-        self, ctx: SequenceContext, arm: PendingArm, at: float, wall: float
-    ) -> None:
-        """A stop record for the lease-end clean-up's STOP of ``arm``'s Single,
-        sent at clock ``at`` and wall ``wall``, nothing read (the evidence table
-        above _Since). An arm from an earlier connection records nothing."""
-        if not arm.ready.reset_seen or arm.generation != ctx.unit.generation:
-            return
-        self.stopped_single_generation = ctx.unit.generation
+    def record_lease_stop(self, wall: float) -> None:
+        """The lease-end clean-up's STOP of an arm's Single, sent at ``wall`` with
+        nothing read back. A scope that ignored it still reads running, so its screen
+        can't be read."""
         self.stopped_single_wall = wall
-        self._stop_identity = ctx.unit.identity
-        self._stop_reconnected = False
-        self._stop_since = _Since((0,))
-        settled = at + COUNT_SETTLE_S
-        self._settle_until = max(self._settle_until or settled, settled)
-        self._zero_pending = False
-        # The watch cannot query the scope at lease end. Separate the STOP's
-        # settle from the trigger-mode write that can zero the count.
-        self.sleep(max(0.0, self._settle_until - ctx.clock()))
-        self._lease_mode_until = ctx.clock() + COUNT_SETTLE_S
-
-    def lease_stop_settled(self, ctx: SequenceContext) -> bool:
-        """The STOP has settled but its trigger-mode put-back may still zero
-        the count. The first state reply has crossed the STOP's interval."""
-        return (
-            self.stopped_single(ctx.unit.generation)
-            and self._settle_until is None
-            and self._lease_mode_until is not None
-            and ctx.clock() < self._lease_mode_until
-        )
-
-    def set_acquisition_and_stop(
-        self, ctx: SequenceContext, change: AcquisitionChange
-    ) -> tuple[AcquisitionSettings, bool | None]:
-        """Read the running target before changing it. Stop immediately after
-        the writes, then verify the settings left on the stopped scope."""
-        old = _per_record(self, self.acquisition_get(ctx))
-        self.acquisition_write(ctx, change)
-        before = self._send_stop(ctx)
-        running = self.running(ctx)
-        target = old
-        try:
-            read = self.acquisition_get(ctx)
-            new = _per_record(self, read)
-            # Both ranges start at zero, so the larger includes the other.
-            if new is not None and (old is None or new > old):
-                target = new
-        finally:
-            # Even a lost read-back must leave the confirmed stop on record.
-            self._record_stop(ctx, before, running, target=target)
-        return read, running
+        self._kept_count = 0
 
     def stop_and_check(
-        self,
-        ctx: SequenceContext,
-        *,
-        count: int | None = None,
-        target: int | None = None,
+        self, ctx: SequenceContext, *, count: int | None = None
     ) -> tuple[bool | None, bool | None]:
         """Return whether the scope was running immediately before and after
-        STOP. ``count`` and ``target``: the caller's evidence of the Single's
-        counts left (``_record_stop``)."""
+        STOP. ``count``: see ``_record_stop``."""
         before = self._send_stop(ctx)
         running = self.running(ctx)
-        arm = self._pending_arm
-        if (
-            self._arm_permit == "cancel"
-            and arm is not None
-            and arm.generation == ctx.unit.generation
-            and arm.ready.reset_seen
-        ):
-            # scope_arm verifies a Sample reset. Like a capture timeout, a
-            # confirmed interruption cannot have added a constituent.
-            count = 0
-        self._record_stop(ctx, before, running, count=count, target=target)
+        self._record_stop(before, running, count=count)
         return before.running, running
 
     @tool(
@@ -2309,137 +1744,53 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 raise ToolError(
                     f"capture store failure ({error})", unit=unit
                 ) from error
-            # Set here, so the guard holds from the sequence's end; published
-            # only once the call's lease is known below. Watched from here too,
-            # whatever then becomes of the call (cancelled even before this
-            # returns): its first poll, this worker's own item, can only follow
-            # this item's end, which gives up the claim and sets its lease.
+            # Set and watched from here, whatever then becomes of the call (even
+            # cancelled before this returns). The first poll, this worker's own
+            # item, can only follow this item's end, which gives up the claim and
+            # sets its lease. If the lease is gone by then, the poll stops the
+            # scope, puts its trigger mode back and leaves a notice. That needs no
+            # lease and no saved setup, so it can't be refused as a call's could.
             self._set_arm(pending)
             made.append(pending)
             self._start_watch(call, pending)
             return out
 
         await self._prune(call, store)
-        try:
-            out = await self.sequence_call(
-                call,
-                take,
-                label="arm",
-                deadline_s=MAX_SECONDS,
-                writes=True,
-                before_framing=check_model,
-            )
-        except BaseException as error:
-            # The sequence's end failed after the arm (its error collection, or
-            # the call cancelled): nothing can be awaited here. An arm still
-            # current stays, guarded and watched (from take), for a fetch, a
-            # cancel or its lease's end to end; one that isn't is ended unsent.
-            if made:
-                if self._publish(call, made[0]) or self._keep(call, made[0]):
-                    error.add_note(ARM_KEPT.format(unit=unit))
-                elif self.end_arm("unpublished", expected=made[0]) is made[0]:
-                    error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")
-            raise
-        pending = made[0]
-        await self._publish_arm(call, pending)
-        out.armed_wall = pending.armed_wall
-        return out
-
-    def _publish(self, call: CallContext, pending: PendingArm) -> bool:
-        """Record ``pending`` as it stands once ``<unit>_arm``'s sequence is over,
-        its claim given up and its automatic lease set, if the connection it ran
-        on is still current and its session holds the lease: the lease epoch
-        and ``armed_wall`` are taken now. Whether it was."""
-        unit = self.unit.name
-        if not (
-            self._arm_current(call, pending)
-            and self.services.holds_lease(unit, pending.session_key)
+        out = await self.sequence_call(
+            call,
+            take,
+            label="arm",
+            deadline_s=MAX_SECONDS,
+            writes=True,
+            before_framing=check_model,
+        )
+        pending = made[-1]
+        state = call.app.workers[unit].state
+        if (
+            not state.connected
+            or state.health is not Health.OK
+            or state.generation != pending.generation
         ):
-            return False
+            # Lost in the error read after the arm, which the worker recovered.
+            raise ToolError(f"{RECONNECTED}. {MAY_BE_ARMED}", unit=unit)
+        held = self.services.holds_lease(unit, session)
         with self._arm_lock:
-            if self._pending_arm is not pending:
-                return False
-            pending.lease_epoch = self.services.lease_epoch(unit)
-            pending.armed_wall = self.services.wall()
-        return True
-
-    def _keep(self, call: CallContext, pending: PendingArm) -> bool:
-        """For a call that failed or was cancelled after its arm: keep
-        ``pending`` while its connection is current and no other lease or claim
-        has begun since the arm (its epoch unchanged), as while the worker still
-        holds this call's claim. Its lease epoch stays the claim's, which the
-        automatic lease keeps; a claim given up without one leaves the arm to
-        end as lost. Whether it was kept."""
-        unit = self.unit.name
-        if not self._arm_current(call, pending):
-            return False
-        with self._arm_lock:
-            if (
-                self._pending_arm is not pending
-                or self.services.lease_epoch(unit) != pending.lease_epoch
-            ):
-                return False
-            pending.armed_wall = self.services.wall()
-        return True
-
-    def _arm_current(self, call: CallContext, pending: PendingArm) -> bool:
-        state = call.app.workers[self.unit.name].state
-        return (
-            state.connected
-            and state.health is Health.OK
-            and state.generation == pending.generation
-        )
-
-    async def _publish_arm(self, call: CallContext, pending: PendingArm) -> None:
-        """Publish the arm (``_publish``). Otherwise nothing is recorded: the
-        scope is stopped and its mode put back if the connection still allows,
-        and the call refuses."""
-        unit = self.unit.name
-        if self._publish(call, pending):
-            return
-        current = self._arm_current(call, pending)
-        if self.end_arm("unpublished", expected=pending) is not pending:
+            # In one step, as the watch compares the number and ends the arm.
+            ended = self._pending_arm is not pending
+            if held and not ended:
+                # A lease that ran out during the call gave way to the call's own.
+                pending.lease_epoch = self.services.lease_epoch(unit)
+        if ended:
+            over = "the arm ended before the call returned"
+            raise ToolError(self._take_arm_notice() or over, unit=unit)
+        if not held:
             raise ToolError(
-                f"{ARM_UNPUBLISHED}: it ended (fetched, cancelled or lost) before"
-                " the call returned",
+                f"{LEASE_ENDED}. Beamfind is stopping the scope and putting its trigger"
+                " mode back. The next call on it says how that went",
                 unit=unit,
             )
-        if not current:
-            raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
-
-        def clean(ctx: SequenceContext) -> bool | None:
-            if ctx.unit.generation != pending.generation:
-                raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
-            return self._put_back(ctx, pending.trigger_mode_to_restore, stop=True)
-
-        mode = pending.trigger_mode_to_restore
-        try:
-            running = await self.sequence_call(
-                call,
-                clean,
-                label="arm clean-up",
-                deadline_s=SETUP_SEQUENCE_S,
-                writes=True,
-            )
-        except ToolError as error:
-            raise ToolError(
-                f"{ARM_UNPUBLISHED}, and its clean-up failed ({error.what})."
-                f" {MAY_BE_ARMED}",
-                unit=unit,
-            ) from error
-        if running is False:
-            raise ToolError(
-                f"{ARM_UNPUBLISHED}: the scope was stopped and its trigger mode put"
-                f" back ({mode})",
-                unit=unit,
-            )
-        read = "unreadable" if running is None else "still running"
-        raise ToolError(
-            f"{ARM_UNPUBLISHED}: a STOP was sent but the scope wasn't confirmed"
-            f" stopped (its run state read {read}); its trigger mode was put back"
-            f" ({mode}), and it may still be running",
-            unit=unit,
-        )
+        out.armed_wall = pending.armed_wall = self.services.wall()
+        return out
 
     @tool(
         name="fetch",
@@ -2455,11 +1806,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         before any I/O and keeps the arm pending. If the lab machine's disk
         has no room for the recording, the fetch leaves the scope waiting and
         the arm pending too. Otherwise, it stops the scope, restores its
-        trigger mode and ends the arm even on failure. If this session sent other
-        instruments anything since the arm, turn-offs included, the trigger must
-        have come after the first of it, or the fetch is refused. The record is
-        then still on the scope: use <instrument>_capture with
-        record="on_screen". A note names what was sent last before the trigger,
+        trigger mode and ends the arm even on failure, unless no STOP could be
+        sent. If this session sent other instruments anything since the arm,
+        turn-offs included, the trigger must have come after the first of it,
+        or the fetch is refused. The record is then still on the scope: use
+        <instrument>_capture with record="on_screen". A note names what was sent last before the trigger,
         and anything too close to it to tell. Returns summaries and previews, as
         <instrument>_capture does."""
         unit = self.unit.name
@@ -2534,6 +1885,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                         f" again, or end the arm with {unit}_configure and"
                         ' {"run": false} alone',
                     ) from error
+            self._stop_sent = False
             try:
                 return fetch_new(
                     self,
@@ -2556,8 +1908,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     ' record="on_screen"',
                 ) from error
             finally:
-                self.end_arm(lost or "fetched")
-                if ctx.transport is not None and ctx.transport.poisoned:
+                poisoned = ctx.transport is not None and ctx.transport.poisoned
+                if self._stop_sent or poisoned:
+                    self.end_arm(lost or "fetched")
+                elif ctx._gone is None:  # the watch's on_drop ends an unplugged one
+                    # Such as when the setup couldn't be saved before the STOP.
+                    ctx.note(
+                        f"The arm is still pending: no STOP was sent to {unit}, so it"
+                        " may still be waiting for its trigger. Fetch again, or"
+                        f' cancel it with {unit}_configure and {{"run": false}} alone.'
+                    )
+                if poisoned:
                     ctx.note(
                         f"The pending arm ended ({unit} was quarantined): nothing"
                         " more was sent to it, so the scope may still be armed in"
@@ -2614,8 +1975,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         state can be stale and means nothing while stopped. Temporarily select
         PNG and turn off the ink saver if needed. put_back lists each verified
         change as [original, temporary]. The image isn't saved."""
-        if not self.supports("screen_image"):
-            raise ToolError(self._absent("screen_image"), unit=self.unit.name)
 
         def take(ctx: SequenceContext) -> ScreenshotOut:
             with ctx.report_writes_on_error():
@@ -2662,7 +2021,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         scope's own setup slots. Beamfind also saves the setup automatically
         before the first change in each lease. <instrument>_setup_list lists
         the saved setups."""
-        self._needs_setups()
         # The result is built in the sequence, so the worker's notes reach it.
         return await self.sequence_call(
             call,
@@ -2694,29 +2052,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise ToolError(f"couldn't list {unit}'s setups: {e}", unit=unit) from e
         return SetupListOut(unit=unit, setups=[SetupInfo.of(r) for r in records])
 
-    def _needs_setups(self) -> None:
-        if not self.supports("setup_text"):
-            raise ToolError(
-                f"{self.unit.name} ({self.family_label}) can't read its setup:"
-                f" {self._absent('setup_text')}",
-                unit=self.unit.name,
-            )
-
     def _snapshot(self, ctx: SequenceContext) -> SetupSnapshotOut:
         try:
             return SetupSnapshotOut(
                 setup=SetupInfo.of(self._save_setup(ctx, "asked for"))
             )
-        except SetupUncertain as e:
-            raise ToolError(
-                f"read {self.unit.name}'s setup and kept it as {e.record.id}, but"
-                f" {e.uncertainty}",
-                unit=self.unit.name,
-                next_step=(
-                    f"{e.record.id} is listed and can be used; check the state"
-                    " directory's disk"
-                ),
-            ) from e
         except (StoreRefused, OSError) as e:
             raise ToolError(
                 f"read {self.unit.name}'s setup, but couldn't keep it ({e})",
@@ -2749,7 +2089,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         that differs, or that wasn't read, as read before and after ("not read",
         or "doesn't apply" for a setting with no value on that side, such as
         an edge trigger's level on LINE)."""
-        self._needs_setups()
         unit = self.unit.name
         setup_id = args.setup_id
 
@@ -2863,14 +2202,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         text = self.setup_text(ctx)
         try:
             replaced = self._save_setup(ctx, "asked for", text)
-        except SetupUncertain as e:
-            raise ToolError(
-                f"read {unit}'s setup and kept it as {e.record.id}, but"
-                f" {e.uncertainty}, so setup {record.id} wasn't sent;"
-                f" {unchanged(ctx)}",
-                unit=unit,
-                next_step="check the state directory's disk, then call again",
-            ) from e
         except (StoreRefused, OSError) as e:
             raise ToolError(
                 f"read {unit}'s setup, but couldn't keep it ({e}), so setup"
@@ -2886,8 +2217,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             " it puts the earlier settings back as far as the scope allows."
         )
         at_stop = _StopObservation()
-        # A restore can cancel a zero still to come (the evidence table).
-        self._zero_pending = False
         try:
             self._send_stop(ctx, setup=body, observation=at_stop)
             assert at_stop.at is not None
@@ -2901,8 +2230,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             if after.running is False and left >= COUNT_SETTLE_S + STATUS_SEQUENCE_S:
                 resent = self._resend_offsets(ctx, check, after)
             if resent:
-                # The write may zero the count or leave it. Read it settled, so
-                # the watches below start from whichever it did.
+                # The write may zero the count or leave it. Read it settled, to
+                # keep whichever it did.
                 self.sleep(COUNT_SETTLE_S)
                 settled = True
                 after = self._status(ctx, restoring=True)
@@ -2915,7 +2244,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     " stays, but the acquisition count may read 0 after it.",
                 )
             count = after.acquisition.numacq if settled else None
-            self._record_stop(ctx, at_stop, after.running, count=count)
+            self._record_stop(at_stop, after.running, count=count)
         except BaseException as e:
             if ctx.wrote:
                 self._remember_restored_channels(before, None, at_stop, None)
@@ -2945,9 +2274,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         selected digital line can't: the record holds every line, on or off
         (bench, 2026-12-22). A restore that stops a running acquisition can
         leave any input's data from an earlier one, so it refuses every channel
-        and line; so does one whose run state before the write is unread. The
-        restore watch starts from ``count``, the count it kept read settled, if
-        any."""
+        and line; so does one whose run state before the write is unread.
+        ``count`` is the count it kept, if read settled."""
         unseen = " and no later acquisition has been observed"
         current = after.inputs() if after is not None else {}
         for ch, channel in before.inputs().items():
@@ -2969,7 +2297,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f"a setup restore {stopped} a running acquisition, so {ch} may"
                     f" hold an earlier record's data,{unseen}"
                 )
-        self._restore_since = _Since() if count is None else _Since((0, count))
+        self._kept_count = count
 
     def check_restored_channel(self, ch: str) -> None:
         if ch in self._restored_channels:
@@ -2984,7 +2312,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 _SCOPE_HOOKS = frozenset(
     {
         *ScopeDriver.__abstractmethods__,
-        *_OPTIONAL,
         "level_channel",
         "may_be_placeholder",
         "require_probe_ratio",

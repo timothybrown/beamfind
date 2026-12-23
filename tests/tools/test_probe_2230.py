@@ -756,6 +756,61 @@ def test_a_selection_that_moves_on_its_write_back_is_made_again(plan):
 # The command line
 
 
+def test_run_refuses_items_outside_the_allowlist(cat):
+    """run_probe checks its own allowlist, whatever list it is given."""
+    master = cat.entry("output.state")
+    items = [
+        probe.ProbeItem("common.tst", "query", "*TST?", "NR1"),
+        probe.ProbeItem(
+            "output.state", "set", "OUTPUT ON", "", "OUTPUT?", None, master.set,
+            "state", True,
+        ),
+        probe.ProbeItem(
+            "source.apply", "set", "APPLY CH1,5,1", "", "VOLTAGE?", "CH1",
+            cat.entry("source.apply").set, "channel", "CH1",
+        ),
+        probe.ProbeItem(
+            "source.voltage", "set", "VOLTAGE <as VOLTAGE? reads>", "", "VOLTAGE?",
+            None, cat.entry("source.voltage").set, "volts",
+        ),
+        probe.ProbeItem(
+            "channel.output", "set", "CHANNEL:OUTPUT <as CHANNEL:OUTPUT? reads>", "",
+            "CHANNEL:OUTPUT?", "CH1", cat.entry("channel.output").set, "state",
+        ),
+        probe.ProbeItem(
+            "output.enable", "set", "OUTPUT:ENABLE 1", "", "OUTPUT:ENABLE?", "CH1",
+            cat.entry("output.enable").set, "enable", 1,
+        ),
+        # Compound, misfiled or mismatched items.
+        probe.ProbeItem("common.idn", "query", "*RST;*IDN?", "TEXT"),
+        probe.ProbeItem("common.idn", "query", "OUTPUT?", "TEXT"),
+        probe.ProbeItem("common.idn", "query", "*IDN?\t", "TEXT"),
+        probe.ProbeItem(
+            "source.voltage", "set", "VOLTAGE <as CURRENT? reads>", "", "CURRENT?",
+            "CH1", cat.entry("source.voltage").set, "volts",
+        ),
+        probe.ProbeItem(
+            "source.voltage", "set", "VOLTAGE <as VOLTAGE? reads>", "", "VOLTAGE?",
+            "CH1", cat.entry("source.current").set, "amps",
+        ),
+        probe.ProbeItem(
+            "instrument.select", "set", "INSTRUMENT:SELECT CH2", "",
+            "INSTRUMENT:SELECT?", "CH1", cat.entry("instrument.select").set,
+            "channel", "CH1",
+        ),
+    ]  # fmt: skip
+    transport, dev, clock = rig()
+    report, _ = run(transport, clock, items)
+    for record in report["items"]:
+        assert record["outcome"].startswith("skipped: not allowed"), record
+    assert not {"*TST?", "OUTPUT ON", "APPLY CH1,5,1", "*RST;*IDN?"} & set(dev.sent())
+    assert not {"CURRENT?", "VOLTAGE?", "INSTRUMENT:SELECT CH2"} & set(dev.sent())
+    assert not any(t.startswith("VOLTAGE ") for _, t in dev.writes())
+    assert not any(
+        t.startswith(("CHANNEL:OUTPUT ", "OUTPUT:ENABLE ")) for t in dev.sent()
+    )
+
+
 def bench_file(
     tmp_path, *others: str, usb_serial=USB_SERIAL, two_channels=False
 ) -> Path:
@@ -782,6 +837,15 @@ def bench_file(
 
 
 NODE = DeviceNode(Path("/dev/usbtmc1"), "1-8.4", "05e6", "2230", USB_SERIAL)
+
+
+@pytest.mark.parametrize("reply", ["0.000, 0.000", "0.000, OFF, 0.000", ""])
+def test_unreadable_voltages_stop(plan, reply):
+    transport, dev, clock = rig()
+    dev.measure_all = reply
+    report, _ = run(transport, clock, plan)
+    assert probe.UNCERTAIN in report["stopped"]
+    assert dev.sent() == ["*IDN?", "OUTPUT?", "MEASURE:VOLTAGE? ALL"]
 
 
 def simulated_bench(monkeypatch, dev=None, *, node=NODE, clock=None):

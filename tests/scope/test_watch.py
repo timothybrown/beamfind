@@ -6,6 +6,7 @@ import asyncio
 import math
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 import test_server as srv
@@ -105,6 +106,19 @@ async def caught_up(r, kind="watch"):
         r.worker._wake()
     await srv.wait_for(done)
     attribute(r, kind)
+
+
+async def cleaned_up(r, said=None):
+    """The watch has stopped the scope and put its mode back, and ``said`` so, or its
+    notice does."""
+    if said is None:
+        r.clock.sleep(0.25)
+        await caught_up(r, "lease_end")
+        status = await r.client.call_tool("scope_status", {})
+        said = " ".join(status.structured_content["notes"])
+    assert LEASE_ENDED in said and STOPPED_NOTICE in said, said
+    assert r.driver.pending_arm is None
+    assert not r.sim.running and r.sim.trigger_mode == "AUTO"
 
 
 async def armed(r):
@@ -325,11 +339,18 @@ async def test_fetch_quarantine_says_the_scope_may_still_be_armed(bench):
         assert r.driver.pending_arm is None
 
 
-async def test_replug_while_armed_ends_the_arm_with_notice(bench):
+@pytest.mark.parametrize("found_by", ["scope_status", "scope_fetch"])
+async def test_replug_while_armed_ends_the_arm_with_notice(bench, found_by):
     async with bench() as r:
         await armed(r)
-        r.sim.gone = True
-        assert (await r.client.call_tool("scope_status", {})).is_error
+        if found_by == "scope_fetch":  # unplugged while it waits
+            r.reply(TRIGGER, b"", when=lambda: setattr(r.sim, "gone", True))
+        else:
+            r.sim.gone = True
+        lost = await r.client.call_tool(found_by, {})
+        assert lost.is_error and "still pending" not in srv.text(lost), srv.text(lost)
+        assert r.sim.gone
+        r.tap.rewrite = None
         r.sim.gone = False
         first = await r.client.call_tool("scope_status", {})
         assert not first.is_error, srv.text(first)
@@ -372,6 +393,7 @@ async def test_nothing_sent_after_quarantine(bench):
 
 async def test_trigger_before_stimulus_refused_with_timeline_text(bench):
     async with bench() as r:
+        await interrupted(r)
         await armed(r)
         await poll(r, 2)
         await triggered(r)
@@ -387,6 +409,8 @@ async def test_trigger_before_stimulus_refused_with_timeline_text(bench):
         ) in text
         assert r.driver.pending_arm is None and not r.sim.running
         assert r.sim.trigger_mode == "AUTO" and WAVE not in r.sent
+        # The fetch saw the record completed, so the earlier Single's warning ends.
+        assert (await screen(r))["warnings"] == [ZERO]
 
 
 async def test_trigger_after_stimulus_triggered(bench):
@@ -773,6 +797,63 @@ async def test_lease_end_disarms_with_notice(bench):
         assert r.store.list() == []
 
 
+@pytest.mark.parametrize("polled", ["after", "before", "before, leased again"])
+async def test_lease_gone_as_the_arm_returns(bench, polled):
+    """The arm's lease ends between its last item and its call's return, which says
+    so, even if another began. The watch's first poll stops the scope, whether it
+    comes after the return or just before it."""
+    async with bench() as r:
+        finished, services, seen = r.worker._finished, r.driver.services, []
+
+        def released(*args, **kwargs):
+            finished(*args, **kwargs)
+            r.app.leases.release(["scope"], r.session.token)
+            if polled == "before, leased again":
+                r.app.leases.touch("scope", r.session.token, "another lease")
+
+        def holds_lease(*args):
+            held = services.holds_lease(*args)
+            if polled != "after" and not seen:
+                seen.append(held)
+                # Hold the call here until the watch has ended the arm.
+                r.clock.sleep(0.25)
+                with r.worker._lock:
+                    r.worker._wake()
+                for _ in range(500):
+                    if srv.idle(r.app) and r.driver.pending_arm is None:
+                        break
+                    time.sleep(0.01)
+            return held
+
+        r.quiet()
+        r.worker._finished = released
+        r.driver._services = replace(services, holds_lease=holds_lease)
+        out = await r.client.call_tool("scope_arm", {"channels": ["CH4"]})
+        r.worker._finished, r.driver._services = finished, services
+        assert out.is_error and LEASE_ENDED in srv.text(out), srv.text(out)
+        await cleaned_up(r, None if polled == "after" else srv.text(out))
+
+
+@pytest.mark.parametrize("saves", ["never", "after the STOP"])
+async def test_a_fetch_that_sends_no_stop_keeps_the_arm(bench, saves):
+    """Under a new lease the setup is saved before the STOP. If that fails, the arm
+    stays for the watch, which needs no saved setup, even if a later write went."""
+    async with bench() as r:
+        await arm(r)
+        r.app.leases.release(["scope"], r.session.token)
+        save = r.driver.setups.save
+
+        def fails(*args, **kwargs):
+            if saves != "never":
+                r.driver.setups.save = save
+            raise OSError(5, "Input/output error")
+
+        r.driver.setups.save = fails
+        out = await r.client.call_tool("scope_fetch", {})
+        assert out.is_error and "still pending" in srv.text(out), srv.text(out)
+        await cleaned_up(r)
+
+
 async def test_completed_arm_never_fetched_is_cleaned_up_at_lease_end(bench):
     async with bench() as r:
         await armed(r)
@@ -914,23 +995,6 @@ async def test_partial_single_after_lease(bench):
         assert stop_warning(r) in (await screen(r))["warnings"]
 
 
-@pytest.mark.parametrize("target", [1, 4])
-async def test_status_sees_a_whole_single_after_lease(bench, target):
-    async with bench() as r:
-        await armed(r)
-        if target == 4:
-            r.sim.turn("ACQuire:MODe", "AVErage")
-            r.sim.turn("ACQuire:NUMAVg", "4")
-            r.sim.press_single()
-        r.sim.signals["CH4"] = LINE
-        await poll(r, step=181, kind="lease_end", restore_trigger_mode="auto")
-        assert not r.sim.running and r.sim.record.complete
-        status = await tool(r, "scope_status")
-        assert status["acquisition"]["numacq"] == target
-        r.clock.sleep(5)
-        assert ZERO in (await screen(r))["warnings"]
-
-
 @pytest.mark.parametrize(
     "case", ["completed", "panel", "panel_after_stop", "running", "restarted"]
 )
@@ -966,7 +1030,8 @@ async def test_first_screen_a_minute_after_lease_end(bench, case):
             assert STOP not in r.sent
         r.clock.sleep(60)
         assert r.sim.numacq == 0
-        assert (await screen(r))["warnings"] == [warning]
+        warnings = [ZERO] if warning == ZERO else [warning, ZERO]
+        assert (await screen(r))["warnings"] == warnings
 
 
 async def test_lease_stop_then_screen(bench):

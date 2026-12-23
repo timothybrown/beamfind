@@ -1274,8 +1274,8 @@ class Driver:
 
         A driver with one takes ``trust_off`` in ``busy_reasons``: False means that
         neither such a read nor a continuous hold vouches for the snapshot, so an
-        output it has as off counts as unknown. The base has none: the check goes by
-        the snapshot as it is."""
+        output it has as off counts as unknown. A supply, a generator and a load have
+        one. The base has none: the check goes by the snapshot as it is."""
         return None
 
     def service_timer(self) -> TimerHooks | None:

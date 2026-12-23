@@ -927,24 +927,50 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if live != "off"
         ]
 
-    def busy_reasons(self, state: UnitState) -> list[str]:
+    def idle_read(self) -> Callable[[SequenceContext], dict | None]:
+        return self._idle_snapshot
+
+    def _idle_snapshot(self, ctx: SequenceContext) -> dict | None:
+        """The outputs for the check before a restart, and nothing else: an error
+        already queued is left for the next call to report. The user keeps the panel
+        meanwhile, as the AFG2021 showed on the bench."""
+        try:
+            return None if ctx.turn_off_waiting else self.snapshot(ctx)
+        finally:
+            ctx.skip_error_collection()
+
+    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
+        """Each output unless it is off, with the way out. Without ``trust_off``
+        (``idle_read``) an off counts as unknown."""
         unit = self.unit.name
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         channels = snapshot.get("channels") or {}
         absent = state.unreachable  # then the idle check goes by maybe_on
         reasons = [] if absent else super().busy_reasons(state)
+        way = f"{unit}_status reads it again"
+        if not trust_off:
+            way += " (after bench_reclaim, if its panel was taken back)"
         for ch in () if absent else self.unit.limits:
             entry = channels.get(ch)
             live = entry.get("live") if isinstance(entry, dict) else None
             if live == "on":
-                reasons.append(
-                    f"{unit} {ch} last read on: {unit}_status reads it again,"
-                    f" and {unit}_output_off requests a stop"
-                )
+                found = "last read on"
             elif live != "off":
-                reasons.append(
-                    f"{unit} {ch} last read unknown: {unit}_status reads it again"
+                found = "last read unknown"
+            elif not trust_off:
+                found = (
+                    "unknown, since it could have been turned on after the last read"
                 )
+            else:
+                continue
+            if state.health is Health.QUARANTINED:
+                stop = "the generator is set aside after a fault, so only bench_safe"
+                stop += " turns it off and reads it again"
+            elif live == "on":
+                stop = f"{way}, and {unit}_output_off requests a stop"
+            else:
+                stop = way
+            reasons.append(f"{unit} {ch} {found}: {stop}")
         if self.timer is not None:
             reasons.extend(self.timer.busy_reasons())
         return reasons

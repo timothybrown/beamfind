@@ -159,13 +159,18 @@ unset there. For a scope, subclass the existing `ScopeDriver` in `src/beamfind/s
 It owns the tools and their sequencing. The family supplies the operations they call, such as
 `channel_get`, `channel_set`, `arm_single` and `waveform_read`.
 
-Describe the family with `ScopeCapabilities`. For instance, setting `supports_screenshots=True`
-requires `screen_image`. The class accepts a family with no acquisition counter only with
-`done_check="trigger_status"` and `record_triggered`, but the shared capture code in
-`src/beamfind/scope/capture.py` still reads the counter on every poll. A counterless family has to
-extend that code, with tests, before it can capture. Implement the required hooks and leave unsupported optional hooks
-raising `Unsupported` without I/O. `ScopeDriver.check_class` checks the declarations against the
-implementation.
+Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges,
+average counts and bandwidth limits. Implement every required hook. They include an acquisition
+counter, which the capture code in `src/beamfind/scope/capture.py` reads on every poll, the setup
+hooks and `screen_image`, so a family without one of those has to extend the class first, with tests.
+Leave the digital hooks raising `Unsupported` for a family with no digital lines.
+`ScopeDriver.check_class` checks the class.
+
+An older driver may still give `ScopeCapabilities` the fields
+`clear_safe_when_busy`, `error_model`, `single_style`, `done_check`, `acq_counter`,
+`counter_resets_on_single`, `force_needs_ready`, `preamble_kind`, `record_length_actual_differs`,
+`max_points_per_read`, `panel_lock`, `supports_setups` or `supports_screenshots`: remove these, since
+nothing reads them, and make sure that the driver has the hooks above.
 
 ### Add the family
 
@@ -245,7 +250,7 @@ that transport in simulation too. The AFG panel stays local during USB control.
 |---|---|
 | Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
 | Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. |
-| Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
+| Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries. The class also calls `read_output` before a restart. If that interrupts your family's panel, say so in its guide page, as [the load's](guide/load.md#the-loads-panel) does. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
 | Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `cannot_clear` recognizes failed recovery and `panel_stop` gives the physical stop action. |
 | Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
 | Direct commands | Implement `check_parsed`, `check_wire`, `live_predicates` and `check_limits`. Require all switchable outputs to read off before a direct setting. Enforce restrictions on argument values at the send point too. |
@@ -577,7 +582,7 @@ entering or leaving current except where the [10 A rules](guide/meter.md#using-t
 
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
-clear hung a busy scope on the bench. The scope class requires `clear_safe_when_busy=False` and
+clear hung a busy scope on the bench, so the class never sends one, and requires
 `stb_mode=StbMode.NONE`. `src/beamfind/app.py` calls the transport's `bar_class_requests` to block
 USBTMC clears and status-byte reads. Tek uses `quarantine_exit="reenumeration"` and
 `reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine
@@ -748,7 +753,7 @@ hardware or use real bench state.
   learn_add=...)` from `tests/scope/conformance.py`. Your `make_sim` takes `clock=` and `serial=`,
   unlike the driver's `simulator` factory in step 6. Your `learn_add(text, unit)` adds one message
   unit to the family's setup text. The checks exercise hooks through a worker, including readbacks,
-  optional hooks and waveform transfers. The module docstring lists assumptions from the first
+  setups and waveform transfers. The module docstring lists assumptions from the first
   family. Adapt those that do not hold for the next one.
 
   The `bench` fixture in `tests/scope/bench.py` builds only the Tek family and its simulator.
