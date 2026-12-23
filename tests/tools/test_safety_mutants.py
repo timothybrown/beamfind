@@ -637,26 +637,25 @@ def test_every_mutant_judged_by_tests_names_its_assertion():
     assert on.expect not in _asserts_in(off.groups[0][0])
 
 
-def test_every_named_test_exists():
-    """Every node ID a mutant names is a file that defines its classes and its test
-    function, read without collecting anything, so a pytest run alone notices a
-    named test that was renamed or deleted. The mutation check runs the mutants
-    themselves; only the two runs below stay in pytest."""
-    missing = []
-    for mutant in safety_mutants.MUTANTS:
-        for group in mutant.groups:
-            for node in group:
-                path, *names = node.split("[")[0].split("::")
-                source = safety_mutants.REPO / path
-                text = source.read_text() if source.is_file() else ""
-                *classes, function = names
-                patterns = [rf"^\s*class {re.escape(name)}\b" for name in classes]
-                patterns.append(rf"^\s*(async\s+)?def {re.escape(function)}\(")
-                if not all(
-                    re.search(pattern, text, re.MULTILINE) for pattern in patterns
-                ):
-                    missing.append(f"{mutant.name}: {node}")
-    assert missing == []
+def test_every_named_test_exists(tmp_path):
+    """pytest finds every node ID that a mutant names, its parameters included, so a
+    pytest run alone notices a named test that was renamed or deleted, or whose
+    parameters changed. The mutation check runs the mutants themselves; only the two
+    runs below stay in pytest."""
+    mutants = safety_mutants.MUTANTS
+    named = {node for mutant in mutants for group in mutant.groups for node in group}
+    command = [sys.executable, "-m", "pytest", "--collect-only", "-q", "-n", "0"]
+    command += ["-p", "no:cacheprovider", f"--basetemp={tmp_path / 'pytest'}"]
+    done = subprocess.run(
+        [*command, *sorted(named)],
+        cwd=safety_mutants.REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    said = (done.stdout + done.stderr).splitlines()
+    lost = [line for line in said if "not found: " in line]
+    assert (lost, done.returncode) == ([], 0), said[-20:]
 
 
 def test_mutant_supply_sign_is_caught(monkeypatch, tmp_path, capsys):
