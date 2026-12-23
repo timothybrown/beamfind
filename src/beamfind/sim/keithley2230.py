@@ -362,6 +362,15 @@ SIM_ASSUMPTIONS: list[str] = [
         " Settled on the bench (2026-12-17 09:58–09:59Z)."
     ),
     (
+        "Live pair, master OUTPUT OFF: on a 2230-30-1 with no load, SERIES at 3 V"
+        " and then PARALLEL at 2 V, 0.1 A each. OUTPUT OFF alone stopped the pair,"
+        " once in each mode. 0.5 s later OUTPUT? and CH1's CHANNEL:OUTPUT? read 0"
+        " and its enable still 1. MEASure:VOLTage? ALL read 0.057 V and 0.036 V"
+        " after 1 s, and the mode stayed. While live, ALL gave the pair's own"
+        " voltage in the CH1 and CH2 slots, and a selection of CH2 was ignored."
+        " Settled on the bench (2026-12-23 15:06–15:07Z)."
+    ),
+    (
         "SERIES with the master off: of the commands tried on the 2230-30-1,"
         " only OUTPUT:ENABLE 0 on CH1 dropped SERIES, with NONE at the first"
         " poll (0 s). Master OUTPUT OFF, CHANNEL:OUTPUT OFF on CH1 or CH3,"
@@ -432,8 +441,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " combined SERIES cap as on :OFF so re-entry cannot add CH2 twice."
         " Every exit to separate channels bounds both members' setpoints"
         " at their individual ratings of 30 V and 1.5 A."
-        " CH3 stops alone. Master OUTPUT OFF stops all outputs and keeps the"
-        " mode and enables. CH1's timer also ends the pair in PARALLEL. A live"
+        " CH3 stops alone. Master OUTPUT OFF does with CH3 live as it does with"
+        " the pair alone. CH1's timer also ends the pair in PARALLEL. A live"
         " CH3 keeps running, so the pair's timeout cannot count as stopping it."
         " The sim extends the other paired readbacks to live outputs and"
         " assumes MEASure:CURRent? CH2 is silent like voltage and entering a"
