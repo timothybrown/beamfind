@@ -1605,30 +1605,89 @@ async def test_configure_preflight_with_an_output_unread_is_unknown(
 
 
 @pytest.mark.parametrize(
-    ("master", "enabled", "output", "volts", "expected"),
+    ("master", "enabled", "output", "expected"),
     [
-        (False, True, False, 0.0, "off"),
-        (False, None, None, 0.05, "off"),  # the master reads 0: off by state
-        (True, False, False, 0.0, "off"),  # both state readings off
-        (True, False, False, -0.0001, "off"),
-        (False, False, False, 0.75, "unknown"),  # off by state, voltage present
-        (False, False, False, None, "unknown"),  # voltage missing or non-finite
-        (True, True, True, 5.0, "on"),
-        (True, True, True, 0.0, "on"),  # open load: no current, still on
-        (True, True, True, None, "on"),
-        (False, True, True, 0.0, "unknown"),  # contradictory
-        (True, True, False, 0.0, "off"),
-        (True, True, False, 0.75, "unknown"),
-        (True, None, False, 0.0, "unknown"),  # missing
-        (None, False, False, 0.0, "off"),  # both state readings off
-        (None, None, False, 0.0, "unknown"),
-        (None, None, None, 0.0, "unknown"),
+        (False, True, False, "off"),
+        (False, None, None, "off"),  # the master reads 0
+        (True, False, False, "off"),
+        (True, True, False, "off"),  # its timer ran out
+        (True, True, True, "on"),
+        (False, True, True, "unknown"),  # contradictory
+        (True, False, True, "unknown"),
+        (False, None, True, "unknown"),
+        (True, None, False, "unknown"),  # missing
+        (True, None, True, "unknown"),
+        (True, True, None, "unknown"),
+        (None, False, False, "unknown"),
+        (None, None, None, "unknown"),
     ],
 )
-def test_off_verdict(master, enabled, output, volts, expected):
-    verdict, reason = off_verdict(master, enabled, output, volts)
+def test_off_verdict(master, enabled, output, expected):
+    verdict, reason = off_verdict(master, enabled, output)
     assert verdict == expected
     assert reason
+
+
+@pytest.mark.parametrize("tool", ["output_off", "bench_safe", "status"])
+@pytest.mark.parametrize(
+    ("set_to", "left", "near"),
+    [
+        (5, 0.0999, None),
+        (5, 0.1, False),
+        (5, -3.7, False),
+        (5, 4.75, True),
+        (5, 4.74, False),
+        (5, -5, False),
+        (0.099, 0.1, False),
+        ("set since", 5, "status"),  # only a status reads the new setting back
+        ("unread", 5, "status"),
+        (5, None, None),
+    ],
+)
+async def test_an_output_that_is_off_is_reported_with_the_voltage_left_on_it(
+    make_rig, tool, set_to, left, near
+):
+    """The switches alone make the verdict. The voltage left is compared with the
+    setting as last read back."""
+    rig = make_rig()
+    rig.sim.panel_set("CH1", volts=1 if isinstance(set_to, str) else set_to)
+    await rig.initialize()
+    if isinstance(set_to, str):
+        rig.sim.panel_set("CH1", volts=5)
+    if set_to == "unread":
+        rig.driver._readings["CH1"].volts = None
+    everything = tool == "status"
+    if left is None:
+        rig.sim.garble_next("MEASURE:VOLTAGE? " + ("ALL" if everything else "CH1"))
+        said = ["CH1 is off. Its voltage wasn't read."]
+        if everything:
+            said += [
+                line.replace("CH1", name) for line in said for name in ("CH2", "CH3")
+            ]
+    else:
+        rig.sim.leave_voltage("CH1", left)
+        line = (
+            f"CH1 is off, but {left:g} V is still on its terminals: it may still be"
+            " discharging, or something else may be driving it."
+        )
+        if near is True or near == tool:
+            line += (
+                " This is about the voltage it was set to, so check at the terminals"
+                " that it's off."
+            )
+        said = [] if near is None else [line]
+    if tool == "status":
+        report = await rig.call("status")
+        outputs = {name: c.live for name, c in report.channels.items()}
+    else:
+        report = await (
+            bench_safe_item(rig) if tool == "bench_safe" else rig.call(tool, {})
+        )
+        outputs = report.outputs
+        assert rig.state.off_verified
+    assert set(outputs.values()) == {"off"}
+    assert [note for note in report.notes if " is off" in note] == said
+    assert rig.busy() == []
 
 
 # Status (brief: status; owner question O1)
@@ -2963,6 +3022,49 @@ async def test_configure_refused_in_a_combined_mode(make_rig, monkeypatch, wire_
     assert rig.sim.remote is False
 
 
+@pytest.mark.parametrize(
+    ("mode", "left", "why"),
+    [
+        ("series", "CH1", "Joining would connect it to CH2."),
+        ("parallel", "CH2", "Joining would connect it to CH1."),
+        ("off", "CH1", "Changing the mode needs CH1 and CH2 under 0.1 V."),
+        ("series", "unread", "Joining would connect it to CH2."),
+    ],
+)
+async def test_a_change_of_the_mode_needs_ch1_and_ch2_under_a_tenth_of_a_volt(
+    make_rig, unit_config, mode, left, why
+):
+    """Every output reads off by its switches. CH3's voltage is no part of it, and
+    is said beside the change."""
+    unit = unit_config()
+    for name in ("V1+V2", "I1+I2"):
+        unit.limits[name] = {"volts": 20, "amps": 1}
+    rig = make_rig(unit=unit)
+    await rig.initialize()
+
+    async def change(to):
+        return (await rig.call("configure", {"combine": to})).notes
+
+    if mode == "off":
+        await change("series")
+    rig.sim.leave_voltage("CH3", 5)
+    if left == "unread":
+        rig.sim.garble_next("MEASURE:VOLTAGE? ALL")
+        found = "CH1 is off, but its voltage wasn't read. "
+    else:
+        rig.sim.leave_voltage(left, 0.1)
+        found = f"{left} is off, but 0.1 V is on its terminals. "
+    mark = len(rig.sim.received)
+    with pytest.raises(ToolError, match=re.escape(found + why)):
+        await change(mode)
+    sent = rig.sent_since(mark)
+    assert not any(text.startswith("INSTRUMENT:COMBINE:") for text in sent)
+    if left != "unread":
+        rig.sim.leave_voltage(left, -0.0999)
+    lines = [note for note in await change(mode) if " is off, " in note]
+    assert [line[:20] for line in lines] == ["CH3 is off, but 5 V "]
+
+
 async def test_a_written_channel_reads_unknown_until_read_back(make_rig):
     # Brief: the snapshot never claims an output is off after a write that may have
     # turned it on: busy_reasons reads only the snapshot.
@@ -3095,13 +3197,12 @@ async def test_named_paired_stop_uses_the_master(
 
 
 @layouts
-@pytest.mark.parametrize("query", ["OUTPUT?", "MEASURE:VOLTAGE? ALL"])
-async def test_named_paired_stop_garbled_readback(make_rig, unit_config, layout, query):
+async def test_named_paired_stop_garbled_readback(make_rig, unit_config, layout):
     rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
     panel_on(rig.sim, *layout.channels)
     rig.sim.panel_combine("SERIES")
-    rig.sim.garble_next(query)
+    rig.sim.garble_next("OUTPUT?")
     report = await rig.call("output_off", {"channels": ["CH2"]})
     assert not rig.sim.live()
     assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "unknown")
@@ -3143,37 +3244,6 @@ async def test_named_paired_stop_ignored_by_the_supply(make_rig):
     assert any("could not verify" in note for note in report.notes)
     assert not rig.state.off_verified
     assert any("bench_safe" in note for note in report.notes)
-
-
-@pytest.mark.parametrize(
-    ("volts", "expected"),
-    [
-        ("0.1, 0.1, 0", {"CH1": "unknown", "CH2": "unknown", "CH3": "off"}),
-        ("0, 0, nan", {"CH1": "off", "CH2": "off", "CH3": "unknown"}),
-    ],
-)
-async def test_named_paired_stop_checks_each_voltage(
-    make_rig, monkeypatch, volts, expected
-):
-    rig = make_rig()
-    await rig.initialize()
-    panel_on(rig.sim, "CH1", "CH2", "CH3")
-    rig.sim.panel_combine("SERIES")
-    rig.sim.garble_next("INSTRUMENT:SELECT?")
-    reading = rig.sim._reading
-
-    def read(call, quantity, paired_measure=False):
-        if quantity == "volts" and call.args == ("ALL",):
-            return volts
-        return reading(call, quantity, paired_measure)
-
-    monkeypatch.setattr(rig.sim, "_reading", read)
-    report = await rig.call("output_off", {"channels": ["CH3", "CH2"]})
-    assert not rig.sim.live()
-    assert all(ch.enabled for ch in rig.sim.channels.values())
-    pair = "off" if expected["CH1"] == expected["CH2"] == "off" else "unknown"
-    assert report.outputs == expected | dict.fromkeys(PAIR_UNKNOWN, pair)
-    assert not rig.state.off_verified
 
 
 @layouts
@@ -3323,60 +3393,20 @@ async def test_empty_mode_named_stop(make_rig, monkeypatch, mode):
     )
 
 
-@pytest.mark.parametrize("fault", ["master", "CH2"])
-async def test_bad_mode_needs_master_and_own_voltage(make_rig, monkeypatch, fault):
-    rig = make_rig()
-    await rig.initialize()
-    panel_on(rig.sim, "CH2", "CH3")  # CH1 disabled even before the stop
-    rig.sim.garble_next("INSTRUMENT:COMBINE?")
-    if fault == "master":
-        rig.sim.garble_next("OUTPUT?")
-        expected = dict.fromkeys(ALL_OFF, "unknown")
-    else:
-        reading = rig.sim._reading
-
-        def read(call, quantity, paired_measure=False):
-            if quantity == "volts" and call.args == ("ALL",):
-                return "0,?,0"
-            return reading(call, quantity, paired_measure)
-
-        monkeypatch.setattr(rig.sim, "_reading", read)
-        expected = {**ALL_OFF, "CH2": "unknown"} | PAIR_UNKNOWN
-    report = await rig.call("output_off", {"channels": ["CH2"]})
-    assert not rig.sim.live()
-    assert report.outputs == expected
-    assert {k: c["live"] for k, c in rig.state.snapshot["channels"].items()} == expected
-    assert not rig.state.off_verified
-    assert not any("turned off the whole supply" in note for note in report.notes)
-
-
 @pytest.mark.parametrize("bad_mode", [False, True], ids=["paired", "unreadable"])
-@pytest.mark.parametrize("fault", ["CH3", "ignored"])
-async def test_widened_stop_advice(make_rig, monkeypatch, fault, bad_mode):
+async def test_widened_stop_advice(make_rig, bad_mode):
+    # CH1 is disabled and reads off by itself, which doesn't count while it may be
+    # joined with CH2 and the master is on.
     rig = make_rig()
     await rig.initialize()
     panel_on(rig.sim, "CH2", "CH3")
     rig.sim.panel_combine("SERIES")
     if bad_mode:
         rig.sim.garble_next("INSTRUMENT:COMBINE?")
-    if fault == "ignored":
-        rig.sim.ignore_next("OUTPUT OFF")
-        expected = {
-            "CH1": "unknown" if bad_mode else "off",
-            "CH2": "unknown",
-            "CH3": "on",
-        }
-    else:
-        measure = rig.sim._measure
-        monkeypatch.setattr(
-            rig.sim,
-            "_measure",
-            lambda ch: (math.nan, 0) if ch == "CH3" else measure(ch),
-        )
-        expected = {**ALL_OFF, "CH3": "unknown"}
+    rig.sim.ignore_next("OUTPUT OFF")
+    expected = {"CH1": "unknown", "CH2": "unknown", "CH3": "on"}
     report = await rig.call("output_off", {"channels": ["CH1"]})
-    pairs = PAIR_UNKNOWN if fault == "ignored" else dict.fromkeys(PAIR_UNKNOWN, "off")
-    assert report.outputs == expected | pairs and not rig.state.off_verified
+    assert report.outputs == expected | PAIR_UNKNOWN and not rig.state.off_verified
     advice = [note for note in report.notes if "bench_safe" in note]
     assert len(advice) == 1, report.notes
     for name, state in expected.items():
@@ -3506,19 +3536,6 @@ async def test_output_off_open_load_channel(make_rig):
     assert "0 A" in report.details["CH2"]
 
 
-async def test_output_off_unreadable_voltage_is_unknown(make_rig):
-    rig = make_rig()
-    await rig.initialize()
-    panel_on(rig.sim, "CH1")
-    rig.sim.garble_next("MEASURE:VOLTAGE?")  # CH1's, after OUTPUT OFF
-    report = await rig.call("output_off", {})
-    assert (
-        report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"} | PAIR_UNKNOWN
-    )
-    assert rig.state.off_verified is False
-    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
-
-
 async def test_output_off_runs_at_safe_priority(make_rig):
     # Design 9.3: turning off jumps the queue.
     rig = make_rig()
@@ -3536,59 +3553,6 @@ async def test_output_off_runs_at_safe_priority(make_rig):
     await asyncio.gather(status, configure, off)
     sent = rig.sim.received
     assert sent.index("OUTPUT OFF") < sent.index("VOLTAGE 2")
-
-
-@pytest.mark.parametrize("path", ["reconnect", "recovery"])
-async def test_defer_a_pending_voltage_check_for_output_off(
-    make_rig, monkeypatch, path
-):
-    rig = make_rig()
-    await rig.initialize()
-    sim = rig.sim
-    sim.panel_combine("SERIES")
-    reading = sim._reading
-
-    def read(call, quantity, paired_measure=False):
-        if quantity == "volts" and call.args == ("ALL",):
-            return "0,?,0"
-        return reading(call, quantity, paired_measure)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(sim, "_reading", read)
-        assert (await rig.call("output_off")).outputs["CH2"] == "unknown"
-
-    if path == "reconnect":
-        sim.gone = True
-        sim.gone = False
-    else:
-        # Lose the direct query in independent mode so recovery may clear.
-        sim.panel_combine("NONE")
-        sim.ignore_next("OUTPUT?")
-    stored = stored_snapshots(rig, monkeypatch)
-    mark = len(sim.received)
-    release = rig.hold_next("OUTPUT:TIMER:DELAY?")
-    sequence = _query_sequence(
-        rig.driver, rig.unit.name, parse(rig.catalog, "OUTPUT?"), "OUTPUT?"
-    )
-    query = asyncio.create_task(rig.run(sequence, writes=False, label="command_query"))
-    await wait_until(lambda: "OUTPUT:TIMER:DELAY?" in rig.sent_since(mark))
-    stop = asyncio.create_task(rig.call("output_off"))
-    await wait_until(lambda: rig.state.queued == 1)
-    release.set()
-    if path == "recovery":
-        with pytest.raises(AmbiguousIO):
-            await query
-    else:
-        await query
-    report = await stop
-    sent = rig.sent_since(mark)
-    assert "MEASURE:VOLTAGE? ALL" not in sent[: sent.index("OUTPUT OFF")]
-    assert stored[0]["combine"] == ("SERIES" if path == "reconnect" else "NONE")
-    assert stored[0]["channels"]["CH2"]["live"] == "unknown"
-    assert any(
-        s.startswith("MEASURE:VOLTAGE?") for s in sent[sent.index("OUTPUT OFF") :]
-    )
-    assert report.outputs == ALL_OFF
 
 
 async def test_make_safe_turns_the_master_off(make_rig):
@@ -3731,8 +3695,8 @@ async def test_make_safe_turns_off_despite_an_ignored_toggle(make_rig):
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
 async def test_turning_off_where_ch2_cannot_be_selected(make_rig, mode):
     # P8. R36(b): the toggle goes through CH3, never combined; R36(d), R37: a
-    # channel whose selection fails in the check is judged by the master and its
-    # voltage alone (the brief's step 4), and the report is kept.
+    # channel whose selection fails in the check is judged by the master alone (the
+    # brief's step 4), and the report is kept.
     rig = make_rig()
     await rig.initialize()
     panel_on(rig.sim, "CH1", "CH2")
@@ -3819,29 +3783,16 @@ async def test_paired_status_uses_all_voltage_and_omits_ch2_current(make_rig, mo
     assert rig.sim.clear_log == [] and not rig.sim.stalled
 
 
-class BackFedCombinedSim(Sim2230):
-    """The combined output still measures 0.75 V after the master goes off."""
-
-    def _measure(self, ch: str) -> tuple[float, float]:
-        if ch == "CH1" and ch not in self._live():
-            return 0.75, 0.0
-        return super()._measure(ch)
-
-
-@pytest.mark.parametrize(
-    ("sim_class", "paired_outputs", "lifted"),
-    [(Sim2230, "off", True), (BackFedCombinedSim, "unknown", False)],
-)
-async def test_bench_safe_where_ch2_cannot_be_selected(
-    make_rig, sim_class, paired_outputs, lifted
-):
+@pytest.mark.parametrize("left", [0, 0.75])
+async def test_bench_safe_where_ch2_cannot_be_selected(make_rig, left):
     # R37: in a combined mode, where the 2230 may refuse SELECT CH2, bench_safe
-    # verifies CH2 off by the master and its voltage, and lifts the quarantine;
-    # with voltage still on the combined output both channels are unknown.
-    rig = make_rig(sim_class=sim_class)
+    # verifies CH2 off by the master, and lifts the quarantine, whatever voltage
+    # is left on the combined output.
+    rig = make_rig()
     await rig.initialize()
     panel_on(rig.sim, "CH1", "CH2")
     rig.sim.panel_combine("SERIES")
+    rig.sim.leave_voltage("CH1", left)
     rig.sim.ignore_next("OUTPUT?")
     with pytest.raises(AmbiguousIO):
         await rig.call("status")
@@ -3857,19 +3808,12 @@ async def test_bench_safe_where_ch2_cannot_be_selected(
         if is_write(message) and not message.startswith("INSTRUMENT:SELECT"):
             assert selected != "CH2", message
     assert rig.sim.master is False
-    assert report.outputs == {
-        "CH1": paired_outputs,
-        "CH2": paired_outputs,
-        "V1+V2": paired_outputs,
-        "I1+I2": paired_outputs,
-        "CH3": "off",
-    }
+    assert report.outputs == ALL_OFF
     assert "selection" in report.details["CH2"]
-    assert rig.state.off_verified is lifted
-    assert (rig.state.health is Health.OK) is lifted
-    if not lifted:
-        assert "0.75 V" in report.details["CH2"]
-        assert "CH2 unknown" in rig.busy()
+    assert rig.state.off_verified and rig.state.health is Health.OK
+    said = [note[:19] for note in report.notes if "is still on" in note]
+    assert said == (["CH1 is off, but 0.7", "CH2 is off, but 0.7"] if left else [])
+    assert rig.busy() == []
 
 
 async def test_a_channel_list_turn_off_goes_on_past_a_failed_selection(make_rig):
@@ -3892,7 +3836,7 @@ async def test_a_channel_list_turn_off_goes_on_past_a_failed_selection(make_rig)
 
 async def test_a_channel_not_turned_off_is_off_when_the_master_is(make_rig):
     # R37: a channel whose turn-off selection failed is still off when the master
-    # reads 0 and its voltage is below OFF_VOLTS; nothing is written for it.
+    # reads 0; nothing is written for it.
     rig = make_rig()
     await rig.initialize()
     rig.sim.panel_enable("CH1", True)  # enabled, master off: not live
@@ -4043,33 +3987,6 @@ async def test_condition_notices_are_withdrawn_when_they_clear(make_rig):
     assert live not in rig.state.notices
     assert "CH1 cap 30.1 V (off) → 12.0 V (on)" in rig.state.notices
     assert power_on_notices(rig.state.notices) == []  # ruling R45
-
-
-@pytest.mark.parametrize("deadline", ["measure.voltage", "measure.current"])
-async def test_configure_deadline_keeps_only_verified_off_readings(
-    make_rig, monkeypatch, deadline
-):
-    rig = make_rig()
-    await rig.initialize()
-    query = SequenceContext.query
-
-    def expire(ctx, entry, *args, **kwargs):
-        if entry == deadline:
-            ctx.deadline = ctx.clock() - 1
-        reply = query(ctx, entry, *args, **kwargs)
-        return "?,0,0" if entry == "measure.voltage" else reply
-
-    monkeypatch.setattr(SequenceContext, "query", expire)
-    with pytest.raises(DeadlineExceeded):
-        await rig.call("configure", {"combine": "series"})
-    channels = rig.state.snapshot["channels"]
-    assert channels["CH1"]["live"] == "unknown"
-    assert channels["V1+V2"]["live"] == channels["I1+I2"]["live"] == "unknown"
-    for name in ("CH2", "CH3"):
-        assert channels[name]["live"] == (
-            "off" if deadline == "measure.current" else "unknown"
-        )
-    assert rig.sim.combine == "NONE"
 
 
 async def test_a_deadline_overrun_still_returns_to_local(make_rig):
@@ -4753,6 +4670,7 @@ async def test_recover_clears_when_off_was_verified(make_rig, monkeypatch):
     await rig.initialize()
     panel_on(rig.sim, "CH1")
     rig.sim.panel_select("CH2")
+    rig.sim.leave_voltage("CH3", 3.7)  # the switches alone license it
     lose_the_restore_reply(rig, monkeypatch)
     mark = len(rig.sim.received)
     with pytest.raises(AmbiguousIO):

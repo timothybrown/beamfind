@@ -862,6 +862,7 @@ def _unit_lines(unit: dict) -> list[str]:
         when = f"as read at {_clock(read)}" if read is not None else "never read"
         states = ", ".join(f"{name} {state}" for name, state in outputs.items())
         lines.append(f"  outputs: {states} ({when})")
+    lines += [f"  {line}" for line in (unit.get("voltages") or {}).values()]
     for name in unit.get("no_timer") or []:
         lines.append(f"  {name} on, no timer: it stays on until it is turned off")
     for line in unit.get("limit_lines") or []:

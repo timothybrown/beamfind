@@ -1852,7 +1852,8 @@ MUTANTS = (
         None,
         ((_KEITHLEY, _RAISE_NOT_OFF, _RAISE_NOT_OFF.replace('!= "off"', '== "on"')),),
         _on_each_layout(
-            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-unmeasured]",
+            f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
+            "[{layout}-master unread]",
             f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
             "[{layout}-state unread]",
         ),

@@ -54,9 +54,14 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   unknown state or a cap it can't read or install is skipped with a notice. Once
   remote is proven, a turn-off goes on past a selection it can't prove. The
   master's ``OUTPUT OFF`` needs none. A channel whose selection fails is unknown
-  unless the master reads off and its settled voltage reads below OFF_VOLTS in
-  magnitude. The other channels are still turned off and checked. Every refusal
-  that blocks a write says that bench_safe still turns the outputs off.
+  unless the master reads off. The other channels are still turned off and checked.
+  Every refusal that blocks a write says that bench_safe still turns the outputs
+  off.
+- **Off is what the switches read** (``off_verdict``). The voltage on an output's
+  terminals isn't part of it: a capacitor may still be discharging, or something
+  else in the circuit may drive it. It is measured where the outputs are checked,
+  and each result says what is left on an output that's off (``_voltage_lines``).
+  Only a change of the combine mode needs it low (``_check_combine``).
 - **Notices:** the records of changes ("CH1 cap 30.1 V (off) → 12.0 V (on)") stand
   for the life of the service; a notice about a condition is withdrawn when a later
   reading shows the condition cleared. No standing notice speaks of power-on output
@@ -79,8 +84,10 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
 
       {"observed_at": <wall time>, "master": bool | None, "combine": str | None,
        "posetup": str | None, "selected": "CHn" | None,
+       "voltage_lines": {"CHn": <what is left on an output that's off>, ...},
        "channels": {"CH1": {"volts_set", "amps_set", "enabled", "channel_output",
                             "live" ("on" | "off" | "unknown"), "volts", "amps",
+                            "measured" (whether its voltage was asked for),
                             "vlimit", "vlimit_on", "timer_on", "timer_s"}, ...}}
 
 - **Energizing** (Task 16): ``output_on`` and ``set_live`` (ENERGIZE) and
@@ -99,7 +106,7 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
     bench_safe, a drain or the deadline) disables again the channels it enabled
     (ruling R38), or names those it couldn't; what it says of the master is what
     OUTPUT? last read. After the commit, OUTPUT ON, then each channel is judged as
-    turning off judges it: never off without its voltage below OFF_VOLTS.
+    turning off judges it.
   - ``set_live`` sets the channel's output timer, reads it back armed, and only
     then writes the setpoints, a lowered one first, all after its commit. The supply
     counts a live channel's timer from when the channel went live, and a delay
@@ -410,10 +417,13 @@ KEITHLEY_ROWS: tuple[SupplyRow, ...] = (
 # The published setting resolution, 1 mV and 1 mA: what the 2230 holds.
 QUANTUM = 0.001
 # Builder's numbers (Global Constraints), checked in Task 29: the wait before the
-# readback that verifies turning off, and the voltage below which an output that
-# reads off by state counts as off.
+# readback that verifies turning off, and the voltage left on an output that's off,
+# either way, from which its report says so and its combine mode isn't changed.
 SETTLE_S = 0.5
 OFF_VOLTS = 0.1
+# How near the voltage left is to the setting for a switch that didn't open to be
+# the likely cause, as a part of the setting.
+NEAR_SETTING = 0.05
 # Builder's number: each tool's sequence deadline. MEASURE takes about 0.66 s a query
 # (bench), and turning off reads six of them; a read that gets no reply fails on its
 # own contract's deadline long before this.
@@ -940,35 +950,21 @@ def live_verdict(
 
 
 def off_verdict(
-    master: bool | None,
-    enabled: bool | None,
-    channel_output: bool | None,
-    volts: float | None,
+    master: bool | None, enabled: bool | None, channel_output: bool | None
 ) -> tuple[OutputState, str]:
-    """Turning off's verdict on one channel, with the reason (brief, make_safe step 4).
-
-    Off: the master reads 0, or CHANNEL:OUTPUT? reads 0 with the other state
-    readings sufficient; and its measured voltage is below OFF_VOLTS. A timed-out
-    channel can still be enabled with master on (bench 2026-12-11 17:50Z).
-    On: the master and its state read on. Otherwise unknown. Voltage decides:
-    an open-load channel draws nothing while on (CH2 drives only the scope).
-    """
+    """Turning off's verdict on one channel from its switches, with the reason:
+    ``live_verdict``'s, and off by the master alone where the channel's own readings
+    are missing. A timed-out channel can still be enabled with the master on (bench
+    2026-12-11 17:50Z). Neither the voltage nor the current is any part of it: an
+    output that's off can still have voltage on it, and one that's on with no load
+    draws nothing (CH2 drives only the scope)."""
+    live = live_verdict(master, enabled, channel_output)
+    if live != "unknown":
+        return live, f"{live} by state"
     if channel_output is True and (master is False or enabled is False):
         return "unknown", "its state readings contradict each other"
-    if master is False or (
-        channel_output is False
-        and (enabled is False or (master is True and enabled is True))
-    ):
-        if volts is None:
-            return "unknown", "off by state, but its voltage couldn't be read"
-        if abs(volts) >= OFF_VOLTS:
-            return (
-                "unknown",
-                f"off by state, but it measures {volts:g} V, not below {OFF_VOLTS} V",
-            )
-        return "off", f"off by state and below {OFF_VOLTS} V"
-    if master is True and channel_output is True:
-        return "on", "on by state"
+    if master is False:
+        return "off", "off by the master"
     return "unknown", "its state readings are missing"
 
 
@@ -1067,6 +1063,7 @@ _CHANNEL_FIELDS = (
     "channel_output",
     "live",
     "volts",
+    "measured",
     "amps",
     "vlimit",
     "vlimit_on",
@@ -1365,7 +1362,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self._found_selection: str | None = None
         self._selected: str | None = None
         self._combine: str | None = None
-        self._combining: SequenceContext | None = None
         self._leaving_mode: SequenceContext | None = None
         self._combine_reply = ""  # the wire reply for the framing's messages
         # R67/R69/R71: identity belongs to the physical connection: it is the
@@ -1394,9 +1390,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         # item-level meaning: the worker ends a quarantine on it once bench_safe's
         # item, which ends in local, is done.)
         self._off_read: SequenceContext | None = None
-        # A state-only snapshot cannot settle an interrupted or inconclusive
-        # voltage check. Track the physical channels even across mode changes.
-        self._unverified_voltage: set[str] = set()
         # Remote while held (Design 5.2): whether this framing is in remote, having
         # sent SYSTEM:REMOTE or found it still held (end_write returns to local
         # only then), and the selection the 2230 was
@@ -2400,8 +2393,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel["live"] = live_verdict(
             master, channel["enabled"], channel["channel_output"]
         )
-        if name in self._unverified_voltage and channel["live"] == "off":
-            channel["live"] = "unknown"
+        if channel["live"] == "off":
+            channel["live"], _ = self._switch_verdict(name, master, channel)
         seen.output(channel["live"])
         if not output_only and read_cap:
             self._read_cap(ctx, name, channel)
@@ -2409,9 +2402,27 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel["timer_s"] = _number(ctx.query("output.timer.delay"))
         self._saw(ctx, name, channel["live"], channel["timer_on"])
 
+    def _switch_verdict(
+        self, name: str, master: bool | None, channel: dict[str, Any]
+    ) -> tuple[OutputState, str]:
+        """``off_verdict`` on ``name``. CH1 and CH2 are off only by the master while
+        they are joined, or may be."""
+        state, why = off_verdict(master, channel["enabled"], channel["channel_output"])
+        if (
+            state == "off"
+            and master is not False
+            and name in COMBINED_CHANNELS
+            and self._may_be_paired()
+        ):
+            return (
+                "unknown",
+                "CH1 and CH2 may be joined, and the master didn't read off",
+            )
+        return state, why
+
     @contextmanager
     def _read_selected(
-        self, ctx: SequenceContext, channels: list[str], *, verify_off: bool = False
+        self, ctx: SequenceContext, channels: list[str]
     ) -> Iterator[dict]:
         """Publish the new readings even if selection or a later query fails.
         Keep the snapshot private until the caller finishes filling it."""
@@ -2429,13 +2440,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     self._read_settings(ctx, master, channel, name)
             yield snap
         finally:
-            if verify_off:
-                # A raise interrupted before measuring a channel has no
-                # off verdict for it, even if both state bits were read.
-                for name in channels:
-                    channel = snap["channels"][name]
-                    if channel["volts"] is None and channel["live"] == "off":
-                        channel["live"] = "unknown"
             self._store(ctx, snap)
 
     def _read_channels(
@@ -2516,6 +2520,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     self._invalidate_notices(ctx)
             return
         snap["observed_at"] = time.time()
+        snap["voltage_lines"] = self._voltage_lines(snap)
         # Keep the physical readings separate for cap work and tool readbacks.
         combined: dict[str, dict[str, Any]] = {}
         for pair, live in self._combined_states(snap):
@@ -2553,8 +2558,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 for name, channel in snap["channels"].items():
                     seen = self._readings[name]
                     seen.output(channel["live"])
-                    # An unread voltage can leave the verdict unknown even
-                    # when the master contradicts a previous live skip.
+                    # A channel the check didn't reach is unknown even when
+                    # the master contradicts a previous live skip.
                     if channel["live"] == "unknown" and snap["master"] is False:
                         seen.control(False)
                 self._publish_explanations(ctx)
@@ -2660,24 +2665,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return line + "; kept"
 
     def _pair_read_off(self, snap: dict | None, pair: Combination) -> bool:
-        """For notices, require master off and both settled ALL readings.
-        Status can't select CH2 and the carrier alone can't prove the pair off."""
-        if (
-            not snap
-            or combination_for(self.layout, snap["combine"]) != pair
-            or snap["master"] is not False
-        ):
-            return False
-        for member in pair.members:
-            c = snap["channels"][member]
-            if c["live"] != "off":
-                return False
-            state, _ = off_verdict(
-                snap["master"], c["enabled"], c["channel_output"], c["volts"]
-            )
-            if state != "off":
-                return False
-        return True
+        """For notices, require the master and both members off. Status can't
+        select CH2 and the carrier alone can't prove the pair off."""
+        return bool(
+            snap
+            and combination_for(self.layout, snap["combine"]) == pair
+            and snap["master"] is False
+            and all(snap["channels"][name]["live"] == "off" for name in pair.members)
+        )
 
     def _explanations(self, ctx: SequenceContext, name: str) -> dict[str, str]:
         """Derive this channel's entire standing explanation from its own
@@ -2994,7 +2989,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         self._read_settings(ctx, master, snap["channels"][name], name)
                     except ToolError:
                         snap["channels"][name] = _blank_channel()  # unknown
-                self._refresh_pending_voltages(ctx, snap)
                 if frozen:
                     for name, bench in self._connect_cap_targets(ctx).items():
                         self._install_cap(ctx, name, snap, bench)
@@ -3464,23 +3458,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _raise_readings(
         self, ctx: SequenceContext, channels: list[str]
     ) -> dict[str, dict[str, Any]]:
-        """Each of ``channels``' off verdict (``off_verdict``: its state readings and
-        its measured voltage) and cap, for a raise's gate and its recheck. The
-        shared snapshot read refreshes status; a requested channel's failed
+        """Each of ``channels``' off verdict (``_switch_verdict``) and cap, for a
+        raise's gate and its recheck, with the voltage left there for bench_status.
+        The shared snapshot read refreshes status; a requested channel's failed
         selection stops the caller (ToolError). A reading that fails is None, so
         its verdict or cap is unknown, never off."""
         readings = {}
-        with self._read_selected(ctx, channels, verify_off=True) as snap:
+        with self._read_selected(ctx, channels) as snap:
             self._refresh_other_outputs(ctx, channels, snap)
             for name in channels:
                 channel = snap["channels"][name]
-                self._unverified_voltage.add(name)
-                volts = _number(ctx.query("measure.voltage", {"channel": name}))
-                verdict, why = off_verdict(
-                    snap["master"], channel["enabled"], channel["channel_output"], volts
-                )
+                self._measure_volts(ctx, snap, name)
+                verdict, why = self._switch_verdict(name, snap["master"], channel)
                 channel["live"] = verdict
-                self._record_voltage(name, channel, volts)
                 self._readings[name].output(verdict)
                 self._publish_explanations(ctx, name)
                 readings[name] = {
@@ -3781,12 +3771,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
         """Each channel not read off now, with why: a fresh read in remote, framed
         as ``snapshot`` is, and each channel judged as turning off judges it
-        (``off_verdict``: its state, and its measured voltage below OFF_VOLTS), so
-        a state or voltage that can't be read counts as not off. Then the mode and
-        master are read again (``_confirm_measured``), so a panel change during the
-        measurement never passes as off. A combined output is off only when every
-        member is. Stored as the unit's snapshot; if the read doesn't finish, every
-        channel it had as off is stored unknown, since nothing confirmed it."""
+        (``_switch_verdict``), so a state that can't be read counts as not off. Then
+        the mode and master are read again (``_confirm_measured``), so a panel
+        change during the check never passes as off. A combined output is off only
+        when every member is. Stored as the unit's snapshot; if the read doesn't
+        finish, every channel it had as off is stored unknown, since nothing
+        confirmed it."""
         snap = None
         finished = False
         try:
@@ -3811,22 +3801,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _confirm_measured(
         self, ctx: SequenceContext, snap: dict[str, Any], reasons: dict[str, str]
     ) -> None:
-        """After ``_read_measured``, before its off verdicts count: a paired CH2,
-        which has no state bits, judged as status judges it
-        (``_judge_paired_member``, which reads the mode again), then the master and
-        the mode read again. A channel whose verdict rests on a master or mode
-        that didn't read the same afterwards is unknown, with why in ``reasons``. A
-        mode that isn't one the driver knows (``KNOWN_MODES``), before or after,
-        counts as unreadable: two identical garbled replies say nothing about
-        whether it changed."""
-        paired = snap["channels"].get("CH2")
-        was = None if paired is None else paired["live"]
+        """After ``_read_measured``, before its off verdicts count: CH1 and CH2
+        while joined, judged as status judges them (``_judge_paired_member``, which
+        reads the mode again), then the master and the mode read again. A channel
+        whose verdict rests on a master or mode that didn't read the same afterwards
+        is unknown, with why in ``reasons``. A mode that isn't one the driver knows
+        (``KNOWN_MODES``), before or after, counts as unreadable: two identical
+        garbled replies say nothing about whether it changed."""
+        was = {name: snap["channels"][name]["live"] for name in ("CH1", "CH2")}
         self._judge_paired_member(ctx, snap, measure=False)
-        if paired is not None and paired["live"] != was:
-            reasons["CH2"] = (
-                "it has no state of its own while paired, and the mode didn't read"
-                f" {snap['combine']} again after the measurement"
-            )
+        for name, live in was.items():
+            if snap["channels"][name]["live"] != live:
+                reasons[name] = (
+                    f"CH1 and CH2 are joined, and the mode didn't read"
+                    f" {snap['combine']} again after the measurement"
+                )
         master = _bit(ctx.query("output.state"))
         mode = _combine_mode(ctx.query("instrument.combine"))
         if master is None or master != snap["master"]:
@@ -3874,31 +3863,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return self.idle_snapshot
 
     def idle_snapshot(self, ctx: SequenceContext) -> dict | None:
-        """Refresh outputs like status, without the measurements, but for a paired
-        CH2's: with no state bits it is judged by the master and MEASURE:VOLTAGE?
-        ALL (design §8), optional I/O that a waiting turn-off goes before. A
-        state-only read cannot resolve an earlier failed voltage verification.
-        Leave that verdict standing until a separate call replaces it."""
+        """Refresh outputs like status, without the measurements, but for a joined
+        pair's: CH2 has no state bits, and is judged by the master and the mode read
+        again after MEASURE:VOLTAGE? ALL (design §8), optional I/O that a waiting
+        turn-off goes before."""
         if ctx.remote_hold() != "free" or ctx.turn_off_waiting:
             return None
-        # A paired CH2 had no independent state bits to inspect, even if
-        # the panel has since returned it to independent operation.
-        if self._unverified_voltage:
-            return None
-        previous = ctx.unit.snapshot or {}
-        for name, channel in previous.get("channels", {}).items():
-            if name in self.layout.combined_outputs:
-                # Only the members have state bits and voltage readings.
-                # The fresh snapshot derives both combinations from them.
-                continue
-            if (
-                channel["live"] == "unknown"
-                and live_verdict(
-                    previous["master"], channel["enabled"], channel["channel_output"]
-                )
-                == "off"
-            ):
-                return None
         return self.snapshot(ctx, paired_off=True)
 
     def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
@@ -4030,7 +4000,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 snap["combine"] = self._combine
                 snap["selected"] = self._found_selection
                 self._read_channels(ctx, snap, master, recovering=True)
-                self._refresh_pending_voltages(ctx, snap)
         except DeviceGone:
             raise
         except Exception as e:  # noqa: BLE001 - report failed recovery as WEDGED
@@ -4538,7 +4507,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 if read_mode:
                     self._mode_after_off(ctx, snap)
                 report = SafeReport(
-                    unit=self.unit.name, outputs=outputs, details=details, errors=found
+                    unit=self.unit.name,
+                    outputs=outputs,
+                    details=details,
+                    errors=found,
+                    notes=list(self._voltage_lines(snap).values()),
                 )
         finally:
             try:
@@ -4561,33 +4534,24 @@ class Keithley2230(SupplyLimitsTools, Driver):
         not_turned_off: dict[str, str],
     ) -> tuple[dict[str, OutputState], dict[str, str]]:
         """Read the master, and each channel's two state readings and measured volts
-        and amps; give each channel its verdict. Every channel off sets
+        and amps; give each channel its verdict (``_switch_verdict``). The volts are
+        only for the lines about what is left there. Every channel off sets
         ``off_verified``, and recover's licence (``_off_read``) only if no sign of
         local mode came since the framing's latest remote proof: in series or
         parallel the check's own CH2 selection, which the 2230 ignores, is one, so
         there it grants none. The verdicts stand either way.
 
         A channel whose selection failed, here or when turning it off
-        (``not_turned_off``), is judged by the master and its voltage alone (ruling
-        R37; the brief's step 4): off if the master reads 0 and it measures below
-        OFF_VOLTS, else unknown. Whenever Series or Parallel is possible, read
-        voltage with ALL and omit CH2 current. A standalone CH2 voltage query
-        gets no reply in those modes (R37, bench 2026-12-11 16:23:51Z). If the
-        mode is unreadable, require master off for either member of a possible pair.
-        A failed selection does not stop the other checks (ruling R36(d))."""
+        (``not_turned_off``), is judged by the master alone (ruling R37; the brief's
+        step 4): off if it reads 0, else unknown. Whenever Series or Parallel is
+        possible, read voltage with ALL and omit CH2 current. A standalone CH2
+        voltage query gets no reply in those modes (R37, bench 2026-12-11
+        16:23:51Z). A failed selection does not stop the other checks (ruling
+        R36(d))."""
         snap["master"] = master = _bit(ctx.query("output.state"))
         paired_possible = self._may_be_paired()
-        mode_unreadable = paired_possible and self._combine not in PAIRED_MODES
         if paired_possible:
-            self._unverified_voltage.update(self.layout.channels)
-            combined_volts = _numbers(
-                ctx.query("measure.voltage", {"channel": "ALL"}),
-                len(self.layout.channels),
-            )
-            # Later selections can be interrupted. Keep every voltage now,
-            # leaving each state unknown until its own check runs.
-            for name, volts in zip(self.layout.channels, combined_volts, strict=True):
-                self._record_voltage(name, snap["channels"][name], volts)
+            self._measure_volts(ctx, snap)
         outputs: dict[str, OutputState] = {}
         details: dict[str, str] = {}
         for name in self.layout.channels:
@@ -4602,38 +4566,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else:
                 channel["enabled"] = _bit(ctx.query("output.enable"))
                 channel["channel_output"] = _bit(ctx.query("channel.output"))
-            if paired_possible:
-                volts = channel["volts"]
-            else:
-                self._unverified_voltage.add(name)
-                volts = _number(ctx.query("measure.voltage", {"channel": name}))
-            verdict, reason = off_verdict(
-                master,
-                channel["enabled"],
-                channel["channel_output"],
-                volts,
-            )
+            if not paired_possible:
+                self._measure_volts(ctx, snap, name)
+            verdict, reason = self._switch_verdict(name, master, channel)
             if failed is not None:
                 if verdict == "off" and master is False:
-                    reason = f"{failed}; off by the master and its voltage ({reason})"
+                    reason = f"{failed}; off by the master"
                 else:
                     verdict = "unknown"
                     reason = (
-                        f"{failed}; not off by the master and its voltage ({reason});"
+                        f"{failed}; not off by the master ({reason});"
                         f" {MASTER_OFF.format(unit=self.unit.name)}"
                     )
-            elif (
-                verdict == "off"
-                and master is not False
-                and name in COMBINED_CHANNELS
-                and mode_unreadable
-            ):
-                verdict = "unknown"
-                reason = "the combine mode is unreadable and the master didn't read off"
             channel["live"] = outputs[name] = verdict
-            # A live verdict can also resolve a high reading from ALL.
-            if name in self._unverified_voltage:
-                self._record_voltage(name, channel, volts)
             if verdict != "on":
                 self._forget_live([name])
             if not paired_possible or name != "CH2":
@@ -4779,6 +4724,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
 
     def _check_combine(self, ctx: SequenceContext, snap: dict, target: str) -> None:
+        """Every output must read off. For a change of the mode, CH1 and CH2 must
+        also read under OFF_VOLTS: the supply joins the two or parts them inside, so
+        a battery or a charged capacitor on one could drive the other, whatever the
+        switches say. CH3 is no part of that."""
         reasons = self._read_measured(ctx, snap, snap["master"])
         problems = []
         if snap["master"] is not False:
@@ -4797,9 +4746,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
         if target == self._combine:
             return  # No mode command, so no setpoint reset.
+        entering = self._combination(target)
+        for name, other in (("CH1", "CH2"), ("CH2", "CH1")):
+            volts = snap["channels"][name]["volts"]
+            if volts is not None and abs(volts) < OFF_VOLTS:
+                continue
+            left = (
+                "its voltage wasn't read"
+                if volts is None
+                else f"{volts:g} V is on its terminals"
+            )
+            why = (
+                f"Joining would connect it to {other}"
+                if entering
+                else f"Changing the mode needs CH1 and CH2 under {OFF_VOLTS} V"
+            )
+            problems.append(f"{name} is off, but {left}. {why}.")
+        if problems:
+            raise self._combine_refused(" ".join(problems))
         # The 2230 resets setpoints before any requested settings can take
         # effect (bench 2026-12-19). Pre-lowering cannot prevent this step.
-        entering = self._combination(target)
         for name in (entering.output,) if entering else ("CH1", "CH2"):
             volts, amps = self._limit(name)
             if volts < 1 or amps < 0.1:
@@ -5000,8 +4966,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
     ) -> ConfigureResult:
         """A mode change and the subsequent settings share one remote framing."""
         snap = None
-        if combine is not None:
-            self._combining = ctx
         if combine == "off":
             self._leaving_mode = ctx
         try:
@@ -5017,8 +4981,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 )
                 wants_pair = not wanted.keys().isdisjoint(self.layout.combined_outputs)
                 snap = _blank(self.layout.channels)
-                if target:
-                    self._unverified_voltage.update(self.layout.channels)
                 self._read_state(ctx, snap)
                 if target:
                     self._check_combine(ctx, snap, target)
@@ -5046,7 +5008,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                             unit=self.unit.name,
                             next_step=f"check {self.unit.name}_status before continuing; {STILL_OFF}",
                         )
-                    self._unverified_voltage.update(self.layout.channels)
                     self._read_state(ctx, snap)
                     self._read_measured(ctx, snap, snap["master"])
                     notes.extend(self._combine_changes(previous, snap["channels"]))
@@ -5069,6 +5030,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     # The combine already measured ALL. Confirm its mode before
                     # using that measurement to authorize settings on the pair.
                     self._judge_paired_member(ctx, snap, measure=False)
+                left = self._voltage_lines(snap)
                 plan = self._plan(ctx, snap, wanted, changed)
                 if plan:
                     snap = self._mark_unknown(ctx, snap, [carrier[n] for n in plan])
@@ -5128,6 +5090,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     self._read_state(ctx, snap)
                     if wants_pair:
                         self._judge_paired_member(ctx, snap, measure=True)
+                    # A line from before the settings stands for an output that's
+                    # still off and wasn't measured again.
+                    for name, channel in snap["channels"].items():
+                        if channel["measured"] or channel["live"] != "off":
+                            left.pop(name, None)
+                    left |= self._voltage_lines(snap)
+                notes[:0] = left.values()
                 after = {
                     name: _settings(self._output_reading(snap, name)) for name in names
                 }
@@ -5137,7 +5106,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._forget_written_settings()
             raise
         finally:
-            self._combining = None
             self._leaving_mode = None
             self._store(ctx, snap)
         for name, (volts, amps, enabled) in plan.items():
@@ -5276,119 +5244,92 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._read_settings(ctx, master, snap["channels"][name], name)
         return failed
 
-    def _record_voltage(self, name: str, channel: dict, volts: float | None) -> None:
-        """Only a measurement can resolve a pending voltage check. A live
-        output may have voltage, but an off output must have settled."""
-        channel["volts"] = volts
-        if volts is not None and (abs(volts) < OFF_VOLTS or channel["live"] == "on"):
-            self._unverified_voltage.discard(name)
-        else:
-            self._unverified_voltage.add(name)
-            if channel["live"] == "off":
-                channel["live"] = "unknown"
+    def _measure_volts(
+        self, ctx: SequenceContext, snap: dict[str, Any], channel: str = "ALL"
+    ) -> None:
+        """The voltage on ``channel``'s terminals, or on every channel's, into
+        ``snap``. No verdict rests on it."""
+        names = self.layout.channels if channel == "ALL" else (channel,)
+        for name in names:
+            snap["channels"][name] |= {"measured": True, "volts": None}
+        reply = ctx.query("measure.voltage", {"channel": channel})
+        for name, volts in zip(names, _numbers(reply, len(names)), strict=True):
+            snap["channels"][name]["volts"] = volts
 
-    def _refresh_pending_voltages(self, ctx: SequenceContext, snap: dict) -> None:
-        """On connect or recovery, let a queued turn-off go first. Without
-        the measurement, unresolved off readings stay unknown for cap work."""
-        if not self._unverified_voltage:
-            return
-        try:
-            with ctx.optional_io([]):
-                self._refresh_voltages(ctx, snap)
-        except TurnOffFirst:
-            return
-
-    def _refresh_voltages(self, ctx: SequenceContext, snap: dict) -> None:
-        """Status normally reports the state bits and displays the voltage
-        separately. Only an outstanding verification needs both. A fresh
-        connection or recovery can settle one before further cap work."""
-        volts = _numbers(
-            ctx.query("measure.voltage", {"channel": "ALL"}), len(self.layout.channels)
-        )
-        for name, v in zip(self.layout.channels, volts, strict=True):
+    def _voltage_lines(self, snap: dict[str, Any]) -> dict[str, str]:
+        """What to say of the voltage left on each output that reads off, where it was
+        asked for with this reading: OFF_VOLTS or more either way, or a voltage
+        that wasn't read. A switch that says off and hasn't opened would show the
+        voltage it was set to, so that is said too."""
+        lines = {}
+        for name in self.layout.channels:
             channel = snap["channels"][name]
-            if name not in self._unverified_voltage:
-                channel["volts"] = v
+            volts = channel["volts"]
+            if channel["live"] != "off" or not channel["measured"]:
                 continue
-            channel["live"] = live_verdict(
-                snap["master"], channel["enabled"], channel["channel_output"]
-            )
-            self._record_voltage(name, channel, v)
-            self._readings[name].output(channel["live"])
+            if volts is None:
+                lines[name] = f"{name} is off. Its voltage wasn't read."
+            elif abs(volts) >= OFF_VOLTS:
+                lines[name] = (
+                    f"{name} is off, but {volts:g} V is still on its terminals: it may"
+                    " still be discharging, or something else may be driving it."
+                )
+                try:
+                    held = self._readings[name].volts  # as last read back
+                    near = held >= OFF_VOLTS and (
+                        abs(volts - held) <= NEAR_SETTING * held
+                    )
+                except Exception:  # noqa: BLE001 - never in the way of a turn-off
+                    near = False  # not read back, or a broken notice record
+                if near:
+                    lines[name] += (
+                        " This is about the voltage it was set to, so check at the"
+                        " terminals that it's off."
+                    )
+        return lines
 
     def _judge_paired_member(
         self, ctx: SequenceContext, snap: dict[str, Any], *, measure: bool
     ) -> None:
-        """CH2 has no state bits while paired. Require master off, its settled
-        ALL slot and the same mode after the measurement. Check the carrier's
-        slot too, without promoting missing state bits to an off verdict.
-        When taking ALL here, yield both queries to a waiting turn-off."""
-        channel = snap["channels"].get("CH2")
-        if (
-            channel is None
-            or snap["combine"] not in PAIRED_MODES
-            or snap["master"] is not False
-        ):
+        """CH1 and CH2 while joined, with the master read off: off only if the mode
+        reads the same again. CH2 has no state bits of its own then, so it is off by
+        the master. CH1's missing bits aren't made up for. With ``measure``, take
+        ALL first, and yield both queries to a waiting turn-off."""
+        if snap["combine"] not in PAIRED_MODES or snap["master"] is not False:
             return
+        carrier, channel = snap["channels"]["CH1"], snap["channels"]["CH2"]
         channel["live"] = "unknown"
-        carrier = snap["channels"]["CH1"]
         try:
             with ctx.optional_io([]) if measure else nullcontext():
                 if measure:
-                    reply = ctx.query("measure.voltage", {"channel": "ALL"})
-                    volts = _numbers(reply, len(self.layout.channels))
-                    carrier["volts"] = volts[self.layout.channels.index("CH1")]
-                    channel["volts"] = volts[self.layout.channels.index("CH2")]
-                self._record_voltage("CH1", carrier, carrier["volts"])
-                self._readings["CH1"].output(carrier["live"])
-                if _combine_mode(ctx.query("instrument.combine")) != snap["combine"]:
-                    return
+                    self._measure_volts(ctx, snap)
+                mode = _combine_mode(ctx.query("instrument.combine"))
         except TurnOffFirst:
             return
-        channel["live"], _ = off_verdict(False, None, None, channel["volts"])
+        if mode == snap["combine"]:
+            channel["live"], _ = off_verdict(False, None, None)
+        elif carrier["live"] == "off":
+            carrier["live"] = "unknown"
+            self._readings["CH1"].output("unknown")
 
     def _read_measured(
         self, ctx: SequenceContext, snap: dict[str, Any], master: bool | None
     ) -> dict[str, str]:
         """Every channel's measured volts and amps (two ``ALL`` readings, which need
-        no selection), and its verdict as turning off gives it: on by state; off
-        only with its voltage below OFF_VOLTS (rulings R36 and R37); otherwise
-        unknown. Returns each verdict's reason."""
-        count = len(self.layout.channels)
-        everything = {"channel": "ALL"}
-        volts = _numbers(ctx.query("measure.voltage", everything), count)
-        # A combine starts with every voltage pending. Apply its evidence
-        # before the current query. After output_on or set_live the existing
-        # state verdict stands until the complete measurement pair returns.
-        amps = None
-        if self._combining is not ctx:
-            amps = _numbers(ctx.query("measure.current", everything), count)
+        no selection), and its verdict as turning off gives it (rulings R36 and
+        R37), once both are in. Returns each verdict's reason."""
+        self._measure_volts(ctx, snap)
+        amps = _numbers(
+            ctx.query("measure.current", {"channel": "ALL"}), len(self.layout.channels)
+        )
         reasons = {}
-        for name, v in zip(self.layout.channels, volts, strict=True):
+        for name, a in zip(self.layout.channels, amps, strict=True):
             channel = snap["channels"][name]
-            channel["live"], reasons[name] = off_verdict(
-                master, channel["enabled"], channel["channel_output"], v
-            )
-            if (
-                name == "CH2"
-                and snap["combine"] in PAIRED_MODES
-                and snap["channels"]["CH1"]["live"] == "on"
-                and v is not None
-                and v == snap["channels"]["CH1"]["volts"]
-            ):
-                # ALL repeats the live carrier in CH2's slot. This is neither
-                # a failed off check nor proof of CH2's independent state.
-                # Leave any earlier failed check pending.
-                channel["volts"] = v
-            else:
-                self._record_voltage(name, channel, v)
+            channel["amps"] = a
+            channel["live"], reasons[name] = self._switch_verdict(name, master, channel)
             self._readings[name].output(channel["live"])
             if channel["live"] != "on":
                 self._forget_live([name])
-        if amps is None:
-            amps = _numbers(ctx.query("measure.current", everything), count)
-        for name, a in zip(self.layout.channels, amps, strict=True):
-            snap["channels"][name]["amps"] = a
         return reasons
 
     def _mark_unknown(
@@ -5796,6 +5737,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 unverified = _described(e)
             else:
                 master = snap["master"]
+                for line in self._voltage_lines(snap).values():
+                    ctx.note(line)
                 unverified = ", ".join(
                     f"{name} reads {verdict}"
                     for name, verdict in outputs.items()
@@ -6231,12 +6174,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if timer_on is True:
                 self._live_since[physical] = start
         ctx.set_outcome(status, {"master": master, "live": live})
-        notes = []
+        notes = list(self._voltage_lines(snap).values())
         for name in outputs:
             if name in failed:
                 notes.append(
                     f"{name}'s selection failed after the master went on"
-                    f" ({failed[name]}): judged by the master and its voltage"
+                    f" ({failed[name]}): judged by the master"
                 )
             if name not in channels and live[name] != "off":
                 notes.append(
@@ -6891,7 +6834,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         "due_by": due_wall,
                     },
                 )
-                notes = self._found_notes(ctx, found)
+                notes = [
+                    *self._voltage_lines(snap).values(),
+                    *self._found_notes(ctx, found),
+                ]
                 asked = (
                     "turned off (timer_s none)"
                     if timer.delay is None
@@ -7025,7 +6971,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._read_state(ctx, snap, posetup=True)
                 count = len(self.layout.channels)
                 all_channels = {"channel": "ALL"}
-                self._refresh_voltages(ctx, snap)
+                self._measure_volts(ctx, snap)
                 self._judge_paired_member(ctx, snap, measure=False)
                 if self._combine in PAIRED_MODES:
                     # CH2's own current isn't readable here: ALL's CH2 slot repeats
@@ -7104,7 +7050,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
             model=model,
             firmware=firmware,
             notices=notices,
-            notes=[*untimed, *self._found_notes(ctx, found)],
+            notes=[
+                *self._voltage_lines(snap).values(),
+                *untimed,
+                *self._found_notes(ctx, found),
+            ],
         )
 
     @tool(name="status", title="Supply status", effect=Effect.PASSIVE)

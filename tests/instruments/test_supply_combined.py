@@ -139,32 +139,6 @@ async def test_combined_rows_report_off_only_when_both_members_are(bench):
         assert live["V1+V2"] == live["I1+I2"] == "unknown"
 
 
-async def test_series_is_unknown_when_the_second_voltage_is_unreadable(
-    bench, monkeypatch
-):
-    async with bench() as (app, sim, _path, client):
-        sim.panel_combine("SERIES")
-        reading = sim._reading
-
-        def read(call, quantity, paired_measure=False):
-            if quantity == "volts" and call.args == ("ALL",):
-                return "0,?,0"
-            return reading(call, quantity, paired_measure)
-
-        monkeypatch.setattr(sim, "_reading", read)
-        stopped = await client.call_tool("bench_safe", {})
-        assert not stopped.is_error, text(stopped)
-        report = stopped.structured_content
-        outputs = report["units"]["supply"]["outputs"]
-        assert outputs["CH1"] == "off" and outputs["CH2"] == "unknown"
-        assert outputs["V1+V2"] == "unknown" and not report["all_off"]
-        snapshot = app.workers["supply"].state.snapshot
-        assert snapshot["master"] is False
-        assert snapshot["channels"]["V1+V2"]["live"] == "unknown"
-        status = await client.call_tool("bench_status", {})
-        assert status.structured_content["units"][0]["outputs"] == outputs
-
-
 async def test_lower_and_raise_take_a_combined_row(bench, tmp_path):
     body = raises.body("2230").replace(
         '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 45, amps = 1 }'
@@ -571,32 +545,6 @@ async def test_leaving_a_mode_puts_the_caps_back(bench, managed):
         assert raises.cap(sim, "CH2") == (4.5, True)
 
 
-async def test_configure_keeps_an_unverified_voltage_unknown(bench, monkeypatch):
-    async with bench() as (app, sim, _, client):
-        sim.panel_combine("SERIES")
-        reading = sim._reading
-
-        def read(call, quantity, paired_measure=False):
-            if sim.combine == "NONE" and quantity == "volts" and call.args == ("ALL",):
-                return "?,0,0"
-            return reading(call, quantity, paired_measure)
-
-        monkeypatch.setattr(sim, "_reading", read)
-        result = await client.call_tool(
-            "supply_configure", {"combine": "off", "channels": {"CH3": {"volts": 2}}}
-        )
-        assert not result.is_error, text(result)
-        assert sim.channels["CH3"].volts == 2
-        assert result.structured_content["after"]["CH1"]["live"] == "unknown"
-        state = app.workers["supply"].state
-        for name in ("CH1", "V1+V2", "I1+I2"):
-            assert state.snapshot["channels"][name]["live"] == "unknown"
-        monkeypatch.setattr(sim, "_reading", reading)
-        status = await client.call_tool("supply_status", {})
-        assert not status.is_error, text(status)
-        assert all(c["live"] == "off" for c in state.snapshot["channels"].values())
-
-
 @pytest.mark.parametrize("reply", ["?#!", "Parallel"])
 async def test_configure_rejects_a_final_mode_mismatch(
     bench, managed, monkeypatch, reply
@@ -644,6 +592,7 @@ async def test_off_leaves_track_and_series_from_track_is_refused(bench):
 async def test_the_same_mode_sends_nothing(bench):
     async with bench() as (_, sim, _, client):
         sim.panel_combine("SERIES")
+        sim.leave_voltage("CH1", 3.7)  # nothing is joined or parted
         result = await combine(client, "series")
         assert not result.is_error, text(result)
         assert "already" in text(result) and not combines(sim)
@@ -1051,17 +1000,17 @@ async def test_configure_refuses_a_pair_with_only_ch2_live(bench, rows, name):
         assert sim.live() == {"CH2"}
 
 
-async def test_configure_reports_the_pairs_own_readback(bench, rows, monkeypatch):
+async def test_configure_reports_the_pairs_own_readback(bench, rows):
     async with bench(path=rows) as (_, sim, _, client):
         await enter(client, "series")
-        reading = sim._reading
 
-        def read(call, quantity, paired_measure=False):
-            if quantity == "volts" and sim.channels["CH1"].volts == 35:
-                return "0,?,0"
-            return reading(call, quantity, paired_measure)
+        def written(timeout):
+            # The mode after the readback's measurement can't be read.
+            measured = sim.hold_next("MEASURE:VOLTAGE? ALL")
+            measured.wait = lambda _: sim.garble_next("INSTRUMENT:COMBINE?") or True
+            return True
 
-        monkeypatch.setattr(sim, "_reading", read)
+        sim.hold_next("VOLTAGE 35").wait = written
         result = await client.call_tool(
             "supply_configure", {"channels": {"CH1": {"volts": 35}}}
         )
@@ -1303,9 +1252,7 @@ async def test_a_lost_enable_reply_leaves_the_paired_master_unknown(bench, rows)
         assert "bench_safe still turns the outputs off" in said, said
 
 
-async def test_a_paired_put_back_stop_is_verified_before_it_is_claimed(
-    bench, rows, monkeypatch
-):
+async def test_a_paired_put_back_stop_is_verified_before_it_is_claimed(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
         sim.panel_enable("CH1", True)
@@ -1313,17 +1260,11 @@ async def test_a_paired_put_back_stop_is_verified_before_it_is_claimed(
         task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
         await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
         sim.panel_press_output()
-        reading = sim._reading
-
-        def read(call, quantity, paired_measure=False):
-            if quantity == "volts" and call.args == ("ALL",):
-                return "0,?,0"
-            return reading(call, quantity, paired_measure)
-
-        monkeypatch.setattr(sim, "_reading", read)
+        off = sim.hold_next("OUTPUT OFF")
+        off.wait = lambda timeout: sim.garble_next("OUTPUT?") or True
         release.set()
         said = text(await task)
-        assert "couldn't verify it off (CH2 reads unknown" in said, said
+        assert "couldn't verify it off (CH1 reads unknown" in said, said
         assert "verified off" not in said and not sim.master
         snapshot = app.workers["supply"].state.snapshot
         assert snapshot["channels"]["V1+V2"]["live"] == "unknown"
@@ -1481,8 +1422,8 @@ async def idle_snapshot(app):
 
 
 @pytest.mark.parametrize("tool", ["status", "idle", "configure", "same mode"])
-@pytest.mark.parametrize("fault", ["carrier voltage", "changed mode", "unread mode"])
-async def test_pair_needs_settled_voltages_in_the_same_mode(
+@pytest.mark.parametrize("fault", ["changed mode", "unread mode"])
+async def test_a_pair_reads_off_only_in_the_same_mode(
     bench, rows, monkeypatch, tool, fault
 ):
     async with bench(path=rows) as (app, sim, _, client):
@@ -1497,8 +1438,6 @@ async def test_pair_needs_settled_voltages_in_the_same_mode(
 
         def read(call, quantity, paired_measure=False):
             if quantity == "volts" and call.args == ("ALL",):
-                if fault == "carrier voltage":
-                    return "1,0,0"
                 if fault == "changed mode":
                     sim.panel_combine("PARALLEL")
                 else:
@@ -1522,9 +1461,8 @@ async def test_pair_needs_settled_voltages_in_the_same_mode(
             channels = status.structured_content["channels"]
         else:
             channels = (await idle_snapshot(app))["channels"]
-        assert channels["V1+V2"]["live"] == "unknown"
-        member = "CH1" if fault == "carrier voltage" else "CH2"
-        assert channels[member]["live"] == "unknown"
+        for name in ("CH1", "CH2", "V1+V2"):
+            assert channels[name]["live"] == "unknown"
 
 
 async def test_idle_yields_the_second_mode_read_to_a_stop(bench, rows):
@@ -1562,35 +1500,20 @@ async def test_an_off_combined_supply_reads_idle(bench, rows):
         assert lives == dict.fromkeys(lives, "off"), lives
 
 
-@pytest.mark.parametrize("failed_ch3", [False, True])
-async def test_idle_resolves_ch2_after_the_pair_timer_expires(
-    bench, rows, monkeypatch, failed_ch3
-):
+async def test_idle_resolves_ch2_after_the_pair_timer_expires(bench, rows):
+    """Voltage left on the pair, or a voltage that wasn't read, keeps nothing busy."""
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 5}})
-        reading = sim._reading
-
-        def read(call, quantity, paired_measure=False):
-            reply = reading(call, quantity, paired_measure)
-            if failed_ch3 and quantity == "volts" and call.args == ("ALL",):
-                return reply.rsplit(",", 1)[0] + ",?"
-            return reply
-
-        with monkeypatch.context() as patch:
-            patch.setattr(sim, "_reading", read)
-            on = await turn_on(client, {"V1+V2": (5, 0.1)}, timer_s=5)
+        sim.garble_next("MEASURE:VOLTAGE? ALL")
+        on = await turn_on(client, {"V1+V2": (5, 0.1)}, timer_s=5)
         assert not on.is_error, text(on)
+        sim.leave_voltage("CH1", 3.7)
         app.sleep(6)
         released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         assert not sim.live() and not sim.master
         mark = len(sim.received)
-        if failed_ch3:
-            assert not (await daemon.idle_answer(app, drain=True))["idle"]
-            assert "MEASURE:VOLTAGE? ALL" not in sim.received[mark:]
-            status = await client.call_tool("supply_status", {})
-            assert not status.is_error, text(status)
         assert await daemon.idle_answer(app, drain=True) == {"idle": True}
         snap = app.workers["supply"].state.snapshot
         assert "MEASURE:VOLTAGE? ALL" in sim.received[mark:]

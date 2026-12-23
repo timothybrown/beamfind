@@ -487,17 +487,18 @@ def test_off_needs_this_calls_channel_reading(bench, monkeypatch):
     assert not b._live_now()
     b._end_step()
 
-    # A second stop has fresh master evidence but reads only CH2's voltage.
+    # A second stop reads CH2's own switches off, and never the master.
     def partial(ctx, *_):
-        assert ctx.query("output.state").strip() == "0"
-        ctx.query("measure.voltage", {"channel": "CH2"})
+        driver._select(ctx, "CH2")
+        assert ctx.query("output.enable").strip() == "0"
+        assert ctx.query("channel.output").strip() == "0"
         return dict.fromkeys(b.LAYOUT.channels, "off"), {}
 
-    monkeypatch.setattr(b.app.drivers[p.UNIT], "_off_check", partial)
+    driver = b.app.drivers[p.UNIT]
+    monkeypatch.setattr(driver, "_off_check", partial)
     b.bench_safe()
     errors = p._verdict(b)
-    t.fails(errors, "CH1 off without reading")
-    assert not any("CH2 off without reading" in e for e in errors)
+    t.fails(errors, "CH1 off without reading", "CH2 off without reading")
 
 
 @pytest.mark.parametrize(

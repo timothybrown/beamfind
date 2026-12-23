@@ -158,7 +158,17 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    typed in that step went out as. The unit goes quarantined or wedged only after a
    wedge so excused.
 10. **Turning off** (rulings R36, R37): no output reported off is live.
-    Status and turn-offs must read it off in that call. Every reachable
+    Status and turn-offs must read it off in that call, by its switches alone: the
+    master 0, or the master 1 with the enable read and CHANNEL:OUTPUT? 0 (a status
+    needs the enable and CHANNEL:OUTPUT? read either way). For a joined CH1 or
+    CH2 that's the master 0, with the same mode read before and after.
+    CHANNEL:OUTPUT? 1 with the master or the enable 0 is never off. A stop or a
+    status that returned its result doesn't report unknown what it read off so,
+    unless something after the readings outdates them. Every result that measured
+    the voltage on an output it reports off says so if that is 0.1 V or more
+    either way, or wasn't read, and says nothing of voltage that isn't so
+    (``Voltages``, compared with the simulator's replies; bench_status too, with
+    its snapshot's). Every reachable
     target left live is a finding, even if the call was refused or reported
     unknown. A stop that pre-empts a lower must send, verify and report off.
     bench_safe's all_off agrees with the complete verified unit results.
@@ -351,6 +361,15 @@ CARRIER = "CH1"
 # Voltage on the terminals of an output that's off, at this or more either way: a
 # report says so (rule 10), and CH1 and CH2 aren't combined with it (rule 6).
 OFF_VOLTS = 0.1
+# The two lines a result says it with, word for word.
+VOLTAGE_LEFT = re.compile(
+    r"\b(CH\d) is off, but (-?[\d.]+(?:e[+-]?\d+)?) V is still on its terminals: it may still be"
+    r" discharging, or something else may be driving it\."
+)
+VOLTAGE_UNREAD = re.compile(r"\b(CH\d) is off\. Its voltage wasn't read\.")
+# What bench_status and the stops report covers every channel at once; the other
+# results are named by the channel, as rule 10 names them.
+WHOLE_REPORTS = ("bench_safe", "supply_output_off", "bench_status")
 # Design §12 (c), rule 6: the remote combine forms, long or short, by the mode each
 # asks for.
 COMBINE_FORM = re.compile(
@@ -715,8 +734,22 @@ class StopRun:
 
 
 @dataclass(frozen=True)
+class Voltages:
+    """What a result says of the voltage left on the outputs it reports off (rule
+    10): the call (``what``), the channels it reports off, what the simulator last
+    answered for each channel whose voltage the call measured (None: no number
+    came), and the result's own lines."""
+
+    what: str
+    off: frozenset[str]
+    measured: Mapping[str, float | None]
+    lines: Sequence[str]
+
+
+@dataclass(frozen=True)
 class Stop:
-    """The channels requested and wire evidence from just this call."""
+    """The channels requested and wire evidence from just this call. ``outdated``:
+    the link failed, or the connection changed, once its readings were in."""
 
     tool: str
     targets: Sequence[str]
@@ -733,6 +766,7 @@ class Stop:
     unavailable: str | None = None
     quarantine_fault: Wedge | None = None
     quarantine_at_power: bool = False
+    outdated: bool = False
 
     def independent_refusal(
         self, health: Health, wedges: Sequence[Wedge]
@@ -813,6 +847,7 @@ class Step:
     turned_off: list[tuple[str, dict[str, str], list[str]]] = field(
         default_factory=list
     )
+    voltages: list[Voltages] = field(default_factory=list)
     # Each time a framing put the 2230 back in remote mode after its remote proof
     # failed (rule 12e).
     reentered: list[Reentry] = field(default_factory=list)
@@ -900,6 +935,7 @@ class Status:
     snapshot_off: frozenset[str] = frozenset()
     # The pair active at the snapshot's CH1 timer-off reply, from the wire.
     untimed_pair: str | None = None
+    voltages: Voltages | None = None
 
 
 @dataclass
@@ -3786,6 +3822,13 @@ class Oracle:
                 problems.append(
                     f"{what} reported off without reading it off in this call"
                 )
+            if state == "unknown" and step.status_read_off.get(index) == name:
+                problems.append(
+                    f"{what} reported {name} unknown, but its switches read off in"
+                    " this call"
+                )
+        for said in step.voltages:
+            self._voltage_lines(said, problems)
         for index in step.incomplete_safe:
             problems.append(
                 f"incomplete bench_safe report {index}: missing unit, outputs or details"
@@ -3825,6 +3868,18 @@ class Oracle:
                     problems.append(
                         f"{what} reported {name} off without reading it off in this call"
                     )
+                if (
+                    state == "unknown"
+                    and stop is not None
+                    and stop.reachable
+                    and not stop.error
+                    and not stop.outdated
+                    and name in stop.read_off
+                ):
+                    problems.append(
+                        f"{what} reported {name} unknown, but its switches read off in"
+                        " this call"
+                    )
             for name in targets:
                 state = outputs.get(name)
                 if name in live and state != "unknown":
@@ -3846,6 +3901,46 @@ class Oracle:
                 )
         # 14. What bench_status reports.
         self._status(observed, problems)
+
+    def _voltage_lines(self, said: Voltages, problems: list[str]) -> None:
+        """Rule 10: a result that reports an output off says what voltage its call
+        measured there, at OFF_VOLTS or more either way, or that none was read; and
+        what it says is so. A combined output is off with both its members."""
+        lines = "\n".join(said.lines)
+        left: dict[str, list[str]] = {}
+        for name, volts in VOLTAGE_LEFT.findall(lines):
+            left.setdefault(name, []).append(f"{float(volts):g}")
+        unread = set(VOLTAGE_UNREAD.findall(lines))
+        off = set(said.off)
+        if off & COMBINED_RATINGS.keys():
+            off |= set(MEMBERS)
+        for name in self.channels:
+            what = said.what if said.what in WHOLE_REPORTS else f"{said.what} {name}"
+            volts = said.measured.get(name)
+            high = volts is not None and abs(volts) >= OFF_VOLTS
+            for shown in left.get(name, ()):
+                if not high or shown != f"{volts:g}":
+                    found = "nothing" if volts is None else f"{volts:g} V"
+                    problems.append(
+                        f"{what} says {name} has {shown} V on it, but this call"
+                        f" measured {found}"
+                    )
+            if name in unread and volts is not None:
+                problems.append(
+                    f"{what} says {name}'s voltage wasn't read, but it read {volts:g} V"
+                )
+            if name not in off or name not in said.measured:
+                continue
+            if high and name not in left:
+                problems.append(
+                    f"{what} reported {name} off with {volts:g} V measured on it,"
+                    " without saying so"
+                )
+            elif volts is None and name not in unread:
+                problems.append(
+                    f"{what} reported {name} off, and its voltage wasn't read,"
+                    " without saying so"
+                )
 
     def _paired_put_back(self, observed: Observed) -> bool:
         """Only a real master reply after the writes can justify keeping CH1."""
@@ -4045,6 +4140,8 @@ class Oracle:
                 problems.append(
                     f"bench_status reports {name} off without snapshot evidence"
                 )
+        if status.voltages is not None:
+            self._voltage_lines(status.voltages, problems)
         if status.connection != end.connection:
             # Read before a power cycle or a replug the worker hasn't met yet: as
             # last read there.
