@@ -55,6 +55,11 @@
   each reason is listed, and a lease the caller holds is named as bench_release's
   to end. An instrument that can't be reached doesn't by itself keep it busy, and
   the result names it.
+- **bench_file_edit with ``restart``** runs the same ``App.restart`` as its last step
+  (``_restart_after``), once the entry is written and journaled and nothing of the edit
+  is held any more. An edit that failed never gets there. Whatever keeps the bench from
+  restarting, a failure in the check included, the edit stands and the call succeeds:
+  the result's first words say that it's saved, and an error would invite it again.
 """
 
 import grp
@@ -78,11 +83,13 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictInt,
     StrictStr,
     ValidationError,
     field_validator,
+    model_serializer,
 )
 
 from beamfind.approval_text import checked_text_problem
@@ -176,6 +183,7 @@ EDIT_RUNNING = (
     "the bench file is being edited now (bench_file_edit): try again once that edit"
     " has finished"
 )
+EDIT_TOOL = "bench_file_edit"
 WRITER_BUSY = (
     "another change to the bench file is under way now: try again once it has finished"
 )
@@ -193,12 +201,16 @@ NOT_ACTIVATED = (
 )
 RESTART_NEXT = (
     "Beamfind is restarting to load the bench file. Claude Code reconnects"
-    " automatically within seconds. Check bench_status, then ask the user to run /mcp"
-    " to see a new instrument's tools."
+    " automatically within seconds. Check bench_status, then ask the user to type /mcp,"
+    " pick beamfind and choose Reconnect to see a new instrument's tools."
 )
+CHECK_FAILED = "the check before the restart failed (the service log says why)"
 # The real seconds a removal's item may take: a read of the unit, then the check,
 # which builds the whole service over the edited file.
 EDIT_DEADLINE_S = 60.0
+LIMITS_UNAVAILABLE = "Until then the limits tools are unavailable."
+# How an edit that doesn't restart ends its ``next``.
+TO_APPLY = f" Call bench_restart when the bench is idle. {LIMITS_UNAVAILABLE}"
 # A unit's fields, in the order its table and the changes list them.
 _FIELDS = (
     "driver",
@@ -1459,6 +1471,19 @@ class EditArgs(ToolInput):
             " could be on."
         ),
     )
+    restart: StrictBool = Field(
+        False,
+        description=(
+            "True restarts Beamfind once the entry is saved, if the bench is idle. That"
+            " applies every waiting edit, another session's too, and disconnects every"
+            " session. Their bridges reconnect by themselves. If the bench is busy, the"
+            " entry stays saved, nothing restarts and the result says what to finish"
+            " first. As with bench_restart, the check takes the panel of a load that"
+            " nobody holds for a moment, and connecting again can lower a set voltage"
+            " where a cap was asked for. Give it only with the last edit of a set, after"
+            " telling the user."
+        ),
+    )
     reason: Annotated[
         str,
         Field(min_length=1, max_length=200, description="Why, in one line"),
@@ -1477,6 +1502,19 @@ class EditArgs(ToolInput):
 
 
 class EditResult(ToolResult):
+    # Only where the call asked for a restart. They come first (``_restart_first``).
+    saved: str | None = Field(
+        None, description="That the edit is saved, and whether Beamfind is restarting"
+    )
+    restarting: bool | None = None
+    reasons: list[str] | None = Field(
+        None, description="Everything that kept Beamfind from restarting"
+    )
+    unreached: list[str] | None = Field(
+        None,
+        description="Each instrument Beamfind couldn't reach before it restarted, and"
+        " whether its outputs may be on. Tell the user",
+    )
     action: Literal["add", "change", "remove"]
     unit: str
     changes: list[str] = Field(
@@ -1492,6 +1530,19 @@ class EditResult(ToolResult):
         default_factory=list,
         description="Claude Code allow rules for the new instrument's unmarked tools.",
     )
+
+    @model_serializer(mode="wrap")
+    def _restart_first(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """With a restart asked for, what came of it and what to do next go first, so
+        that Claude reads them first and a cut summary keeps them. Without one, those
+        fields are left out."""
+        whole = handler(self)
+        names = ("saved", "restarting", "reasons", "unreached")
+        first = {name: whole.pop(name) for name in names}
+        if self.saved is None:
+            return whole
+        first = {name: value for name, value in first.items() if value is not None}
+        return {**first, "next": whole.pop("next"), **whole}
 
 
 # bench_file_edit: the steps
@@ -2090,7 +2141,7 @@ def _write(
         op_id=op_id,
         history=str(written.history),
         waiting_for_restart=list(app.waiting_for_restart),
-        next=_next(app, plan),
+        next=_change(app, plan) + TO_APPLY,
         allow_rules=allow_rules,
         notes=notes,
     )
@@ -2293,7 +2344,8 @@ def _addition(
     return driver, _limit_lines(driver), rules
 
 
-def _next(app: App, plan: _Plan) -> str:
+def _change(app: App, plan: _Plan) -> str:
+    """What a written edit changed, and what that means until the restart."""
     unit = plan.unit
     if plan.action == "add":
         change = f"{unit} is in the bench file. Its tools load at the next restart."
@@ -2320,10 +2372,7 @@ def _next(app: App, plan: _Plan) -> str:
             change += " After it, every call still needs a reply with the new serial."
             if _has_outputs(app, unit):
                 change += f" {_never_controlled(unit)}"
-    return (
-        f"{change} Call bench_restart when the bench is idle. Until then the limits"
-        " tools are unavailable."
-    )
+    return change
 
 
 def _never_controlled(unit: str) -> str:
@@ -2335,6 +2384,64 @@ def _never_controlled(unit: str) -> str:
 
 
 async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
+    done = await _edit(call, args)
+    # Only an edit that was written gets here, with nothing of it still held.
+    if args.restart:
+        await _restart_after(call, done)
+    return done
+
+
+async def _restart_after(call: CallContext, done: EditResult) -> None:
+    """The last step of a written edit whose call asked for a restart: bench_restart's
+    own (``App.restart``), counting out this one call. ``done`` then says that the edit
+    is saved, whether Beamfind is restarting, and what to do next. Never an error: the
+    edit stands whatever happens here."""
+    app = call.app
+    answer: dict[str, Any] = {"restarting": False, "reasons": [CHECK_FAILED]}
+    held: list[str] = []
+    try:
+        if app.restart is None:
+            answer["reasons"] = [NOT_ACTIVATED]
+        else:
+            answer = await app.restart(session=call.session, own_call=EDIT_TOOL)
+        if not answer["restarting"]:
+            held = await _held_by(app, call.session.public_id, answer["reasons"])
+    except Exception:
+        log.exception("%s: the edit is saved, but its restart check failed", EDIT_TOOL)
+    unit = done.unit
+    change, unread, _ = done.next.removesuffix(TO_APPLY).partition(
+        f" {_never_controlled(unit)}"
+    )
+    done.restarting = answer["restarting"]
+    done.waiting_for_restart = list(app.waiting_for_restart)
+    saved = {
+        "add": f"{unit} is saved in the bench file",
+        "change": f"The change to {unit} is saved in the bench file",
+        "remove": f"{unit} is removed from the bench file",
+    }[done.action]
+    if done.restarting:
+        done.saved = f"{saved}, and Beamfind is restarting to apply it.{unread}"
+        done.unreached = answer.get("unreached", [])
+        done.next = RESTART_NEXT
+        return
+    done.saved = (
+        f"{saved}, but Beamfind hasn't restarted to apply it. Don't send it again."
+        f"{unread}"
+    )
+    done.reasons = answer["reasons"]
+    release = (
+        f" This session holds {', '.join(held)}: call bench_release." if held else ""
+    )
+    done.next = (
+        "Tell the user what reasons lists, and wait until it has ended."
+        f"{release} Then call bench_restart."
+        f" {LIMITS_UNAVAILABLE} A command that a reason gives for the lab machine is"
+        f" the user's to run, not yours. {change}"
+    )
+
+
+async def _edit(call: CallContext, args: EditArgs) -> EditResult:
+    """bench_file_edit's own work: the file written and journaled, or an error."""
     app = call.app
     if call.authority.route != "prompt":
         raise ToolError(PROMPT_ONLY)
@@ -2418,19 +2525,9 @@ async def _bench_restart(call: CallContext, args: NoArgs) -> RestartResult:
 
 
 async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
-    """The refusal listing every reason, and, if one is a lease the caller holds
-    (one bench_release can end, as it counts them), that bench_release ends it."""
-    assert app.leases is not None
-    entries = await app.lease_call(app.leases.snapshot)
-    held = sorted(
-        {
-            e["unit"]
-            for e in entries
-            if e["holder_id"] == me
-            and e["until_epoch"] is not None
-            and any(r.startswith(f"{e['unit']}: held by ") for r in reasons)
-        }
-    )
+    """The refusal listing every reason, and, if one is a lease the caller holds,
+    that bench_release ends it."""
+    held = await _held_by(app, me, reasons)
     return ToolError(
         f"Beamfind can't restart now: {'; '.join(reasons)}",
         next_step=(
@@ -2439,6 +2536,24 @@ async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
             if held
             else None
         ),
+    )
+
+
+async def _held_by(app: App, me: str, reasons: list[str]) -> list[str]:
+    """The instruments whose lease is among ``reasons`` and is the caller's, so one
+    that bench_release can end, as it counts them."""
+    if not any(": held by " in reason for reason in reasons):
+        return []  # nor does the answer wait on leases that couldn't be read
+    assert app.leases is not None
+    entries = await app.lease_call(app.leases.snapshot)
+    return sorted(
+        {
+            e["unit"]
+            for e in entries
+            if e["holder_id"] == me
+            and e["until_epoch"] is not None
+            and any(r.startswith(f"{e['unit']}: held by ") for r in reasons)
+        }
     )
 
 
@@ -2542,7 +2657,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " energizing operation on it. On the same terms, without_reading_outputs"
                 " removes one whose outputs can't be read. To change any other serial, the"
                 " driver or a cable's USB IDs, remove the instrument and add it again."
-                " Settings stay in effect until bench_restart. After a removal or a"
+                " Settings stay in effect until Beamfind restarts: set restart, or call"
+                " bench_restart. After a removal or a"
                 " corrected serial, use only readings and turn-offs until then. Beamfind"
                 " blocks changes that need approval even under a grant, but some settings"
                 " can still change."
@@ -2576,7 +2692,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " that's off. If the file was edited by hand, only the user should"
                 " run beamfind restart on the lab machine. After Claude Code"
                 " reconnects automatically, check bench_status. Ask the user to"
-                " run /mcp to see new tools."
+                " type /mcp, pick beamfind and choose Reconnect to see new tools."
             ),
             input_model=NoArgs,
             output_model=RestartResult,

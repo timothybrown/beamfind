@@ -65,7 +65,7 @@ App is built once, before the first is accepted (Design 5.1).
   or gave another instrument serial, is ``retiring``: ``authorize`` refuses its every
   energizing commit, so until the restart it only reads and turns off. An edit that
   goes ahead because the unit never passed identity retires it before the rename
-  (``retire_unidentified``). ``restart`` is bench_restart's way to that
+  (``retire_unidentified``). ``restart`` is the tools' way to that
   restart, which the daemon sets only when systemd starts the service again.
 - **No turn-off waits on an edit's disk work.** An edit in the setup tools' thread
   holds the writer's lock across reads, a check and writes. Every caller of the
@@ -336,7 +336,7 @@ class App:
         # Set first by stop(), or by the daemon's drain_if_idle, so the server
         # refuses new calls (Task 22).
         self.draining = False
-        # bench_restart's restart (``daemon.restart_if_idle``, bound), set by the
+        # The tools' restart (``daemon.restart_if_idle``, bound), set by the
         # daemon only when systemd starts the service again; None otherwise.
         self.restart: Callable[..., Awaitable[dict]] | None = None
         # The calls past the server's draining check, by tool name (module

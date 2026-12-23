@@ -98,8 +98,8 @@ async def served(path):
         yield app, client
 
 
-async def edit(client, unit, *, before=None, after=None, reason=REASON):
-    arguments = {"instrument": unit, "reason": reason}
+async def edit(client, unit, *, before=None, after=None, reason=REASON, **more):
+    arguments = {"instrument": unit, "reason": reason, **more}
     if before is not None:
         arguments["before"] = before
     if after is not None:
