@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from itertools import islice
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -115,13 +116,6 @@ _AUDIT_RECORDS = {
     },
     "reauthorize_finished": {"wall_time": _NUMBER, "unit": _TEXT, "result": _TEXT},
 }
-# The busy markers' two kinds. The line of every record of either kind contains
-# _BUSY (in its type), so busy_until parses only the lines that do.
-_BUSY_KINDS = ("busy", "busy_cleared")
-_BUSY = b"busy"
-# The same for a re-authorization's start and end (reauthorize_pending).
-_REAUTHORIZE_KINDS = ("reauthorize_started", "reauthorize_finished")
-_REAUTHORIZE = b"reauthorize"
 
 
 def public_id(token: str) -> str:
@@ -395,28 +389,12 @@ class Journal:
         a long operation, ``reason``, that a query mustn't interrupt. It is synced
         before it returns, so it is on disk before the operation's first byte is
         asked for. Any failure raises JournalError."""
-
-        def record() -> dict:
-            return {
-                "type": "busy",
-                "wall_time": time.time(),
-                "unit": unit,
-                "until_wall": until_wall,
-                "reason": reason,
-            }
-
-        with self._lock:
-            self._append(self._audit, "busy", record, sync=True)
+        self._mark("busy", unit, until_wall=until_wall, reason=reason)
 
     def busy_cleared(self, unit: str) -> None:
         """Record, durably, that ``unit``'s busy marker no longer stands: its operation
         has ended. Any failure raises JournalError."""
-
-        def record() -> dict:
-            return {"type": "busy_cleared", "wall_time": time.time(), "unit": unit}
-
-        with self._lock:
-            self._append(self._audit, "busy_cleared", record, sync=True)
+        self._mark("busy_cleared", unit)
 
     def reauthorize_started(
         self,
@@ -432,36 +410,30 @@ class Journal:
         these IDs, serial and devnum) is about to be re-authorized: deauthorized,
         then authorized again. Synced before it returns, so before the device is
         deauthorized. Any failure raises JournalError."""
-
-        def record() -> dict:
-            return {
-                "type": "reauthorize_started",
-                "wall_time": time.time(),
-                "unit": unit,
-                "usb_path": usb_path,
-                "vid": vid,
-                "pid": pid,
-                "serial": serial,
-                "devnum": devnum,
-            }
-
-        with self._lock:
-            self._append(self._audit, "reauthorize_started", record, sync=True)
+        self._mark(
+            "reauthorize_started",
+            unit,
+            usb_path=usb_path,
+            vid=vid,
+            pid=pid,
+            serial=serial,
+            devnum=devnum,
+        )
 
     def reauthorize_finished(self, unit: str, result: str) -> None:
         """Record, durably, how ``unit``'s re-authorization ended, in words: once it
         is recorded, no start-up finishes it. Any failure raises JournalError."""
+        self._mark("reauthorize_finished", unit, result=result)
+
+    def _mark(self, kind: str, unit: str, **fields: object) -> None:
+        """Append a record that marks where a long operation or a re-authorization
+        starts or ends, synced before this returns: the next start-up acts on it."""
 
         def record() -> dict:
-            return {
-                "type": "reauthorize_finished",
-                "wall_time": time.time(),
-                "unit": unit,
-                "result": result,
-            }
+            return {"type": kind, "wall_time": time.time(), "unit": unit, **fields}
 
         with self._lock:
-            self._append(self._audit, "reauthorize_finished", record, sync=True)
+            self._append(self._audit, kind, record, sync=True)
 
     def reauthorize_pending(self, unit: str) -> dict | None:
         """``unit``'s newest ``reauthorize_started`` record, if no
@@ -471,10 +443,9 @@ class Journal:
         It reads as ``busy_until`` does: back from the end only as far as it must,
         parsing only the lines that contain ``reauthorize``. A log that can't be
         read raises JournalError."""
-        record = self._newest(unit, _REAUTHORIZE, _REAUTHORIZE_KINDS)
-        if record is None or record["type"] == "reauthorize_finished":
-            return None
-        return record
+        return self._unended(
+            unit, b"reauthorize", "reauthorize_started", "reauthorize_finished"
+        )
 
     def busy_until(self, unit: str) -> float | None:
         """The ``until_wall`` of ``unit``'s busy marker, if one stands: its newest
@@ -488,34 +459,16 @@ class Journal:
         ``recent_audit`` does. A marker torn by a crash is one: it was never synced,
         so nothing was sent under it. A log that can't be read raises JournalError.
         """
-        record = self._newest(unit, _BUSY, _BUSY_KINDS)
-        if record is None or record["type"] == "busy_cleared":
-            return None
-        return float(record["until_wall"])
+        record = self._unended(unit, b"busy", "busy", "busy_cleared")
+        return None if record is None else float(record["until_wall"])
 
-    def _newest(self, unit: str, marker: bytes, kinds: tuple[str, ...]) -> dict | None:
-        """``unit``'s newest audit record of one of ``kinds``, every line of which
-        contains ``marker``, or None if there's none. It reads back from the end only
-        as far as it must and parses only the lines that contain ``marker``; a bad
-        line among those is skipped and reported. A log that can't be read raises
-        JournalError."""
+    def _unended(self, unit: str, marker: bytes, start: str, end: str) -> dict | None:
+        """``unit``'s newest ``start`` record, unless an ``end`` for the unit comes
+        after it. Every line of either kind contains ``marker``."""
         with self._lock:
-            try:
-                with self._audit.open("rb") as f:
-                    for offset, line in _lines_from_end(f):
-                        if marker not in line:
-                            continue
-                        record = _record(line, _AUDIT_RECORDS)
-                        if record is None:
-                            number = self._audit_line_number(f, offset)
-                            self._report(self._audit, number, len(line))
-                            continue
-                        if record["type"] in kinds and record["unit"] == unit:
-                            return record
-            except FileNotFoundError:
-                return None
-            except OSError as e:
-                raise JournalError(f"{self._audit}: can't read it: {e}") from e
+            for record in self._audit_from_end(marker):
+                if record["unit"] == unit and record["type"] in (start, end):
+                    return record if record["type"] == start else None
         return None
 
     def recent_audit(self, limit: int) -> list[dict]:
@@ -526,27 +479,33 @@ class Journal:
         """
         if limit < 1:
             raise ValueError(f"recent_audit: limit must be at least 1, not {limit}")
-        records = []
         with self._lock:
-            try:
-                with self._audit.open("rb") as f:
-                    for offset, line in _lines_from_end(f):
-                        record = _record(line, _AUDIT_RECORDS)
-                        if record is None:
-                            number = self._audit_line_number(f, offset)
-                            self._report(self._audit, number, len(line))
-                            continue
-                        records.append(record)
-                        if len(records) == limit:
-                            break
-            except FileNotFoundError:
-                return []
-            except OSError as e:
-                raise JournalError(f"{self._audit}: can't read it: {e}") from e
+            records = list(islice(self._audit_from_end(), limit))
         records.reverse()
         return records
 
     # The helpers below are called with the lock held.
+
+    def _audit_from_end(self, marker: bytes = b"") -> Iterator[dict]:
+        """The audit log's records, newest first, reading back only as far as the
+        caller goes and parsing only the lines that contain ``marker``. A bad line
+        among those is skipped and reported. A missing log has none; one that
+        can't be read raises JournalError."""
+        try:
+            with self._audit.open("rb") as f:
+                for offset, line in _lines_from_end(f):
+                    if marker not in line:
+                        continue
+                    record = _record(line, _AUDIT_RECORDS)
+                    if record is None:
+                        number = self._audit_line_number(f, offset)
+                        self._report(self._audit, number, len(line))
+                        continue
+                    yield record
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            raise JournalError(f"{self._audit}: can't read it: {e}") from e
 
     def _append(
         self, path: Path, kind: str, build: Callable[[], dict], *, sync: bool
