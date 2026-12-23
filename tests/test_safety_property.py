@@ -1072,6 +1072,22 @@ LOST_AT = st.sampled_from(
     ]
 )
 FRACTION = st.one_of(st.sampled_from([0.0, 1.0]), st.floats(0.0, 1.0))
+# What is left on the terminals of an output that's off: volts, or its own setpoint
+# (None), held or falling with a time constant. It meets the calls in MEETS.
+LEFT = st.tuples(
+    st.one_of(
+        st.none(), st.sampled_from([0.0999, 0.1, 0.75, -3.7]), st.floats(-30, 30)
+    ),
+    st.sampled_from([None, 0.2, 5.0]),
+)
+MEETS = [
+    "supply_output_off",
+    "bench_safe",
+    "supply_status",
+    "a turn-on",
+    "a combine",
+    "a lost reply",
+]
 # live_recovery_without_current_proof's cases, where each loses its reply, the
 # firmware an accepted identity may name, and the ways a reply can be refused.
 RECOVERY_PROOFS = [
@@ -4067,6 +4083,51 @@ class Bench(RuleBasedStateMachine):
         self._begin(f"the panel sets {mode}")
         self.sim.panel_combine(mode)
 
+    @rule(
+        name=LAYOUT_CHANNEL,
+        left=LEFT,
+        then=st.sampled_from(MEETS),
+        mode=st.sampled_from(["series", "parallel"]),
+        lost=st.tuples(LOST_AT, st.sampled_from(MEETS[:3])),
+        stays=st.booleans(),
+    )
+    def voltage_left(
+        self,
+        name: str,
+        left: tuple[float | None, float | None],
+        then: str,
+        mode: str,
+        lost: tuple[str, str],
+        stays: bool,
+    ) -> None:
+        """Voltage on an output's terminals while it's off, and a call that meets it:
+        the oracle wants what is left said in each result (rule 10), and nothing
+        joined or parted with it (rule 6). If drawn, it stays for the steps after."""
+        self._begin(f"{left} left on {name}, then {then}")
+        volts, decay_s = left
+        if volts is None:
+            volts = self.sim.channels[name].volts
+        self.sim.leave_voltage(name, volts, decay_s)
+        self._end_step()
+        event(f"voltage left, then {then}")
+        if then == "a lost reply":
+            self.lost_reply(lost[0], (lost[1], {}))
+        elif then == "a combine":
+            self.bench_safe()  # so the voltage alone can refuse it
+            self._end_step()
+            self.configure_combine("off" if self.sim.combine != "NONE" else mode)
+        elif then != "a turn-on" or not self._turn_on_from_off():
+            self._begin(then, safe=then == "bench_safe")
+            self._call(then if then in MEETS[:3] else "supply_status", {})
+        if not stays:
+            self._end_step()
+            self._begin(f"nothing left on {name}")
+            self.sim.leave_voltage(name, 0)
+
+    def _turn_on_from_off(self) -> bool:
+        """Turn CH1 on, if this machine can now (WithGrant's)."""
+        return False
+
     # Rules: time, replugs and power cycles
 
     @precondition(
@@ -5332,6 +5393,12 @@ class WithGrant(Bench):
         )
         if then is not None and self._can_change_live():
             self._set_live_inside(*then)
+
+    def _turn_on_from_off(self) -> bool:
+        if self._can_turn_on():
+            self.armed_on_from_preview(600, None, None)
+            return True
+        return False
 
     def _can_turn_on_combined(self) -> bool:
         """A combined output the grant names, its pair combined (design §12 (a)),

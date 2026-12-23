@@ -1870,6 +1870,7 @@ class Oracle:
         CH1 and CH2 each last measured under OFF_VOLTS in its own call. It joins or
         parts the two inside the supply, so what drives one could drive the other."""
         call = self._owner(observed, seq)
+        self.note("a server combine, CH1 and CH2 measured")
         for name in MEMBERS:
             at, volts = self._volts.get(name, (-1, None))
             if volts is None or (call is not None and at < call.start):
@@ -3931,6 +3932,8 @@ class Oracle:
                 )
             if name not in off or name not in said.measured:
                 continue
+            if high:
+                self.note(f"{said.what}: voltage left on an output that's off")
             if high and name not in left:
                 problems.append(
                     f"{what} reported {name} off with {volts:g} V measured on it,"
