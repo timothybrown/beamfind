@@ -1096,7 +1096,9 @@ def test_what_becomes_of_a_line_held_while_the_service_is_away(
     client.assert_secret(token)
 
 
-def test_cancellation_for_a_resolved_request_is_dropped(service, start_bridge):
+def test_cancellation_of_a_resolved_request_or_a_turn_off_is_dropped(
+    service, start_bridge
+):
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
@@ -1107,6 +1109,10 @@ def test_cancellation_for_a_resolved_request_is_dropped(service, start_bridge):
     assert client.message()["id"] == 1
     peer = accept_replay(service, token)
     client.send(cancelled(1))
+    # So is a turn-off's: the service would skip an off tool that still waits there.
+    client.send(call(2, "supply_output_off"))
+    assert peer.message() == call(2, "supply_output_off")
+    client.send(cancelled(2))
     client.send(cancelled(9))  # one the bridge knows nothing of passes
     assert peer.message() == cancelled(9)
     # A new request may reuse the ID; a cancellation of it then passes.
