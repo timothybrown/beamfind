@@ -1059,9 +1059,10 @@ async def test_a_taken_back_connect_whose_reading_fails_still_says_so(
     assert notice in rig.state.notices, rig.state.notices
 
 
+@pytest.mark.parametrize("last", ["on", "unknown"])
 @base.layouts
 async def test_prepare_cap_rereads_the_channel(
-    make_rig, unit_config, layout, monkeypatch
+    make_rig, unit_config, layout, monkeypatch, last
 ):
     rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
     await rig.initialize()
@@ -1070,19 +1071,21 @@ async def test_prepare_cap_rereads_the_channel(
     rig.sim.panel_set(managed, volts=0, amps=0)
     check_on = rig.driver._check_on
 
-    def check_then_press_output(ctx, snap, channels, stated, timer_s, *, combine_reply):
+    def check_then_change(ctx, snap, channels, stated, timer_s, *, combine_reply):
         result = check_on(
             ctx, snap, channels, stated, timer_s, combine_reply=combine_reply
         )
-        if timer_s is None:
+        if timer_s is None and last == "on":
             panel_on(rig.sim, managed)
+        elif timer_s is None:
+            rig.sim.garble_next("CHANNEL:OUTPUT?")
         return result
 
-    monkeypatch.setattr(rig.driver, "_check_on", check_then_press_output)
+    monkeypatch.setattr(rig.driver, "_check_on", check_then_change)
     mark = len(rig.sim.received)
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError, match=f"because the channel reads {last}"):
         await rig.call("output_on", base.output_on_args(managed, 0, 0))
-    assert rig.sim.live() == {managed}
+    assert rig.sim.live() == ({managed} if last == "on" else set())
     assert caps_written(rig.sent_since(mark)) == []
     assert rig.sim.channels[managed].vlimit == 5.0
 

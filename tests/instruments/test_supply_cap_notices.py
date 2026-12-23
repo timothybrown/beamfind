@@ -362,9 +362,18 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
         assert targets(await supply_notices(client)) == [f"{value} V"]
 
 
-async def test_a_raise_does_not_move_a_cap_once_its_channel_is_live(bench, monkeypatch):
-    """CH1 reads off, then is turned on at the panel just before the raise would
-    write its cap: the cap keeps its value, and is said to be missing."""
+@pytest.mark.parametrize(
+    ("change", "missing"),
+    [({"volts": 4}, ["4 V"]), ({"supply_volts_cap": False}, [])],
+    ids=["move", "drop"],
+)
+@pytest.mark.parametrize("last", ["unknown", "live"])
+async def test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off(
+    bench, monkeypatch, last, change, missing
+):
+    """CH1 reads off. Just before the raise would write its cap, CH1 can't be read, or
+    is turned on at the panel: the cap stays as it was, and is said to be missing if
+    the bench file still asks for one."""
     async with bench(audit=True, volts=3) as (app, sim, _, client):
         sim.panel_set_vlimit("CH1", 6, True)
         query = SequenceContext.query
@@ -372,15 +381,20 @@ async def test_a_raise_does_not_move_a_cap_once_its_channel_is_live(bench, monke
         def on_after_its_reading(ctx, entry, *args):
             reply = query(ctx, entry, *args)
             if entry == "measure.voltage" and app.limits_revision["supply"]:
-                sim.panel_enable("CH1", True)
-                sim.panel_on("CH1")
+                if last == "unknown":
+                    sim.garble_next("CHANNEL:OUTPUT?")
+                else:
+                    sim.panel_enable("CH1", True)
+                    sim.panel_on("CH1")
             return reply
 
         monkeypatch.setattr(SequenceContext, "query", on_after_its_reading)
-        result = await raise_to(app, client, {"CH1": {"volts": 4}})
-        assert sim.channels["CH1"].vlimit == 6
-        assert not result.is_error and sim.live() == {"CH1"}, text(result)
-        assert targets(await supply_notices(client)) == ["4 V"]
+        result = await raise_to(app, client, {"CH1": change})
+        cap = sim.channels["CH1"]
+        assert (cap.vlimit, cap.vlimit_on) == (6, True)
+        assert not result.is_error, text(result)
+        assert sim.live() == ({"CH1"} if last == "live" else set())
+        assert targets(await supply_notices(client)) == missing
 
 
 @pytest.mark.parametrize("last", ["unknown", "live"])

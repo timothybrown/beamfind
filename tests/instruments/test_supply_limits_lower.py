@@ -1591,6 +1591,27 @@ async def test_waiting_cap_stands_until_confirmed(bench, session, case):
             assert "next connection" in pending and "output_on" in pending
 
 
+async def test_a_lower_leaves_a_cap_that_may_be_on(bench, monkeypatch):
+    """The panel set CH1's cap to 2 V. A lower to 3 V that reads the value, but not
+    whether the cap is on, leaves it: writing 3 V could loosen it."""
+    async with bench() as (app, sim, _path, client):
+        sim.panel_set_vlimit("CH1", 2, True)
+        commit = app.commit_bench
+
+        def commit_then_garble(*args):
+            written = commit(*args)
+            sim.garble_next("VOLTAGE:LIMIT:STATE?")
+            return written
+
+        monkeypatch.setattr(app, "commit_bench", commit_then_garble)
+        result = await lower(client, {"CH1": {"volts": 3}})
+        assert not result.is_error, text(result)
+        cap = sim.channels["CH1"]
+        assert (cap.vlimit, cap.vlimit_on) == (2, True)
+        notices = result.structured_content["notices"]
+        assert any("CH1's cap couldn't be read" in n for n in notices), notices
+
+
 @pytest.mark.parametrize("change", ["raise", "drop", "lower"])
 async def test_waiting_cap_follows_the_new_policy_even_if_a_stop_is_queued(
     bench, session, change

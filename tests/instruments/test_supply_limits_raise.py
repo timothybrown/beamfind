@@ -264,15 +264,46 @@ async def test_raise_refused_on_live_or_unknown(bench, capped, case):
             assert "the raise was never applied" in json.dumps(op["outcome_detail"])
 
 
-async def test_raise_refused_when_its_cap_cannot_be_read(bench, capped):
+@pytest.mark.parametrize("unread", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+async def test_raise_refused_when_its_cap_cannot_be_read(bench, capped, unread):
     async with bench() as (app, sim, path, client):
         original = path.read_bytes()
-        sim.garble_next("VOLTAGE:LIMIT?")
+        sim.garble_next(unread)
         result = await raise_to(app, client, {capped: {"volts": 5.0}})
         assert result.is_error
         assert f"{capped}'s cap couldn't be read" in text(result), text(result)
         assert UNCHANGED in text(result)
         no_change(app, path, original)
+
+
+@pytest.mark.parametrize(
+    ("read", "then"),
+    [
+        ((3.6, False), (3.6, True)),
+        ((3.6, True), (3.6, False)),
+        ((3.6, True), (3, True)),
+    ],
+    ids=["switched on", "switched off", "lowered"],
+)
+async def test_raise_refused_when_the_panel_changes_its_cap(bench, capped, read, then):
+    """The cap changes once the intent is written. It isn't the cap that the raise
+    was checked against, so it stays as the panel set it."""
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        sim.panel_set_vlimit(capped, *read)
+        intent = app.journal.intent
+
+        def then_change(*args, **kwargs):
+            op_id = intent(*args, **kwargs)
+            sim.panel_set_vlimit(capped, *then)
+            return op_id
+
+        app.journal.intent = then_change
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        assert result.is_error and f"{capped}'s cap read" in text(result), text(result)
+        assert cap_writes(sim, mark) == [] and cap(sim, capped) == then
+        no_change(app, path, original, journaled=True)
 
 
 async def test_raise_switches_a_cap_off(bench, capped):
@@ -1157,7 +1188,9 @@ async def test_a_garbled_cap_read_back_stands_when_a_turn_off_waits(
 # A next step names no target it can't stand behind (fix round 2)
 
 
-def garble_caps_after_the_rename(app, sim, capped, *, read_back: bool):
+def garble_caps_after_the_rename(
+    app, sim, capped, *, read_back: bool, unread="VOLTAGE:LIMIT?"
+):
     """Garble the follow's cap reading once the file is written, and with
     ``read_back`` the read-back's too. Returns a function that undoes it."""
     driver = app.drivers["supply"]
@@ -1165,7 +1198,7 @@ def garble_caps_after_the_rename(app, sim, capped, *, read_back: bool):
 
     def commit_then_garble(*args):
         written = commit(*args)
-        sim.garble_next("VOLTAGE:LIMIT?")
+        sim.garble_next(unread)
         return written
 
     def garble_then_read(ctx, channels):
@@ -1190,14 +1223,20 @@ async def follow_the_step(app, client, capped, to: float) -> None:
     assert not again.is_error, text(again)
 
 
-async def test_a_cap_unread_in_the_follow_gets_the_step_of_its_read_back(bench, capped):
-    """The follow can't read a 2 V cap, kept tighter than the old 3.6 V limit,
-    but the read-back reads it: the step names 2 V, from that reading, not the old
-    limit, and following it moves the cap (Sol's reproduction)."""
+@pytest.mark.parametrize("unread", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+async def test_a_cap_unread_in_the_follow_gets_the_step_of_its_read_back(
+    bench, capped, unread
+):
+    """The follow can't read a 2 V cap, kept tighter than the old 3.6 V limit, or
+    can't read whether it is on. But the read-back reads it: the step names 2 V, from
+    that reading, not the old limit, and following it moves the cap (Sol's
+    reproduction)."""
     async with bench() as (app, sim, _path, client):
         sim.panel_set_vlimit(capped, 2.0, True)
         sim.panel_set(capped, volts=1.0, amps=0.1)
-        undo = garble_caps_after_the_rename(app, sim, capped, read_back=False)
+        undo = garble_caps_after_the_rename(
+            app, sim, capped, read_back=False, unread=unread
+        )
         try:
             first = await raise_to(app, client, {capped: {"volts": 5.0}})
         finally:

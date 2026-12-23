@@ -2666,12 +2666,13 @@ async def test_connect_leaves_a_live_channel_cap_alone(make_rig):
     assert status.channels["CH2"].found_on is False
 
 
-async def test_connect_skips_a_cap_it_cannot_read(make_rig):
-    # A cap that can't be read isn't written: writing it could loosen it. It is
-    # skipped with a notice, and on_connect doesn't fail, so nothing that turns
-    # outputs off is refused (ruling R36(a)).
+@pytest.mark.parametrize("unread", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+async def test_connect_skips_a_cap_it_cannot_read(make_rig, unread):
+    # A cap whose value or state can't be read isn't written: writing it could
+    # loosen it. It is skipped with a notice, and on_connect doesn't fail, so nothing
+    # that turns outputs off is refused (ruling R36(a)).
     rig = make_rig()
-    rig.sim.garble_next("VOLTAGE:LIMIT?")  # CH1's, during on_connect's stock
+    rig.sim.garble_next(unread)  # CH1's, during on_connect's stock
     await rig.initialize()
     assert rig.sim.channels["CH1"].vlimit_on is False
     assert rig.sim.channels["CH2"].vlimit_on is True
