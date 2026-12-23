@@ -104,6 +104,7 @@ from beamfind.limit_changes import (
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
+from beamfind.words import listed
 from beamfind.workers import (
     Cancelled,
     Health,
@@ -127,13 +128,6 @@ GRANT_TIMER_NOTE = (
     "Each armed turn-on or live change sets a timer due by the grant's"
     " expiry. Turning off needs Beamfind running, the computer awake and USB connected."
 )
-
-
-def _listed(names: Iterable[str]) -> str:
-    names = list(names)
-    if len(names) < 2:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _described(error: BaseException) -> str:
@@ -980,7 +974,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         stay = "stays" if len(channels) == 1 else "stay"
         return (
             f"Beamfind can't reach {self.unit.name} to send or verify a turn-off."
-            f" {_listed(channels)} {stay} unknown until read. {self.panel_stop()}"
+            f" {listed(channels)} {stay} unknown until read. {self.panel_stop()}"
         )
 
     def on_link_failure(self, ctx: SequenceContext) -> None:
@@ -1231,11 +1225,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channels, lacking = self._named(args.channels)
         if not channels:
             raise ToolError(
-                f"Nothing was sent: {unit} has no channel {_listed(lacking)}. It has"
-                f" only {_listed(self.unit.limits)}.",
+                f"Nothing was sent: {unit} has no channel {listed(lacking)}. It has"
+                f" only {listed(self.unit.limits)}.",
                 unit=unit,
                 next_step=(
-                    f"Name {_listed(self.unit.limits)} or omit channels to request a"
+                    f"Name {listed(self.unit.limits)} or omit channels to request a"
                     f" stop on all switchable outputs. {self._still_off()}"
                 ),
             )
@@ -1245,7 +1239,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             for name in lacking:
                 ctx.note(
                     f"{name} isn't a channel of {unit}, which has only"
-                    f" {_listed(self.unit.limits)}, so there was nothing to turn off"
+                    f" {listed(self.unit.limits)}, so there was nothing to turn off"
                     " there"
                 )
             left = [ch for ch in channels if report.outputs.get(ch) != "off"]
@@ -1299,7 +1293,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         for name in lacking:
             raised.add_note(
                 f"{name} isn't a channel of {unit}, which has only"
-                f" {_listed(self.unit.limits)}"
+                f" {listed(self.unit.limits)}"
             )
         shown = [
             str(raised),
@@ -1584,7 +1578,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         found = [mode for mode, external in current.external_inputs.items() if external]
         unread = [m for m, e in current.external_inputs.items() if e is None]
         if found or unread:
-            what = _listed([*found, *(f"{m} (unread)" for m in unread)])
+            what = listed([*found, *(f"{m} (unread)" for m in unread)])
             raise ToolError(
                 f"{channel} has an external input on or unread: {what}.",
                 unit=self.unit.name,
@@ -1659,13 +1653,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise ToolError(
                 f"bench_arm would refuse this grant: name at least one channel of"
                 f" {unit}.",
-                next_step=f"Give a range for {_listed(self.unit.limits)}.",
+                next_step=f"Give a range for {listed(self.unit.limits)}.",
             )
         for channel, bounds in grant.items():
             if channel not in self.unit.limits:
                 raise ToolError(
                     f"{unit} has no channel {channel}: a grant names"
-                    f" {_listed(self.unit.limits)}."
+                    f" {listed(self.unit.limits)}."
                 )
             if problem := outside_limits(bounds, self.ceilings(channel)):
                 raise ToolError(
@@ -1860,8 +1854,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unknown = [n for n in names if n not in self.unit.limits]
         if unknown:
             raise ToolError(
-                f"{self.unit.name} has no channel {_listed(unknown)}. It has"
-                f" {_listed(self.unit.limits)}."
+                f"{self.unit.name} has no channel {listed(unknown)}. It has"
+                f" {listed(self.unit.limits)}."
             )
         if len(set(names)) != len(names):
             raise ToolError("Name each channel once.")
@@ -2101,7 +2095,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channels = self._channels_named(args.channels)
         if set(args.envelope) != set(channels) or set(args.expect) != set(channels):
             raise ToolError(
-                f"Give envelope and expect for exactly {_listed(channels)}.",
+                f"Give envelope and expect for exactly {listed(channels)}.",
                 unit=unit,
                 next_step=f"Copy them from {unit}_preview_output_on.",
             )
@@ -2219,7 +2213,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 problem = f"{channel}'s instrument limits changed after {name}"
             elif unexpected:
                 problem = (
-                    f"{_listed(sorted(unexpected))} moved unexpectedly after {name}"
+                    f"{listed(sorted(unexpected))} moved unexpectedly after {name}"
                 )
             if problem is not None:
                 raise ToolError(

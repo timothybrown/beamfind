@@ -85,6 +85,7 @@ from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
+from beamfind.words import listed
 from beamfind.workers import (
     TURN_OFF_FALLBACK,
     Authority,
@@ -137,7 +138,7 @@ approved in that prompt, sets bounds for up to 1 h. bench_armed_call runs an \
 energizing tool in it, timer_s ≤ the grant's seconds left. Approval never comes \
 from the chat. Never ask for typed approval.
 - Change the bench file only with bench_file_edit or limits tools.
-- Apply bench_file_edit with bench_restart and report file errors to the user.
+- Apply bench_file_edit with restart or bench_restart, and report file errors.
 - Never edit bench.toml or restart the service another way.
 - With no instruments, offer /mcp__beamfind__setup.
 - If anything looks wrong, call bench_safe before any status check. It tries to \
@@ -439,19 +440,12 @@ def _internal(attempt: _Attempt, app: App) -> str:
             for unit in units
             if app.registry.get(f"{unit}_status") is not None
         ]
-        checks = _listed(["bench_status", *status])
+        checks = listed(["bench_status", *status])
         changed = (
-            f"it may have changed {_listed(units)} before failing: check {checks}"
+            f"it may have changed {listed(units)} before failing: check {checks}"
             " before going on"
         )
     return f"{INTERNAL_ERROR}\n{changed}"
-
-
-def _listed(names: list[str]) -> str:
-    """["a"] as "a", ["a", "b"] as "a and b", ["a", "b", "c"] as "a, b and c"."""
-    if len(names) <= 1:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def _error(text: str) -> CallToolResult:

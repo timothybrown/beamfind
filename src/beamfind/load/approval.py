@@ -33,6 +33,7 @@ from beamfind.load.limits import (
     with_symbol,
 )
 from beamfind.load.types import TRIPS, Mode
+from beamfind.words import listed
 
 # The timer a preview proposes when none is asked for.
 DEFAULT_TIMER_S: Final = 600
@@ -233,14 +234,9 @@ def clipped(row: LoadModelRow, quantity: str, *bounds: float | Decimal | None) -
 # The text people approve
 
 
-def _listed(words: Collection[str], join: str = "and") -> str:
-    *first, last = words
-    return f"{', '.join(first)} {join} {last}" if first else last
-
-
 def high(flags: Collection[str]) -> str:
     """What these warnings report: "high current and high voltage"."""
-    return _listed([f"high {_HIGH[flag]}" for flag in flags])
+    return listed([f"high {_HIGH[flag]}" for flag in flags])
 
 
 def trips_in(flags: Mapping[str, bool | None]) -> list[str]:
@@ -268,9 +264,9 @@ def _shuts_off(levels: Levels, at_level: Collection[str]) -> str:
     for quantity in ("amps", "volts", "watts"):
         shown = with_symbol(quantity, getattr(levels, quantity))
         (reached if quantity in at_level else passed).append(shown)
-    parts = [f"at {_listed(reached, 'or')}"] if reached else []
+    parts = [f"at {listed(reached, 'or')}"] if reached else []
     if passed:
-        parts.append(f"above {_listed(passed, 'or')}")
+        parts.append(f"above {listed(passed, 'or')}")
     return f"The load itself should shut off {', or '.join(parts)}."
 
 

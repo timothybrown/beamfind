@@ -122,6 +122,7 @@ from beamfind.leases import (
 )
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
+from beamfind.words import listed
 from beamfind.workers import (
     NEXT_STEPS,
     Authority,
@@ -244,13 +245,6 @@ def _unique(units: list[str]) -> list[str]:
     return units
 
 
-def _listed(names: list[str]) -> str:
-    """["a"] as "a", ["a", "b"] as "a and b", ["a", "b", "c"] as "a, b and c"."""
-    if len(names) <= 1:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"
-
-
 def _problems(error: ValidationError) -> str:
     """Each problem as "field.path: message", without the values given."""
     problems = []
@@ -284,7 +278,7 @@ def _labelled(notes: Iterable[tuple[str, str]]) -> list[str]:
         names = units.setdefault(note, [])
         if unit not in names:
             names.append(unit)
-    return [f"{_listed(names)}: {note}" for note, names in units.items()]
+    return [f"{listed(names)}: {note}" for note, names in units.items()]
 
 
 def output_names(app: App, unit: str, snapshot: object = None) -> list[str]:
@@ -459,8 +453,8 @@ class BenchStatus(ToolResult):
         None,
         exclude_if=lambda line: line is None,
         description=(
-            "USB instruments that are plugged in and aren't in the bench file, or that"
-            " Beamfind couldn't look. They were sent nothing"
+            "USB instruments that are plugged in and aren't in the bench file, that"
+            " Beamfind couldn't look, or that nothing is set up yet. Nothing was sent"
         ),
     )
 
@@ -756,7 +750,8 @@ async def _read[T](
 
 
 async def _not_set_up(app: App) -> str | None:
-    """The line on what's plugged in and not set up, or that it couldn't be read."""
+    """The line on what's plugged in and not set up, that it couldn't be read, or that
+    the bench file has no instrument yet."""
     from beamfind.setup_tools import found_not_set_up  # it imports this module
 
     problems: list[str] = []
@@ -768,6 +763,9 @@ async def _not_set_up(app: App) -> str | None:
     )
     if problems:
         return f"Beamfind can't tell what else is plugged in by USB: {problems[0]}."
+    # An instrument taken out of the file runs until the restart.
+    if line is None and not app.file_config.units and not app.workers:
+        return "No instruments are set up yet. /mcp__beamfind__setup adds them."
     return line
 
 
@@ -1291,7 +1289,7 @@ def _stopped_answering(report: SafeReport, unit: UnitState) -> None:
         # A line about the voltage left on an output that's off no longer holds.
         off = tuple(f"{name} is off" for name in changed)
         report.notes = [note for note in report.notes if not note.startswith(off)]
-        report.notes.append(f"{_listed(changed)} {lost}")
+        report.notes.append(f"{listed(changed)} {lost}")
 
 
 def _completed(app: App, name: str, report: SafeReport) -> SafeReport:
@@ -1815,7 +1813,7 @@ def _armable(app: App, spec: ToolSpec) -> bool:
 def _armed_spec(app: App, tool: str) -> ToolSpec:
     spec = app.registry.get(tool) if isinstance(tool, str) else None
     runs = (
-        _listed([s.name for s in app.registry.specs() if _armable(app, s)])
+        listed([s.name for s in app.registry.specs() if _armable(app, s)])
         or "none on this bench"
     )
     if spec is None:
@@ -1889,7 +1887,7 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
     if spec.unit not in grant.envelope:
         raise Refused(
             f"{spec.unit} isn't in this session's arming grant {grant.id}, which"
-            f" covers {_listed(sorted(grant.envelope))}. Request a grant including"
+            f" covers {listed(sorted(grant.envelope))}. Request a grant including"
             f" {spec.unit} with bench_arm or call {spec.name} directly for approval."
         )
     # The server's Authority, so the epochs it recorded on receipt go with the call.

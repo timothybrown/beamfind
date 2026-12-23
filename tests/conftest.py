@@ -258,6 +258,22 @@ def power_on_notices(notices: Iterable[str]) -> list[str]:
     return [n for n in notices if POWER_ON_NOTICE.search(n)]
 
 
+ASSUMPTIONS = Path(__file__).parent / "sim/assumptions"
+
+
+def sim_assumptions(simulator: str) -> list[str]:
+    """The entries of ``ASSUMPTIONS/<simulator>.txt``: its paragraphs after the first,
+    each on one line. What the simulator of that name assumes, for its tests to
+    check. Each must say once whether the bench settled it, so a stray blank line or
+    a missing one is noticed."""
+    text = (ASSUMPTIONS / f"{simulator}.txt").read_text(encoding="utf-8")
+    entries = [" ".join(part.split()) for part in re.split(r"\n\s*\n", text)[1:]]
+    for entry in entries:
+        said = re.findall("Not yet settled|Settled on the bench", entry)
+        assert len(said) == 1, f"{simulator}.txt, {entry[:60]!r}: {said}"
+    return entries
+
+
 # What a public text, such as a simulator's SIM_ASSUMPTIONS entry, can't name: a plan,
 # task, ruling, design section, review finding or backlog item, the brief, or the
 # owner. Each simulator's assumptions test checks its entries against it.

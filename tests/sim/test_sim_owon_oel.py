@@ -4,12 +4,14 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
-from conftest import FakeClock
+from conftest import FakeClock, sim_assumptions
 
-from beamfind.sim.owon_oel import SIM_ASSUMPTIONS, SimEvent, SimOwonOEL
+from beamfind.sim.owon_oel import SimEvent, SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.owon_oel import LINE_FRAMING
 from beamfind.transports.serial import LineSettings
+
+SIM_ASSUMPTIONS = sim_assumptions("owon_oel")
 
 LINE_SETTINGS = LineSettings(115200, 8, "none", 1, "none", LINE_FRAMING)
 IDN = b"OWON,OEL1520,1234567,FV:V1.5.0\n"

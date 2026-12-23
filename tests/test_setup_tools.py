@@ -292,6 +292,10 @@ async def test_add_writes_the_file_and_waits_for_restart(tmp_path):
         assert not status.is_error, text(status)
         notices = status.structured_content["notices"]
         assert any("supply2 added" in n and "bench_restart" in n for n in notices)
+        assert result["allow_rules"][:2] == [
+            "mcp__beamfind__bench_safe",
+            "mcp__beamfind__supply2_output_off",
+        ]
         assert "mcp__beamfind__supply2_status" in result["allow_rules"]
         assert "mcp__beamfind__supply2_output_on" not in result["allow_rules"]
         # Removed before any restart loaded it, it has no tools to offer.
@@ -676,6 +680,8 @@ async def test_removed_unit_only_reads_and_turns_off(tmp_path):
         app.sims["supply"].leave_voltage("CH1", 3.7)
         edited(await edit(client, "supply", before=whole))
         assert app.retiring == {"supply"}
+        status = edited(await client.call_tool("bench_status"))
+        assert status["units"] and "not_set_up" not in status  # it still runs
         configured = await client.call_tool(
             "supply_configure", {"channels": {"CH1": {"volts": 5.0, "amps": 0.2}}}
         )
@@ -1005,7 +1011,9 @@ async def test_bench_scan_tells_instruments_apart(tmp_path, monkeypatch):
     supported = {row["driver"]: row for row in result["supported"]}
     assert "old2230" in supported  # a drop-in counts
     assert supported["fluke45"]["connects_by"] == "serial cable"
-    assert "TEKTRONIX DMM4020" in supported["fluke45"]["models"]
+    assert supported["fluke45"]["models"] == ["FLUKE 45"]
+    assert supported["dmm4020"]["models"] == ["TEKTRONIX DMM4020"]  # as entries name it
+    assert "Ctrl-C" in supported["dmm4020"]["sends"]
     assert "OWON OEL1520" in supported["owon_oel"]["models"]
     assert not any("OEL85" in model for model in supported["owon_oel"]["models"])
 

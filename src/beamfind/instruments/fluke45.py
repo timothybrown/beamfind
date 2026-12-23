@@ -243,8 +243,8 @@ _STREAMED = re.compile(rf"{_READING}(?:, ?{_READING})?")
 _ECHO = "*IDN?"
 SERIAL_NOTE = (
     "The meter's *IDN? serial field had extra characters after its seven-digit"
-    " serial. Beamfind compared the first seven digits with the bench file."
-    " A power cycle clears the extra characters."
+    " serial. Beamfind goes by the first seven digits, which should be the ones on its"
+    " label. A power cycle clears the extra characters."
 )
 
 
@@ -467,7 +467,9 @@ class Fluke45Family(MeterDriver):
                 f"The meter is a {maker} {model}, but it gave its serial as {serial!r},"
                 " not seven digits (DMM4020 Users Manual, p. 4-16).",
                 command="*IDN?",
-                next_step="type the serial from the meter's label",
+                next_step="have the user take the meter's leads off the circuit and"
+                " switch it off and on, which can clear extra characters, and ask it again."
+                " If it answers the same, Beamfind can't add it",
             )
         found = super().found_identity(f"{maker},{model},{serial[:7]},{firmware}")
         return _ExtendedSerial(found.row, found.serial, found.firmware)

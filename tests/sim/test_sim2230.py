@@ -28,15 +28,14 @@ from itertools import count
 from pathlib import Path
 
 import pytest
-from conftest import INTERNAL, FakeClock
+from conftest import INTERNAL, FakeClock, sim_assumptions
 
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
-from beamfind.sim import keithley2230, tek_mso2000
+from beamfind.sim import keithley2230
 from beamfind.sim.keithley2230 import (
     DEFAULT_AMPS,
     SAVE_DELAY_S,
-    SIM_ASSUMPTIONS,
     Sim2230,
     Transition,
 )
@@ -50,6 +49,8 @@ from beamfind.transports.base import (
 from beamfind.transports.usbtmc import EOM, MAV, StbMode, UsbtmcTransport
 from tools.probe_2230 import plan_probe
 from tools.safety_mutants import MUTANTS
+
+SIM_ASSUMPTIONS = sim_assumptions("keithley2230")
 
 LINE = ReplyContract(ReplyKind.LINE)
 CHANNELS = ("CH1", "CH2", "CH3")
@@ -2923,7 +2924,7 @@ def test_guide_counts_simulator_behaviors_and_mutations():
     settled = sum("Settled on the bench" in a for a in SIM_ASSUMPTIONS)
     assert f"lists {total} behaviors" in page
     assert f"settled {settled} and {total - settled} are still assumptions" in page
-    scope = tek_mso2000.SIM_ASSUMPTIONS
+    scope = sim_assumptions("tek_mso2000")
     checked = sum("Settled on the bench" in a for a in scope)
     assert (
         f"scope simulator lists {len(scope)} behaviors, {checked} settled"

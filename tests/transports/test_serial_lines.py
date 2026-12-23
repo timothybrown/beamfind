@@ -23,7 +23,9 @@ from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.owon_oel import OwonOELTransport
 from beamfind.transports.serial import LineFraming, LineSettings, open_serial_port
 
-FRAMING = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
+FRAMING = LineFraming(
+    line_ending=b"\n", prompts=(), clear_byte=None, lower_dtr_rts=True
+)
 LINES = LineSettings(115200, 8, "none", 1, "none", FRAMING)
 
 
@@ -49,7 +51,7 @@ def test_the_opener_lowers_dtr_and_rts(monkeypatch):
     set_attrs = Mock()
     monkeypatch.setattr(termios, "tcgetattr", get_attrs)
     monkeypatch.setattr(termios, "tcsetattr", set_attrs)
-    assert open_serial_port(node, LINES, lower_dtr_rts=True) is port
+    assert open_serial_port(node, LINES) is port
     port.open.assert_called_once()
     options = serial.call_args.kwargs
     assert options["port"] is None
@@ -77,7 +79,7 @@ def test_the_opener_lowers_dtr_and_rts(monkeypatch):
 
     set_attrs.side_effect = termios.error(errno.EIO, "I/O error")
     with pytest.raises(TransportError, match="EIO"):
-        open_serial_port(node, LINES, lower_dtr_rts=True)
+        open_serial_port(node, LINES)
     port.close.assert_called_once()
 
 

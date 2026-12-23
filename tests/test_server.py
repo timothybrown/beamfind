@@ -68,6 +68,7 @@ from beamfind.server import (
     INSTRUCTIONS_LIMIT,
     INSTRUCTIONS_NEUTRAL_LIMIT,
     INSTRUCTIONS_PARAGRAPH_LIMIT,
+    SETUP_GUIDE,
     build_server,
     current_session,
     instructions_for,
@@ -99,6 +100,25 @@ DRAIN_S = 10.0
 REQUIRES = "anthropic/requiresUserInteraction"
 ALWAYS = "anthropic/alwaysLoad"
 INTERNAL = "internal error (see the service log)"
+IDENTIFY_PORT = {
+    "note": "",
+    "sends": "",
+    "cable": {
+        "name": "FTDI FT232R USB UART",
+        "vid": "0403",
+        "pid": "6001",
+        "usb_serial": None,
+        "usb_path": "1-1",
+        "devnum": 2,
+    },
+    "flow_control": "none",
+    "stop_bits": 1,
+    "parity": "none",
+    "data_bits": 8,
+    "baud": 9600,
+    "driver": "dmm4020",
+    "port": "/dev/ttyUSB0",
+}
 RESTARTING = "Beamfind is restarting; call again in a few seconds"
 
 
@@ -487,6 +507,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     assert {n for n, t in on_meter.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
+        "bench_identify_port",
         "bench_reclaim",
         "command_live",
         "meter_current_path",
@@ -494,6 +515,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     assert {n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
+        "bench_identify_port",
         "bench_reclaim",
         "command_live",
         "supply_limits_raise",
@@ -757,7 +779,7 @@ def test_instructions_route_limit_changes_through_the_tools():
     rules = lines[start : start + 4]
     assert rules == [
         "- Change the bench file only with bench_file_edit or limits tools.",
-        "- Apply bench_file_edit with bench_restart and report file errors to the user.",
+        "- Apply bench_file_edit with restart or bench_restart, and report file errors.",
         "- Never edit bench.toml or restart the service another way.",
         "- With no instruments, offer /mcp__beamfind__setup.",
     ]
@@ -782,7 +804,6 @@ async def test_setup_prompt_text(app, session):
         assert isinstance(message.content, TextContent)
         guide = message.content.text
         assert "bench_file_edit" in guide
-        assert "Give the instrument's name in `instrument`" in guide
         assert "bench_restart" in guide
         assert "never treat the chat as approval" in guide.lower()
         for cue in (
@@ -798,6 +819,40 @@ async def test_setup_prompt_text(app, session):
             assert cue in guide
         with pytest.raises(MCPError, match="unknown prompt"):
             await client.get_prompt("missing")
+
+
+def test_the_guide_and_instructions_name_only_real_tools_and_arguments(tmp_path):
+    """On a bench with every kind of instrument: each snake_case word is a tool, a
+    driver, or a field or value of a tool's arguments or result."""
+    config = load_bench(ROOT / "deploy" / "bench.example.toml")
+    app = App(config.model_copy(update={"state_dir": tmp_path}))
+    specs = {spec.name: spec for spec in app.registry.specs()}
+    known = {*specs, *load_drivers(None)}
+
+    def learn(schema: object) -> None:
+        if isinstance(schema, dict):
+            known.update(schema.get("properties", ()))
+            known.update(v for v in schema.get("enum", ()) if isinstance(v, str))
+            schema = list(schema.values())
+        for part in schema if isinstance(schema, list) else ():
+            learn(part)
+
+    for spec in specs.values():
+        learn(spec.input_model.model_json_schema())
+        learn(spec.output_model.model_json_schema())
+    for unit in config.units.values():
+        known.update(*unit.limits.values())  # their schema doesn't name the fields
+    blocks = re.findall(r"```json\n(.*?)```", SETUP_GUIDE, re.DOTALL)
+    rules, *previews = map(json.loads, blocks)
+    stops = ["bench_safe", "supply_output_off"]
+    assert rules["permissions"]["allow"] == [f"mcp__beamfind__{s}" for s in stops]
+    assert len(previews) == 2
+    for preview in previews:
+        specs["bench_file_read"].input_model.model_validate(preview)
+    said = f"{SETUP_GUIDE}\n{INSTRUCTIONS}".replace("mcp__beamfind__", "")
+    words = set(re.findall(r"(?<!\w)[a-z0-9]+(?:_[a-z0-9]+)+(?!\w)", said))
+    assert {"bench_identify", "bench_identify_port", "bench_arm"} <= words
+    assert words <= known, sorted(words - known)
 
 
 def test_example_checks_and_warns_about_unlimited_channel(
@@ -1227,6 +1282,9 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         results["bench_scan"] = await c.call_tool("bench_scan")
         results["bench_identify"] = await c.call_tool(
             "bench_identify", {"devices": [{"usb_path": "1-1", "devnum": 2}]}
+        )
+        results["bench_identify_port"] = await c.call_tool(
+            "bench_identify_port", IDENTIFY_PORT
         )
         # Last of the writes: the limits tools refuse once an edit waits.
         results["bench_file_edit"] = await c.call_tool(

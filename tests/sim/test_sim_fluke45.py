@@ -19,11 +19,11 @@ import math
 import re
 
 import pytest
-from conftest import FakeClock
+from conftest import FakeClock, sim_assumptions
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from beamfind.sim.fluke45 import SIM_ASSUMPTIONS, PanelLocked, SimDMM4020, SimEvent
+from beamfind.sim.fluke45 import PanelLocked, SimDMM4020, SimEvent
 from beamfind.sim.serial_port import BLOCK_LIMIT_S, SimSerialPort
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -39,6 +39,8 @@ from beamfind.transports.serial import (
     LineSettings,
     SerialTransport,
 )
+
+SIM_ASSUMPTIONS = sim_assumptions("fluke45")
 
 SETTINGS = LineSettings(
     baud=9600,

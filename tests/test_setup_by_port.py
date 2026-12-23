@@ -226,6 +226,7 @@ async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
             )
         added = edited(await client.call_tool("bench_file_edit", args))
         assert 'usb_port: (absent) → "1-6.6"' in added["changes"]
+        assert "didn't check this entry" in added["notes"][0]  # it declares no sequence
         shown = await table(client, "meter")
         assert shown["usb_port"] == PORT and "usb_serial" not in shown
         cable.add_cable("ttyUSB1", "1-6.5", "0403", "6001", serial=None)

@@ -461,9 +461,10 @@ with those USB IDs.
 ### Declare the identity sequence
 
 `identity_sequence` states everything the family sends to learn who an instrument is, so that setup can
-ask one that isn't in the bench file yet. `bench_identify` sends it to a USBTMC instrument. With `None`,
-the default, each connection asks `*IDN?` once and setup can't identify the instrument, so
-`bench_file_edit` adds it without checking the entry against it, and says so.
+ask one that isn't in the bench file yet. `bench_identify` sends it to a USBTMC instrument, and
+`bench_identify_port` to one on a serial cable, once the user has approved it. With `None`, the default,
+each connection asks `*IDN?` once and setup can't identify the instrument, so `bench_file_edit` adds it
+without checking the entry against it, and says so.
 
 - `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
 - `opening` is what opening the link sends by itself, in the words the transport reports it by. For a
@@ -488,6 +489,13 @@ inherits, so declare it again. If another driver lists the same USB IDs, setup a
 same sequence and have the same `transport_to`. Setup leaves an instrument alone if its USB IDs and serial
 are an entry's, so if yours finds its instrument another way, its first connection can wait up to about
 30 s while setup asks that same instrument. Add the family to `tests/test_first_contact.py`.
+
+**For a serial family,** the prompt tells the user what is sent and what opening the port does, in words made
+from `identity_sequence` and `line_framing`. `open_serial_port` lowers DTR and RTS if `lower_dtr_rts` is set
+there, and opening raises them otherwise. A transport that opens its port another way must do what the flag
+says. If `validate_unit` (or a load's `unit_problem`) refuses some USB IDs or line settings, refuse them in
+`line_problem` too, so that setup opens no port for an entry that couldn't be added. `check_driver` can't
+check either of these.
 
 ### Implement the hooks
 
@@ -739,8 +747,9 @@ no port was open.
 
 Model what the bench showed. When a test needs an answer the bench has yet to settle, guess the
 stricter way. For example, the simulated supply can stop answering until cleared. List each
-behavior in `SIM_ASSUMPTIONS`, including failures, timing and panel changes. Say what is assumed
-and whether a dated bench run settled it. Record messages and state transitions for tests to
+behavior in `tests/sim/assumptions/<family>.txt` (`SIM_ASSUMPTIONS` in the code's comments), a
+paragraph each, including failures, timing and panel changes. Say what is assumed and whether a
+dated bench run settled it. Record messages and state transitions for tests to
 inspect.
 
 ## 7. Test the driver and the safety checks

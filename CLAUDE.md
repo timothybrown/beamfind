@@ -11,7 +11,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 - `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). `instruments/owon_oel.py` is its family, `transports/owon_oel.py` its serial link and `sim/owon_oel.py` its simulator.
 - `src/beamfind/service_timer.py`, `cover.py` and `limit_changes.py`: what the generator and load classes share, which is the timer Beamfind runs, a session's approval to make live changes, and the steps of a limits change.
 - `src/beamfind/transports/`: USBTMC through the kernel driver, RS-232 through a USB-serial cable (`serial.py`), and finding devices and cables in sysfs.
-- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021 and Fluke 45 family meter over a simulated serial port), each instrument with its `SIM_ASSUMPTIONS`.
+- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021 and Fluke 45 family meter over a simulated serial port). What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
 - `src/beamfind/demo.py` and `demo/`: `beamfind demo`, a simulated bench that Claude Code starts from the `demo` folder.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.

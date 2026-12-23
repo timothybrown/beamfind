@@ -853,6 +853,15 @@ class Driver:
         return usbtmc_transport(node, cls.stb_mode, check)
 
     @classmethod
+    def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
+        """For setup, before it opens a serial port: why the family can't use a cable
+        with the USB IDs and line settings in ``fields`` (``SERIAL_FIELDS``), or None.
+        A family whose ``validate_unit`` refuses some of them refuses them here too, so
+        that nothing is opened for an entry that couldn't be added. No I/O. The
+        framework checks the flow control itself (``flow_problem``)."""
+        return None
+
+    @classmethod
     def line_settings_for(cls, unit: UnitConfig) -> LineSettings:
         """A serial unit's line settings: the bench file's, with the family's
         framing. ConfigError for a driver that isn't serial, or a unit that leaves
@@ -1535,7 +1544,7 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     sequence = declared_sequence(cls)
     if sequence is None:
         return
-    check_hooks(cls, Driver, ("transport_to", "found_identity"))
+    check_hooks(cls, Driver, ("transport_to", "found_identity", "line_problem"))
     problems = []
     if cls.line_framing is not None:
         byte = cls.line_framing.clear_byte
@@ -1569,6 +1578,18 @@ def _opens_a_unit(opener: object) -> bool:
     except TypeError:
         return False
     return True
+
+
+def flow_problem(cls: type[Driver], flow_control: str | None) -> str | None:
+    """Why the serial family ``cls`` can't use this flow control, or None."""
+    assert cls.line_framing is not None
+    supported = cls.line_framing.flow_controls
+    if flow_control in supported:
+        return None
+    return (
+        f"the {cls.model} driver supports flow_control"
+        f" {', '.join(map(repr, sorted(supported)))}, not {flow_control!r}"
+    )
 
 
 def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
@@ -1608,14 +1629,8 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
                 f" parity, stop_bits and flow_control; it leaves out"
                 f" {', '.join(missing)}"
             )
-        assert cls.line_framing is not None
-        supported = cls.line_framing.flow_controls
-        if unit.flow_control not in supported:
-            raise ConfigError(
-                f"{where}: the {cls.model} driver supports flow_control"
-                f" {', '.join(map(repr, sorted(supported)))}, not"
-                f" {unit.flow_control!r}"
-            )
+        if problem := flow_problem(cls, unit.flow_control):
+            raise ConfigError(f"{where}: {problem}")
     elif given:
         raise ConfigError(
             f"{where}: the {cls.model} driver reaches its instrument by USBTMC, so"
@@ -1950,6 +1965,7 @@ _NOT_HOOKS = frozenset(
         # Setup's own, checked with the sequence that lets a driver take part.
         "transport_to",
         "found_identity",
+        "line_problem",
         "limit_notices_for",
         *_FRAMEWORK,
     }

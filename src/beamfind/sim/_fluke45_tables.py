@@ -5,7 +5,7 @@ values each setting takes, for the DMM4020 and 8808A and for the Fluke 45.
 Page numbers are the DMM4020 Users Manual's (077-0364-02), whose chapter 4 and
 appendix A match the Fluke 8808A Users Manual's page for page; "F45" pages are the
 Fluke 45 Users Manual's. Timings are the DMM4020 bench runs' of 2026-12-13.
-``SimDMM4020`` (``beamfind.sim.fluke45``) reads them; ``SIM_ASSUMPTIONS`` there says
+``SimDMM4020`` (``beamfind.sim.fluke45``) reads them; its ``SIM_ASSUMPTIONS`` says
 which the bench has settled.
 """
 

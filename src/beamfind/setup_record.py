@@ -10,8 +10,9 @@ is about that device only while its IDs, serial and devnum are all the same: plu
 again, it's a new device, and so it is once the computer has restarted, since the kernel
 counts devices from the start again. The entry says ``asking`` from before the first byte
 until it's known what came of it, whatever happens meanwhile, a crash included. Any entry
-but ``found`` means that the device isn't asked again. A ``found`` one stands in for
-asking: it's what that device said, and when (``answer``).
+but ``found`` means that a USB instrument isn't asked again. A ``found`` one stands in for
+asking: it's what that device said, and when (``answer``). A serial cable may be asked
+through again whatever its entry says, and the entry is then the last try's.
 """
 
 import logging
@@ -143,16 +144,21 @@ class SetupRecord:
         return entry if self._boot and entry.boot == self._boot else None
 
     def begin(
-        self, device: UsbDevice, still_there: Callable[[], object]
+        self,
+        device: UsbDevice,
+        still_there: Callable[[], object],
+        *,
+        again: bool = False,
     ) -> Asked | None:
         """Put ``asking`` on record for ``device``, synced, unless the entry there bars
-        it. Returns the entry that was there. ``still_there`` raises if the device has
+        it. With ``again`` none does, as each try at a serial port has a yes of its own.
+        Returns the entry that was there. ``still_there`` raises if the device has
         gone, so that a late call never takes the place of a newer device's entry. If ``asking`` can't be written and synced,
         what was there is put back, and OSError raised. RecordUnreadable, with nothing
         written, if the record can't be read."""
         with self._lock:
             before = self._read().get(device.usb_path)
-            if self.bars(before, device):
+            if not again and self.bars(before, device):
                 return before
             still_there()
             try:
