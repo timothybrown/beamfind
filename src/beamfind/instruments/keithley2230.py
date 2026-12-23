@@ -6083,6 +6083,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 except BaseException:
                     put_back()
                     raise
+                timers_off: list[str] = []
                 try:
                     # 9b. timer_s "none": each channel's timer turned off, read back off,
                     # only now that the user's approval has committed, with the master
@@ -6099,6 +6100,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                                 False,
                             )
                             self._timer_off(ctx, name, snap["channels"][name])
+                            timers_off.append(name)
                     # 10. The master: every channel reads unknown until read back. The
                     # reply after it is when each channel went live, at the latest
                     # (set_live counts its timer from there; bench 2026-12-12).
@@ -6107,6 +6109,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     ctx.send("output.state", {"state": True})
                 except Refused:  # a stop came between the commit and OUTPUT ON
                     put_back()
+                    if timers_off:
+                        ctx.note(
+                            "Output timers this call turned off, and left off:"
+                            f" {', '.join(timers_off)}. If one of those is turned on at"
+                            " the panel, no timer turns it off."
+                        )
                     raise
                 on = _bit(ctx.query("output.state")) is True
                 lit_at = ctx.clock() if on else None

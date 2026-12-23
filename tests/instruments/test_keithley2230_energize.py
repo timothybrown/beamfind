@@ -927,6 +927,25 @@ async def test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back(
     )
 
 
+async def test_a_stopped_turn_on_names_the_timers_that_it_left_off(make_rig):
+    """Both channels were enabled already, so nothing is put back, and only the note
+    tells that CH1 has lost its timer."""
+    rig = await ready(make_rig)
+    for name in ("CH1", "CH2"):
+        rig.sim.panel_enable(name, True)
+        rig.sim.channels[name].timer_on = True
+    release = rig.hold_next("OUTPUT:TIMER OFF")
+    expect = CH1_5V | {"CH2": {"volts": 1.0, "amps": 0.1}}
+    on = asyncio.create_task(call(rig, "output_on", on_args(expect, timer_s="none")))
+    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER OFF"])
+    rig.worker.begin_safe()
+    release.set()
+    with pytest.raises(Refused, match="a stop ran after this call was made") as e:
+        await on
+    assert [rig.sim.channels[n].timer_on for n in ("CH1", "CH2")] == [False, True]
+    assert "Output timers this call turned off, and left off: CH1." in notes_of(e.value)
+
+
 async def test_a_put_back_that_fails_names_the_channel_left_enabled(make_rig):
     rig = await ready(make_rig)
     rig.sim.error_on_next("OUTPUT:ENABLE 1", -200, "Execution error")  # step 7
