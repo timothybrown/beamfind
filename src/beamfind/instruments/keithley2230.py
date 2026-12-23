@@ -156,6 +156,7 @@ from beamfind.instruments.base import (
     CallContext,
     Driver,
     Identity,
+    IdentitySequence,
     ModelRow,
     OutputState,
     SafeReport,
@@ -385,6 +386,9 @@ class SupplyRow(ModelRow):
     fields."""
 
     layout: Layout
+
+    def channel_names(self) -> tuple[str, ...]:
+        return self.layout.channels
 
 
 # The family's models (the programmer manual, p. iii; the user manual, pp. 3-4).
@@ -1339,6 +1343,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
     predicates = frozenset({"selected_channel_live", "named_channel_live"})
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     limits_model = replace(SUPPLY_LIMITS, caps=frozenset({"supply_volts_cap"}))
+    identity_sequence = IdentitySequence()
     simulator = _simulator
 
     QUANTUM: ClassVar[float] = QUANTUM

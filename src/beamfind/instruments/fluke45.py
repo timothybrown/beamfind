@@ -52,6 +52,7 @@ from beamfind.instruments.base import (
     IDENTITY_NEXT_STEP,
     IDN_ENTRY,
     Identity,
+    IdentitySequence,
     ToolError,
     untested_notice,
 )
@@ -106,8 +107,14 @@ from beamfind.transports.base import (
     InstrumentRefused,
     Transport,
     TransportError,
+    checked_open,
 )
-from beamfind.transports.serial import LineFraming, SerialTransport, open_serial_port
+from beamfind.transports.serial import (
+    LineFraming,
+    LineSettings,
+    SerialTransport,
+    open_serial_port,
+)
 from beamfind.workers import (
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
@@ -244,11 +251,41 @@ SERIAL_NOTE = (
 class _ExtendedSerial(Identity):
     """The accepted label serial had trailing characters in the reply."""
 
+    @property
+    def notes(self) -> list[str]:
+        return [SERIAL_NOTE]
+
 
 def stream_line(line: str) -> bool:
     """Whether ``line`` reads as a reading the meter sent on its own (``PRINT``),
     which is never a reply to anything but a reading query."""
     return _STREAMED.fullmatch(line.strip()) is not None
+
+
+def _identity_line(reply: str) -> str | None:
+    """The one line of an ``*IDN?`` reply that is the identity, or None if there isn't
+    exactly one: the echo of ``*IDN?`` and any streamed reading are set aside first."""
+    lines = [line.strip() for line in reply.split("\n")]
+    kept = [line for line in lines if line and line != _ECHO and not stream_line(line)]
+    return kept[0] if len(kept) == 1 else None
+
+
+def _link_to(
+    node: discovery.DeviceNode,
+    settings: LineSettings,
+    check: Callable[[], None] | None = None,
+) -> SerialTransport:
+    """The cable at ``node``, unopened, with the family's stream test. ``check`` runs
+    each time it opens, before anything is sent."""
+    return SerialTransport(
+        checked_open(lambda: open_serial_port(node, settings), check),
+        settings,
+        clock=time.monotonic,
+        sleep=time.sleep,
+        node=str(node.path),
+        usb_path=node.usb_path,
+        stream_line=settings.framing.stream_line,
+    )
 
 
 def _simulator(
@@ -306,6 +343,7 @@ class Fluke45Family(MeterDriver):
     )
     transport_kind = "serial"
     line_framing = LineFraming(stream_line=stream_line)
+    identity_sequence = IdentitySequence(opening="<clear byte 0x03>")  # Ctrl-C
     wiring_keys = frozenset({"volts", "current", "connector"})
     current_jacks = frozenset({"10A", "mA", "none"})
     simulator = _simulator
@@ -351,16 +389,17 @@ class Fluke45Family(MeterDriver):
                 f"no USB-serial cable {unit.usb_vid}:{unit.usb_pid} with serial"
                 f" {unit.usb_serial!r} is plugged in"
             )
-        settings = cls.line_settings_for(unit)
-        return SerialTransport(
-            lambda: open_serial_port(node, settings),
-            settings,
-            clock=time.monotonic,
-            sleep=time.sleep,
-            node=str(node.path),
-            usb_path=node.usb_path,
-            stream_line=settings.framing.stream_line,
-        )
+        return _link_to(node, cls.line_settings_for(unit))
+
+    @classmethod
+    def transport_to(
+        cls,
+        node: discovery.DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
+    ) -> Transport:
+        assert settings is not None
+        return _link_to(node, settings, check)
 
     # Identity
 
@@ -368,11 +407,8 @@ class Fluke45Family(MeterDriver):
         """The base's check, on the one line of ``reply`` that is the identity: the
         echo of ``*IDN?`` and any streamed reading set aside first. More than one
         line left, or none, is refused."""
-        lines = [line.strip() for line in reply.split("\n")]
-        kept = [
-            line for line in lines if line and line != _ECHO and not stream_line(line)
-        ]
-        if len(kept) != 1:
+        line = _identity_line(reply)
+        if line is None:
             unit = self.unit.name
             raise ToolError(
                 f"{unit}'s *IDN? read {reply!r}, not one line naming maker, model,"
@@ -381,7 +417,6 @@ class Fluke45Family(MeterDriver):
                 command="*IDN?",
                 next_step=IDENTITY_NEXT_STEP,
             )
-        line = kept[0]
         fields = [field.strip(self.idn_padding) for field in line.split(",")]
         if len(fields) != 4:
             return super().check_identity(line)
@@ -407,8 +442,38 @@ class Fluke45Family(MeterDriver):
         identity = super().check_identity(f"{maker},{model},{label},{firmware}")
         return _ExtendedSerial(identity.row, identity.serial, identity.firmware)
 
+    @classmethod
+    def found_identity(cls, reply: str) -> Identity:
+        """On the DMM4020's profile, only a serial that is surely the label's: seven
+        digits, or a DMM4020's with the one digit the bench saw it add. With nothing to
+        compare it with, ``check_identity``'s first seven characters could be another
+        meter's too."""
+        line = _identity_line(reply)
+        if line is None:
+            raise ToolError(
+                f"the meter's *IDN? read {reply!r}, not one line naming maker, model,"
+                " serial and firmware",
+                command="*IDN?",
+            )
+        fields = [field.strip(cls.idn_padding) for field in line.split(",")]
+        row = cls.row_for(*fields[:2]) if len(fields) == 4 else None
+        if row is None or row.profile != DMM4020_PROFILE:
+            return super().found_identity(line)
+        maker, model, serial, firmware = fields
+        if re.fullmatch("[0-9]{7}", serial):
+            return super().found_identity(line)
+        if model != "DMM4020" or not re.fullmatch("[0-9]{8}", serial):
+            raise ToolError(
+                f"The meter is a {maker} {model}, but it gave its serial as {serial!r},"
+                " not seven digits (DMM4020 Users Manual, p. 4-16).",
+                command="*IDN?",
+                next_step="type the serial from the meter's label",
+            )
+        found = super().found_identity(f"{maker},{model},{serial[:7]},{firmware}")
+        return _ExtendedSerial(found.row, found.serial, found.firmware)
+
     def connection_notes(self, identity: Identity) -> list[str]:
-        return [SERIAL_NOTE] if isinstance(identity, _ExtendedSerial) else []
+        return identity.notes
 
     @classmethod
     def untested(cls, identity: Identity) -> str | None:

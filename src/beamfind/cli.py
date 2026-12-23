@@ -801,6 +801,8 @@ def render_status(status: dict) -> str:
     for unit in status["units"]:
         names.add(unit["name"])
         lines += _unit_lines(unit)
+    if status.get("not_set_up"):
+        lines.append(status["not_set_up"])
     others = [
         lease for lease in status.get("leases") or [] if lease["unit"] not in names
     ]

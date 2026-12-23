@@ -1191,9 +1191,9 @@ MUTANTS = (
         " polls its status byte for each reply",
         None,
         (
-            (_APP, _ONLY_USBTMC, "        if False:\n"),
+            (_USBTMC, _ONLY_USBTMC, "        if False:\n"),
             (
-                _APP,
+                _USBTMC,
                 _BAR,
                 "        if type(transport) is UsbtmcTransport:\n    " + _BAR,
             ),

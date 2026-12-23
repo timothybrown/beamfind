@@ -409,6 +409,9 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   until you have evidence for that model.
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
   analog channel count, bandwidth and record lengths.
+- Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
+  leaves it out of the supported models.
+- Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.
 
 **When you add a model to a family Beamfind has,** change these with it:
 
@@ -445,7 +448,39 @@ It looks at that port alone, and needs the configured USB IDs and exactly one se
 Anything else counts as not plugged in. The port says nothing about what is behind it, so set
 `clear_byte=None` in `line_framing` and send only `*IDN?` until the identity matches. If the
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
-accepts, so setup can show proposed limits.
+accepts, so setup can show proposed limits. `bench_scan` names the family as a hint for a cable
+with those USB IDs.
+
+### Declare the identity sequence
+
+`identity_sequence` states everything the family sends to learn who an instrument is, so that setup can
+ask one that isn't in the bench file yet. `bench_identify` sends it to a USBTMC instrument. With `None`,
+the default, each connection asks `*IDN?` once and setup can't identify the instrument, so
+`bench_file_edit` adds it without checking the entry against it, and says so.
+
+- `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
+- `opening` is what opening the link sends by itself, in the words the transport reports it by. For a
+  serial family that's the `clear_byte` in its `line_framing`. A transport of your own must report it in
+  `opening_clear`, also when the open fails. Otherwise setup takes the failure for one with nothing sent,
+  and lets the instrument be asked again.
+- `again_after` lists the errors after which `*IDN?` is sent once more. Each must mean that the spoiled
+  reply was read to its end.
+- `error_list` and `read_errors` empty the error list afterwards. `read_errors` yields each error as it
+  takes it out, and raises `ErrorsRemain` if it can't read the list to its end. Use them only if
+  identifying leaves an error there that the next connection would report. A family whose connection empties an error list for
+  that reason must declare it.
+
+**Setup and an ordinary connection must send the same.** An `identify` or `read_identity` of the family's
+own must ask through `ask_identity`. If the family overrides `open_transport`, override
+`transport_to(node, settings, check)` too, and build the transport in one function that both call. `check`
+raises if the open port is another device's, so run it before anything is sent: wrap the function that opens
+the port in `checked_open`. If the family overrides `check_identity`, override `found_identity` too, which
+reads the same reply with no bench file entry.
+`check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
+inherits, so declare it again. If another driver lists the same USB IDs, setup asks only if both declare the
+same sequence and have the same `transport_to`. Setup leaves an instrument alone if its USB IDs and serial
+are an entry's, so if yours finds its instrument another way, its first connection can wait up to about
+30 s while setup asks that same instrument. Add the family to `tests/test_first_contact.py`.
 
 ### Implement the hooks
 

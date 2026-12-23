@@ -142,7 +142,12 @@ import time
 from annotationlib import Format
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -162,7 +167,7 @@ from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
-from beamfind.journal import Journal, JournalError, public_id
+from beamfind.journal import SETUP_AUDIT, Journal, JournalError, public_id
 from beamfind.kernlog import kernel_lines
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
@@ -179,6 +184,7 @@ from beamfind.service_timer import (
     run_timer,
     suspend_counting_clock,
 )
+from beamfind.setup_record import DeviceLocks, SetupRecord
 from beamfind.setup_tools import (
     EDIT_RUNNING,
     EDIT_WAITING,
@@ -192,9 +198,13 @@ from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
-from beamfind.transports.discovery import SysfsUsb
+from beamfind.transports.discovery import SysfsUsb, UsbAccess
 from beamfind.transports.serial import SerialTransport
-from beamfind.transports.usbtmc import ForeignTransport, UsbtmcTransport
+from beamfind.transports.usbtmc import (
+    ForeignTransport,
+    UsbtmcTransport,
+    _without_class_requests,
+)
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
@@ -349,6 +359,7 @@ class App:
         self.attached: set[str] = set()
         self._unattached: dict[str, str] = {}
         self.journal: Journal | None = None
+        self.setup_log = Journal(config.state_dir, audit=SETUP_AUDIT)
         self.leases: LeaseManager | None = None
         self.capture_store: CaptureStore | None = None
         # Capture reads take these permits, so bench_safe's audit writes keep the
@@ -359,6 +370,12 @@ class App:
         # thread, which a turn-off needs (a lease check, a new connection).
         self.disk_read_limiter = anyio.CapacityLimiter(4)
         self.setup_limiter = anyio.CapacityLimiter(1)
+        # Setup's first contacts (bench_identify), each of which may wait for its
+        # instrument: apart from the setup tools' one thread. The locks they share with
+        # the workers' opens, and the record of what was asked.
+        self.identify_limiter = anyio.CapacityLimiter(4)
+        self.device_locks = DeviceLocks()
+        self.setup_record = SetupRecord(config.state_dir)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -1267,7 +1284,25 @@ class App:
             bench_frozen=lambda: self.frozen_reason is not None,
             frozen_limit_units=lambda: self._frozen_limit_units.get(name),
             frozen_notice=self.frozen_notice,
+            device_lock=partial(self._device_lock, name, usb),
         )
+
+    def _device_lock(
+        self, unit: str, usb: UsbAccess | None, usb_path: str | None
+    ) -> AbstractContextManager[None]:
+        """What a worker holds as it opens the device on ``usb_path``: the lock setup
+        holds while it asks that same device who it is, never another's. Setup asks no
+        device that the bench file or a worker has, nor takes its lock, so a turn-off has
+        nothing to wait for here. A device that can't be read is opened without it."""
+        device = None
+        if usb is not None and usb_path is not None:
+            try:
+                device = usb.device_at(usb_path)
+            except Exception as e:  # noqa: BLE001 - never a reason not to open it
+                log.warning("%s: couldn't read USB path %s: %s", unit, usb_path, e)
+        if device is None:
+            return nullcontext()
+        return self.device_locks.held(device.usb_path, device.devnum, unit=unit)
 
     def _attach_drivers(self) -> None:
         """Lend each driver its services (``Driver.attach``), once its worker is
@@ -1991,51 +2026,6 @@ def _sim_usb(
         usb_serial=unit.usb_serial,
         clock=clock,
     )
-
-
-def _without_class_requests(
-    opener: Callable[[], Transport],
-    unit: str,
-    fail_closed: Callable[[str, ForeignTransport], None],
-) -> Callable[[], Transport]:
-    """``opener``, its every transport barred from USBTMC class control requests
-    before it opens (``bar_class_requests``): a scope unit's, its driver's own
-    ``open_transport``'s included (Global Constraints).
-
-    Only a UsbtmcTransport itself, never a subclass, can be barred: any other could
-    send one from its own open or receive, so it is refused unopened. That refusal,
-    or the barred transport's of a port of the family's own, fails the unit closed:
-    ``fail_closed`` is told, and from then on every open fails before ``opener`` is
-    asked. This bounds the framework's paths to the device; driver code is trusted: a
-    family that opened the node itself could send what it liked."""
-    why = (
-        f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
-        " while the MSO2024B was busy hung its USB link until a power cycle)"
-    )
-    refusals: list[ForeignTransport] = []  # the one, once there is one
-
-    def refused(error: ForeignTransport) -> None:
-        refusals.append(error)
-        fail_closed(unit, error)
-
-    def open_transport() -> Transport:
-        if refusals:
-            raise ForeignTransport(
-                f"{refusals[0]}; nothing is opened until the service restarts"
-            )
-        transport = opener()
-        if type(transport) is not UsbtmcTransport:
-            error = ForeignTransport(
-                f"{why}, but its transport ({type(transport).__qualname__}) isn't a"
-                " UsbtmcTransport, so its class requests can't be barred; nothing was"
-                " opened"
-            )
-            refused(error)
-            raise error
-        transport.bar_class_requests(why, refused)
-        return transport
-
-    return open_transport
 
 
 def _device_opener(driver: Driver) -> Callable[[], Transport]:

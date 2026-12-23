@@ -8,9 +8,10 @@ import math
 import re
 import struct
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from functools import partial
 from itertools import permutations
 from pathlib import Path
 from typing import Any
@@ -28,10 +29,17 @@ from beamfind.generator.levels import (
     at_load,
 )
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments.base import OutputState, ToolError
+from beamfind.instruments.base import (
+    ErrorsRemain,
+    IdentitySequence,
+    OutputState,
+    ToolError,
+)
 from beamfind.sim.tek_afg import SimTekAFG
-from beamfind.transports.discovery import open_usbtmc
+from beamfind.transports.discovery import DeviceNode, open_usbtmc
+from beamfind.transports.serial import LineSettings
 from beamfind.transports.tek_afg import ResyncFailed, TekAFGTransport
+from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Refused, SequenceContext
 
 
@@ -392,6 +400,43 @@ def _pulse_fits(
     return low <= duty <= high
 
 
+def _resyncing(found: UsbtmcTransport) -> TekAFGTransport:
+    """The device found, on a link that resyncs as it opens, before any query."""
+    return TekAFGTransport(
+        found._open_port,
+        found.stb_mode,
+        usb_path=found.usb_path,
+        node=found.node,
+        device=found.device,
+    )
+
+
+def _taken_out(ask: Callable[[], str], interrupted: bool) -> Iterator[InstrumentError]:
+    """Read the error list until it's empty, one entry for each ``ask``. ErrorsRemain if
+    it can't be. ``interrupted`` allows for the one unread identity reply a resync
+    leaves. Never ignore a later interruption."""
+    for _ in range(65):
+        reply = ask()
+        match = re.fullmatch(r'([+-]?[0-9]+),\s*"(.+)"', reply.strip(_SPACE))
+        if not match:
+            raise ErrorsRemain(f"Unreadable generator error {reply!r}")
+        code, message = int(match[1]), match[2]
+        if code == 0:
+            return
+        if code == -500 and message == "Power on":
+            continue
+        if code == -410 and interrupted:
+            interrupted = False
+            continue
+        kind = "refusal" if code in (-221, -222) else "fault"
+        yield InstrumentError(kind, reply)
+    raise ErrorsRemain("The generator error queue did not empty.")
+
+
+def _errors_after_resync(ask: Callable[[], str]) -> Iterator[str]:
+    return (error.text for error in _taken_out(ask, interrupted=True))
+
+
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
     model = "tek_afg"
     sim_transport = TekAFGTransport
@@ -405,6 +450,13 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         "Watch the first outputs you turn on and report any refused command."
     )
     predicates = frozenset({"output_live"})
+    # The query after the resync interrupts its last, unread reply (-410). Reading the
+    # list here means the next connection finds only its own.
+    identity_sequence = IdentitySequence(
+        opening=TekAFGTransport.clear_text,
+        error_list="system.error",
+        read_errors=_errors_after_resync,
+    )
     # Waveform slots, length and codes, Programmer pp. 2-89 to 2-92 and 4-2 to 4-4.
     waveform_codes = (0, 16382)
     waveform_length = (2, 131072)
@@ -422,15 +474,18 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
 
     @classmethod
     def open_transport(cls, unit: UnitConfig) -> TekAFGTransport:
-        # Every new connection resyncs as it opens, before the identity check.
-        found = open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
-        return TekAFGTransport(
-            found._open_port,
-            found.stb_mode,
-            usb_path=found.usb_path,
-            node=found.node,
-            device=found.device,
+        return _resyncing(
+            open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
         )
+
+    @classmethod
+    def transport_to(
+        cls,
+        node: DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
+    ) -> TekAFGTransport:
+        return _resyncing(super().transport_to(node, settings, check))
 
     @staticmethod
     def simulator(
@@ -492,30 +547,11 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         self, ctx: SequenceContext, connecting: bool
     ) -> list[InstrumentError]:
         errors = []
-        # One unread identity reply after resync. Never ignore a later interruption.
-        interrupted = connecting
-        for _ in range(65):
-            reply = ctx.query("system.error")
-            match = re.fullmatch(r'([+-]?[0-9]+),\s*"(.+)"', reply.strip(_SPACE))
-            if not match:
-                errors.append(
-                    InstrumentError("fault", f"Unreadable generator error {reply!r}")
-                )
-                break
-            code, message = int(match[1]), match[2]
-            if code == 0:
-                break
-            if code == -500 and message == "Power on":
-                continue
-            if code == -410 and interrupted:
-                interrupted = False
-                continue
-            kind = "refusal" if code in (-221, -222) else "fault"
-            errors.append(InstrumentError(kind, reply))
-        else:
-            errors.append(
-                InstrumentError("fault", "The generator error queue did not empty.")
-            )
+        try:
+            for error in _taken_out(partial(ctx.query, "system.error"), connecting):
+                errors.append(error)  # noqa: PERF402 - kept if the next one fails
+        except ErrorsRemain as e:
+            errors.append(InstrumentError("fault", str(e)))
         return errors
 
     def _check_channel(self, channel: str) -> None:

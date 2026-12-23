@@ -139,6 +139,10 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    `shown` alongside `after` in `bench_file_edit`. Include the same driver and
    limits inside `after`. Repeat the preview if either changes.
 
+   A USB instrument must be plugged in and switched on for this. Beamfind
+   refuses its entry if it isn't what the instrument says it is, and asks the
+   instrument first if it hasn't said so since it was plugged in.
+
    Tell the user to read every value in Claude Code's permission prompt
    before approving. Call `bench_file_edit` with a short reason.
    Give the instrument's name in `instrument`. To add an instrument, put
@@ -221,7 +225,7 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      Copy all its settings from `bench_file_read` into `before`. Leave out
      `after`. Call `bench_file_edit`, then restart as above. To change the
      USB serial number, the cable IDs or the driver, remove the instrument and add it
-     again.
+     again. If the add is refused until a restart, call `bench_restart` first.
    - If an instrument's status says that its serial number doesn't match, have the
      user check the number on its label or in its menus. Never copy the number from
      the error without that check: it may be another instrument. If the bench file

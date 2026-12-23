@@ -1,0 +1,336 @@
+"""Setup's first contact: who an instrument is, before it's in the bench file.
+
+``first_contact`` opens a link, sends the identity sequence that the family's driver
+declares (``IdentitySequence``) and closes the link again. Nothing else is sent: no
+connection set-up, no recovery and no second try. What it sends goes through the code an
+ordinary connection uses: the transport's own ``open``, ``ask_identity`` and the family's
+read of its error list.
+
+A failure closes the link, and is one of three, since each means something else for the
+next try: ``NothingSent``, ``NoFullAnswer`` and ``AnswerRefused``.
+
+It needs no bench file entry, so it can't tell whose instrument it is, or whether it may
+be asked. Its one caller decides that (``setup_tools._ask``), and gives a transport to the
+one device it means, which checks that with the port open (``checked_open``).
+"""
+
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from beamfind.catalog.model import Catalog, load_catalog
+from beamfind.catalog.scpi import CommandRefused, render
+from beamfind.config import ConfigError
+from beamfind.effects import Effect
+from beamfind.instruments.base import (
+    Driver,
+    ErrorsRemain,
+    Identity,
+    ToolError,
+    ask_identity,
+    declared_sequence,
+)
+from beamfind.scope.driver import ScopeDriver
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ClearAttempt,
+    DeadlineExceeded,
+    NoAccess,
+    ReplyContract,
+    ReplyKind,
+    Transport,
+)
+from beamfind.transports.serial import LineSettings
+from beamfind.transports.tek_afg import TekAFGTransport
+from beamfind.transports.usbtmc import StbMode, _without_class_requests
+from beamfind.workers import IDN_ENTRY, PREPARE_S
+
+log = logging.getLogger(__name__)
+
+# (what was sent, its reply or None, the errors): one call for each command, whether or
+# not it was answered, as the worker audits its own.
+type Audit = Callable[[str, bytes | None, list[str]], None]
+
+
+@dataclass(frozen=True)
+class FirstContact:
+    """``driver`` is the one that knows the instrument. ``identity``'s serial is what the
+    entry's ``instrument_serial`` must say, and ``reply`` the ``*IDN?`` reply as it was
+    read, for that entry's own ``check_identity``. ``errors`` were waiting in the
+    instrument's error list, and reading took them out: None for a family whose list
+    isn't read. ``unread`` says why that list couldn't be read to its end, if so."""
+
+    driver: type[Driver]
+    identity: Identity
+    reply: str
+    errors: tuple[str, ...] | None = None
+    unread: str | None = None
+
+
+class NothingSent(ToolError):
+    """Nothing went to the instrument, so it's safe to ask it again."""
+
+
+class NoFullAnswer(ToolError):
+    """Something was sent, or may have been, and no full answer came. Asking again could
+    hang the instrument until its link is new: it's plugged in again or switched off and
+    on. A failure that could be either is this one. ``errors`` had already been taken out
+    of the instrument's error list, as in FirstContact."""
+
+    errors: tuple[str, ...] | None = None
+
+
+class AnswerRefused(ToolError):
+    """It answered in full, and no driver takes the answer. ``maker``, ``model`` and
+    ``firmware`` are as it gave them, or None if the reply doesn't show them. The serial
+    is left out, so they can go in a public request for support. ``error_left`` says that
+    this question left an error in the instrument's error list, since nothing more was
+    sent to read it out."""
+
+    def __init__(self, error: ToolError, reply: str, *, error_left: bool) -> None:
+        super().__init__(error.what, command="*IDN?", next_step=error.next_step)
+        self.error_left = error_left
+        lines = [line.split(",") for line in reply.split("\n")]
+        named = [[field.strip() for field in line] for line in lines if len(line) == 4]
+        fields = named[0] if len(named) == 1 else [None] * 4
+        self.maker, self.model, _, self.firmware = fields
+
+
+def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
+    """Whether setup may ask through any of ``drivers``, as they'd all send the same:
+    each declares the one sequence itself, over the same transport, and all of them or
+    none are scopes, which are barred from class requests."""
+    ways = [
+        (
+            declared_sequence(cls),
+            cls.transport_to.__func__,
+            issubclass(cls, ScopeDriver),
+        )
+        for cls in drivers
+    ]
+    return ways[0][0] is not None and all(way == ways[0] for way in ways)
+
+
+def known_from(drivers: Sequence[type[Driver]], reply: str) -> FirstContact | None:
+    """What ``first_contact`` would find for ``drivers`` in a ``reply`` it read before,
+    with nothing sent; None if they don't ask alike, or none takes the reply now or one
+    fails at it."""
+    if not asks_alike(drivers):
+        return None
+    try:
+        return FirstContact(*_known_to(drivers, reply), reply)
+    except AnswerRefused:
+        return None
+    except Exception as error:  # noqa: BLE001 - one driver mustn't stop the whole scan
+        log.warning("reading an answer on record again: %s", _describe(error))
+        return None
+
+
+def first_contact(
+    drivers: Sequence[type[Driver]],
+    open_transport: Callable[[], Transport],
+    *,
+    audit: Audit,
+    clock: Callable[[], float] = time.monotonic,
+) -> FirstContact:
+    """Ask the instrument at the end of ``open_transport``'s unopened transport who it
+    is, through ``drivers``: those that claim it, which must ask alike (``asks_alike``).
+    The first that takes the answer is its driver. ``clock`` is the transport's.
+
+    NothingSent, with nothing opened, for drivers that don't ask alike, a catalog that
+    can't send the sequence, or a transport that shows it would send something else. A
+    scope's transport is barred from class requests before it opens, as the App bars a
+    scope's in the bench file."""
+    cls = drivers[0]
+    sent = []
+
+    def record(text: str, reply: bytes | None, errors: list[str]) -> None:
+        sent.append(text)
+        audit(text, reply, errors)
+
+    def ask(question: tuple[str, ReplyContract]) -> str:
+        text, contract = question
+        end = deadline
+        if contract.kind is ReplyKind.PROMPT:  # one line deadline, as the worker's
+            end = min(end, clock() + contract.deadline_s)
+        try:
+            transport.send(text, end)
+        except DeadlineExceeded:  # nothing was sent
+            raise
+        except BaseException as error:
+            if not getattr(error, "write_not_started", False):
+                record(text, None, [_describe(error)])
+            raise
+        try:
+            reply = transport.receive(contract, end)
+        except BaseException as error:  # it was sent, whatever this says
+            record(text, None, [_describe(error)])
+            raise
+        record(text, reply, [])
+        return reply.decode("latin-1")
+
+    transport = waiting = unread = None
+    try:
+        if not asks_alike(drivers):
+            raise ToolError(not_alike(drivers))
+        sequence = declared_sequence(cls)
+        try:
+            catalog = load_catalog(cls.catalog_path())
+        except ConfigError as error:
+            raise ToolError(str(error)) from error
+        identify = _question(catalog, IDN_ENTRY, Effect.PASSIVE)
+        errors = None
+        if sequence.error_list is not None:  # reading it removes what it holds
+            errors = _question(catalog, sequence.error_list, Effect.CONFIGURE)
+        if issubclass(cls, ScopeDriver):
+            open_transport = _without_class_requests(
+                open_transport, cls.family_label, lambda name, error: None
+            )
+        deadline = clock() + PREPARE_S  # for all of it, as a connection has
+        transport = open_transport()
+        _check_link(cls, transport, sequence.opening)
+        _open(transport, sequence.opening, record)
+        reply = ask_identity(sequence, lambda: ask(identify))
+        # Nothing but *IDN? goes to an instrument these drivers don't know.
+        driver, identity = _known_to(drivers, reply)
+        if errors is not None:
+            waiting = ()
+            try:
+                for error in sequence.read_errors(lambda: ask(errors)):
+                    waiting += (error,)
+            except ErrorsRemain as error:
+                unread = str(error)
+        return FirstContact(driver, identity, reply, waiting, unread)
+    except AnswerRefused:
+        raise
+    except Exception as error:
+        if not sent and not isinstance(error, AmbiguousIO):
+            raise NothingSent(_nothing_sent(error)) from error
+        failure = NoFullAnswer(_no_full_answer(error, sent))
+        failure.errors = waiting
+        raise failure from error
+    finally:
+        try:
+            if transport is not None:
+                transport.close()
+        except Exception as error:  # noqa: BLE001 - what was found matters more
+            log.warning("closing a first contact: %s", _describe(error))
+
+
+# What the user is told of a failure: the error in its own words, never its class.
+NO_ACCESS = (
+    "Beamfind's service isn't allowed to open it yet, so nothing was sent. Its account"
+    " needs Beamfind's USB rule and the group `testgear` (step 2 in guide/install.md)."
+    " After that, have the user reboot, or log out fully if lingering is off."
+)
+
+
+def _nothing_sent(error: Exception) -> str:
+    if isinstance(error, ToolError):
+        return error.what
+    if isinstance(error, NoAccess):
+        return NO_ACCESS
+    return f"Nothing was sent to it: {_in_words(error)}."
+
+
+def _no_full_answer(error: Exception, sent: list[str]) -> str:
+    if isinstance(error, ToolError):
+        return error.what
+    # An AFG's opening asks *IDN? too, among what the audit log names in full.
+    last = next((text for text in sent[-1:] if "*IDN?" not in text), "*IDN?")
+    return f"It was sent `{last}` and gave no full answer in time ({_in_words(error)})."
+
+
+def _in_words(error: Exception) -> str:
+    if isinstance(error, AmbiguousIO):
+        return error.detail
+    return getattr(error, "strerror", None) or str(error)
+
+
+def not_alike(drivers: Sequence[type[Driver]]) -> str:
+    names = " and ".join(cls.model for cls in drivers)
+    if len(drivers) == 1:
+        why = f"the {names} driver declares no identity sequence"
+    else:
+        why = f"{names} all list it, and each must declare the same identity sequence"
+    return f"Setup can't ask this instrument who it is: {why}."
+
+
+def _known_to(
+    drivers: Sequence[type[Driver]], reply: str
+) -> tuple[type[Driver], Identity]:
+    """The first of ``drivers`` that takes ``reply``, and the identity it finds there.
+    AnswerRefused with the first refusal if none does."""
+    refusals = []
+    for cls in drivers:
+        try:
+            return cls, cls.found_identity(reply)
+        except ToolError as error:
+            refusals.append(error)
+    left = declared_sequence(drivers[0]).error_list is not None
+    raise AnswerRefused(refusals[0], reply, error_left=left) from refusals[0]
+
+
+def _question(
+    catalog: Catalog, entry_id: str, most: Effect
+) -> tuple[str, ReplyContract]:
+    """The text of a query with no more than effect ``most``, and the reply it gets.
+    ToolError unless the bench has verified it, whatever the catalog asks of a
+    connection's queries, and unless the identity query is ``*IDN?`` itself."""
+    try:
+        form = catalog.entry(entry_id).query
+        text = "" if form is None else render(form, {})
+    except (KeyError, TypeError, ValueError, CommandRefused) as error:
+        why = "it isn't there" if isinstance(error, KeyError) else _in_words(error)
+        raise ToolError(
+            f"Setup can't send {entry_id} from its catalog: {why}."
+        ) from error
+    identity = entry_id == IDN_ENTRY
+    if form is None or form.effect > most or (identity and text != "*IDN?"):
+        raise ToolError(f"Setup can't send {entry_id} as its catalog has it: {text!r}")
+    checked = catalog.model_copy(update={"queries_require_verification": True})
+    # No profile is known before the identity.
+    if checked.unverified(form, text, any_profile=identity) is not None:
+        raise ToolError(f"Setup can't send {text}: the bench hasn't verified it.")
+    return text, ReplyContract(form.reply, form.max_bytes, form.deadline_s)
+
+
+def _check_link(cls: type[Driver], transport: Transport, declared: str | None) -> None:
+    """Refuse, unopened, a link that already shows it would send what ``cls`` doesn't
+    declare: another framing than the family's, whose clear byte goes out on opening,
+    a poll of the status byte, or an AFG's resync."""
+    settings = getattr(transport, "settings", None)
+    framing = settings.framing if isinstance(settings, LineSettings) else None
+    problem = None
+    if framing is not None and framing != cls.line_framing:
+        problem = "it doesn't frame its lines as the driver does"
+    elif getattr(transport, "stb_mode", StbMode.NONE) is not StbMode.NONE:
+        problem = "it polls the status byte"
+    elif isinstance(transport, TekAFGTransport) and transport.clear_text != declared:
+        problem = f"opening it sends {transport.clear_text}, which isn't declared"
+    if problem is not None:
+        raise ToolError(f"Setup didn't open the {cls.family_label} link: {problem}.")
+
+
+def _open(transport: Transport, declared: str | None, audit: Audit) -> None:
+    """Open the link and audit what opening it sent, which must be what the driver
+    declares: if it isn't, nothing more is sent. ``_check_link`` finds the built-in
+    links' differences first; a private driver's own link shows its only now."""
+    try:
+        transport.open()
+    finally:
+        attempt = getattr(transport, "opening_clear", None)
+        sent = attempt.text if isinstance(attempt, ClearAttempt) else None
+        if sent is not None:
+            error = attempt.error
+            audit(sent, None, [] if error is None else [_describe(error)])
+    if sent != declared:
+        raise ToolError(
+            f"Opening the link sent {sent or 'nothing'}, but its driver declares"
+            f" {declared or 'nothing'}. Nothing more was sent."
+        )
+
+
+def _describe(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"

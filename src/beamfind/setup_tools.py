@@ -1,11 +1,20 @@
 """Setup tools for the bench file.
 
 - **bench_scan** (PASSIVE) lists USBTMC instruments from sysfs alone and matches
-  them to loaded drivers and the bench file. It also lists USB-serial cables
+  them to loaded drivers and the bench file. For each it says what bench_identify would
+  do, by that tool's own checks (``_may_be_asked``, ``_not_asked_again``) and in its
+  words, and gives a request for support for one that Beamfind can't use. bench_status
+  names those that could be added (``found_not_set_up``). It also lists USB-serial cables
   (``ttyUSB*``, ``ttyACM*`` with a USB device above them) from sysfs, with each
   node's group and whether the service's user can open it (``os.access``), and
   never opens one: what is at a cable's far end can't be told without sending it
   something, and nothing is sent to a port the bench file doesn't name.
+- **bench_identify** (CONFIGURE) asks USBTMC instruments that aren't in the bench file
+  who they are, and changes nothing else. ``_ask`` is the only caller of
+  ``first_contact``: it decides whether a device may be asked, holds the device's lock
+  (``DeviceLocks``), finds its node again, and keeps the record of what was asked
+  (``SetupRecord``), under which one that gave no full answer isn't asked again, and one
+  that did is answered for from the record until it's plugged in again.
 - **bench_file_read** (PASSIVE) shows the unit tables Beamfind last loaded or wrote.
 - **bench_file_edit** (ENERGIZE, marked: the user approves each call in Claude
   Code's prompt, and an arming grant never covers it) adds, changes or removes one
@@ -15,6 +24,15 @@
   until then (``App.retiring``). Each edit compares ``before`` with the file's
   values as loaded, under the writer's lock, journals a ``bench_edit`` intent, and
   records its outcome; a refusal writes nothing and journals nothing.
+- **An addition of a USB instrument is checked against the instrument**
+  (``_check_against_instrument``) once it has passed every other check and before
+  anything is journaled: the entry's own driver takes the ``*IDN?`` reply on record, as
+  the connection after the restart would. One that hasn't answered since it was plugged
+  in is asked once, through ``_ask``. That happens between two runs of the edit's steps,
+  with neither the writer nor the setup tools' thread held, and the second run checks
+  everything again. One that isn't asked again can't be added, since its worker would
+  ask it. A serial instrument's addition, or its move to another port, never opens the
+  port (``_check_port``), and isn't checked until ``PORT_RECORDS``.
 - **A removal of a unit with outputs** runs as an item on its worker, which reads
   every output off first (``Driver.outputs_not_off``), before anything touches the
   disk, so a stalled disk never holds back a turn-off queued behind it on that
@@ -44,22 +62,26 @@ import json
 import logging
 import os
 import re
+import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
+from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio.to_thread
 from pydantic import (
     AfterValidator,
+    BaseModel,
     BeforeValidator,
     Field,
     StrictBool,
     StrictInt,
     StrictStr,
+    ValidationError,
     field_validator,
 )
 
@@ -78,6 +100,7 @@ from beamfind.benchfile import (
     unit_tables,
 )
 from beamfind.config import (
+    LINE_FIELDS,
     OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
@@ -95,6 +118,18 @@ from beamfind.config import (
     UsbPort,
 )
 from beamfind.effects import Effect
+from beamfind.first_contact import (
+    NO_ACCESS,
+    AnswerRefused,
+    FirstContact,
+    NoFullAnswer,
+    NothingSent,
+    asks_alike,
+    first_contact,
+    known_from,
+    not_alike,
+)
+from beamfind.instruments._supply_limits import SupplyLimitsTools
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -102,16 +137,28 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    declared_sequence,
+    not_this_unit,
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import LeaseHeld, taken_back_cause
 from beamfind.limits import LimitsError
+from beamfind.scope.driver import ScopeDriver
+from beamfind.setup_record import Asked, RecordUnreadable
+from beamfind.transports.base import DeviceGone, Transport
 from beamfind.transports.discovery import (
+    DeviceNode,
+    DiscoveryError,
     ScannedNode,
+    SysfsUsb,
+    UsbDevice,
     _usb_device_above,
+    find_serial,
+    find_usbtmc,
     list_usbtmc,
     serial_matches,
+    usbtmc_on,
 )
 from beamfind.workers import Authority, Cancelled
 
@@ -211,6 +258,10 @@ class ScannedDevice(ScannedNode):
     driver: str | None
     models: list[str]
     unit: str | None
+    can_open: bool | None  # as a serial port's
+    can_be_asked: bool  # by bench_identify, now
+    note: str  # what bench_identify would do, or why it wouldn't ask
+    support_request: str | None  # ready to send, for one Beamfind can't use
 
 
 @dataclass(frozen=True)
@@ -222,6 +273,8 @@ class ScannedSerialPort:
     usb_path: str
     vid: str
     pid: str
+    manufacturer: str  # the cable's names over USB, not the instrument's
+    product: str
     usb_serial: str | None  # None when the cable reports none
     group: str | None  # the node's group; None if the node can't be read
     can_open: bool | None  # read and write access, unknown if stat failed
@@ -229,9 +282,21 @@ class ScannedSerialPort:
     notes: list[str]
 
 
+class SupportedModels(BaseModel):
+    """What one loaded driver can use."""
+
+    driver: str
+    connects_by: Literal["USB", "serial cable"]
+    models: list[str]
+
+
 class ScanResult(ToolResult):
     devices: list[ScannedDevice]
     serial_ports: list[ScannedSerialPort] = Field(default_factory=list)
+    supported: list[SupportedModels] = Field(
+        default_factory=list, description="The models Beamfind can use, by driver"
+    )
+    bench_file: str = Field("", description="What state the bench file is in")
 
     def summary(self) -> str:
         count = len(self.devices)
@@ -250,19 +315,72 @@ class ScanResult(ToolResult):
             parts.append(f"USB details matched {', '.join(units)} in the bench file.")
         else:
             parts.append("No bench file entries matched.")
-        return " ".join(parts)
+        advice = NO_ACCESS  # once in full
+        for device in self.devices:
+            if device.unit is None or device.can_open is False:
+                named = _usb_name(device, device.models)
+                note = device.note.replace(NO_ACCESS, advice)
+                parts.append(f"{named} (USB path {device.usb_path}): {note}")
+                if advice in note:
+                    advice = "Beamfind isn't allowed to open this one yet either."
+            if device.support_request is not None:
+                parts.append(
+                    "Its support_request is ready. The user can check it for serial"
+                    " numbers and send it."
+                )
+        parts.append(self.bench_file)
+        return " ".join(filter(None, parts))
 
 
-def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
-    drivers = {
+def _claimed_by(app: App, vid: str, pid: str) -> dict[str, type[Driver]]:
+    """The loaded drivers that list a USB device's IDs, by each name they go by."""
+    return {
         name: cls
         for name, cls in app.driver_classes.items()
         if cls.vid is not None
-        and cls.vid.lower() == node.vid.lower()
-        and node.pid.lower() in cls.pids()
+        and cls.vid.lower() == vid.lower()
+        and pid.lower() in cls.pids()
     }
+
+
+def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
+    drivers = _claimed_by(app, node.vid, node.pid)
+    _, can_open = _node_access(DEV_ROOT / Path(node.node).name)
+    problem = said = before = None
+    device = _usb_device(node)
+    if device is None:
+        problem = "Beamfind couldn't read its USB details. Call bench_scan again."
+    else:
+        try:
+            asked_through = _may_be_asked(app, device)
+            said = _not_asked_again(app, device)
+            before = _said_before(app, device, asked_through)
+            if not asks_alike(asked_through):
+                problem = not_alike(asked_through)
+        except NothingSent as e:
+            problem = e.what
+    if said is not None:
+        problem = _BEFORE[said.outcome]
+    found = problem  # what's known without asking
+    if before is not None:
+        when = f"It said who it is {_when(app, before[1])}."
+        found = f"{when} bench_identify gives that again and sends it nothing."
+    about = [found or "bench_identify can ask it who it is."]
+    if drivers and can_open is False:
+        about = [found, NO_ACCESS] if found else [NO_ACCESS]
+    elif drivers and can_open is None:
+        trying = found or "bench_identify can try to ask it who it is."
+        about = [trying, _no_access(Path(node.node), None)]
+    scanned = partial(
+        ScannedDevice,
+        **asdict(node),
+        can_open=can_open,
+        can_be_asked=problem is None and can_open is not False,
+        note=" ".join(about),
+    )
     if not drivers:
-        return ScannedDevice(**asdict(node), driver=None, models=[], unit=None)
+        request = None if device is None else _support_request(node)
+        return scanned(driver=None, models=[], unit=None, support_request=request)
 
     # A drop-in can share USB IDs with a built-in driver.
     driver = next(iter(drivers))
@@ -275,7 +393,137 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
             unit = entry.name
             break
     models = [row.idn_model for row in drivers[driver].rows_for_pid(node.pid)]
-    return ScannedDevice(**asdict(node), driver=driver, models=models, unit=unit)
+    unusable = said is not None and said.outcome == "not_usable"
+    request = _support_request(node, said) if unusable else None
+    return scanned(driver=driver, models=models, unit=unit, support_request=request)
+
+
+def _usb_device(node: ScannedNode) -> UsbDevice | None:
+    """The device as setup's checks take it, or None if its details weren't read."""
+    if not (node.vid and node.pid) or node.devnum is None:
+        return None
+    return UsbDevice(node.usb_path, node.vid, node.pid, node.usb_serial, node.devnum)
+
+
+def _usb_name(node: ScannedNode, models: Sequence[str]) -> str:
+    """What the instrument calls itself over USB, on one short line. An AFG2021 gives no
+    name, so then it's the ``models`` its USB IDs stand for."""
+    names = _printable(" ".join(filter(None, (node.manufacturer, node.product))))
+    if names:
+        return names if len(names) <= 40 else f"{names[:39]}…"
+    perhaps = f", perhaps {' or '.join(models[:3])}" if models else ""
+    return f"USB instrument {node.vid}:{node.pid}{perhaps}"
+
+
+def _printable(text: str) -> str:
+    return "".join(c for c in text if c.isprintable())
+
+
+SUPPORT_FORM = (
+    "https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml"
+)
+
+
+def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
+    """The support form's answers, for an instrument that no driver lists or whose answer
+    can't be used (``said``). Only its USB IDs and names go in, and the maker, model and
+    firmware on record. A USB name can hold the USB serial number, so that's taken out."""
+
+    def public(*fields: str | None) -> str:
+        text = _printable(", ".join(field for field in fields if field))
+        serial = node.usb_serial
+        # A shorter one could be part of any name.
+        if len(serial) > 3:
+            text = re.sub(re.escape(serial), "", text, flags=re.IGNORECASE)
+        return text.strip()
+
+    names = public(node.manufacturer, node.product) or "none"
+    lines = [
+        f"USB vendor and product IDs: {node.vid}:{node.pid}",
+        f"Manufacturer and product names reported over USB: {names}",
+        "How does it connect? USB test and measurement standard (USBTMC)",
+    ]
+    if said is not None and said.model:
+        answer = public(said.maker, said.model, said.firmware)
+        lines.append(f"Maker, model and firmware in its *IDN? reply: {answer}")
+    return "\n".join(
+        [f"Please support this instrument. Send this at {SUPPORT_FORM}", *lines]
+    )
+
+
+def found_not_set_up(app: App) -> str | None:
+    """bench_status's line on the instruments plugged in by USB that setup could add:
+    those ``_may_be_asked`` lets through. It reads sysfs and nothing else, so it names
+    one that isn't asked again too."""
+    if app.scan_root is None:
+        return None
+    found = []
+    notes: list[str] = []
+    nodes = list_usbtmc(app.scan_root, notes=notes)
+    unread = sum(note.startswith("Skipped ") for note in notes)
+    for node in nodes:
+        device = _usb_device(node)
+        if device is None:
+            unread += 1
+            continue
+        try:
+            drivers = _may_be_asked(app, device)
+        except NothingSent:
+            continue
+        models = [
+            row.idn_model for cls in drivers for row in cls.rows_for_pid(node.pid)
+        ]
+        found.append(f"{_usb_name(node, models)} (USB path {node.usb_path})")
+    parts = []
+    if found:
+        more = [f"{len(found) - 3} more"] if len(found) > 3 else []
+        parts.append(
+            f"Found, not set up: {', '.join([*found[:3], *more])}. Ask Claude to set up"
+            " the bench to see what Beamfind can use."
+        )
+    if unread:
+        parts.append(
+            f"Beamfind couldn't read the USB details of {unread}"
+            f" instrument{'s' if unread != 1 else ''}."
+        )
+    return " ".join(parts) or None
+
+
+def _supported(app: App) -> list[SupportedModels]:
+    return [
+        SupportedModels(
+            driver=cls.model,
+            connects_by="serial cable" if cls.transport_kind == "serial" else "USB",
+            models=[
+                f"{row.idn_maker} {row.idn_model}"
+                for row in cls.models
+                if row.supported
+            ],
+        )
+        for cls in dict.fromkeys(app.driver_classes.values())
+    ]
+
+
+def _bench_file_state(app: App) -> str:
+    if app.bench_file is None:
+        return "Beamfind is running without a bench file."
+    if (frozen := app.frozen_notice()) is not None:
+        return f"Beamfind can't tell what's in the bench file: {frozen}."
+    config, changed = app.bench_file.read_status(lambda: app.file_config)
+    names = ", ".join(sorted(config.units))
+    parts = [
+        f"The bench file lists {names}."
+        if names
+        else "The bench file lists no instruments yet, so this is a first setup."
+    ]
+    if changed:
+        parts.append(
+            "The file on disk isn't the one Beamfind loaded. Leave that for the user to"
+            " resolve."
+        )
+    if waiting := "; ".join(app.waiting_for_restart):
+        parts.append(f"Edits are waiting for bench_restart: {waiting}.")
+    return " ".join(parts)
 
 
 # Where the serial nodes the scan names are, beside /sys.
@@ -307,6 +555,18 @@ def _usb_port_note(app: App) -> str:
         " To do so, copy `usb_path` into `usb_port`, `vid` into"
         " `usb_vid` and `pid` into `usb_pid`. Keep the cable in that port."
     )
+
+
+def _usual_ids_note(app: App, vid: str, pid: str) -> str | None:
+    """A hint at a family whose usual USB IDs a cable has."""
+    for cls in app.driver_classes.values():
+        usual = cls.serial_preview_settings or {}
+        if (usual.get("usb_vid"), usual.get("usb_pid")) == (vid.lower(), pid.lower()):
+            return (
+                f"{cls.family_label} {cls.instrument_label}s usually have these USB IDs,"
+                " and so do many other devices. Ask the user whether it's one."
+            )
+    return None
 
 
 def _serial_port_note(app: App, entry: UnitConfig) -> str:
@@ -375,6 +635,8 @@ def _scanned_serial_ports(
                 usb_path=usb_device.name,
                 vid=vid,
                 pid=pid,
+                manufacturer=_sysfs_text(usb_device / "manufacturer") or "",
+                product=_sysfs_text(usb_device / "product") or "",
                 usb_serial=serial or None,
                 group=group,
                 can_open=can_open,
@@ -396,6 +658,8 @@ def _scanned_serial_ports(
         port.notes.insert(0, note)
         if not port.usb_serial:
             port.notes.insert(0, NO_CABLE_SERIAL)
+        if port.unit is None and (hint := _usual_ids_note(app, port.vid, port.pid)):
+            port.notes.append(hint)
     return ports
 
 
@@ -432,8 +696,11 @@ def _no_access(node: Path, group: str | None) -> str:
 
 
 def _scan(app: App) -> ScanResult:
+    result = partial(
+        ScanResult, supported=_supported(app), bench_file=_bench_file_state(app)
+    )
     if app.scan_root is None:
-        return ScanResult(
+        return result(
             devices=[],
             notes=[
                 "Beamfind is running a simulation, so there are no real USB instruments to list."
@@ -443,22 +710,530 @@ def _scan(app: App) -> ScanResult:
     nodes = list_usbtmc(app.scan_root, notes=notes)
     devices = [_scanned_device(app, node) for node in nodes]
     ports = _scanned_serial_ports(app, app.scan_root, DEV_ROOT)
-    result = ScanResult(devices=devices, serial_ports=ports, notes=notes)
+    scan = result(devices=devices, serial_ports=ports, notes=notes)
     # USB-serial cables say nothing about usbtmc, so they never stand in for a USB
     # instrument here.
     if not devices:
-        result.notes.append(
+        scan.notes.append(
             "No USB instruments were found. Check that each instrument is on and"
             " plugged in by USB. If one is still missing, the lab machine's USB"
             " instrument driver (usbtmc) may not be loaded."
         )
-    return result
+    return scan
 
 
 async def _bench_scan(call: CallContext, args: NoArgs) -> ScanResult:
     return await anyio.to_thread.run_sync(
         _scan, call.app, limiter=call.app.setup_limiter
     )
+
+
+# bench_identify
+
+REPLUG = (
+    "Beamfind won't ask it again yet. Have the user unplug its USB cable and plug it in"
+    " again. That's enough, and it leaves the outputs alone. Then call bench_scan and ask"
+    " again."
+)
+IF_SILENT = (
+    f"{REPLUG} If it's silent again, stop. Have the user check in the instrument's menu"
+    " that USB is its remote interface, and that no other program is using it."
+)
+# Why one isn't asked again, by the outcome on record. A result that couldn't be written
+# leaves "asking" too, without a stop.
+_BEFORE = {
+    "asking": (
+        "Beamfind stopped while it was asking this one, or couldn't record the result, so"
+        f" it can't tell whether the question finished. {IF_SILENT}"
+    ),
+    "unanswered": f"It gave no full answer when it was asked. {IF_SILENT}",
+    "not_usable": (
+        "It answered before, and Beamfind can't use the answer. Each question can leave"
+        f" another error in an instrument. {REPLUG}"
+    ),
+}
+
+
+class DeviceToAsk(ToolInput):
+    usb_path: UsbPort = Field(description="The instrument's usb_path in bench_scan")
+    devnum: StrictInt = Field(
+        ge=1,
+        description="Its devnum in the same scan, which changes when it's replugged",
+    )
+
+
+class IdentifyArgs(ToolInput):
+    devices: list[DeviceToAsk] = Field(
+        min_length=1, max_length=16, description="The USB instruments to ask"
+    )
+
+    @field_validator("devices")
+    @classmethod
+    def _each_once(cls, devices: list[DeviceToAsk]) -> list[DeviceToAsk]:
+        if len({device.usb_path for device in devices}) != len(devices):
+            raise ValueError("name each instrument once")
+        return devices
+
+
+class NewEntry(BaseModel):
+    """What setup knows of a new instrument's entry."""
+
+    driver: str
+    usb_serial: str
+    instrument_serial: str
+
+
+class AskedDevice(BaseModel):
+    usb_path: str
+    devnum: int
+    product: str | None = Field(None, description="Its product name over USB")
+    outcome: Literal["identified", "not_usable", "no_answer", "not_asked"]
+    reason: str | None = Field(
+        None, description="Why it wasn't asked, or wasn't identified"
+    )
+    maker: str | None = None
+    model: str | None = None
+    serial: str | None = None
+    firmware: str | None = None
+    tried_on_a_real_one: bool | None = Field(
+        None,
+        description="Whether Beamfind was tried on a real one of this model and firmware",
+    )
+    channels: list[str] = Field(
+        default_factory=list,
+        description="The model's channels. Ask the user what each is wired to.",
+    )
+    suggested_name: str | None = None
+    add: NewEntry | None = Field(
+        None,
+        description="Copy these into after in bench_file_edit. It also needs what"
+        " add_also_needs names, or it's refused.",
+    )
+    add_also_needs: list[str] = Field(
+        default_factory=list,
+        description="The rest that after needs to add it. Ask the user for each.",
+    )
+    errors_read_and_removed: list[str] | None = Field(
+        None,
+        description="Errors that were in its error list. They were there before this"
+        " question, and reading them removed them. Null if its list wasn't read.",
+    )
+    notes: list[str] = Field(default_factory=list)
+
+    def taken_out(self) -> str | None:
+        """What reading its error list removed, in words."""
+        errors = "; ".join(self.errors_read_and_removed or ())
+        if not errors:
+            return None
+        return (
+            f"Beamfind read and removed these from its error list: {errors}. They"
+            " were there before this question."
+        )
+
+    def line(self) -> str:
+        product = f" ({self.product})" if self.product else ""
+        where = f"USB path {self.usb_path}{product}"
+        if self.outcome != "identified":
+            what = " ".join(filter(None, (self.maker, self.model, self.firmware)))
+            named = f" It says it's {what}." if what else ""
+            head = f"{where}: {self.outcome.replace('_', ' ')}.{named} {self.reason}"
+        else:
+            tried = "" if self.tried_on_a_real_one else "not yet "
+            head = (
+                f"{where}: {self.maker} {self.model}, serial {self.serial}, firmware"
+                f" {self.firmware}, {tried}tried on a real one."
+            )
+        parts = [*filter(None, (head, self.taken_out())), *self.notes]
+        if self.add is not None:
+            parts.append(
+                "To add it, ask the user for its"
+                f" {', '.join(self.add_also_needs)}, and put them in after beside the"
+                " values in add."
+            )
+        return " ".join(parts)
+
+
+class IdentifyResult(ToolResult):
+    devices: list[AskedDevice]
+
+    def summary(self) -> str:
+        return "\n".join(device.line() for device in self.devices)
+
+
+def _ask(
+    app: App, session: str, named: DeviceToAsk | UsbDevice, notes: list[str]
+) -> tuple[UsbDevice, FirstContact, float | None]:
+    """Ask the one device ``named`` who it is: the one with its USB path and devnum, or,
+    for an addition, the very device that it found. This is the only caller of
+    ``first_contact``, so every rule on what setup may send is here. One that has said so
+    since it was plugged in is sent nothing: its answer comes from the record, with the
+    time it gave it.
+
+    NothingSent, with why, unless a loaded driver claims it and it's neither in the bench
+    file, nor a worker's, nor one that isn't asked again. ``notes`` gets what couldn't be
+    recorded. Everything is checked and sent under the device's lock, and again once its
+    port is open. The first check is before the lock, so setup never takes the lock of an
+    instrument that has an entry or a worker."""
+    root = app.scan_root
+    if root is None:
+        raise NothingSent(
+            "Beamfind is running a simulation, so there's no real USB instrument to ask."
+        )
+    usb_path, devnum = named.usb_path, named.devnum
+    _may_be_asked(app, _find_again(root, named)[0])
+    with app.device_locks.held(usb_path, devnum):
+        if app.draining:
+            raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
+        device, node = _find_again(root, named)
+        drivers = _may_be_asked(app, device)
+        if (before := _said_before(app, device, drivers)) is not None:
+            return device, *before
+        record = app.setup_record
+        # On record first, so that it stands whatever happens once a byte is out.
+        try:
+            before = record.begin(device, partial(_find_again, root, named))
+        except RecordUnreadable as e:
+            raise _unreadable(record.path, e) from e
+        except OSError as e:
+            raise NothingSent(
+                f"Beamfind couldn't write {record.path}, so it asked nothing:"
+                f" {e.strerror or 'the disk may not have kept it'}."
+            ) from e
+        if record.bars(before, device):
+            raise NothingSent(_BEFORE[before.outcome])
+
+        def still_the_one() -> None:
+            if usbtmc_on(device, sysfs_root=root) != node:
+                raise DeviceGone(f"{node.path} is no longer the device at {usb_path}")
+            _may_be_asked(app, device)  # an edit may have added it meanwhile
+
+        def open_transport() -> Transport:
+            return drivers[0].transport_to(node, None, still_the_one)
+
+        def audit(text: str, reply: bytes | None, errors: list[str]) -> None:
+            try:
+                app.setup_log.audit(session, usb_path, text, reply, errors)
+            except JournalError as e:
+                log.error(
+                    "the audit log couldn't record %r at %s: %s", text, usb_path, e
+                )
+                notes.append(f"Setup's log couldn't record {text}: {e}")
+
+        try:
+            found = first_contact(drivers, open_transport, audit=audit)
+        except NothingSent:
+            _keep(app, device, before, notes)
+            raise
+        except NoFullAnswer:
+            _keep(app, device, record.entry(device, "unanswered"), notes)
+            raise
+        except AnswerRefused as e:
+            said = {"maker": e.maker, "model": e.model, "firmware": e.firmware}
+            _keep(app, device, record.entry(device, "not_usable", **said), notes)
+            raise
+        found_as = {"driver": found.driver.model, "reply": found.reply}
+        entry = record.entry(device, "found", **found_as, at=app.wall())
+        _keep(app, device, entry, notes)
+        return device, found, None
+
+
+def _said_before(
+    app: App, device: UsbDevice, drivers: tuple[type[Driver], ...]
+) -> tuple[FirstContact, float] | None:
+    """What ``device`` said since it was plugged in, as ``drivers`` read it now, and when.
+    NothingSent, with why, if the record can't be read."""
+    said = _answer_on_record(app, device)
+    found = None if said is None else known_from(drivers, said.reply)
+    return None if found is None else (found, said.at)
+
+
+def _answer_on_record(app: App, device: UsbDevice) -> Asked | None:
+    record = app.setup_record
+    try:
+        return record.answer(device)
+    except RecordUnreadable as e:
+        raise _unreadable(record.path, e) from e
+
+
+def _when(app: App, at: float) -> str:
+    """The lab machine's time of day, with the date unless it's today's."""
+    then, now = time.localtime(at), time.localtime(app.wall())
+    clock = time.strftime("%H:%M", then)
+    if then[:3] == now[:3]:
+        return f"at {clock}"
+    return f"on {time.strftime('%Y-%m-%d', then)} at {clock}"
+
+
+def _not_asked_again(app: App, device: UsbDevice) -> Asked | None:
+    """The entry on record that bars ``device``, for the scan. NothingSent, with why, if
+    it's being asked now or the record can't be read."""
+    record = app.setup_record
+    try:
+        entry = record.read(device)
+        if record.bars(entry, device) and entry.outcome == "asking":
+            if app.device_locks.busy(device.usb_path, device.devnum):
+                raise NothingSent("Beamfind is asking it now. Call bench_scan again.")
+            entry = record.read(device)  # settled before the lock was let go
+    except RecordUnreadable as e:
+        raise _unreadable(record.path, e) from e
+    return entry if record.bars(entry, device) else None
+
+
+def _unreadable(path: Path, error: RecordUnreadable) -> NothingSent:
+    return NothingSent(
+        f"Beamfind can't read {path}, which says what mustn't be asked again: {error}."
+        " Have the user unplug the USB cable of each instrument that isn't in the bench"
+        f" file and plug it in again, then ask the user to delete {path.name}."
+    )
+
+
+def _find_again(
+    root: Path, named: DeviceToAsk | UsbDevice
+) -> tuple[UsbDevice, DeviceNode]:
+    """The device ``named`` means (``_ask``), as sysfs has it now, and its node."""
+    path, devnum = named.usb_path, named.devnum
+    try:
+        device = SysfsUsb(root).device_at(path)
+        if device is None or device.devnum != devnum:
+            raise DeviceGone(f"USB path {path} no longer has device {devnum}")
+        if isinstance(named, UsbDevice) and device != named:
+            raise DeviceGone(f"USB path {path} has another instrument now")
+        return device, usbtmc_on(device, sysfs_root=root)
+    except (DeviceGone, DiscoveryError, OSError, ValueError) as e:
+        raise NothingSent(
+            f"Beamfind couldn't find it again: {e}. Call bench_scan again."
+        ) from e
+
+
+def _keep(app: App, device: UsbDevice, entry: Asked | None, notes: list[str]) -> None:
+    """Record ``entry`` in place of the ``asking`` that it began with."""
+    try:
+        app.setup_record.settle(device, entry)
+    except (OSError, RecordUnreadable) as e:
+        log.error("couldn't record what came of asking %s: %s", device.usb_path, e)
+        notes.append(
+            f"Beamfind couldn't write the result in {app.setup_record.path}, so this one"
+            f" counts as asked without an answer. {REPLUG}"
+        )
+
+
+def _may_be_asked(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
+    """The drivers that claim ``device``, or NothingSent with why it isn't asked. That
+    they all ask alike is ``first_contact``'s to check."""
+    if app.frozen_reason is not None:
+        raise NothingSent(
+            "A change to the bench file didn't finish, so Beamfind can't tell what's in"
+            " it. Have the user run `beamfind restart`, then ask again."
+        )
+    if unit := _entry_for(app, app.file_config, device):
+        raise NothingSent(
+            f"It has the USB IDs and serial of `{unit}`, which is in the bench file."
+        )
+    if unit := _entry_for(app, app.config, device):
+        raise NothingSent(
+            f"It was `{unit}`, which was removed from the bench file. Beamfind holds it"
+            " until it restarts: call bench_restart, then ask again."
+        )
+    if unit := app.device_locks.opened_by(device.usb_path, device.devnum):
+        raise NothingSent(f"Beamfind connects to it as `{unit}`.")
+    drivers = _loaded_for(app, device)
+    if not drivers:
+        raise NothingSent(
+            f"Beamfind has no driver for it (USB IDs {device.vid}:{device.pid}), so it is"
+            " never sent anything."
+        )
+    return drivers
+
+
+def _entry_for(app: App, config: BenchConfig, device: UsbDevice) -> str | None:
+    """The unit whose entry in ``config`` finds ``device`` by its USB IDs and serial:
+    the bench file as it's filed now, or as loaded, whose workers run until a restart."""
+    claimed = _claimed_by(app, device.vid, device.pid)
+    for name, entry in config.units.items():
+        if entry.usb_vid is not None:  # a serial instrument's, on a cable
+            continue
+        # A driver that lists no IDs, or isn't loaded since its entry was filed after
+        # the start, could be for any. Then the serial alone decides.
+        cls = app.driver_classes.get(entry.driver)
+        lists_ids = cls is not None and cls.vid is not None
+        if lists_ids and entry.driver not in claimed:
+            continue
+        if serial_matches(device.serial or None, entry.usb_serial):
+            return name
+    return None
+
+
+def _identify_one(
+    app: App,
+    session: str,
+    named: DeviceToAsk | UsbDevice,
+    taken: set[str],
+    unrecorded: list[str] | None = None,
+) -> AskedDevice:
+    """Ask one device and put what came of it in words. ``taken`` are the names that
+    are in use. ``unrecorded`` gets the notes on what couldn't be recorded, which are
+    also among the answer's."""
+    notes: list[str] = [] if unrecorded is None else unrecorded
+    answer = partial(
+        AskedDevice,
+        usb_path=named.usb_path,
+        devnum=named.devnum,
+        product=_product(app, named),
+    )
+    try:
+        device, found, at = _ask(app, session, named, notes)
+    except AnswerRefused as e:
+        if e.error_left:
+            notes.append(
+                "One error from this question is still in the instrument's error list."
+            )
+        step = "" if e.next_step is None else f" Next step: {e.next_step}."
+        return answer(
+            outcome="not_usable",
+            reason=f"It answered, and Beamfind can't use the answer:"
+            f" {e.what.rstrip('.')}.{step}"
+            " If Beamfind doesn't support this model, bench_scan has a request for"
+            " support ready to send.",
+            maker=e.maker,
+            model=e.model,
+            firmware=e.firmware,
+            notes=notes,
+        )
+    except NoFullAnswer as e:
+        reason = f"{e.what} {IF_SILENT}"
+        if e.errors is not None:
+            notes.append(
+                "It stopped partway through its error list, so one more error may have"
+                " been removed."
+            )
+        return answer(
+            outcome="no_answer",
+            reason=reason,
+            errors_read_and_removed=e.errors,
+            notes=notes,
+        )
+    except NothingSent as e:
+        return answer(outcome="not_asked", reason=e.what, notes=notes)
+    identity, driver = found.identity, found.driver
+    untested = driver.untested(identity)
+    notes = [*notes, *identity.notes, *([] if untested is None else [untested])]
+    if at is not None:
+        notes.insert(0, f"It answered this {_when(app, at)}. Nothing was sent now.")
+    if found.unread is not None:
+        notes.append(
+            f"Beamfind couldn't read the list to its end ({found.unread.rstrip('.')}), so"
+            " more may be there."
+        )
+    entry = NewEntry(
+        driver=driver.model,
+        usb_serial=device.serial,
+        instrument_serial=identity.serial,
+    )
+    problem = _cant_be_added(app, driver, entry)
+    return answer(
+        outcome="identified",
+        maker=identity.row.idn_maker,
+        model=identity.row.idn_model,
+        serial=identity.serial,
+        firmware=identity.firmware,
+        tried_on_a_real_one=identity.bench_checked,
+        channels=list(identity.row.channel_names()),
+        suggested_name=_suggested_name(driver, taken),
+        add=entry if problem is None else None,
+        add_also_needs=[] if problem is not None else _still_to_give(driver),
+        errors_read_and_removed=found.errors,
+        notes=notes if problem is None else [*notes, problem],
+    )
+
+
+def _product(app: App, named: DeviceToAsk | UsbDevice) -> str | None:
+    """The USB product name of the device the call means, if it's still there."""
+    if app.scan_root is None:
+        return None
+    directory = app.scan_root / "bus" / "usb" / "devices" / named.usb_path
+    if _sysfs_text(directory / "devnum") != str(named.devnum):
+        return None
+    return _sysfs_text(directory / "product") or None
+
+
+def _still_to_give(driver: type[Driver]) -> list[str]:
+    """What an entry needs that only the user knows."""
+    limits = [] if driver.limits_model is None else ["limits"]
+    return ["wiring", "wiring_date", *limits]
+
+
+def _cant_be_added(app: App, driver: type[Driver], entry: NewEntry) -> str | None:
+    """Why bench_file_edit would refuse ``entry``, or its connection couldn't find the
+    instrument by its USB serial, or None."""
+    serial = entry.usb_serial
+    if not serial:
+        return (
+            "It can't be added: it reports no USB serial number, which the bench file"
+            " needs to find it."
+        )
+    try:
+        UnitFields.model_validate(entry.model_dump())
+    except ValidationError:
+        return (
+            f"It can't be added: the bench file can't hold its USB serial {serial!r}."
+        )
+    if taken := _serial_taken(app.file_config, serial):
+        return f"It can't be added: {taken}"
+    assert app.scan_root is not None and driver.vid is not None
+    try:
+        find_usbtmc(driver.vid, driver.pids(), serial, sysfs_root=app.scan_root)
+    except DiscoveryError:
+        return (
+            "It can't be added while both are plugged in: another instrument reports the"
+            " same USB serial number, so the bench file couldn't tell them apart."
+        )
+    except (OSError, ValueError) as e:
+        return (
+            "It can't be added yet: Beamfind couldn't check that no other instrument"
+            f" plugged in has its USB serial number ({e})."
+        )
+    return None
+
+
+def _serial_taken(config: BenchConfig, serial: str) -> str | None:
+    for name, other in config.units.items():
+        if serial and other.usb_serial.strip() == serial:
+            return f"{name} already uses USB serial {serial}. Each instrument needs its own."
+    return None
+
+
+def _suggested_name(driver: type[Driver], taken: set[str]) -> str:
+    """What the instrument is, with a number if that name is ``taken``."""
+    name = driver.instrument_label
+    if issubclass(driver, ScopeDriver):
+        name = "scope"
+    elif issubclass(driver, SupplyLimitsTools):
+        name = "supply"
+    elif not UNIT_NAME.fullmatch(name):
+        name = "instrument"
+    numbered = (f"{name}{n}" for n in count(2))
+    return name if name not in taken else next(n for n in numbered if n not in taken)
+
+
+async def _bench_identify(call: CallContext, args: IdentifyArgs) -> IdentifyResult:
+    """One device after another, each in a thread of its own, so a call that's cancelled
+    asks no further one."""
+    app = call.app
+    taken = {*app.config.units, *app.file_config.units}
+    devices = []
+    for named in args.devices:
+        device = await anyio.to_thread.run_sync(
+            _identify_one,
+            app,
+            call.authority.session,
+            named,
+            taken,
+            limiter=app.identify_limiter,
+        )
+        if device.suggested_name is not None:
+            taken.add(device.suggested_name)
+        devices.append(device)
+    return IdentifyResult(devices=devices)
 
 
 # bench_file_read
@@ -859,10 +1634,165 @@ def _no_absent(fields: dict[str, Any], what: str) -> None:
             )
 
 
+UNCHANGED = "The bench file is unchanged."
+# Whether a serial instrument's addition or move needs what its port said on record. The
+# call that makes such records, bench_identify_port, turns this on: before it exists,
+# nothing could be added.
+PORT_RECORDS = False
+
+
+def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]:
+    """Check a new entry, ``driver``'s, against what its instrument said since it was
+    plugged in. Returns notes for the result, or the device if it must be asked first.
+    ToolError if they differ, or if it can't be added now. Sends nothing.
+
+    The entry's own ``check_identity`` decides, as it will on the connection after the
+    restart. An instrument that setup can't ask, since its driver declares no sequence or
+    lists no USB IDs, or drivers that don't ask alike claim it, is added unchecked, which
+    a note says, unless it has answered before or it's one that isn't asked again."""
+    root = app.scan_root
+    cls, entry = type(driver), driver.unit
+    if root is None:  # a simulation
+        return []
+    if cls.transport_kind == "serial":
+        if PORT_RECORDS and declared_sequence(cls) is not None:
+            _check_port(app, driver, root)
+        return []
+
+    def finds(device: UsbDevice | None) -> bool:
+        """Whether the entry's connection would find ``device``. With no USB IDs to go
+        by, any device with its serial may be the one."""
+        if device is None or not serial_matches(
+            device.serial or None, entry.usb_serial
+        ):
+            return False
+        ids = (device.vid.lower(), device.pid.lower())
+        return cls.vid is None or ids in {(cls.vid.lower(), p) for p in cls.pids()}
+
+    there = [device for device in map(_usb_device, list_usbtmc(root)) if finds(device)]
+    if len(there) == 1:
+        said = _answer_on_record(app, there[0])
+        if said is not None:
+            _check_reply(driver, said.reply, there[0].usb_path)
+            return []
+    loaded = [_loaded_for(app, device) for device in there]
+    why = None
+    if cls.vid is None:
+        why = f"The {cls.model} driver lists no USB IDs."
+    elif declared_sequence(cls) is None:
+        why = not_alike([cls])
+    elif len(loaded) == 1 and loaded[0] and not asks_alike(loaded[0]):
+        why = not_alike(loaded[0])
+    if why is not None:
+        for device in there:
+            if (said := _not_asked_again(app, device)) is not None:
+                raise ToolError(f"{UNCHANGED} {_BEFORE[said.outcome]}")
+        return [f"Beamfind didn't check this entry against the instrument. {why}"]
+    if not there:
+        raise ToolError(
+            f"{UNCHANGED} Beamfind can't find an instrument for the {cls.model} driver"
+            f" with USB serial {entry.usb_serial} plugged in, so it can't check the"
+            " entry.",
+            next_step="have the user switch it on and connect its USB cable, then copy"
+            " its usb_serial from bench_scan",
+        )
+    if len(there) > 1:
+        paths = " and ".join(device.usb_path for device in there)
+        raise ToolError(
+            f"{UNCHANGED} The instruments at USB paths {paths} both report USB serial"
+            f" {entry.usb_serial}, so the bench file couldn't tell them apart.",
+            next_step="have the user leave only one of them plugged in",
+        )
+    [device] = there
+    if unit := _entry_for(app, app.config, device):
+        raise ToolError(
+            f"{UNCHANGED} Restart Beamfind first. The instrument was `{unit}`, which"
+            " was removed from the bench file, and Beamfind holds it until it"
+            " restarts.",
+            next_step="call bench_restart, then add it",
+        )
+    if cls.model not in _claimed_by(app, device.vid, device.pid):
+        raise ToolError(
+            f"{UNCHANGED} Beamfind hasn't loaded the {cls.model} driver yet, so it"
+            " can't ask the instrument who it is.",
+            next_step="call bench_restart, then add it",
+        )
+    return device
+
+
+def _check_port(app: App, driver: Driver, root: Path) -> None:
+    """Refuse a serial instrument's entry unless what's on its port, asked through its
+    driver with its line settings since the cable was plugged in, is what the entry says.
+    It opens nothing: an addition's prompt doesn't show what opening the port does."""
+    cls, entry = type(driver), driver.unit
+    try:
+        node = find_serial(
+            entry.usb_vid,
+            entry.usb_pid,
+            entry.usb_serial or None,
+            usb_port=entry.usb_port,
+            sysfs_root=root,
+        )
+        cable = None if node is None else SysfsUsb(root).device_at(node.usb_path)
+    except (DiscoveryError, OSError, ValueError) as e:
+        raise ToolError(f"{UNCHANGED} Beamfind can't find its cable: {e}") from e
+    if cable is None:
+        raise ToolError(f"{UNCHANGED} Its USB-serial cable isn't plugged in.")
+    said = _answer_on_record(app, cable)
+    line = {name: getattr(entry, name) for name in LINE_FIELDS}
+    if said is None or said.driver != cls.model or said.line != line:
+        raise ToolError(
+            f"{UNCHANGED} Nothing has said who it is on the cable at USB path"
+            f" {cable.usb_path} since it was plugged in, through the {cls.model} driver"
+            " with these line settings.",
+            next_step="call bench_identify_port with the same port, driver and line"
+            " settings, then try again",
+        )
+    _check_reply(driver, said.reply, cable.usb_path)
+
+
+def _loaded_for(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
+    """The loaded drivers that list ``device``'s IDs, once each: a driver can go by
+    several names."""
+    return tuple(dict.fromkeys(_claimed_by(app, device.vid, device.pid).values()))
+
+
+def _check_reply(driver: Driver, reply: str, usb_path: str) -> None:
+    """Refuse the entry unless its own driver takes ``reply``, as on a connection."""
+    try:
+        driver.check_identity(reply)
+    except Exception as e:  # any failure of the check counts, as it does there
+        why = e.what if isinstance(e, ToolError) else describe_error(e)
+        why = why.removeprefix(f"{not_this_unit(driver.unit.name)}: ")  # it isn't there
+        raise ToolError(
+            f"{UNCHANGED} The new entry gives instrument_serial"
+            f" {driver.unit.instrument_serial!r}, and the instrument at USB path"
+            f" {usb_path} answered {reply.strip()!r}. What doesn't fit: {why.rstrip('.')}.",
+            next_step="call bench_identify for the values to add it with, and compare"
+            " them with the instrument's label",
+        ) from e
+
+
+def _ask_to_add(
+    app: App, session: str, device: UsbDevice
+) -> tuple[list[str], list[str]]:
+    """Ask the instrument of an approved addition who it is, for the record. Returns
+    notes for the result, and those of them that a refusal needs too: the errors that
+    asking took out, and what couldn't be recorded. ToolError if it can't be asked or
+    gave no usable answer."""
+    unrecorded: list[str] = []
+    asked = _identify_one(app, session, device, set(), unrecorded)
+    if asked.outcome != "identified":
+        raise ToolError(f"{UNCHANGED} {asked.line()}")
+    taken_out = [*filter(None, [asked.taken_out()])]
+    return [*taken_out, *asked.notes], [*taken_out, *unrecorded]
+
+
 def _edit_in_thread(
     app: App, authority: Authority, args: EditArgs, action: str
-) -> EditResult:
-    """Steps 2, 3 and 5 to 8, in the setup tools' thread."""
+) -> EditResult | UsbDevice:
+    """Steps 2, 3 and 5 to 8, in the setup tools' thread. For an addition whose
+    instrument must be asked first it returns that device, with nothing written."""
     with app.bench_edit(on_worker=False):
         app.check_writable_bench(edits_waiting_ok=True)
         plan = _planned(app, args, action)
@@ -904,7 +1834,9 @@ def _remove_on_worker(
     ctx.check_cancelled()
     with app.bench_edit(on_worker=True):
         app.check_writable_bench(edits_waiting_ok=True)
-        return _write(app, authority, plan, reason, last_check=ctx.check_cancelled)
+        written = _write(app, authority, plan, reason, last_check=ctx.check_cancelled)
+    assert isinstance(written, EditResult)  # only an addition may have to ask
+    return written
 
 
 def _check_holder(app: App, authority: Authority, plan: _Plan) -> None:
@@ -1036,9 +1968,10 @@ def _write(
     reason: str,
     *,
     last_check: Callable[[], None] | None,
-) -> EditResult:
+) -> EditResult | UsbDevice:
     """Steps 5 to 8: prepare, journal the intent, commit, record the outcome.
-    ``last_check`` runs just before the rename, and refuses by raising."""
+    ``last_check`` runs just before the rename, and refuses by raising. An addition is
+    checked against its instrument before the intent (``_check_against_instrument``)."""
     file = app.bench_file
     journal = app.journal
     assert file is not None and journal is not None
@@ -1072,9 +2005,17 @@ def _write(
     new = candidate.config.units.get(unit)
     old = seen.get("old")
     limits, allow_rules = [], []
+    notes: list[str] = []
     if plan.action == "add":
-        limits, allow_rules = _addition(app, plan, new)
+        driver, limits, allow_rules = _addition(app, plan, new)
         _check_shown(plan.shown, limits)
+        checked = _check_against_instrument(app, driver)
+        if isinstance(checked, UsbDevice):
+            return checked
+        notes = checked
+    elif plan.action == "change" and "usb_port" in plan.after and PORT_RECORDS:
+        driver = _driver_class(app, new.driver)(new, sleep=app.sleep)
+        _check_against_instrument(app, driver)
     elif plan.action == "remove" and old is not None and old.limits:
         # An earlier edit may have added or replaced this instrument since startup.
         driver = app.drivers.get(unit)
@@ -1115,7 +2056,6 @@ def _write(
         ) from e
     status: Literal["done", "failed", "unknown"] = "unknown"
     outcome: dict[str, Any] = {"file": "unchanged"}
-    notes: list[str] = []
     try:
         written = app.commit_edit(candidate, op_id, unit, plan.action)
     except Cancelled:
@@ -1179,13 +2119,9 @@ def _allowed(
     if plan.action == "add":
         if old is not None:
             return f"{unit} is already in the bench file"
-        serial = plan.after.get("usb_serial", "").strip()
-        for name, other in current.units.items():
-            if serial and other.usb_serial.strip() == serial:
-                return (
-                    f"{name} already uses USB serial {serial}. Each instrument"
-                    " needs its own."
-                )
+        taken = _serial_taken(current, plan.after.get("usb_serial", "").strip())
+        if taken is not None:
+            return taken
         try:
             added = UnitConfig.model_validate({"name": unit, **plan.after})
         except ValueError as e:
@@ -1336,8 +2272,8 @@ def _given(fields: dict[str, Any], name: str) -> object:
 
 def _addition(
     app: App, plan: _Plan, unit: UnitConfig | None
-) -> tuple[list[str], list[str]]:
-    """The added instrument's limit lines and Claude Code allow rules."""
+) -> tuple[Driver, list[str], list[str]]:
+    """The added instrument's driver, limit lines and Claude Code allow rules."""
     from beamfind.server import SERVER_NAME
 
     assert plan.driver is not None and unit is not None
@@ -1350,9 +2286,9 @@ def _addition(
             f" {plan.driver.model} driver. The bench file is unchanged."
             f" {describe_error(e)}"
         ) from e
-    return _limit_lines(driver), sorted(
-        f"mcp__{SERVER_NAME}__{spec.name}" for spec in specs if not spec.marked
-    )
+    names = [spec.name for spec in specs if not spec.marked]
+    rules = sorted(f"mcp__{SERVER_NAME}__{name}" for name in names)
+    return driver, _limit_lines(driver), rules
 
 
 def _next(app: App, plan: _Plan) -> str:
@@ -1430,9 +2366,26 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
             writes=False,
             deadline_s=EDIT_DEADLINE_S,
         )
-    return await anyio.to_thread.run_sync(
-        _edit_in_thread, app, call.authority, args, action, limiter=app.setup_limiter
-    )
+    edit = partial(_edit_in_thread, app, call.authority, args, action)
+    done = await anyio.to_thread.run_sync(edit, limiter=app.setup_limiter)
+    if isinstance(done, EditResult):
+        return done
+    # An addition whose instrument must be asked first.
+    ask = partial(_ask_to_add, app, call.authority.session, done)
+    notes, needed = await anyio.to_thread.run_sync(ask, limiter=app.identify_limiter)
+    try:
+        done = await anyio.to_thread.run_sync(edit, limiter=app.setup_limiter)
+        if isinstance(done, UsbDevice):
+            raise ToolError(
+                f"{UNCHANGED} The instrument was plugged in again as Beamfind asked it,"
+                " or its answer couldn't be recorded.",
+                next_step="call bench_scan, then try again",
+            )
+    except ToolError as e:
+        what = " ".join([f"{e.what.rstrip('.')}.", *needed])
+        raise ToolError(what, next_step=e.next_step) from e
+    done.notes = [*notes, *done.notes]
+    return done
 
 
 # bench_restart
@@ -1499,8 +2452,12 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " test and measurement standard (USBTMC) appear. The models"
                 " listed are possibilities. Use the USB serial number for setup."
                 " Don't assume it matches the instrument's own serial number."
+                " Each one's note says whether bench_identify can ask it who it is,"
+                " and if not, why and what to do. support_request is text the user can"
+                " send to ask for support."
                 " bench_scan lists USB-serial cables separately without opening"
                 " their ports. It can't identify the instrument at the other end."
+                " It also lists the supported models and the bench file's state."
             ),
             input_model=NoArgs,
             output_model=ScanResult,
@@ -1508,6 +2465,34 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             read_only=True,
             always_load=False,
             handler=_bench_scan,
+            unit=None,
+            targets=lambda args: [],
+        ),
+        ToolSpec(
+            name="bench_identify",
+            title="Ask USB instruments who they are",
+            description=(
+                "Ask USB instruments that aren't in the bench file who they are, so they"
+                " can be added. First ask the user whether any other program is using"
+                " them. Name each by its usb_path and devnum from bench_scan. The result"
+                " gives each one's model, serial number and firmware, whether Beamfind was"
+                " tried on a real one, a suggested name, and what to add it with and still"
+                " ask the user for. Nothing is set or turned on. Beamfind sends only what it needs to"
+                " identify the model. For a Tektronix AFG2021 that takes about six seconds"
+                " and also reads its error list, which empties it: the result gives any"
+                " errors that were there. An instrument that doesn't answer in full, or"
+                " whose answer Beamfind can't use, isn't asked again until its USB cable is"
+                " unplugged and plugged in again. This never asks an instrument in the bench"
+                " file, one that no driver lists or anything on a serial cable. One that has"
+                " answered since it was plugged in isn't asked twice: the result gives its"
+                " earlier answer and when that was."
+            ),
+            input_model=IdentifyArgs,
+            output_model=IdentifyResult,
+            effect=Effect.CONFIGURE,
+            read_only=False,
+            always_load=False,
+            handler=_bench_identify,
             unit=None,
             targets=lambda args: [],
         ),
@@ -1539,7 +2524,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " on outputs of removed instruments. The user approves each edit in"
                 " Claude Code. To add an instrument, put all its settings in after"
                 " and omit before. Copy any"
-                " shown lines from bench_file_read for the proposed limits. To remove"
+                " shown lines from bench_file_read for the proposed limits. A USB"
+                " instrument must be plugged in: its entry is refused if it isn't what the"
+                " instrument says it is. If it hasn't said so since it was plugged in, the"
+                " add asks it once, as bench_identify does. To remove"
                 " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"

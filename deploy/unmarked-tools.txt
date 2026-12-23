@@ -8,6 +8,7 @@ afg_status
 afg_trigger
 bench_armed_call
 bench_file_read
+bench_identify
 bench_log
 bench_release
 bench_reserve

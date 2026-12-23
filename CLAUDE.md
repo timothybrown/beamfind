@@ -17,6 +17,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
 - `catalogs/`: each family's hand-written catalog and its generated or hand-built index.
 - `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the udev rule, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
+- `bench-sheets/`: short tests that a person and their Claude run on a real instrument, and the form for the result.
 - `tests/`: the suite. The safety oracle is `tests/safety_oracle.py`; the property test is `tests/test_safety_property.py`; `tests/e2e/` runs real processes.
 - `tools/`: the mutation check, the coverage matrix, the index builder and the 2230 bench probe.
 
@@ -61,6 +62,13 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
 - **Unknown is never reported as off.** What wasn't read is unknown. Off means read as off.
 - **Identity before writes.** Nothing is written on a new connection before `*IDN?` matches the bench file and the driver.
   The one exception is a Fluke 45-family meter's single audited Ctrl-C before `*IDN?`.
+- **Setup's first contact.** Before an instrument is in the bench file, only three calls may send it anything, and only to the device the call names. `bench_identify` sends to a USBTMC device whose vendor and product IDs a loaded driver claims. `bench_identify_port` sends to the serial port, driver and line settings the user approved in Claude Code's prompt for that call. An approved add may repeat the first for a USB instrument, and never opens a serial port. Each sends its family's identity sequence and nothing else, with no connection setup and no recovery:
+  - Keithley 2220 and 2230, and the Tektronix scopes: `*IDN?` once, with no clear and no status request.
+  - AFG2021: the link's bounded resync, `*IDN?` once, then the error-list read every connection makes.
+  - Fluke 45 family: one Ctrl-C, a wait for `=>`, then `*IDN?`. No prompt means close.
+  - OWON OEL: `*IDN?`, once more only if a fault message spoiled the reply.
+
+  The device is checked to be the one named before the first byte. A USB instrument that doesn't answer isn't asked again until it's replugged or power-cycled. A new driver takes part only once it declares its sequence, and a built-in one is added to this list.
 - **Only verified commands.** What is sent is the catalog form's own wire text with its arguments rendered, and a query only once the bench has verified its exact text. After ambiguous I/O, nothing more is sent on that descriptor until it is cleared or reopened.
 - **The simulator models only what the bench has shown.** Where it must guess, it guesses the stricter way, and the guess goes in `SIM_ASSUMPTIONS`, which says for each behaviour whether the bench has settled it.
 - **Never weaken the safety oracle, the property test or the mutation check to make a test pass.** If one of them fails, the code is wrong until shown otherwise.
