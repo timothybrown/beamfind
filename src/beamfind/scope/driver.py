@@ -531,8 +531,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self.stopped_single_wall: float | None = None
         self._restored_channels: dict[str, str] = {}
         self._kept_count: int | None = None
-        # The unit's pending arm (Task 22), and the lock held only to swap it, so
-        # ending it waits on nothing else.
+        # The unit's pending arm (Task 22), and the lock held only to swap it or to
+        # compare its lease's number, so ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
         self._arm_lock = threading.Lock()
         # How an arm ended away from its owner's calls (Task 23's watch), for
@@ -806,9 +806,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """End the unit's pending arm, if any, and return it: a fetch's result or
         refusal, a cancel, a lost arm's next write, and Task 23's watch poll,
         ``on_drop`` and lease-end clean-up. With ``expected``, only that arm
-        ends (None returned otherwise). It only swaps the record under a lock
-        held for that alone: no I/O, no logging, no wait on the worker or the
-        event loop, so the worker's thread can call it from ``on_drop``.
+        ends (None returned otherwise). It only swaps the record, under a lock
+        never held for longer than a look at the leases: no I/O, no logging, no
+        wait on the worker or the event loop, so the worker's thread can call it
+        from ``on_drop``.
         ``reason`` is the caller's, for its own report."""
         del reason
         with self._arm_lock:
@@ -1777,7 +1778,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 # A lease that ran out during the call gave way to the call's own.
                 pending.lease_epoch = self.services.lease_epoch(unit)
         if ended:
-            over = "the arm ended before the call returned: it was fetched or cancelled"
+            over = "the arm ended before the call returned"
             raise ToolError(self._take_arm_notice() or over, unit=unit)
         if not held:
             raise ToolError(
@@ -1802,11 +1803,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         before any I/O and keeps the arm pending. If the lab machine's disk
         has no room for the recording, the fetch leaves the scope waiting and
         the arm pending too. Otherwise, it stops the scope, restores its
-        trigger mode and ends the arm even on failure. If this session sent other
-        instruments anything since the arm, turn-offs included, the trigger must
-        have come after the first of it, or the fetch is refused. The record is
-        then still on the scope: use <instrument>_capture with
-        record="on_screen". A note names what was sent last before the trigger,
+        trigger mode and ends the arm even on failure, unless no STOP could be
+        sent. If this session sent other instruments anything since the arm,
+        turn-offs included, the trigger must have come after the first of it,
+        or the fetch is refused. The record is then still on the scope: use
+        <instrument>_capture with record="on_screen". A note names what was sent last before the trigger,
         and anything too close to it to tell. Returns summaries and previews, as
         <instrument>_capture does."""
         unit = self.unit.name
@@ -1907,7 +1908,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 poisoned = ctx.transport is not None and ctx.transport.poisoned
                 if self._stop_sent or poisoned:
                     self.end_arm(lost or "fetched")
-                else:
+                elif ctx._gone is None:  # the watch's on_drop ends an unplugged one
                     # Such as when the setup couldn't be saved before the STOP.
                     ctx.note(
                         f"The arm is still pending: no STOP was sent to {unit}, so it"

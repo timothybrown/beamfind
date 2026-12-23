@@ -2108,6 +2108,8 @@ def fetch_new(
                 seq._previous = arm.ready.timeline[-1][3]
             latest = arrived + plan.timeout_s
             _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
+            # Whatever the verdict, since its refusal says to read the record on screen.
+            driver.completed_acquisition()
             judged = verdict(arm, stimuli, seq.forced, began)
             if judged.refusal is not None:
                 raise ToolError(
@@ -2117,7 +2119,6 @@ def fetch_new(
                     f' {unit}_capture with record="on_screen"',
                 )
             waited = ctx.clock() - started
-            driver.completed_acquisition()
             taken = driver.services.wall()
             settings = _settings(seq, plan)
             lines = _line_settings(driver, ctx, plan.asked)

@@ -8,8 +8,8 @@ Task 23's. Reported times are from ``App.wall``.
 The arm ends with the driver's ``end_arm``: a fetch's result or refusal, a cancel
 (``scope_configure`` with ``{"run": false}`` alone), or, from Task 23, the watch's
 poll, its ``on_drop`` and the lease-end clean-up. ``end_arm`` takes no I/O and
-waits on nothing but a lock held only to swap the record, so the worker's thread
-can call it from ``on_drop`` ahead of its next item.
+waits on nothing but a lock held only for that and for a look at the leases, so the
+worker's thread can call it from ``on_drop`` ahead of its next item.
 """
 
 import math

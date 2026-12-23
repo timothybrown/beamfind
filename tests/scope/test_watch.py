@@ -339,11 +339,18 @@ async def test_fetch_quarantine_says_the_scope_may_still_be_armed(bench):
         assert r.driver.pending_arm is None
 
 
-async def test_replug_while_armed_ends_the_arm_with_notice(bench):
+@pytest.mark.parametrize("found_by", ["scope_status", "scope_fetch"])
+async def test_replug_while_armed_ends_the_arm_with_notice(bench, found_by):
     async with bench() as r:
         await armed(r)
-        r.sim.gone = True
-        assert (await r.client.call_tool("scope_status", {})).is_error
+        if found_by == "scope_fetch":  # unplugged while it waits
+            r.reply(TRIGGER, b"", when=lambda: setattr(r.sim, "gone", True))
+        else:
+            r.sim.gone = True
+        lost = await r.client.call_tool(found_by, {})
+        assert lost.is_error and "still pending" not in srv.text(lost), srv.text(lost)
+        assert r.sim.gone
+        r.tap.rewrite = None
         r.sim.gone = False
         first = await r.client.call_tool("scope_status", {})
         assert not first.is_error, srv.text(first)
@@ -386,6 +393,7 @@ async def test_nothing_sent_after_quarantine(bench):
 
 async def test_trigger_before_stimulus_refused_with_timeline_text(bench):
     async with bench() as r:
+        await interrupted(r)
         await armed(r)
         await poll(r, 2)
         await triggered(r)
@@ -401,6 +409,8 @@ async def test_trigger_before_stimulus_refused_with_timeline_text(bench):
         ) in text
         assert r.driver.pending_arm is None and not r.sim.running
         assert r.sim.trigger_mode == "AUTO" and WAVE not in r.sent
+        # The fetch saw the record completed, so the earlier Single's warning ends.
+        assert (await screen(r))["warnings"] == [ZERO]
 
 
 async def test_trigger_after_stimulus_triggered(bench):
