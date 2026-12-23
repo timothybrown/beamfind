@@ -4433,10 +4433,10 @@ async def test_recover_after_a_refused_identity_quarantines(
             with pytest.raises(ToolError, match=r"command: \*IDN\?"):
                 ctx.direct(parsed)
             assert ctx.unit.identity is None
-            rig.sim.ignore_next("OUTPUT?")
-            ctx.query("output.state")
+            rig.sim.ignore_next("*IDN?")  # all that may go out now
+            ctx.query("common.idn")
 
-    with pytest.raises(AmbiguousIO, match="OUTPUT"):
+    with pytest.raises(AmbiguousIO, match="IDN"):
         await rig.run(sequence, writes=False)
     assert rig.sim.clear_log == []
     assert rig.state.generation == generation
@@ -4445,7 +4445,7 @@ async def test_recover_after_a_refused_identity_quarantines(
     assert {ch["live"] for ch in rig.state.snapshot["channels"].values()} == {"unknown"}
     assert any("stopped answering" in n for n in rig.state.notices)
     assert rig.sim.live() == {"CH1"}
-    assert rig.sim.received[-1] == "OUTPUT?"
+    assert rig.sim.received[-1] == "*IDN?"
 
 
 async def test_recover_live_disconnect_after_clear_is_absent(make_rig, monkeypatch):

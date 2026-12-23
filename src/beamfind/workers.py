@@ -33,7 +33,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 - **Opening and identity** (Design 5.2). An item that finds the transport closed opens
   a new one (``open_transport()``, then ``.open()``; a closed one is never reused).
   Each open is a new connection generation, announced to ``on_generation``. Then
-  ``driver.identify`` runs. Only PASSIVE queries go out on a connection until an
+  ``driver.identify`` runs. Only ``*IDN?`` goes out on a connection until an
   ``*IDN?`` reply on it is accepted (``driver.check_identity``): that reply is the
   connection's one identity record, ``UnitState.identity``, which every later
   ``*IDN?`` reply replaces. In the worker's own identify the gate opens only once
@@ -828,9 +828,9 @@ class SequenceContext:
         under the name it gives (``clear_text``), the attempt and its result, a
         failed or unanswered one included. The clear is bounded by the transport's
         ``clear_budget_s`` within the sequence's deadline. A recovery or turn-off
-        on a poisoned link gets the full clear budget. It's the one thing that
-        may go out before identity is checked, and in recovery; clean-up never
-        sends it. A transport that doesn't describe its clear is refused, with
+        on a poisoned link gets the full clear budget. Besides ``*IDN?`` it's
+        the one thing that may go out before identity is checked, and in recovery;
+        clean-up never sends it. A transport that doesn't describe its clear is refused, with
         nothing sent. A clear that fails raises, and an ambiguous one leaves the
         transport poisoned, so recovery runs as after any ambiguous I/O."""
         if self._closed:
@@ -1464,34 +1464,22 @@ class SequenceContext:
             )
 
     def _check_identity(self, form: Form, kind: Literal["set", "query"]) -> None:
-        """Until the connection is identified, only PASSIVE queries go out: nothing
-        that changes the instrument (Design 5.2). Identified means an ``*IDN?``
-        reply accepted on this connection (the identity record), and in the
-        worker's own identify, identify's return confirmed against it
-        (``_confirm_identity``). That holds on every route: a bench_safe item whose
-        identity is delegated goes to the driver's emergency_off, which identifies
-        the device before its first write.
-
-        On a prompt link (``prompt_dialect``) only the identity query goes out
-        before then, since any other line may change a meter. The transport's own
-        clear isn't a form, and ``clear`` sends it."""
+        """Until the connection is identified, only the identity query goes out: a
+        query that is harmless on one instrument can change another, or go
+        unanswered there (Design 5.2). The transport's own clear isn't a form, and
+        ``clear`` sends it. Identified means an ``*IDN?`` reply accepted on this
+        connection (the identity record), and in the worker's own identify,
+        identify's return confirmed against it (``_confirm_identity``). That holds on
+        every route: a bench_safe item whose identity is delegated goes to the
+        driver's emergency_off, which identifies the device first."""
         if self._worker._identified and self.unit.identity is not None:
             return
-        if (
-            kind == "query"
-            and form.effect is Effect.PASSIVE
-            and (not self._prompt_link() or self._identity_form(form))
-        ):
+        if kind == "query" and self._identity_form(form):
             return
         raise Refused(
             f"{form.wire} wasn't sent: {self.unit.name}'s identity hasn't been checked"
             " on this connection"
         )
-
-    def _prompt_link(self) -> bool:
-        """Whether every line on the link gets a prompt (``prompt_dialect``): a serial
-        meter's, where a line that isn't the identity query may change the meter."""
-        return getattr(self.transport, "prompt_dialect", False) is True
 
     def _identity_form(self, form: Form) -> bool:
         """Whether ``form`` is the catalog's identity query (``*IDN?``)."""
@@ -3344,8 +3332,8 @@ class InstrumentWorker:
         """After the driver's identify: the connection is identified, and the write
         gate opens, only if the latest ``*IDN?`` reply on it was accepted (the
         record, which only ``_observe_identity`` sets) and identify returned that
-        same identity. Until then nothing but PASSIVE queries went out, identify's
-        own included. Anything else is refused, with nothing written."""
+        same identity. Until then nothing but ``*IDN?`` went out. Anything else is
+        refused, with nothing written."""
         record = self.state.identity
         if record is not None and identity == record:
             self._identified = True
@@ -4267,8 +4255,7 @@ class InstrumentWorker:
         """Read the instrument's error queue once, unless the transport is poisoned or
         the device has gone. Returns what stopped the read, if anything.
 
-        The read passes the write gate like any other: reading the queue removes
-        entries, so a form that isn't PASSIVE (the 2230's) is refused, and the
+        The read passes the write gate like any other: it is refused, and the
         refusal returned, unless the connection is identified (an ``*IDN?`` reply
         accepted on it). After a failed bench_safe sequence that the worker didn't
         identify for (on a quarantined or wedged unit), the queue isn't read at all:

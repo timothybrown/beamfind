@@ -452,16 +452,23 @@ async def test_no_write_before_identify(make_rig):
     assert rig.worker.state.health is Health.OK
 
 
-async def test_a_write_before_identity_is_refused(make_rig):
+@pytest.mark.parametrize(
+    "early",
+    [
+        lambda ctx, catalog: ctx.send("system.local"),
+        lambda ctx, catalog: ctx.query("source.voltage"),
+        lambda ctx, catalog: ctx.direct(parse(catalog, "VOLTAGE?")),
+    ],
+    ids=["set", "query", "direct query"],
+)
+async def test_only_the_identity_query_goes_out_before_identity(make_rig, early):
     rig = make_rig(driver=FakeDriver())  # it reads no *IDN? before its hook
-
-    def identify_writes(ctx):
-        ctx.send("system.local")
-
-    rig.driver.hooks["identify"] = identify_writes
-    with pytest.raises(Refused, match="identity"):
+    catalog = rig.worker._catalog
+    rig.driver.hooks["identify"] = lambda ctx: early(ctx, catalog)
+    with contextlib.suppress(Refused):
         await rig.run(lambda ctx: None)
     assert rig.device.received == []
+    assert rig.worker.state.identity is None
 
 
 async def test_identity_is_kept_for_its_connection(make_rig):
@@ -1129,6 +1136,7 @@ async def test_only_a_quarantine_from_before_bench_safe_outlasts_a_loss_in_it(
         if ctx.identity_delegated:
             rig.device.gone = lost == "unplugged"
             ctx.transport.clear(ctx.deadline)
+            ctx.query("common.idn")
         ctx.query("instrument.combine")  # never answered
 
     rig.driver.hooks["recover"] = nothing_answers
@@ -2211,7 +2219,7 @@ async def test_wedging_again_while_quarantined_stays_quarantined(make_rig):
     rig.driver.hooks["recover"] = lambda ctx, error: Health.WEDGED
 
     def turn_off_without_clearing(ctx):
-        ctx.query("source.voltage")  # the device is still stalled: the write fails
+        ctx.query("common.idn")  # the device is still stalled: the write fails
 
     with pytest.raises(AmbiguousIO):
         await rig.safe(turn_off_without_clearing)
