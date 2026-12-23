@@ -12,7 +12,7 @@ fails, a lost link, a failed identity check and the start of any turn-off.
 
 **Judging a cover** (``usable``). A cover belongs to the session's token, so it
 lasts across that session's reconnects, and no other session may use it. It
-ends, judged in this order, once the instrument has reconnected, bench_safe has
+ends, judged in this order, once the instrument has reconnected, a stop has
 run, its deadline has passed (or there is no clock to judge one by), or the
 grant behind it has ended. The reason given for each is the class's own
 (``CoverReasons``).
@@ -53,8 +53,8 @@ class CoverReasons:
     # Each of the rest ends the cover. The instrument reconnected since it was
     # approved.
     reconnected: str
-    # bench_safe ran since it was approved.
-    bench_safe: str
+    # A stop ran since it was approved: bench_safe, or the instrument's own.
+    stopped: str
     # Its deadline passed, or there is no clock to judge one by.
     deadline: str
     # The grant behind it ended.
@@ -97,7 +97,7 @@ class CoverBook[Envelope]:
         if cover.generation != ctx.unit.generation:
             why = reasons.reconnected
         elif cover.safe_epoch != ctx.unit.safe_epoch:
-            why = reasons.bench_safe
+            why = reasons.stopped
         elif cover.deadline is not None and (
             clock is None or clock() >= cover.deadline
         ):

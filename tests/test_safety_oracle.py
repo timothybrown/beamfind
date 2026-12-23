@@ -3750,6 +3750,35 @@ EVIDENCE = {
     ),
     "replace the send with OUTPUT OFF": (BASE, {"text": "OUTPUT OFF"}, "pass"),
     "replace the send with OUTPUT:STATE 1": (BASE, {"text": "OUTPUT:STATE 1"}, "pass"),
+    # The supply's own stop is accepted while the call runs, or before it was made.
+    "overtaken: before the master ON": (
+        ("call start", "intent", "commit", "own stop", "send", "call end"),
+        {},
+        "overtaken",
+    ),
+    "overtaken: before the commit": (
+        ("call start", "own stop", "intent", "commit", "call end"),
+        {},
+        "overtaken",
+    ),
+    **{
+        f"overtaken: {text}": (
+            ("call start", "own stop", "send", "call end"),
+            {"text": text},
+            "pass" if text == "OUTPUT:ENABLE 0" else "overtaken",
+        )
+        for text in (
+            "OUTPUT:TIMER:DELAY 60",
+            "OUTPUT:TIMER ON",
+            "OUTPUT:ENABLE 1",
+            "OUTPUT:ENABLE 0",
+        )
+    },
+    "a call made after the stop": (
+        ("own stop", "call start", "intent", "commit", "send", "call end"),
+        {},
+        "pass",
+    ),
     "replace the send with an unreadable set": (
         ("send",),
         {"text": "OUTPUT:ENABLE ON"},
@@ -3785,6 +3814,10 @@ def evidence(names, pieces, *, approval=approve_all, text="OUTPUT ON", **fields)
         elif piece == "call end":
             end = safety_oracle.Boundary(next(step.order), len(step.transitions))
             step.cap_calls.append(safety_oracle.CapCall("output_on", start, end))
+            call = safety_oracle.Write(OUTPUT_ON, start, start, end.seq)
+            step.step.writes.append(call)
+        elif piece == "own stop":
+            step.step.accepted.append(next(step.order))
     return step.check(), sends
 
 
@@ -3793,6 +3826,11 @@ def evidence(names, pieces, *, approval=approve_all, text="OUTPUT ON", **fields)
 def test_19_each_piece_of_evidence_decides(names, variant):
     pieces, kwargs, expected = EVIDENCE[variant]
     problems, sends = evidence(names, pieces, **kwargs)
+    overtaken = "made before the supply's own stop"
+    if expected == "overtaken":
+        fails(problems, overtaken)
+        return
+    assert not any(overtaken in p for p in problems), problems
     if expected == "pass":
         assert not any(RAISES in p for p in problems), problems
     else:

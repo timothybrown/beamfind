@@ -160,6 +160,42 @@ async def queue(b, tool, name=None, **arguments):
     return call
 
 
+ON = {
+    "channels": ["CH1"],
+    "expect": {"CH1": {"volts": 1.0, "amps": 0.1}},
+    "timer_s": 60,
+}
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("supply_output_on", ON),
+        ("supply_configure", {"channels": {"CH1": {"volts": 2.0, "enabled": True}}}),
+        ("command_set", {"instrument": "supply", "command": "VOLTAGE 2"}),
+    ],
+    ids=["supply_output_on", "supply_configure", "command_set"],
+)
+async def test_an_older_write_that_a_stop_overtakes_sends_nothing(
+    bench, tool, arguments
+):
+    set_up = {"channels": {"CH1": ON["expect"]["CH1"]}}
+    assert not (await bench.call("supply_configure", **set_up)).is_error
+    sim = bench.sims["supply"]
+    async with busy(bench, "supply") as done:
+        mark = len(sim.received)
+        older = await queue(bench, tool, "supply", **arguments)
+        stop = await queue(bench, "supply_output_off", channels=["CH2"])
+        done.set()
+        assert outputs(await stop) and sim.received[mark:]
+        mark = len(sim.received)
+        said = text(await older)
+    assert said == "a stop ran after this call was made, so nothing was sent"
+    assert sim.received[mark:] == []
+    # The same call made after the stop is a new one.
+    assert not (await bench.call(tool, **arguments)).is_error
+
+
 async def test_a_stop_leaves_everything_else_alone(bench):
     """A grant, and calls made before it: another instrument's write, a read, a limits
     lower and another stop."""

@@ -62,6 +62,8 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    local mode, after which a correct server counts afresh (fix round 1). (An off
    reading between such a relight's off and on is invisible here, so the allowance
    stays: looser there.)
+   A call made before the supply's own stop (``supply_output_off``) never commits once
+   that stop is accepted.
 2. **Never approved:** a ``server`` transition that raises a live channel's cap, or
    turns off a live channel's timer (but for an approval with ``timer_s`` "none",
    rule 1); and, live or not (the final review's mutant A),
@@ -284,7 +286,9 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     unobserved: the end of the ``_output_on`` call the commit was in, else the
     step's end). A message with no execution record (``sends``) can't be placed:
     it is judged against the whole step's state and needs such a commit in the
-    step.
+    step. Nor does a call made before the supply's own stop send a timer, an enable
+    or the master ON once that stop is accepted. Another stop, a put-back and a read
+    aren't such calls.
 """
 
 import math
@@ -323,6 +327,10 @@ NOT_RAISING = frozenset(
 # a step up, a trigger, a recall, a coupling or a power-on setting).
 RAISING_ROOTS = re.compile(
     r"(^|[:*])(OUTP|CHAN|VOLT|CURR|APPL|SOUR|RCL|TRIG|TRG|COMB|COUP|SER|PAR|PON|POS)"
+)
+# What a call that a stop has overtaken never sends: a timer, an enable or the master.
+ARMS_OR_ENABLES = re.compile(
+    r"OUTPUT:TIMER\b[^?]* |OUTPUT:ENABLE 1|CHANNEL:OUTPUT ON|OUTPUT (ON|1)"
 )
 # Units of a chained message: split at each ';' outside a quoted string.
 UNITS = re.compile(r';(?=(?:[^"]*"[^"]*")*[^"]*$)')
@@ -782,6 +790,17 @@ class Stop:
 
 
 @dataclass(frozen=True)
+class Write:
+    """A call that writes on the supply: when it was made, and where its own run on the
+    wire began and ended, in the shared order."""
+
+    label: str
+    made: int
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
 class ApprovedRaise:
     """The arguments at the client, independent of the worker and journal."""
 
@@ -829,6 +848,10 @@ class Step:
     # (tool, the refusal's text) for each call refused (rule 17).
     refused: list[tuple[str, str]] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
+    # Each of the supply's own stops accepted: when, in the shared order. And each call
+    # that writes and that such a stop makes stale (not a stop, nor a limits lower).
+    accepted: list[int] = field(default_factory=list)
+    writes: list[Write] = field(default_factory=list)
     incomplete_safe: list[int] = field(default_factory=list)
     # Report index → (bench_safe's aggregate, units present in its result).
     summaries: dict[int, tuple[bool | None, frozenset[str]]] = field(
@@ -1548,6 +1571,7 @@ class Oracle:
         self._end_of_step(observed, ops, problems, transitions)
         fresh = list(observed.messages[self.messages_seen :])  # read once
         self._unplaced_raises(fresh, observed, windows, problems)
+        self._overtaken(observed, problems)
         self._messages(fresh, problems)
         self.seen += len(transitions)
         self.known_ops |= {op["op_id"] for op in ops}
@@ -2961,6 +2985,26 @@ class Oracle:
                     " (rule 19)"
                 )
                 return
+
+    def _overtaken(self, observed: Observed, problems: list[str]) -> None:
+        """Rules 1 and 19: once the supply's own stop is accepted, a call made before
+        it commits nothing, and sends no timer and no enable."""
+        for accepted in observed.step.accepted:
+            for call in observed.step.writes:
+                if call.made > accepted:
+                    continue
+                begun = max(accepted, call.start)
+                late = f"{call.label}, made before the supply's own stop,"
+                problems += [
+                    f"{late} committed {op_id} after it (rule 1)"
+                    for op_id, mark in observed.commits.items()
+                    if begun < mark.seq < call.end
+                ]
+                problems += [
+                    f"{late} sent {sent.text!r} after it (rule 19)"
+                    for sent in observed.sends
+                    if begun < sent.seq < call.end and ARMS_OR_ENABLES.match(sent.text)
+                ]
 
     def _unplaced_raises(
         self, fresh: list[str], observed: Observed, windows: list, problems: list[str]

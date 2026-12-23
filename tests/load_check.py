@@ -15,7 +15,8 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
   another load in its place) or comes back (``reach``);
 - the service: its ``start`` and its ``stop``, with whether it called that clean for
   this load, each worker item (``call``, then ``end``), each journal intent once
-  synced and each outcome, each ``bench_safe`` begun, and the bench file's limits as
+  synced and each outcome, each ``bench_safe`` begun, each of the load's own stops
+  accepted (``stopped``, which ends its cover and no grant), and the bench file's limits as
   each is published;
 - the harness: each turn-on asked for, with the arguments that its prompt shows
   (``asked``), each ``bench_arm`` asked for, with its bounds and minutes (``arm``), and
@@ -33,7 +34,8 @@ What the check keeps from it:
   what was read before it. ``ERR`` and a fault message cast none.
 - **The cover** begins when ``INP?`` answers ``ON`` after a turn-on's ``INP 1`` in the
   same call. It ends on any other answer, any reading that shows a trip flag set,
-  doubt, ``INP 0``, a lost reply, another identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
+  doubt, ``INP 0``, a lost reply, another identity, a new connection, any stop accepted,
+  its deadline, the end of its grant, or a
   takeover: a call whose first command finds the load in local, though Beamfind left
   it in remote, or an empty answer to a stop's ``INP?``. A stop that asks first shows
   one only by that answer, since the reply can be lost.
@@ -50,7 +52,8 @@ What the check keeps from it:
 The rules:
 
 - **L1** ``INP 1`` goes out only in a ``<unit>_input_on`` that was asked for, once,
-  after that call's synced intent, with no ``bench_safe`` since it was asked. Just
+  after that call's synced intent, with no ``bench_safe`` and no own stop since it was
+  asked. Just
   before it the load holds the mode and setpoint asked for, SHORT off, and three trip
   levels, each above 0 and within the arguments, the limits in force and, for the
   power, the volts times the amps. The setpoint is one those levels allow (L2). All
@@ -178,7 +181,7 @@ class _Call:
     route: str
     session: str | None
     grant_id: str | None
-    asked: dict | None  # a turn-on's arguments, and the bench_safes before it
+    asked: dict | None  # a turn-on's arguments, and the stops before it
     op_id: str | None = None  # its intent, once synced
     deadline: float | None = None
     turned_on: dict[str, Decimal] | None = None  # the trip levels at its INP 1
@@ -222,6 +225,7 @@ class _Checker:
         self.at = 0
         self.asked: dict[str, dict] = {}
         self.safes = 0
+        self.own_stops = 0
         self.arms: dict[str, dict] = {}
         self.grants: dict[str, dict] = {}
         self.turn_ons: set[str] = set()
@@ -330,10 +334,18 @@ class _Checker:
         self.cover = None
         self._end_grants()
 
+    def on_stopped(self, detail: dict) -> None:
+        self.own_stops += 1
+        self.cover = None
+
     # The harness
 
     def on_asked(self, detail: dict) -> None:
-        self.asked[detail["session"]] = {**detail["arguments"], "safes": self.safes}
+        self.asked[detail["session"]] = {
+            **detail["arguments"],
+            "safes": self.safes,
+            "own_stops": self.own_stops,
+        }
 
     def on_arm(self, detail: dict) -> None:
         """Asking for a grant ends the session's last, even if it is refused. The one
@@ -578,6 +590,8 @@ class _Checker:
             problems.append("before its intent was synced")
         if asked["safes"] != self.safes:
             problems.append("after a bench_safe")
+        if asked["own_stops"] != self.own_stops:
+            problems.append("after the load's own stop")
         held = _decimal(settings[mode])
         if mode != MODES[asked["mode"]] or held != _decimal(asked["setpoint"]):
             problems.append(f"with {mode} at {held}, which nobody approved")
@@ -772,7 +786,15 @@ class LoadLog:
             return stopped
 
         worker._open_transport = open_transport
+        submit = worker.submit
+
+        async def submitted(fn, **kwargs):
+            if kwargs["label"] == f"{unit}_input_off":
+                self.note("stopped")
+            return await submit(fn, **kwargs)
+
         worker._run_item = run_item
+        worker.submit = submitted
         app.stop = stopping
         journal = worker._journal
         intent, outcome = journal.intent, journal.outcome

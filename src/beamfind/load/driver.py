@@ -1812,20 +1812,18 @@ class LoadDriver(LoadHooks, Driver):
             )
         self._require_off(live)
 
-    def _why_not_now(self, ctx: SequenceContext, plan: TimerPlan, epoch: int) -> str:
+    def _why_not_now(self, plan: TimerPlan) -> str:
         """The checks right before the turn-on, empty if it may go: the paced writes
         since the commit take a while. ``optional_io`` adds one more check, for a
-        turn-off that is waiting."""
+        turn-off that is waiting, and the worker refuses each write once a stop ran."""
         if plan.deadline is not None and self._sent_by() >= plan.deadline:
             return "the timer's deadline passed"
         if self.timer.is_stopped():
             return "the service timer stopped"
-        if ctx.unit.safe_epoch != epoch:
-            return "bench_safe ran"
         return ""
 
     def _set_up_and_send(
-        self, ctx: SequenceContext, on: TurnOn, epoch: int
+        self, ctx: SequenceContext, on: TurnOn
     ) -> Levels | FailedRaise:
         """After the commit: the mode first, since a load can drop a setpoint for
         another mode, then the setpoint, the trip levels and the turn-on. A waiting
@@ -1838,7 +1836,7 @@ class LoadDriver(LoadHooks, Driver):
                 self._write_mode(ctx, on.mode)
                 self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
                 levels = self._write_levels(ctx, on.levels)
-                why = self._why_not_now(ctx, on.plan, epoch)
+                why = self._why_not_now(on.plan)
                 if not why:
                     sending = True
                     self._send_on(ctx)
@@ -1898,7 +1896,6 @@ class LoadDriver(LoadHooks, Driver):
         on: TurnOn,
         levels: Levels,
         op_id: str,
-        epoch: int,
     ) -> tuple[InputOnResult, Literal["done", "unknown"]]:
         """Read what the turn-on did, and say how it settles. Only a reading of on
         leaves a cover and is done, and not beside a trip flag: a change to a tripped
@@ -1936,7 +1933,7 @@ class LoadDriver(LoadHooks, Driver):
                 session=ctx.authority.session,
                 op_id=op_id,
                 generation=ctx.unit.generation,
-                safe_epoch=epoch,
+                safe_epoch=ctx.safe_epoch,
                 deadline=on.plan.deadline,
                 envelope=Approved(on.mode, levels),
                 grant_id=grant,
@@ -1996,9 +1993,6 @@ class LoadDriver(LoadHooks, Driver):
         unknown, so a failure that is known is returned instead (``FailedRaise``)."""
         op_id: str | None = None
         status = "unknown"
-        # The commit refuses a call that bench_safe has overtaken by then. Read after
-        # it, this would miss one that began in between.
-        epoch = ctx.unit.safe_epoch
         try:
             with self._sequence(ctx, "change"):
                 try:
@@ -2025,11 +2019,11 @@ class LoadDriver(LoadHooks, Driver):
                 )
                 self.timer.begin(op_id, on.plan)
                 self._record(ctx, "unknown")  # until it is read again
-                levels = self._set_up_and_send(ctx, on, epoch)
+                levels = self._set_up_and_send(ctx, on)
                 if isinstance(levels, FailedRaise):
                     status, result = "failed", levels
                 else:
-                    result, status = self._confirm_on(ctx, on, levels, op_id, epoch)
+                    result, status = self._confirm_on(ctx, on, levels, op_id)
                     ctx.set_outcome(status, {"outputs": result.outputs})
             return result
         except BaseException:
@@ -2381,6 +2375,7 @@ class LoadDriver(LoadHooks, Driver):
             label=f"{unit}_limits_lower",
             authority=call.authority,
             writes=True,
+            outlives_stops=True,
             deadline_s=30,
         )
 

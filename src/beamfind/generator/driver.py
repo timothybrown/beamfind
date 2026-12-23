@@ -1947,7 +1947,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         session=ctx.authority.session,
                         op_id=op_id,
                         generation=ctx.unit.generation,
-                        safe_epoch=ctx.unit.safe_epoch,
+                        safe_epoch=ctx.safe_epoch,
                         deadline=plan.deadline,
                         envelope=envelopes[channel],
                         grant_id=grant_id,
@@ -2442,7 +2442,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     session=ctx.authority.session,
                     op_id=op_id,
                     generation=ctx.unit.generation,
-                    safe_epoch=ctx.unit.safe_epoch,
+                    safe_epoch=ctx.safe_epoch,
                     deadline=plan.deadline,
                     envelope=envelope,
                     grant_id=ctx.authority.grant_id
@@ -2743,6 +2743,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             label=f"{unit}_limits_lower",
             authority=call.authority,
             writes=True,
+            outlives_stops=True,
             deadline_s=30,
         )
 

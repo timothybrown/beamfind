@@ -3537,22 +3537,21 @@ async def test_output_off_open_load_channel(make_rig):
 
 
 async def test_output_off_runs_at_safe_priority(make_rig):
-    # Design 9.3: turning off jumps the queue.
+    # Design 9.3: turning off jumps the queue, here past an earlier read.
     rig = make_rig()
     await rig.initialize()
     panel_on(rig.sim, "CH1")
     release = rig.hold_next("OUTPUT?")
     status = asyncio.create_task(rig.call("status"))
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT?"])
-    configure = asyncio.create_task(
-        rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
-    )
+    mark = len(rig.sim.received)
+    later = asyncio.create_task(rig.call("status"))
     off = asyncio.create_task(rig.call("output_off", {}))
     await wait_until(lambda: rig.state.queued == 2)
     release.set()
-    await asyncio.gather(status, configure, off)
-    sent = rig.sim.received
-    assert sent.index("OUTPUT OFF") < sent.index("VOLTAGE 2")
+    assert (await later).channels["CH1"].live == "off"
+    await asyncio.gather(status, off)
+    assert "OUTPUT OFF" in rig.sent_since(mark)
 
 
 async def test_make_safe_turns_the_master_off(make_rig):

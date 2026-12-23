@@ -1066,7 +1066,9 @@ class Driver:
         ``names`` are the outputs it was asked to stop, in any letter case; none means
         all of the ``known`` ones. It is accepted once it names one of those, and the
         names the instrument lacks are only noted. Until then nothing is sent and
-        nothing changes. An accepted stop goes on if its caller leaves.
+        nothing changes. An accepted stop makes every earlier call that writes here
+        stale (``InstrumentWorker.submit``), ending the covers too, and goes on if its
+        caller leaves. It ends no lease and no grant.
 
         ``stop`` runs on the worker with the outputs named, or None for all of them.
         On an instrument set aside after a fault (``ctx.identity_delegated``) that is
@@ -1110,6 +1112,7 @@ class Driver:
                     deadline_s=deadline_s,
                     priority=Priority.SAFE,
                     allow_unhealthy=True,
+                    overtakes=True,
                 )
         except Exception as error:
             raised: Exception = error

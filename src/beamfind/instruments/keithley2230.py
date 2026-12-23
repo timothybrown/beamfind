@@ -209,6 +209,7 @@ from beamfind.workers import (
     TREATED_AS_TAKEN_BACK,
     UNTESTED,
     Health,
+    Refused,
     Route,
     SequenceContext,
     TurnOffFirst,
@@ -5038,8 +5039,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     channel = carrier[name]
                     self._select(ctx, channel)
                     if enabled is False:
-                        ctx.send("channel.output", {"state": False})
-                        ctx.send("output.enable", {"enable": 0})
+                        with ctx.taking_energy_away():
+                            ctx.send("channel.output", {"state": False})
+                            ctx.send("output.enable", {"enable": 0})
                     self._write_setpoints(ctx, channel, volts, amps)
                     if enabled is True:  # last, and only with the master read off now
                         reply = ctx.query("output.state")
@@ -5992,6 +5994,24 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     for name in self.layout.channels
                     if snap["channels"][name]["enabled"] is True
                 }
+
+                def put_back() -> None:
+                    """Stopped before the master went on: put back this call's enables
+                    (ruling R38), before end_write. A member enabled before the call is
+                    covered too: in a combined mode the panel's Output key would light
+                    the pair (Task 4 review, Important 4)."""
+                    if enabled_here or (enabled_before and self._may_be_paired()):
+                        with ctx.taking_energy_away():
+                            note = self._put_back(
+                                ctx,
+                                snap,
+                                enabled_here,
+                                seen["master"],
+                                timer_s,
+                                enabled_before=enabled_before,
+                            )
+                        ctx.note(note)
+
                 try:
                     # 6. The caps, as at connect; then each channel asked for has
                     # its timer armed and is enabled, the master read off just
@@ -6057,43 +6077,33 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         timer_s=timer_s,
                     )
                 except BaseException:
-                    # Stopped before the commit: put back this call's enables
-                    # (ruling R38), before end_write. A member enabled before the
-                    # call is covered too: in a combined mode the panel's Output
-                    # key would light the pair (Task 4 review, Important 4).
-                    if enabled_here or (enabled_before and self._may_be_paired()):
-                        ctx.note(
-                            self._put_back(
-                                ctx,
-                                snap,
-                                enabled_here,
-                                seen["master"],
-                                timer_s,
-                                enabled_before=enabled_before,
-                            )
-                        )
+                    put_back()
                     raise
-                # 9b. timer_s "none": each channel's timer turned off, read back off,
-                # only now that the user's approval has committed, with the master
-                # read off just before; then the master (fix round 2, Sol 1).
-                if timer_s == NO_TIMER:
-                    for name in carriers:
-                        self._select(ctx, name)
-                        self._master_off(
-                            ctx,
-                            name,
-                            seen,
-                            f"{name}'s output timer was to be turned off",
-                            "its timer wasn't turned off",
-                            False,
-                        )
-                        self._timer_off(ctx, name, snap["channels"][name])
-                # 10. The master: every channel reads unknown until read back. The
-                # reply after it is when each channel went live, at the latest
-                # (set_live counts its timer from there; bench 2026-12-12).
-                snap = self._mark_unknown(ctx, snap, self.layout.channels)
-                command_at = ctx.clock()
-                ctx.send("output.state", {"state": True})
+                try:
+                    # 9b. timer_s "none": each channel's timer turned off, read back off,
+                    # only now that the user's approval has committed, with the master
+                    # read off just before; then the master (fix round 2, Sol 1).
+                    if timer_s == NO_TIMER:
+                        for name in carriers:
+                            self._select(ctx, name)
+                            self._master_off(
+                                ctx,
+                                name,
+                                seen,
+                                f"{name}'s output timer was to be turned off",
+                                "its timer wasn't turned off",
+                                False,
+                            )
+                            self._timer_off(ctx, name, snap["channels"][name])
+                    # 10. The master: every channel reads unknown until read back. The
+                    # reply after it is when each channel went live, at the latest
+                    # (set_live counts its timer from there; bench 2026-12-12).
+                    snap = self._mark_unknown(ctx, snap, self.layout.channels)
+                    command_at = ctx.clock()
+                    ctx.send("output.state", {"state": True})
+                except Refused:  # a stop came between the commit and OUTPUT ON
+                    put_back()
+                    raise
                 on = _bit(ctx.query("output.state")) is True
                 lit_at = ctx.clock() if on else None
                 # 11 and 12.
@@ -6957,6 +6967,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             label=f"{self.unit.name}_{name}",
             authority=call.authority,
             writes=writes,
+            outlives_stops=name == "limits_lower",
             deadline_s=SEQUENCE_S,
         )
 

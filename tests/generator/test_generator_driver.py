@@ -307,6 +307,7 @@ class TurnOnContext:
     def __init__(self, events):
         self.events = events
         self.op_id = None
+        self.safe_epoch = 0
         self.commits = []
         self.outcome = None
         self.notes = []

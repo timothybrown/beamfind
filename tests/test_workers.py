@@ -635,7 +635,7 @@ async def test_safe_epoch_refuses_an_older_item(make_bench):
     hold.release.set()
     await blocker
     await safe
-    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
         await older
     assert bench.transport.sent == ["VOLTAGE 1", "OUTPUT OFF"]
     assert bench.journal.operations() == []
@@ -651,7 +651,7 @@ async def test_safe_epoch_is_the_one_the_call_was_received_with(make_bench):
     bench = make_bench()
     received = dataclasses.replace(PROMPT_A, safe_epochs={"supply": 0})
     assert bench.worker.begin_safe() == 1
-    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
         await bench.run(energize, authority=received)
     assert bench.transport.sent == []
     assert bench.journal.operations() == []
@@ -734,13 +734,13 @@ async def test_bench_safe_during_the_intent_refuses_the_commit(make_bench, monke
     )
     await wait_until(lambda: bench.worker.state.queued == 1)
     release.set()
-    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
         await task
     await safe
     assert bench.transport.sent == ["OUTPUT OFF"]
-    op = failed_after_intent(bench, "bench_safe ran after this call was made")
+    op = failed_after_intent(bench, "a stop ran after this call was made")
     [event] = bench.events("refused")
-    assert event["detail"]["reason"] == "bench_safe ran after this call was made"
+    assert event["detail"]["reason"] == "a stop ran after this call was made"
     # Backlog 2's M2: the refusal's audit event names the operation it refused.
     assert event["op_id"] == op["op_id"]
 

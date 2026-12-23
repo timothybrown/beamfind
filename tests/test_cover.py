@@ -59,7 +59,7 @@ REASONS = CoverReasons(
     missing="{channel} has no cover",
     other_session="{channel}'s cover is another session's",
     reconnected="{name} reconnected since {channel}'s cover",
-    bench_safe="bench_safe ran since {channel}'s cover",
+    stopped="a stop ran since {channel}'s cover",
     deadline="{channel}'s deadline passed",
     grant_ended="{channel}'s grant ended",
 )
@@ -117,7 +117,7 @@ ENDINGS = {
         {"safe_epoch": 1},
         _unread,
         None,
-        "bench_safe ran since CH1's cover",
+        "a stop ran since CH1's cover",
     ),
     "deadline": ({"deadline": 100.0}, {}, _at(100.0), None, "CH1's deadline passed"),
     "no clock": ({"deadline": 100.0}, {}, None, None, "CH1's deadline passed"),
@@ -147,7 +147,7 @@ ENDINGS = {
         {"safe_epoch": 1},
         _unread,
         None,
-        "bench_safe ran since CH1's cover",
+        "a stop ran since CH1's cover",
     ),
     "the deadline before the grant": (
         {"deadline": 100.0, "grant_id": "g1"},
@@ -219,7 +219,7 @@ GENERATOR_REASONS = {
         {"safe_epoch": 1},
         None,
         None,
-        "bench_safe ran since the range for CH1 was approved",
+        "a stop ran since the range for CH1 was approved",
     ),
     "deadline": (
         {"deadline": 100.0},

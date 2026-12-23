@@ -312,8 +312,8 @@ REPORTED = {
         ["supply is absent since start-up"],
     ),
     "refused": (
-        lambda: Refused("bench_safe ran after this call was made"),
-        ["bench_safe ran after this call was made"],
+        lambda: Refused("a stop ran after this call was made"),
+        ["a stop ran after this call was made"],
     ),
     "cancelled": (lambda: Cancelled(), ["before the point of no return"]),
     "ambiguous": (

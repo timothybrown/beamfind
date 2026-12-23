@@ -14,8 +14,8 @@ serving every connection in both protocol eras.
      the guard refused (``App.unattached``). Each admitted call counts in
      ``app.calls`` from that same step on the event loop until it is answered, so
      the daemon's idle check sees it before it reaches a worker (Task 22);
-  4. records every unit's bench_safe epoch, before any wait, so a bench_safe that
-     begins after the call arrived refuses it at its commit;
+  4. records every unit's count of stops, before any wait, so a stop accepted after
+     the call arrived makes it stale (``InstrumentWorker.submit``);
   5. checks the lease on every unit it writes, except for an instrument's turn-off, to
      fail fast (the worker claims the lease at dequeue, Task 11);
   6. runs the tool with an ``Authority``: the prompt route for a marked tool, whose
@@ -327,8 +327,8 @@ def build_server(app: App) -> Server:
             return _error(INTERNAL_ERROR)
         assert app.leases is not None, "the App hasn't started"
         units = list(spec.targets(args))
-        # Every unit's bench_safe epoch as the call arrives, before any wait: a
-        # bench_safe that begins later refuses it at its commit, however long it
+        # Every unit's count of stops as the call arrives, before any wait: a
+        # stop accepted later makes the call stale, however long it
         # takes to reach a worker (Global Constraints: the commit gate). Every unit,
         # not only the targets, so no unit a handler submits to is missed.
         received = {

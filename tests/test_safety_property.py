@@ -223,6 +223,7 @@ from safety_oracle import (
     StopRun,
     Voltages,
     Wedge,
+    Write,
     grant_problem,
     no_approval,
 )
@@ -256,6 +257,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # (``BenchFile``), as often as not with these limits.
 FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 UNIT = "supply"
+# The writes that no stop of the supply's makes stale.
+OUTLIVE_A_STOP = ("bench_safe", f"{UNIT}_limits_lower")
 # Real seconds a call, or the worker going idle, may take before the step fails, and
 # how long the cancelled-call rule waits for its held message.
 WAIT_S = 20.0
@@ -2121,6 +2124,11 @@ class Bench(RuleBasedStateMachine):
         submit = self.worker.submit
 
         async def submitted(fn, **kwargs):
+            made = next(self.order)
+            if kwargs["label"] == f"{UNIT}_output_off":
+                self.step.accepted.append(made)
+            elif kwargs["writes"] and kwargs["label"] not in OUTLIVE_A_STOP:
+                fn = self._older_write(kwargs["label"], made, fn)
             if kwargs["label"] == f"{UNIT}_limits_lower":
                 fn = self._cap_call("lower", fn)
             elif kwargs["label"] == f"{UNIT}_configure":
@@ -2174,6 +2182,20 @@ class Bench(RuleBasedStateMachine):
 
         self.worker.submit = submitted
         self._observe_optional_stops()
+
+    def _older_write(self, label: str, made: int, fn):
+        """Note the call's own run on the wire, for the clause on one that the supply's
+        own stop overtakes."""
+        step = self.step
+
+        def run(ctx):
+            start = next(self.order)
+            try:
+                return fn(ctx)
+            finally:
+                step.writes.append(Write(label, made, start, next(self.order)))
+
+        return run
 
     def _observe_optional_stops(self):
         """Observe a real pending stop on this worker at a lower's yield.
@@ -4274,6 +4296,9 @@ class Bench(RuleBasedStateMachine):
     def _menu_before_the_mode_read(self, off: str) -> None:
         """R72 with the holder live (independent outputs) and A's held write turning
         ``off`` off."""
+        if self.sim.combine == "TRACK":  # no ordinary write goes through there
+            self.panel_combine("NONE")
+            self._end_step()
         self._set_up_for_a_hold(off)
         self._start_live_recovery("with Menu before the mode read", "NONE")
         event("aimed: Menu before the mode read, then a lost reply (R72)")

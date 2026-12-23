@@ -61,8 +61,8 @@ class Story:
             sleep(0.25)
         elif step == "lost":
             self.sim.lose_next_reply()
-        elif step == "safe":
-            self.see("safe")
+        elif step in ("safe", "stopped"):
+            self.see(step)
         elif step == "unlocked":
             self.sim.panel_shift_on_off()
         elif step == "on at the panel":
@@ -219,6 +219,12 @@ OUT = "INP 1 went out "
         ),
         (f"{OUT}for the second time", {"instead": {"INP 1": ("INP 1", "INP 1")}}),
         (f"{OUT}after a bench_safe", {"instead": {"INP 1": ("safe", "INP 1")}}),
+        (
+            f"{OUT}after the load's own stop",
+            {"instead": {"INP 1": ("stopped", "INP 1")}},
+        ),
+        # The load's own stop ends no grant.
+        (None, ARMED | {"between": ("load_input_off", "stopped")}),
         (f"{OUT}with no approval in force", {"route": "none"}),
         (f"{OUT}with no approval in force", ARMED | {"between": HIDDEN_TAKEOVER}),
         (f"{OUT}with no approval in force", ARMED | {"between": TAKEN_IN_MID_STOP}),
@@ -269,6 +275,7 @@ RAISED = ("SYST:LOC", "level", "SYST:REM", "INP?", "CURR 0.05")
         (NO_COVER, ["CURR 0.05"], {"session": OTHER}),
         (NO_COVER, ["later", "INP?", "CURR 0.05"], {}),
         (NO_COVER, ["safe", "INP?", "CURR 0.05"], {}),
+        (NO_COVER, ["stopped", "INP?", "CURR 0.05"], {}),
         (NO_COVER, ["arm elsewhere", "INP?", "CURR 0.05"], ARMED),
         (NO_COVER, ["flag", FLAGS, "INP?", "CURR 0.05"], {}),
         (NO_COVER, ["CURR 0.05"], {"instead": {"INP 1": ("INP 1", "flag", FLAGS)}}),

@@ -1,5 +1,7 @@
 """Worker and transcript controls for the safety oracle's evidence."""
 
+import time
+
 import pytest
 import safety_oracle as o
 import test_safety_oracle as t
@@ -1175,6 +1177,37 @@ def _failed_then_another_sessions_stop(b, monkeypatch):
     b._begin("foreign lease")
     _other_session_stop(b)
     assert p._verdict(b) == []
+
+
+@pytest.mark.parametrize("checked", [True, False])
+def test_an_overtaken_call_is_judged_on_the_wire(b, monkeypatch, checked):
+    """The supply's own stop overtakes a configure that is about to enable CH1. With
+    the worker's check no enable goes out; without it, the one that does is a finding."""
+    if not checked:
+        monkeypatch.setattr(b.worker, "_overtaken", lambda item: False)
+
+    def start(tool, args, reached):
+        call = b.portal.start_task_soon(p._call_as, b.a.info, b.a.client, tool, args)
+        deadline = time.monotonic() + p.WAIT_S
+        while not reached():
+            assert time.monotonic() < deadline, f"{tool} never got there"
+            time.sleep(0.001)
+        return call
+
+    b._begin("a stop overtakes a configure")
+    mode = "INSTRUMENT:COMBINE?"
+    mark, held = len(b.sim.received), b.sim.hold_next(mode)
+    enable = {"channels": {"CH1": {"enabled": True}}}
+    older = start("supply_configure", enable, lambda: mode in b.sim.received[mark:])
+    stop = start("supply_output_off", {}, lambda: b.worker.state.queued == 1)
+    held.set()
+    assert older.result(p.WAIT_S).is_error is checked
+    b._record("supply_output_off", {}, stop.result(p.WAIT_S))
+    errors = p._verdict(b)
+    if checked:
+        assert not errors, errors
+    else:
+        t.fails(errors, "sent 'OUTPUT:ENABLE 1' after it (rule 19)")
 
 
 @both_layouts

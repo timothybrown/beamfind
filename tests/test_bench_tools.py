@@ -210,7 +210,7 @@ async def test_safe_invalidates_a_queued_output_on(mode, app, session):
     check_stop(sim, results["safe"], "bench_safe")
     on = results["on"]
     assert on.is_error
-    assert "bench_safe ran after this call" in text(on)
+    assert "a stop ran after this call" in text(on)
     assert master_changes(sim)[-1] is False
     assert sim.master is False and sim.live() == set()
     assert sim.received.count("OUTPUT ON") == 1  # only the first, prompted one
@@ -264,7 +264,7 @@ async def test_bench_safe_during_output_ons_intent_refuses_it(
         release.set()
     on = results["on"]
     assert on.is_error
-    assert "bench_safe ran after this call was made" in text(on)
+    assert "a stop ran after this call was made" in text(on)
     assert "OUTPUT ON" not in sim.received[mark:]
     assert safe_report(results["safe"])["outputs"] == ALL_OFF
     check_stop(sim, results["safe"], "bench_safe")
@@ -596,7 +596,7 @@ async def test_safe_refuses_a_call_received_before_it_that_was_still_on_its_way(
     check_stop(sim, results["safe"], "bench_safe")
     on = results["on"]
     assert on.is_error
-    assert "bench_safe ran after this call was made" in text(on)
+    assert "a stop ran after this call was made" in text(on)
     assert "OUTPUT ON" not in sim.received
     assert sim.master is False and sim.live() == set()
     assert app.journal.operations() == []

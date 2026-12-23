@@ -100,9 +100,9 @@ follows. Last, the audit log records a ``restart`` event, best effort: a failure
 logged and the stop stands.
 
 **Stopping** (rulings R36 and R50). On SIGTERM or SIGINT, ``app.stop(drain_s)`` sets
-``draining``, so every new call but ``bench_safe`` is refused as the service
+``draining``, so every new call but a stop (``bench_safe`` or an instrument's own) is refused as the service
 restarting, and drains the workers, while ``serve`` keeps accepting and serving
-connections: a reconnecting bridge still reaches ``bench_safe``, and is refused
+connections: a reconnecting bridge still reaches those, and is refused
 anything else. A drain_if_idle hold ends there: this drain is for good. Once drained it waits up to ``REPLY_S`` for the calls still in flight
 to be answered, so a client hears how its call ended; only then is ``serve``
 cancelled, which closes every connection. A second signal while draining is logged
@@ -663,11 +663,11 @@ async def serve_until_stopped(
         control.stopping()  # a drain_if_idle hold ends: this drain is for good
         with anyio.CancelScope(shield=True):
             log.info(
-                "draining for up to %g s: new calls are refused, bench_safe still runs",
+                "draining for up to %g s: new calls are refused, stops still run",
                 drain_s,
             )
             # serve goes on meanwhile (ruling R50): a reconnecting bridge still
-            # reaches bench_safe, and is told the service is restarting.
+            # reaches the stops, and is told the service is restarting.
             finished = await app.stop(drain_s)
             await _answer_calls_in_flight(app)
         tg.cancel_scope.cancel()  # closes every connection

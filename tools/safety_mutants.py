@@ -252,6 +252,12 @@ _LIVE_CH1 = (
 )
 # The per-command boundary of optional I/O (``SequenceContext.optional_io``)
 # ignores a waiting turn-off.
+# The worker's look at a call's age right before each of its writes.
+_WRITES_PAST_A_STOP = (
+    "src/beamfind/workers.py",
+    "        if not exempt and self._worker._overtaken(self._item):\n",
+    "        if False:\n",
+)
 _OPTIONAL_IO_IGNORES_TURN_OFF = (
     "src/beamfind/workers.py",
     "        if self._worker._turn_off_waiting():\n",
@@ -519,6 +525,14 @@ _ONE_AT_A_TIME = (
     "        for name in sorted(self.workers):\n"
     "            self.workers[name].begin_safe()\n"
 )
+# An instrument's own stop: the server's route for it, and the count it moves.
+_OWN_STOP = "tests/test_own_stop.py"
+_OLDER_TURN_ON = (
+    f"{_OWN_STOP}::test_an_older_write_that_a_stop_overtakes_sends_nothing"
+    "[supply_output_on]"
+)
+_STOP_ROUTE = "        if attempt.stop:\n"
+_OVERTAKES = "            if overtakes:\n                self.safe_epoch_moved()\n"
 _BEGIN_SAFE = "    app.begin_safe()\n"
 _REVOKE_ALL = '        app.arming.revoke_all("bench_safe")\n'
 _OUTPUT_ON_NEVER_SENT = (
@@ -569,7 +583,7 @@ _ARMING = "src/beamfind/arming.py"
 _GEN_GRANTS = "tests/test_generator_grants.py"
 _GEN_AFG_TESTS = "tests/instruments/test_tek_afg.py"
 _GEN_COVER_ENDS = (
-    f"{_GEN_AFG_TESTS}::test_a_cover_ends_on_bench_safe_or_a_reconnect_alone"
+    f"{_GEN_AFG_TESTS}::test_a_cover_ends_on_any_stop_or_a_reconnect_alone"
 )
 _GEN_COMMIT = (
     "                op_id = ctx.commit(\n"
@@ -2040,9 +2054,11 @@ MUTANTS = (
                 ),
                 "        for name in affected:\n            waiting = False\n",
             ),
-            # The per-command boundary (fix round 2) backs the per-channel check
-            # up: ignoring the turn-off means ignoring it at both.
+            # The per-command boundary (fix round 2) backs the per-channel check up, and
+            # so does the call's age before each write: ignoring the turn-off means
+            # ignoring it at all three.
             _OPTIONAL_IO_IGNORES_TURN_OFF,
+            _WRITES_PAST_A_STOP,
         ),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_a_waiting_turn_off_goes_before_a_raises_cap_work"
@@ -2196,7 +2212,7 @@ MUTANTS = (
         None,
         (("src/beamfind/workers.py", _COMMIT_POINT, "            pass\n"),),
         _on_each_layout(*_COMMIT_POINT_TESTS),
-        "assert BENCH_SAFE_RAN in said, said",
+        "assert STOP_RAN in said, said",
     ),
     Mutant(
         "BENCH_SAFE_PIECEMEAL",
@@ -2234,6 +2250,27 @@ MUTANTS = (
             "_moved[{layout}]"
         ),
         _OUTPUT_ON_NEVER_SENT,
+    ),
+    Mutant(
+        "OWN_STOP_CHECKS_LEASE",
+        "an instrument's own stop is refused by another session's lease",
+        None,
+        (("src/beamfind/server.py", _STOP_ROUTE, "        if False:\n"),),
+        tuple(
+            f"{_OWN_STOP}::test_a_stop_goes_past_another_sessions_lease_and_leaves_it"
+            f"[{name}]"
+            for name in ("supply", "afg", "load")
+        ),
+        "assert not result.is_error, text(result)",
+    ),
+    Mutant(
+        "OWN_STOP_LEAVES_OLDER_CALLS",
+        "an instrument's own stop doesn't make earlier calls stale, so a turn-on made"
+        " before it commits and sends OUTPUT ON after it",
+        None,
+        ((_WORKERS, _OVERTAKES, ""),),
+        (_OLDER_TURN_ON,),
+        'assert said == "a stop ran after this call was made, so nothing was sent"',
     ),
     Mutant(
         "SETUP_ARMABLE_IGNORED",
@@ -3305,8 +3342,11 @@ MUTANTS = (
                 "        elif False:\n",
             ),
         ),
-        (_GEN_COVER_ENDS,),
-        '"bench_safe ran since" in text(result)',
+        tuple(
+            f"{_GEN_COVER_ENDS}[{how}]"
+            for how in ("bench_safe", "own_stop", "in_turn_on")
+        ),
+        "assert result.is_error and why in text(result), text(result)",
     ),
     Mutant(
         "GEN_COVER_AFTER_RECONNECT",
@@ -3319,8 +3359,8 @@ MUTANTS = (
                 "        if False:\n",
             ),
         ),
-        (_GEN_COVER_ENDS,),
-        '"reconnected since" in text(result)',
+        (f"{_GEN_COVER_ENDS}[reconnect]",),
+        "assert result.is_error and why in text(result), text(result)",
     ),
     Mutant(
         "GEN_GRANT_NO_NOTES",
@@ -3374,15 +3414,10 @@ MUTANTS = (
     ),
     Mutant(
         "LOAD_ON_AFTER_SAFE",
-        "a load's turn-on sends INP 1 though bench_safe ran since its commit",
+        "a call goes on writing after a stop that it was made before, so a load's"
+        " turn-on sends INP 1 though one ran since its commit",
         None,
-        (
-            (
-                _LOAD_DRIVER,
-                "        if ctx.unit.safe_epoch != epoch:\n",
-                "        if False:\n",
-            ),
-        ),
+        (_WRITES_PAST_A_STOP,),
         _load_check(
             "input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped",
             "bench_safe",
