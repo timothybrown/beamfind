@@ -505,7 +505,9 @@ inherits `begin_write`, `snapshot` and the class's other policy methods unchange
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
-waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
+waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`. Make a tool that needs approval
+one sequence: the worker refuses one that hasn't begun 15 seconds after the call arrived, and a second
+sequence would be refused too, with the first already done.
 
 1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
    `identify(ctx)` reads `*IDN?`. Until that reply is accepted, the worker refuses every other
@@ -583,7 +585,10 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   `quarantine_exit="safe"`.
 - Give the driver its own turn-off: a CONFIGURE tool named by `turn_off_suffix`, which is `output_off`
   unless you set it. A load's is `input_off`. `check_driver` refuses a driver with outputs that has
-  none, or a marked one. The server and setup know the tool by that name.
+  none, or a marked one. The server and setup know the tool by that name. It must be `off` or end in
+  `_off`: the bridge knows a turn-off by that, and passes it on however late, while any other call
+  that has waited 15 seconds for the service is never sent. So a tool that needs approval can't have
+  such a name.
 - Run it with `own_stop`, which nothing refuses: it goes past leases, a restart and a fault, makes
   earlier calls on the instrument stale and finishes if its caller leaves. Pass it the names asked
   for, the outputs the instrument has and a function that turns off the ones it is given, or all of

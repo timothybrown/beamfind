@@ -21,6 +21,12 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   before its preparation, at its commit, and right before each write but clean-up, a
   framing and a write that only takes energy away (``ctx.taking_energy_away``). Never
   a stop, a read or a limits lower.
+- **An approved call begins soon or not at all.** Somebody who said Yes and saw
+  nothing happen may be at the wiring by now. So a call approved in Claude Code's
+  prompt or by an arming grant is refused, with nothing of it sent, if it hasn't begun
+  ``APPROVED_WAIT_S`` after the server received it. The worker looks as the call
+  leaves the queue and again once the unit is prepared, not at the commit gate: a
+  sequence under way isn't stopped for being slow.
 - **The raise branch** (``ctx.commit_limits``, Setup Assistant stage 1). A raise
   of a unit's limits drops protection, so it is ENERGIZE and commits through the
   same checks, with ``authorize_limits`` (Claude Code's prompt only, the policy in
@@ -237,6 +243,9 @@ CLEANUP_S = 5.0
 PREPARE_S = 30.0
 RECOVER_S = 30.0
 OWN_ITEM_S = 30.0
+# How long an approved call may wait to begin once the server has it (the user's
+# choice), as long as the bridge lets a call wait for the service.
+APPROVED_WAIT_S = 15.0
 # The longest start-up waits out a busy marker an earlier run left (``_startup_wait``):
 # a marker that says longer, such as one dated by a wrong clock, gets only this.
 BUSY_WAIT_MAX_S = 180.0
@@ -300,6 +309,9 @@ class Authority:
     makes it stale. It says when the call was made, not who approved it,
     so it doesn't take part in comparing Authorities.
 
+    ``waited`` gives the seconds since the server received the call, time asleep
+    included, as a service timer counts it. It takes no part in comparing them either.
+
     ``grant_shown`` is an armed call's grant's lines for this unit's signed range,
     as the user approved them, which the intent keeps apart from the call's own
     detail; empty for any other call, and for a grant with no range.
@@ -310,6 +322,7 @@ class Authority:
     route: Route
     grant_id: str | None = None
     safe_epochs: Mapping[str, int] | None = field(default=None, compare=False)
+    waited: Callable[[], float] = field(default=lambda: 0.0, compare=False)
     grant_shown: tuple[str, ...] = field(default=(), compare=False)
 
 
@@ -2703,7 +2716,8 @@ class InstrumentWorker:
         result: Any = None
         error: BaseException | None = None
         try:
-            error = self._frozen_refusal(item) or self._check_health(item, ctx)
+            error = self._waited_too_long(item) or self._frozen_refusal(item)
+            error = error or self._check_health(item, ctx)
             if error is None and item.writes:
                 try:
                     self._admit(item.authority, self.unit.name, label=item.label)
@@ -2852,7 +2866,7 @@ class InstrumentWorker:
             ctx._stage = "sequence"
             ctx._losses_at_sequence = self._identity_losses
             ctx.check_cancelled()
-            if refusal := self._frozen_refusal(item):
+            if refusal := self._frozen_refusal(item) or self._waited_too_long(item):
                 raise refusal
             ran = True
             return item.fn(ctx), None, ran
@@ -3021,6 +3035,18 @@ class InstrumentWorker:
         ):
             return Refused(BENCH_FILE_FROZEN)
         return None
+
+    def _waited_too_long(self, item: _Item) -> Refused | None:
+        """Why an approved call mustn't begin any more (module docstring), or None."""
+        approved = item.authority.route in ("prompt", "arming")
+        if not approved or item.authority.waited() < APPROVED_WAIT_S:
+            return None
+        return Refused(
+            f"{item.label} waited over {APPROVED_WAIT_S:g} s for {self.unit.name}, so"
+            " it was not sent and did not run. If it's still wanted, call it again once"
+            f" bench_status shows {self.unit.name} ready; a marked tool asks the user"
+            " by itself"
+        )
 
     def _check_health(
         self, item: _Item, ctx: SequenceContext

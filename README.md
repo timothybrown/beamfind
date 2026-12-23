@@ -111,7 +111,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 
 **5. Ask Claude:** "Show me the supply's status." It worked if Claude gives the supply's model and firmware and says every channel is off, as its display does. It may show REM for a moment. If they disagree, believe the display, approve nothing and [report it](#contributing).
 
-**Stop here.** Before you turn anything on, read the next section, the [bench safety rules](guide/safety.md#bench-safety-rules) and [how to stop the supply](guide/supply.md#read-this-first). The rest of both pages is for when you do more.
+**Stop here.** Before you turn anything on, read the next section, the [bench safety rules](guide/safety.md#bench-safety-rules) and [how to stop the supply](guide/supply.md#read-this-first). The rest of both pages is for when you do more. Then type `/clear`: it starts a fresh conversation, in which Claude has Beamfind's notes on your supply.
 
 ## Before you turn anything on
 

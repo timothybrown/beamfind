@@ -40,7 +40,9 @@ from .conftest import (
 
 pytestmark = pytest.mark.anyio
 
-MODES = ["legacy", "2026-07-28"]
+# "auto" opens with server/discover, as Claude Code does, and gets 2026-07-28: the
+# bridge replays that to the new daemon.
+MODES = ["legacy", "auto"]
 MODERN = "2026-07-28"
 # Real seconds: a whole test; for bench_status to show what a test waits for; the
 # call that loses its bridge to end, once the bridge is gone. How often to look.
@@ -202,7 +204,7 @@ async def test_kill_after_output_on_before_readback(
             # with its resultType only on the 2026-07-28 era.
             assert died.is_error
             assert text(died) == RESTARTED_CALL
-            assert ("result_type" in died.model_fields_set) is (mode == MODERN)
+            assert ("result_type" in died.model_fields_set) is (mode == "auto")
             assert await first.exited() == -signal.SIGKILL
 
             # What the crash left: the 2230 on, and an intent with no outcome.

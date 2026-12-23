@@ -1319,6 +1319,7 @@ def _declare_twice() -> None:
         (_declared(effect=Effect.ENERGIZE, read_only=False), "read_only"),
         (lambda: tool(name="Output-On", title="X", effect=Effect.PASSIVE), "name"),
         (lambda: tool(name="x" * 33, title="X", effect=Effect.PASSIVE), "name"),
+        (lambda: tool(name="cap_off", title="X", effect=Effect.ENERGIZE), "late"),
         (_declared(title=" "), "title"),
         (_declared(always_load=1), "always_load"),
         (
@@ -1348,6 +1349,7 @@ def _declare_twice() -> None:
         "read_only on a tool that writes",
         "bad name",
         "long name",
+        "marked, with a turn-off's name",
         "blank title",
         "always_load not bool",
         "no docstring",
@@ -1482,6 +1484,8 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("catalog_file", "keithley2230.toml"),
         ("stb_mode", "none"),
         ("output_bearing", 1),
+        ("turn_off_suffix", "output_stop"),
+        ("turn_off_suffix", "poweroff"),  # its tool's name wouldn't end in _off
         ("predicates", ["selected_channel_live"]),
         ("family_label", ""),
         ("family_label", None),
@@ -1550,11 +1554,10 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
     ):
         assert hook in str(caught.value)
     check_driver(Framed)
-    # Its own turn-off never asks: with none, or a marked one, it is refused.
-    for suffix in ("input_off", "output_on"):
-        stopless = {"model": "stopless", "turn_off_suffix": suffix}
-        with pytest.raises(TypeError, match="must declare its own turn-off"):
-            check_driver(type("Stopless", (Framed,), stopless))
+    # And the off tool it names: the bridge, setup, the server and the worker go by
+    # that name.
+    with pytest.raises(TypeError, match="must declare its own turn-off.*'input_off'"):
+        check_driver(type("NoOff", (Framed,), {"turn_off_suffix": "input_off"}))
 
     class Alone(Framed):
         model = "alone"
