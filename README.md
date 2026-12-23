@@ -100,7 +100,7 @@ claude
 
 **3. Add the supply.** Run `/mcp__beamfind__setup`, or ask Claude to set up the bench, and answer its questions.
 
-- **Give the supply's own serial number,** from its label or menus. Claude finds the USB one. Check it now: a wrong one is [easy to correct](guide/bench-file.md#changing-the-bench-with-claude) only until Beamfind has used the supply.
+- **Compare the serial number that Claude reads from the supply with the one on its label or in its menus.** If they differ, stop: it may be another instrument.
 - **Say nothing is connected,** and choose low limits, such as 5.5 V and 0.5 A. Don't ask for the supply's own voltage cap: with one, even a read can lower the setpoint of a channel that's off.
 - **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file and turns nothing on. Approve nothing else for now.
 

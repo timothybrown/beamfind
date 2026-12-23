@@ -997,7 +997,8 @@ class AskedDevice(BaseModel):
         parts = [*filter(None, (head, self.taken_out())), *self.notes]
         if self.add is not None:
             parts.append(
-                "To add it, ask the user for its"
+                "To add it, first have the user compare the serial number with the"
+                " instrument's label or menus. If they differ, stop. Then ask for its"
                 f" {', '.join(self.add_also_needs)}, and put them in after beside the"
                 " values in add."
             )
@@ -1940,7 +1941,8 @@ class EditResult(ToolResult):
     next: str
     allow_rules: list[str] = Field(
         default_factory=list,
-        description="Claude Code allow rules for the new instrument's unmarked tools.",
+        description="Claude Code allow rules: bench_safe, the new instrument's own off"
+        " tool if it has one, then its other unmarked tools",
     )
 
     @model_serializer(mode="wrap")
@@ -2768,8 +2770,12 @@ def _addition(
             f" {plan.driver.model} driver. The bench file is unchanged."
             f" {describe_error(e)}"
         ) from e
-    names = [spec.name for spec in specs if not spec.marked]
-    rules = sorted(f"mcp__{SERVER_NAME}__{name}" for name in names)
+    names = sorted(spec.name for spec in specs if not spec.marked)
+    # The stops first: setup offers those before anything can be turned on.
+    turn_off = f"{unit.name}_{driver.turn_off_suffix}"
+    stops = ["bench_safe", *(name for name in names if name == turn_off)]
+    names = [*stops, *(name for name in names if name != turn_off)]
+    rules = [f"mcp__{SERVER_NAME}__{name}" for name in names]
     return driver, _limit_lines(driver), rules
 
 
