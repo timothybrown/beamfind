@@ -501,7 +501,8 @@ def capture_tool_specs() -> list[ToolSpec]:
                 (
                     "Show a saved scope capture's metadata and each analog channel's voltage"
                     " statistics. For the shape of the signal, preview=true adds the lowest"
-                    " and highest volts in each of 100 equal parts of the record."
+                    " and highest volts in each of up to 100 equal parts of the record, null"
+                    " where a part has no valid reading."
                     " For digital records, show the requested lines' statistics, the first 16"
                     " changes and file paths on the machine running Beamfind."
                 ),
