@@ -1338,6 +1338,11 @@ class Driver:
         return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
+def not_this_unit(unit: str) -> str:
+    """How the refusal of an identity that isn't ``unit``'s begins."""
+    return f"{unit} isn't the instrument the bench file names"
+
+
 def _identity_in(
     driver: Driver | type[Driver],
     reply: str,
@@ -1376,7 +1381,7 @@ def _identity_in(
         what = (
             f"the {driver.family_label} driver can't use this instrument"
             if unit is None
-            else f"{unit} isn't the instrument the bench file names"
+            else not_this_unit(unit)
         )
         raise ToolError(
             f"{what}: {'; '.join(wrong)}",

@@ -618,6 +618,8 @@ async def test_an_add_that_isnt_what_the_instrument_says_is_refused(
             refused = await edit(client, "supply2", after={**NEW, **wrong})
             assert refused.is_error and "bench file is unchanged" in text(refused)
             assert [value in text(refused) for value in named] == [True, True], wrong
+            assert "Not yet checked" not in text(refused)
+            assert "the bench file names" not in text(refused)
         assert (path.read_bytes(), bench_edits(app)) == (original, [])
         assert app.waiting_for_restart == []
         edited(await edit(client, "supply2", after=NEW))
@@ -670,7 +672,8 @@ async def test_an_add_asks_an_instrument_plugged_in_since(tmp_path, bus):
             assert "-113" in text(result) and "removed these" in text(result)
             assert result.is_error is (serial == "C000001"), text(result)
             if result.is_error:
-                assert "C000002" in text(result) and not bench_edits(app)
+                assert "found 'C000002'. Beamfind read" in text(result)
+                assert not bench_edits(app)
         assert app.file_config.units["supply"].limits["CH1"]["volts"] == 4
         assert app.file_config.units["afg2"].instrument_serial == "C000002"
 

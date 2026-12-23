@@ -138,6 +138,7 @@ from beamfind.instruments.base import (
     ToolResult,
     ToolSpec,
     declared_sequence,
+    not_this_unit,
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
@@ -1056,11 +1057,16 @@ def _entry_for(app: App, config: BenchConfig, device: UsbDevice) -> str | None:
 
 
 def _identify_one(
-    app: App, session: str, named: DeviceToAsk, taken: set[str]
+    app: App,
+    session: str,
+    named: DeviceToAsk,
+    taken: set[str],
+    unrecorded: list[str] | None = None,
 ) -> AskedDevice:
     """Ask one device and put what came of it in words. ``taken`` are the names that
-    are in use."""
-    notes: list[str] = []
+    are in use. ``unrecorded`` gets the notes on what couldn't be recorded, which are
+    also among the answer's."""
+    notes: list[str] = [] if unrecorded is None else unrecorded
     answer = partial(
         AskedDevice,
         usb_path=named.usb_path,
@@ -1746,23 +1752,30 @@ def _check_reply(driver: Driver, reply: str, usb_path: str) -> None:
         driver.check_identity(reply)
     except Exception as e:  # any failure of the check counts, as it does there
         why = e.what if isinstance(e, ToolError) else describe_error(e)
+        why = why.removeprefix(f"{not_this_unit(driver.unit.name)}: ")  # it isn't there
         raise ToolError(
             f"{UNCHANGED} The new entry gives instrument_serial"
             f" {driver.unit.instrument_serial!r}, and the instrument at USB path"
-            f" {usb_path} answered {reply.strip()!r}. {why}",
+            f" {usb_path} answered {reply.strip()!r}. What doesn't fit: {why.rstrip('.')}.",
             next_step="call bench_identify for the values to add it with, and compare"
             " them with the instrument's label",
         ) from e
 
 
-def _ask_to_add(app: App, session: str, device: UsbDevice) -> list[str]:
+def _ask_to_add(
+    app: App, session: str, device: UsbDevice
+) -> tuple[list[str], list[str]]:
     """Ask the instrument of an approved addition who it is, for the record. Returns
-    notes for the result; ToolError if it can't be asked or gave no usable answer."""
+    notes for the result, and those of them that a refusal needs too: the errors that
+    asking took out, and what couldn't be recorded. ToolError if it can't be asked or
+    gave no usable answer."""
     named = DeviceToAsk(usb_path=device.usb_path, devnum=device.devnum)
-    asked = _identify_one(app, session, named, set())
+    unrecorded: list[str] = []
+    asked = _identify_one(app, session, named, set(), unrecorded)
     if asked.outcome != "identified":
         raise ToolError(f"{UNCHANGED} {asked.line()}")
-    return [*filter(None, [asked.taken_out()]), *asked.notes]
+    taken_out = [*filter(None, [asked.taken_out()])]
+    return [*taken_out, *asked.notes], [*taken_out, *unrecorded]
 
 
 def _edit_in_thread(
@@ -2349,7 +2362,7 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
         return done
     # An addition whose instrument must be asked first.
     ask = partial(_ask_to_add, app, call.authority.session, done)
-    notes = await anyio.to_thread.run_sync(ask, limiter=app.identify_limiter)
+    notes, needed = await anyio.to_thread.run_sync(ask, limiter=app.identify_limiter)
     try:
         done = await anyio.to_thread.run_sync(edit, limiter=app.setup_limiter)
         if isinstance(done, UsbDevice):
@@ -2359,7 +2372,7 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
                 next_step="call bench_scan, then try again",
             )
     except ToolError as e:
-        what = " ".join([e.what, *notes])
+        what = " ".join([f"{e.what.rstrip('.')}.", *needed])
         raise ToolError(what, next_step=e.next_step) from e
     done.notes = [*notes, *done.notes]
     return done
