@@ -456,7 +456,9 @@ the default, each connection asks `*IDN?` once and setup can't identify the inst
 
 - `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
 - `opening` is what opening the link sends by itself, in the words the transport reports it by. For a
-  serial family that's the `clear_byte` in its `line_framing`.
+  serial family that's the `clear_byte` in its `line_framing`. A transport of your own must report it in
+  `opening_clear`, also when the open fails. Otherwise setup takes the failure for one with nothing sent,
+  and lets the instrument be asked again.
 - `again_after` lists the errors after which `*IDN?` is sent once more. Each must mean that the spoiled
   reply was read to its end.
 - `error_list` and `read_errors` empty the error list afterwards. Use them only if identifying leaves an
@@ -471,7 +473,9 @@ the port in `checked_open`. If the family overrides `check_identity`, override `
 reads the same reply with no bench file entry.
 `check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
 inherits, so declare it again. If another driver lists the same USB IDs, setup asks only if both declare the
-same sequence and have the same `transport_to`. Add the family to `tests/test_first_contact.py`.
+same sequence and have the same `transport_to`. Setup leaves an instrument alone if its USB IDs and serial
+are an entry's, so if yours finds its instrument another way, its first connection can wait up to about
+30 s while setup asks that same instrument. Add the family to `tests/test_first_contact.py`.
 
 ### Implement the hooks
 

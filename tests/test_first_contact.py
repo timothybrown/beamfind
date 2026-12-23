@@ -5,6 +5,7 @@ the code at 12ba7679. Each line gives the time, what reached the port and the ti
 in force, so a changed byte, order or wait shows.
 """
 
+import errno
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -25,7 +26,7 @@ from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import discovery, owon_oel
-from beamfind.transports.base import DeviceGone
+from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode
@@ -376,6 +377,25 @@ def clears_another_way(link):
     link.settings = replace(link.settings, framing=framing)
 
 
+def unwritable(link):
+    """The port fails as the first write's timeout is set, before the write."""
+    open_port = link._open_port
+
+    def opened():
+        port = open_port()
+        port.set_timeout = failing(OSError(errno.EIO, "no timeout was set"))
+        return port
+
+    link._open_port = opened
+
+
+def failing(error):
+    def fail(*_):
+        raise error
+
+    return fail
+
+
 def ask(
     cls,
     sim,
@@ -417,8 +437,7 @@ def ask(
     return first_contact((cls,), found, audit=audit, clock=clock.monotonic)
 
 
-def replaced():
-    raise DeviceGone("another device has its node now")
+replaced = failing(DeviceGone("another device has its node now"))
 
 
 @pytest.mark.parametrize("name", BEFORE)
@@ -556,6 +575,21 @@ REFUSED = {
     ),
     "status poll": Refusal("supply", "polls the status byte", alter=polls),
     "another clear": Refusal("meter", "frame its lines", alter=clears_another_way),
+    # An error that says nothing was sent is only as good as where it comes from.
+    "not written": Refusal(
+        "supply",
+        "no timeout was set",
+        alter=unwritable,
+        sent=("0.00 open", "0.00 close"),
+    ),
+    "too late to read": Refusal(
+        "supply",
+        "no time to read",
+        alter=lambda link: setattr(
+            link, "receive", failing(DeadlineExceeded("no time to read"))
+        ),
+        sent=("0.00 open", r"0.00 write b'*IDN?\n' 30.00", "0.00 close"),
+    ),
     "another query": Refusal("supply", r"\*OPT\?", catalog=another_query),
     "not verified": Refusal("supply", "hasn't verified", catalog=unverified),
     "needs a value": Refusal("supply", "infix x", catalog=needs_a_value),

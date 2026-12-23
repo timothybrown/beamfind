@@ -134,10 +134,15 @@ def first_contact(
             end = min(end, clock() + contract.deadline_s)
         try:
             transport.send(text, end)
-            reply = transport.receive(contract, end)
         except DeadlineExceeded:  # nothing was sent
             raise
         except BaseException as error:
+            if not getattr(error, "write_not_started", False):
+                record(text, None, [_describe(error)])
+            raise
+        try:
+            reply = transport.receive(contract, end)
+        except BaseException as error:  # it was sent, whatever this says
             record(text, None, [_describe(error)])
             raise
         record(text, reply, [])
