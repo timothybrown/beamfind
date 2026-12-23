@@ -82,8 +82,7 @@ async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
             for old, new in ((WRONG, STILL_WRONG), (STILL_WRONG, RIGHT)):
                 done = edited(await change(client, "supply", old, new, **asked))
                 assert done["changes"] == [f'instrument_serial: "{old}" → "{new}"']
-        told = done["notes"] if way == "restart" else [done["next"]]
-        assert NEVER_CONTROLLED in "\n".join(told)
+        assert NEVER_CONTROLLED in done["saved" if way == "restart" else "next"]
         if way == "failed":  # one more edit, which changes nothing
             await the_rename_fails(app, client, monkeypatch)
             assert "no room" in text(await change(client, "supply", RIGHT, WRONG))

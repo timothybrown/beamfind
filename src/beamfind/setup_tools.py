@@ -2409,7 +2409,9 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
     except Exception:
         log.exception("%s: the edit is saved, but its restart check failed", EDIT_TOOL)
     unit = done.unit
-    change = done.next.removesuffix(TO_APPLY)
+    change, unread, _ = done.next.removesuffix(TO_APPLY).partition(
+        f" {_never_controlled(unit)}"
+    )
     done.restarting = answer["restarting"]
     done.waiting_for_restart = list(app.waiting_for_restart)
     saved = {
@@ -2418,14 +2420,13 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
         "remove": f"{unit} is removed from the bench file",
     }[done.action]
     if done.restarting:
-        done.saved = f"{saved}, and Beamfind is restarting to apply it."
+        done.saved = f"{saved}, and Beamfind is restarting to apply it.{unread}"
         done.unreached = answer.get("unreached", [])
         done.next = RESTART_NEXT
-        if (warning := _never_controlled(unit)) in change:
-            done.notes = [warning, *done.notes]
         return
     done.saved = (
         f"{saved}, but Beamfind hasn't restarted to apply it. Don't send it again."
+        f"{unread}"
     )
     done.reasons = answer["reasons"]
     release = (
