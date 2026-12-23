@@ -179,13 +179,19 @@ async def taken_back(app, client, monkeypatch):
     app.on_taken_back("afg", "the panel")
 
 
+# What a supply's setup_save records.
+SAVED = {
+    "slot": 1,
+    "snapshot": {"master": False, "channels": {}},
+    "instrument_serial": WRONG,
+    "generation": 1,
+}
 CASES = [
     (passed_and_gone, "afg has passed its identity check since"),
     (passes_in_the_last_check, "afg has passed its identity check since"),
     (the_rename_fails, "no room for the bench file"),
     (operated("afg", {"serial": "7654322"}), "an operation on afg"),
-    # Such as a setup saved, which the instrument may start with later.
-    (operated("afg", {}, Effect.DESTRUCTIVE), "an operation on afg"),
+    (operated("old", SAVED, Effect.DESTRUCTIVE), f"an operation on serial {WRONG}"),
     (operated("old", {"serial": WRONG}), f"an operation on serial {WRONG}"),
     (operated("old", {}), "doesn't say which serial"),
     (a_timer, "afg CH1's timer is pending"),
