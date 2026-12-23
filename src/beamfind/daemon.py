@@ -24,8 +24,9 @@ SIGTERM.
 environment, and only then, the service lets each open session know that the tools may
 have changed whenever it has restarted, so Claude Code lists them again by itself
 (``build_server``). It isn't in the bench file, where an older release would refuse it.
-After several restarts close together Claude Code can stop listening, and says nothing:
-choosing Reconnect in ``/mcp`` gives that session the new list.
+A session needs Reconnect in ``/mcp`` once if it was open before the switch was turned
+on, or if Claude Code has stopped listening, which it can do without a word after
+several restarts close together.
 
 **Exit codes:** 0, stopped with every committed sequence finished; 1, a unit's work
 didn't finish within the drain (``App.unfinished`` says what, and whether its outcome

@@ -881,15 +881,14 @@ def test_death_before_the_initialize_reply(service, start_bridge):
 
 
 @pytest.mark.parametrize(
-    ("first", "replayed"),
+    ("first", "replays"),
     [
-        ({}, {}),
-        ({"listChanged": True}, {"listChanged": True}),
-        ({"listChanged": True}, {"listChanged": False}),
-        ({"listChanged": False}, {"listChanged": True}),
+        ({}, [{}, {}]),
+        ({"listChanged": True}, [{"listChanged": True}, {"listChanged": False}]),
+        ({"listChanged": False}, [{"listChanged": True}, {"listChanged": True}]),
     ],
 )
-def test_replays_initialize_and_hides_reply(service, start_bridge, first, replayed):
+def test_replays_initialize_and_hides_reply(service, start_bridge, first, replays):
     """After a restart the bridge says hello with the same token, replays the
     client's initialize under its own ID and swallows the reply; the client sees
     nothing of it but one notice to list the tools again, if that reply says
@@ -901,11 +900,11 @@ def test_replays_initialize_and_hides_reply(service, start_bridge, first, replay
     handshake(client, peer, tools=first)
     assert round_trip(client, peer, "first") == [result("first")]
     notice = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
-    for number in (1, 2):
+    for number, tools in enumerate(replays, 1):
         service.restart()
-        peer = accept_replay(service, token, number, tools=replayed)
+        peer = accept_replay(service, token, number, tools=tools)
         after = f"after-{number}"
-        told = [notice] if replayed.get("listChanged") else []
+        told = [notice] if tools.get("listChanged") else []
         assert round_trip(client, peer, after) == [*told, result(after)]
     assert not any(b"replay" in line for line in client.received)
     for each in service.peers:

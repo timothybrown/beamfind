@@ -1198,9 +1198,11 @@ async def test_an_open_listen_request_holds_nothing_up(
             monkeypatch.setattr(app, "stop", held_stop)
             served.stop.set()
             await wait_for(lambda: app.draining)
-            stopped = await ok(r.call("bench_safe", era=era))
-            assert stopped["structuredContent"]["all_off"] is True
-            draining.set()
+            try:
+                stopped = await ok(r.call("bench_safe", era=era))
+                assert stopped["structuredContent"]["all_off"] is True
+            finally:
+                draining.set()
             await ended(r)
         await served.done.wait()
     assert served.code == 0
