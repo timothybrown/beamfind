@@ -85,14 +85,16 @@ worker. The final check reads memory only.
 The lock is tried without blocking (a thread may hold it saving the leases), again
 every ``POLL_S``, and after ``LEASES_WAIT_S`` the answer is not idle.
 
-**Restarting by tool** (``bench_restart``). Only when systemd's socket activation
-passed the socket, so that systemd starts the service again, does ``main`` serve with
-``restartable``: ``app.restart`` is then ``restart_if_idle`` bound to this service's
-stop event; otherwise it stays None and the tool refuses. ``restart_if_idle`` first
+**Restarting by tool** (``bench_restart``, and ``bench_file_edit`` with ``restart``).
+Only when systemd's socket activation passed the socket, so that systemd starts the
+service again, does ``main`` serve with ``restartable``: ``app.restart`` is then
+``restart_if_idle`` bound to this service's stop event; otherwise it stays None and
+nothing restarts. ``restart_if_idle`` first
 checks, in the setup tools' thread, that the bench file on disk is still the one the
 service loaded or last wrote: a hand edit goes through ``beamfind restart``, and a
 file that fails ``check_bench`` says why. Then it runs the idle check with ``drain``,
-leaving out one call of ``bench_restart`` itself (``own_call``); if the bench is idle
+leaving out one call of the asking tool itself (``own_call``): ``bench_restart``, or
+``bench_file_edit`` with ``restart``, once its entry is saved. If the bench is idle
 it sets ``stop`` in the same step as the drain, with no hold, and the stop below
 follows. Last, the audit log records a ``restart`` event, best effort: a failure is
 logged and the stop stands.
@@ -622,7 +624,7 @@ async def serve_until_stopped(
     daemon sets it on SIGTERM), then stop as the module docstring says. The exit
     code. ``release`` is the version operation's (default: ``read_release()``).
     With ``restartable`` (systemd starts the service again), ``app.restart`` is
-    ``restart_if_idle`` bound to ``stop``, for bench_restart."""
+    ``restart_if_idle`` bound to ``stop``, for the tools that restart it."""
     if release is None:
         release = await anyio.to_thread.run_sync(read_release)
     if restartable:
@@ -997,12 +999,14 @@ async def restart_if_idle(
     drivers_dir: Path | None,
     *,
     session: SessionInfo | None = None,
+    own_call: str = RESTART_TOOL,
 ) -> dict:
     """Stop the service for systemd to start again, if the bench file is as the
     service loaded or last wrote it and the bench is idle (module docstring):
     ``{"restarting": True, "unreached": [...]}`` with ``idle_answer``'s lines, or
     ``{"restarting": False, "reasons": [...]}``. ``session`` is the caller, named in
-    the audit event."""
+    the audit event, and ``own_call`` the asking tool, one call of which isn't
+    counted."""
     if app.bench_file is None or bench_path is None:
         return {
             "restarting": False,
@@ -1013,7 +1017,7 @@ async def restart_if_idle(
     )
     if reasons:
         return {"restarting": False, "reasons": reasons}
-    answer = await idle_answer(app, drain=True, own_call=RESTART_TOOL)
+    answer = await idle_answer(app, drain=True, own_call=own_call)
     if not answer["idle"]:
         return {"restarting": False, "reasons": answer["reasons"]}
     # Draining began in idle_answer's last step, and nothing has awaited since: the
@@ -1023,8 +1027,8 @@ async def restart_if_idle(
     waiting = list(app.waiting_for_restart)
     unreached = answer.get("unreached", [])
     log.info(
-        "bench_restart: the bench is idle; stopping for systemd to start the service"
-        " again (%s)%s",
+        "%s: the bench is idle; stopping for systemd to start the service again (%s)%s",
+        own_call,
         "; ".join(waiting) or "no bench file edit waits",
         "".join(f". {line}" for line in unreached),
     )

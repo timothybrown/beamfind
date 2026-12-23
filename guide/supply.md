@@ -27,7 +27,7 @@ This table lists the 29 tools you have with the supply alone. The example bench 
 | `bench_scan` | PASSIVE | List the USB instruments connected to the lab machine without sending them anything. Lists USBTMC instruments and USB-serial cables separately. Says what `bench_identify` would do with each USB instrument, and gives the text of a request for support for one Beamfind can't use. |
 | `bench_identify` | CONFIGURE | Ask USB instruments that aren't in the bench file who they are, and get the values to add each with. Changes nothing, except that it reads and empties an AFG2021's error list. One that has answered since it was plugged in isn't asked again: its earlier answer is given, with the time. |
 | `bench_file_read` | PASSIVE | Show the instruments and settings in the bench file as Beamfind last loaded or wrote it. |
-| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is. |
+| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is. With `restart: true`, Beamfind then restarts if the bench is idle. |
 | `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. The bench must be idle. Names each instrument it couldn't reach. |
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |

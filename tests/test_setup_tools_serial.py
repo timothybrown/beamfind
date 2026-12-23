@@ -36,12 +36,19 @@ async def remove_unread(client, unit):
     )
 
 
-async def change(client, unit, old, new):
+async def change(client, unit, old, new, **more):
     before, after = ({"instrument_serial": serial} for serial in (old, new))
-    return await edit(client, unit, before=before, after=after)
+    return await edit(client, unit, before=before, after=after, **more)
 
 
-@pytest.mark.parametrize("way", ["change", "swapped", "failed", "added", "remove"])
+async def restarting(**_) -> dict:
+    """A restart's answer, with no restart."""
+    return {"restarting": True, "unreached": []}
+
+
+@pytest.mark.parametrize(
+    "way", ["change", "restart", "swapped", "failed", "added", "remove"]
+)
 async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
     tmp_path, monkeypatch, way
 ):
@@ -69,11 +76,14 @@ async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
             after = {**whole, "instrument_serial": RIGHT}
             edited(await edit(client, "supply", after=after))
         else:
+            app.restart = restarting
+            asked = {"restart": True} if way == "restart" else {}
             # The second time, the journal holds the first edit under its name.
             for old, new in ((WRONG, STILL_WRONG), (STILL_WRONG, RIGHT)):
-                done = edited(await change(client, "supply", old, new))
+                done = edited(await change(client, "supply", old, new, **asked))
                 assert done["changes"] == [f'instrument_serial: "{old}" → "{new}"']
-        assert NEVER_CONTROLLED in done["next"]
+        told = done["notes"] if way == "restart" else [done["next"]]
+        assert NEVER_CONTROLLED in "\n".join(told)
         if way == "failed":  # one more edit, which changes nothing
             await the_rename_fails(app, client, monkeypatch)
             assert "no room" in text(await change(client, "supply", RIGHT, WRONG))

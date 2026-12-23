@@ -154,13 +154,22 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    Save the returned `allow_rules` for later. Never treat the chat as approval.
    Never answer the prompt yourself or edit `bench.toml` by hand.
 
+   Offer to restart Beamfind with the last edit of a set. Tell the user first
+   that it applies every waiting edit and briefly disconnects every session.
+   If the bench has a load, give the panel warning in step 5 first too. If they
+   agree, use `bench_release` to give back any instrument this session holds,
+   then set `restart` to true in that edit. Leave it out of every other one.
+
 5. If the bench has a load, warn the user first that a restart and each reading
    send its panel to the home screen and cancel an edit there.
-   Use `bench_release` to give back any instrument this session holds. When the
-   bench is idle, call `bench_restart`. If refused, explain why and wait. Never
-   restart another way. After reconnecting, check `bench_status`. Ask the user
-   to type `/mcp` in Claude Code, pick `beamfind` and choose **Reconnect** to see a
-   new instrument's tools. Show the user
+   If the last edit's result says `restarting: true`, Beamfind is already
+   restarting. If it says `false`, the edit is saved, so don't send it again.
+   Explain its `reasons` and follow its `next`. If the edit had no `restart`,
+   use `bench_release` to give back any instrument this session holds, and call
+   `bench_restart` when the bench is idle. If refused, explain why and wait.
+   Never restart another way. After reconnecting, check `bench_status`. Ask the
+   user to type `/mcp` in Claude Code, pick `beamfind` and choose **Reconnect**
+   to see a new instrument's tools. Show the user
    its status using its status tool. Offer the permission settings in
    `allow_rules` for the instrument's unmarked tools. Explain that meter
    settings can pass measuring current or change a circuit under the 10 A
@@ -219,8 +228,8 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      and `after` tables.
    - To change `wiring`, `wiring_date`, `current_jack`, `fixture_revision` or
      `timer_default_s`, call `bench_file_edit` with the current values in
-     `before` and the new values for the same fields in `after`. Then call
-     `bench_restart` as above.
+     `before` and the new values for the same fields in `after`. Then
+     restart as in step 5.
    - To remove an instrument, verify each switchable output is off. Unknown isn't off.
      Copy all its settings from `bench_file_read` into `before`. Leave out
      `after`. Call `bench_file_edit`, then restart as above. To change the
