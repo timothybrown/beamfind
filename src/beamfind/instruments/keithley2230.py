@@ -6765,7 +6765,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     ) from e
                 writes = []  # the one being lowered first, never both new highs
                 if volts is not None:
-                    writes.append((final_v < held_v, "source.voltage", "volts", final_v))
+                    writes.append(
+                        (final_v < held_v, "source.voltage", "volts", final_v)
+                    )
                 if amps is not None:
                     writes.append((final_a < held_a, "source.current", "amps", final_a))
                 writes.sort(key=lambda w: not w[0])

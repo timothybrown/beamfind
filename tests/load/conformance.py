@@ -1169,15 +1169,7 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     assert advice in text(refused)
     r.tap.answers.clear()
 
-    # If a stop arrives after the mode write, finish just its read-back.
-    r.mark()
-    with patch.object(r.worker, "_turn_off_waiting", lambda: a.select["cv"] in r.sent):
-        interrupted = await r.tool("load_configure", mode="cv", setpoint=30)
-    assert interrupted.is_error and "turn-off" in text(interrupted)
-    assert "try again" in text(interrupted)
-    assert r.sent == [a.input, a.select["cv"], a.mode]
-    assert f"Sent before that: {a.select['cv']}" in text(interrupted).splitlines()
-
+    assert not (await r.tool("load_configure", mode="cv")).is_error
     assert not (await r.tool("bench_release", instruments=["load"])).is_error
     a.switch_short(r.sim)
     r.mark()

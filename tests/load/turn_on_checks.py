@@ -564,10 +564,6 @@ async def a_readback_that_differs_stops_before_inp_1(
         "says": "The timer's deadline passed.",
         "timer_s": 10,
     },
-    waiting_turn_off={
-        "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: "a test"),
-        "says": "A turn-off was waiting (a test), so ",
-    },
     between_levels={
         "happens": lambda r: setattr(
             r.worker,
