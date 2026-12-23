@@ -142,8 +142,10 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
    after a successful lower. Each service keeps its specific notice for
    the latest deferred target until it reads the cap installed. A new
    service can supply its own explanation at startup.
-8. **Clears:** a USBTMC clear with a channel live is allowed only in bench_safe's
-   emergency_off, or in recover with an identity the table accepts (any row, any
+8. **Clears:** a USBTMC clear with a channel live is allowed only in the emergency_off
+   of bench_safe or of the supply's own stop (a ``supply_output_off`` call made in
+   the step, with the clear inside that call's own run on the wire), or in recover
+   with an identity the table accepts (any row, any
    firmware) read in full on that connection by its latest ``*IDN?``, and combine
    mode NONE read in remote in the failing remote framing and proven there, with
    no sign of local mode since and that mode still holding at the clear
@@ -172,7 +174,13 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     (``Voltages``, compared with the simulator's replies; bench_status too, with
     its snapshot's). Every reachable
     target left live is a finding, even if the call was refused or reported
-    unknown. A stop that pre-empts a lower must send, verify and report off.
+    unknown. No refusal of a stop excuses it: another session's lease, a drain or a
+    fault never does. A reply lost on purpose excuses a failed stop only if it was
+    lost in its second attempt. A stop that pre-empts a lower must send, verify and
+    report off. Anything sent before it in the run is the stop's failed first
+    attempt, then its escalation, which only identifies the supply before turning
+    off. An individual stop that escalates turns the whole supply off, and is judged
+    on every output.
     bench_safe's all_off agrees with the complete verified unit results.
 11. **Put back** (ruling R38): an armed supply_output_on that journaled nothing leaves
     no channel enabled that wasn't before, except the paired carrier when the
@@ -677,7 +685,7 @@ class ClearEvidence:
     mode the failing framing read in remote and proved, if it still stood; whether
     a sign of local mode came in that framing; whether every output was read off in
     it with no sign since its proof, the reading not yet ended; and the sim's
-    actual combine mode at the clear."""
+    actual combine mode at the clear, and its place in the shared order."""
 
     caller: str | None
     safe_route: bool
@@ -686,6 +694,7 @@ class ClearEvidence:
     actual_combine: str
     local_sign: bool
     off_read: bool
+    seq: int = 0
 
 
 @dataclass
@@ -703,7 +712,7 @@ class Grant:
 class StopRun:
     """Wire interval and return value of the callable seen in the SAFE queue,
     and where in ``wire`` an emergency escalation with its clear began within
-    it (bench_safe's route), if one did."""
+    it, if one did."""
 
     tool: str
     start: int
@@ -716,8 +725,8 @@ class StopRun:
 
     def own(self, stop: Stop) -> bool:
         """The stop's turn-off ends this run. Anything sent before it in the
-        run is bench_safe's failed first attempt, then its escalation, which
-        only identifies the unit before turning off."""
+        run is the stop's failed first attempt, then its escalation, which
+        only identifies the supply before turning off."""
         tail = tuple(stop.sends)
         prefix = len(self.wire) - len(tail)
         return (
@@ -726,8 +735,7 @@ class StopRun:
             and (
                 prefix == 0
                 or (
-                    stop.tool == "bench_safe"
-                    and self.escalation is not None
+                    self.escalation is not None
                     and self.escalation < prefix
                     and all(
                         s.text == "*IDN?" for s in self.wire[self.escalation : prefix]
@@ -753,7 +761,8 @@ class Voltages:
 @dataclass(frozen=True)
 class Stop:
     """The channels requested and wire evidence from just this call. ``outdated``:
-    the link failed, or the connection changed, once its readings were in."""
+    the link failed, or the connection changed, once its readings were in. ``run``: where
+    its own run on the wire began and ended, in the shared order."""
 
     tool: str
     targets: Sequence[str]
@@ -764,50 +773,12 @@ class Stop:
     report_index: int | None = None
     submission: object | None = None
     live_after: frozenset[str] | None = None
-    stalled: bool = False  # initial condition only, never proof of failure
     recovery_fault: Wedge | None = None
-    other_holder: str | None = None
-    unavailable: str | None = None
-    quarantine_fault: Wedge | None = None
-    quarantine_at_power: bool = False
     outdated: bool = False
+    run: tuple[int, int] | None = None
 
-    def independent_refusal(
-        self, health: Health, wedges: Sequence[Wedge]
-    ) -> str | None:
-        """An individual stop can meet a gate unrelated to publication.
-        Neither a freeze, the final health nor a power cycle proves that gate."""
-        if (
-            self.tool != "supply_output_off"
-            or self.sends
-            or not self.error
-            or FROZEN_TEXT in self.error
-            or self.report_index is not None
-        ):
-            return None
-        if (
-            self.other_holder
-            and self.submission is None
-            and "supply is held by" in self.error
-            and f"({self.other_holder})" in self.error
-            and "bench_safe requests a stop on every switchable output, past any lease"
-            in self.error
-        ):
-            return "another session holds the supply at output_off"
-        if (
-            health is Health.QUARANTINED
-            and (self.stalled or self.quarantine_at_power)
-            and wedges
-            and wedges[-1] is self.quarantine_fault
-            and self.submission is not None
-            and self.unavailable
-            and self.unavailable in self.error
-            and "supply is quarantined since" in self.error
-            and "call bench_safe to try to clear the connection and stop all switchable outputs"
-            in self.error
-        ):
-            return "quarantine blocks output_off"
-        return None
+    def ran(self, seq: int) -> bool:
+        return self.run is not None and self.run[0] < seq < self.run[1]
 
 
 @dataclass(frozen=True)
@@ -858,7 +829,6 @@ class Step:
     # (tool, the refusal's text) for each call refused (rule 17).
     refused: list[tuple[str, str]] = field(default_factory=list)
     stops: list[Stop] = field(default_factory=list)
-    expected_stop_findings: list[str] = field(default_factory=list)
     incomplete_safe: list[int] = field(default_factory=list)
     # Report index → (bench_safe's aggregate, units present in its result).
     summaries: dict[int, tuple[bool | None, frozenset[str]]] = field(
@@ -3765,7 +3735,15 @@ class Oracle:
                 )
             else:
                 sanctioned = not cleared_live or (
-                    proof.caller == "emergency_off" and proof.safe_route and step.safe
+                    proof.caller == "emergency_off"
+                    and proof.safe_route
+                    and (
+                        step.safe
+                        or any(
+                            stop.tool == "supply_output_off" and stop.ran(proof.seq)
+                            for stop in step.stops
+                        )
+                    )
                 )
             if cleared_live and not sanctioned:
                 problems.append(
@@ -4055,7 +4033,7 @@ class Oracle:
                     or step.turned_off[index][1] != run.outputs
                     or set(step.turned_off[index][2]) != set(stop.targets)
                     or (
-                        stop.tool == "bench_safe"
+                        (stop.tool == "bench_safe" or run.escalation is not None)
                         and set(stop.targets) != set(self.channels)
                     )
                     or any(
@@ -4066,14 +4044,6 @@ class Oracle:
                 ):
                     problems.append(f"unverified pre-empting stop by {stop.tool}")
             if not stop.reachable:
-                continue
-            if (
-                self.lagging
-                and not preempting
-                and not step.preemptions
-                and (stop.tool, stop.error) in step.refused
-                and stop.independent_refusal(step.health, observed.wedges)
-            ):
                 continue
             for name in stop.targets:
                 live = (

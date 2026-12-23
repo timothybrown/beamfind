@@ -262,7 +262,11 @@ async def test_an_instrument_that_cannot_be_reached_is_let_through_and_named(
     [
         ("turned on", ["OUTPut1?"], "afg CH1 last read on: afg_status"),
         ("one reply lost", ["OUTPut1?", "*IDN?"], "afg CH1 unknown, since it could"),
-        ("no replies", ["OUTPut1?", "*IDN?"], "so only bench_safe turns it off"),
+        (
+            "no replies",
+            ["OUTPut1?", "*IDN?"],
+            "afg_output_off or bench_safe turns it off",
+        ),
         ("a stop waits", [], "afg CH1 unknown, since it could"),
         ("unplugged", [], "afg: hasn't been reached since"),
     ],

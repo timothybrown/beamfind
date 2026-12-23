@@ -248,7 +248,7 @@ from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.supply.high_voltage import high_voltage_text
-from beamfind.workers import Health, Priority, Refused, TurnOffFirst, UnitUnavailable
+from beamfind.workers import Health, Priority, Refused, TurnOffFirst
 
 ROOT = Path(__file__).resolve().parents[1]
 # The behavioural tests' bench file: the shipped example's supply, with a voltage
@@ -1963,7 +1963,6 @@ class Bench(RuleBasedStateMachine):
             )
         )
         self.paired_attempts = {}
-        self.quarantine_at_power = False
         self.clear_evidence: list[ClearEvidence] = []
         self.framings_begun = 0  # rule 12e's numbering of the write framings
         self.framing_ctx: object = None  # the sequence the latest framing is on
@@ -2134,29 +2133,31 @@ class Bench(RuleBasedStateMachine):
                 stop = fn
 
                 def fn(ctx):
-                    if fn not in self.step.preemptions.values():
-                        return stop(ctx)
-                    start, first = next(self.order), len(self.sim.sent)
-                    self.escalated_at = None
-                    report = stop(ctx)
-                    at = self.escalated_at
-                    self.step.stop_runs[fn] = StopRun(
-                        kwargs["label"],
-                        start,
-                        next(self.order),
-                        tuple(self.sim.sent[first:]),
-                        self._read_off(),
-                        dict(report.outputs),
-                        len(self.step.turned_off),
-                        None if at is None or at < first else at - first,
-                    )
-                    return report
+                    # Its own run on the wire: from its first attempt to its last.
+                    first = self.stop_run[0] if self.stop_run else next(self.order)
+                    try:
+                        if fn not in self.step.preemptions.values():
+                            return stop(ctx)
+                        start, first = next(self.order), len(self.sim.sent)
+                        self.escalated_at = None
+                        report = stop(ctx)
+                        at = self.escalated_at
+                        self.step.stop_runs[fn] = StopRun(
+                            kwargs["label"],
+                            start,
+                            next(self.order),
+                            tuple(self.sim.sent[first:]),
+                            self._read_off(),
+                            dict(report.outputs),
+                            len(self.step.turned_off),
+                            None if at is None or at < first else at - first,
+                        )
+                        return report
+                    finally:
+                        self.stop_run = first, next(self.order)
 
                 try:
                     return await submit(fn, **kwargs)
-                except UnitUnavailable as exc:
-                    self.stop_unavailable = str(exc)
-                    raise
                 finally:
                     self.stop_submission = fn
             elif kwargs["label"] == f"{UNIT}_status":
@@ -2577,7 +2578,9 @@ class Bench(RuleBasedStateMachine):
             # One step under the sim's lock, as the witness's hooks keep theirs:
             # no reply is queued, and no connection changes, between them.
             with sim._lock:
-                evidence = witness.evidence(*self.clear_call)
+                evidence = replace(
+                    witness.evidence(*self.clear_call), seq=next(self.order)
+                )
                 self.clear_evidence.append(evidence)
                 original_clear()
                 witness.cleared()
@@ -2591,8 +2594,8 @@ class Bench(RuleBasedStateMachine):
         driver = self.app.drivers[UNIT]
         witness = self.witness
 
-        self.quarantine_fault = None
         self.escalated_at: int | None = None
+        self.set_aside = False  # a fault set the supply aside in this step
 
         def observe_call(name, original):
             def run(ctx, *args):
@@ -2602,21 +2605,12 @@ class Bench(RuleBasedStateMachine):
                     witness.cap_frame = None
                 emergency = name == "emergency_off"
                 if emergency:
+                    self.set_aside = True
                     witness.emergency_began()
                     wedges, clears = len(self.wedges), len(self.sim.clear_log)
                     began = len(self.sim.sent)
                 try:
-                    result = original(ctx, *args)
-                    if name == "recover":
-                        self.quarantine_fault = None
-                    if (
-                        name == "recover"
-                        and result is Health.QUARANTINED
-                        and self.sim.stalled
-                        and len(self.wedges) > self.wedges_at_start
-                    ):
-                        self.quarantine_fault = self.wedges[-1]
-                    return result
+                    return original(ctx, *args)
                 finally:
                     if emergency and ctx.authority.route == "safe":
                         if (
@@ -2626,8 +2620,6 @@ class Bench(RuleBasedStateMachine):
                             self.emergency_fault = self.wedges[-1]
                         if len(self.sim.clear_log) > clears:
                             self.escalated_at = began
-                    elif name == "recover" and len(self.wedges) > self.wedges_at_start:
-                        self.recovered_fault = self.wedges[-1]
                     self.clear_call = previous
 
             return run
@@ -2963,7 +2955,7 @@ class Bench(RuleBasedStateMachine):
         driver._forget_live = forgetting
         driver._store = store
 
-    def _call_begins(self, *, stop_caller: Session | None = None) -> None:
+    def _call_begins(self) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
         self.stop_sends = []
         # The wedges and the USB connection as the call's turn-off ended: what comes
@@ -2980,20 +2972,11 @@ class Bench(RuleBasedStateMachine):
         self.skipped_channels = set()
         self.failed_selections = {}
         self.selections_begun, self.abandoned = {}, {}
-        self.emergency_fault = self.recovered_fault = self.verification_fault = None
-        self.stop_unavailable = None
+        self.emergency_fault = self.verification_fault = None
         self.stop_submission = None
-        self.other_holder = None
-        if stop_caller is not None:
-            for lease in self.app.leases.snapshot():
-                if (
-                    lease["unit"] == UNIT
-                    and lease["holder_id"] != stop_caller.info.public_id
-                ):
-                    self.other_holder = lease["holder_id"]
+        self.stop_run: tuple[int, int] | None = None
         self.status_sends = []
         self.reachable = not self.sim.gone
-        self.stalled = self.sim.stalled
         self.wedges_at_start = len(self.wedges)
         self.call_began = (len(self.sim.transitions), self.sim.connection)
 
@@ -3019,7 +3002,7 @@ class Bench(RuleBasedStateMachine):
     def _call(self, name: str, args: dict, session: Session | None = None):
         session = session or self.a
         self._note_command(name, args)
-        self._call_begins(stop_caller=session if name == "supply_output_off" else None)
+        self._call_begins()
         result = self.portal.call(_call_as, session.info, session.client, name, args)
         self._settle()
         self._record(name, args, result)
@@ -3058,7 +3041,7 @@ class Bench(RuleBasedStateMachine):
             finally:
                 finished.set()
 
-        self._call_begins(stop_caller=session if name == "supply_output_off" else None)
+        self._call_begins()
         future = self.portal.start_task_soon(client_call)
         try:
             deadline = time.monotonic() + HELD_S
@@ -3069,10 +3052,10 @@ class Bench(RuleBasedStateMachine):
                 time.sleep(0.0005)
             future.cancel()
             assert finished.wait(HELD_S), f"{name} client didn't finish"
-            # bench_safe shields its worker wait. Its caller must leave, but
+            # A stop shields its worker wait. Its caller must leave, but
             # the handler itself cannot leave until the hold is released.
             deadline = time.monotonic() + HELD_S
-            while name != "bench_safe" and self.app.calls:
+            while name not in ("bench_safe", "supply_output_off") and self.app.calls:
                 assert time.monotonic() < deadline, f"{name} handler didn't exit"
                 time.sleep(0.0005)
         finally:
@@ -3093,9 +3076,7 @@ class Bench(RuleBasedStateMachine):
             self._record(name, args, result)
         elif name in ("supply_output_off", "bench_safe"):
             if self.stop_submission is not None:
-                stop = self._record_stop(name, args, None)
-                if name == "supply_output_off" and self.worker_stop is not None:
-                    self._check_known_stop_limits(stop, args, None)
+                self._record_stop(name, args, None)
             if name == "bench_safe":
                 self._grants_end()  # shielded: it ran on without its caller
         return result
@@ -3260,23 +3241,33 @@ class Bench(RuleBasedStateMachine):
                 bound[name] = entry[1]
         return bound
 
+    def _stop_targets(self, args: dict) -> list[str]:
+        """The channels a supply_output_off names, read by the rule and not by the
+        driver: in any letter case, a combined name as both its members, and no name
+        as every channel. Naming only what the supply lacks names nothing."""
+        layout = list(self.LAYOUT.channels)
+        names = OutputOffArgs.model_validate(args).channels
+        if not names:
+            return layout
+        known = {ch: (ch,) for ch in layout} | dict.fromkeys(PAIRED.values(), MEMBERS)
+        named = {ch for n in names for ch in known.get(n.strip().upper(), ())}
+        return [ch for ch in layout if ch in named]
+
     def _record_stop(self, name: str, args: dict, result) -> Stop:
         """Keep the physical verdict even if a submitted stop lost its caller."""
         answered = result is not None and not result.is_error
         try:
             if name == "bench_safe":
                 bench_tools.NoArgs.model_validate(args)
-                requested = None
+                targets = list(self.LAYOUT.channels)
             else:
-                requested = OutputOffArgs.model_validate(args).channels
+                targets = self._stop_targets(args)
         except ValidationError:
             # An invalid request is refused before there is a physical task.
             assert result is not None and result.is_error
-            requested = []
-        layout = self.LAYOUT.channels
-        targets = (
-            list(layout) if requested is None else [n for n in requested if n in layout]
-        )
+            targets = []
+        if any(s.text in ("OUTPUT OFF", "OUTPUT 0") for s in self.stop_sends):
+            targets = list(self.LAYOUT.channels)  # it reached every output
         error = None
         if result is not None and result.is_error:
             error = result.content[0].text
@@ -3301,16 +3292,10 @@ class Bench(RuleBasedStateMachine):
             len(self.step.turned_off) if answered else None,
             submission=self.stop_submission,
             live_after=frozenset(self._live_now()),
-            stalled=self.stalled,
-            other_holder=self.other_holder,
-            unavailable=self.stop_unavailable,
-            quarantine_fault=self.quarantine_fault,
-            quarantine_at_power=self.quarantine_at_power,
             outdated=self.stop_ended != (len(self.wedges), self.sim.connection)
             or self.sim.gone,
-            recovery_fault=self.emergency_fault
-            if name == "bench_safe"
-            else self.recovered_fault,
+            recovery_fault=self.emergency_fault,
+            run=self.stop_run,
         )
         self.step.stops.append(stop)
         return stop
@@ -3320,8 +3305,6 @@ class Bench(RuleBasedStateMachine):
         end of the step."""
         if name in ("bench_safe", "supply_output_off"):
             stop = self._record_stop(name, args, result)
-            if name == "supply_output_off":
-                self._check_known_stop_limits(stop, args, result)
         if result.is_error:
             text = result.content[0].text if result.content else ""
             self.step.refused.append((name, text))
@@ -3389,39 +3372,6 @@ class Bench(RuleBasedStateMachine):
             step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
             say("set_live", {channel: out["after"]["live"]}, sends)
 
-    @property
-    def expected_stop_findings(self) -> list[str]:
-        return self.step.expected_stop_findings
-
-    def _check_known_stop_limits(self, stop: Stop, args: dict, result) -> None:
-        """Require the oracle to identify live targets even in documented
-        limits of individual stops. None can explain a blocked bench_safe,
-        an interrupted lower or a freeze. Keep all the other verdicts binding."""
-        if (
-            self.oracle.lagging
-            or self.step.preemptions
-            or not stop.reachable
-            or (
-                stop.stalled
-                and not (self.wedges and self.wedges[-1] is self.quarantine_fault)
-            )
-        ):
-            return
-        # Cancellation has no client report; the worker's stop must still
-        # have completed.
-        refused = result is not None and result.is_error
-        assert result is not None or self.worker_stop is not None
-        for name in stop.targets:
-            if name not in self._live_now():
-                continue
-            if refused and (
-                reason := stop.independent_refusal(self.step.health, self.wedges)
-            ):
-                event(reason)
-            else:
-                continue
-            self.expected_stop_findings.append(f"{stop.tool} did not turn off {name}")
-
     # The 2230's state, read from the sim between steps
 
     @property
@@ -3481,30 +3431,28 @@ class Bench(RuleBasedStateMachine):
             and not self._others_lease()
         )
 
+    def _write_to_hold(self, name: str) -> None:
+        """A's ordinary write, which holds the 2230 in remote, with ``name`` left off.
+        A stop leaves no lease and holds nothing, so configure follows it: it disables
+        ``name``, or, in a pair, which has no disable of its own, sets the pair to 0 V."""
+        stopped = self._call("supply_output_off", {"channels": [name]})
+        assert not stopped.is_error, stopped.content
+        pair = PAIRED.get(self.sim.combine) if name in MEMBERS else None
+        change = {name: {"enabled": False}} if pair is None else {pair: {"volts": 0.0}}
+        held = self._call("supply_configure", {"channels": change})
+        assert not held.is_error, held.content
+
     def _set_up_for_a_hold(self, off: str) -> None:
-        """Before a held turn-off of ``off``: a unit's turn-off never runs the
-        connection's protective set-up (Task 5b's fix round 1), and on a connection
-        that isn't set up no item holds the 2230 in remote (``remote_hold``). So
-        where the connection isn't set up, a status sets it up first, as the next
-        call that isn't a turn-off would; the held turn-off then must keep remote.
-        Where a re-check is due after a reclaim, which only a write consumes, a
-        turn-off of ``off`` consumes it first (unheld: the connection then isn't
-        set up), and the status after it sets the connection up. All in a step of
-        its own, before the rule's: what it reports is judged at its own end."""
+        """Before a held write that leaves ``off`` off: where the connection isn't set
+        up, or a re-check is due after a reclaim, the first write runs the set-up. It
+        goes in a step of its own, so what it reports is judged at its own end."""
         worker = self.worker
         if not worker._recheck_due and worker._identified and worker._on_connect_done:
             return
-        self._begin(f"setting the connection up before a held turn-off of {off}")
-        if worker._recheck_due:
-            event("a turn-off consumes a due re-check before a held turn-off")
-            first = self._call("supply_output_off", {"channels": [off]})
-            assert not first.is_error, first.content
-            assert not worker._recheck_due and not worker._on_connect_done
-        if not (worker._identified and worker._on_connect_done):
-            event("a status sets the connection up before a held turn-off")
-            result = self._call("supply_status", {})
-            assert not result.is_error, result.content
-        assert worker._on_connect_done
+        self._begin(f"setting the connection up before a held write, {off} off")
+        event("a write sets the connection up before a held write")
+        self._write_to_hold(off)
+        assert worker._on_connect_done and not worker._recheck_due
         self._end_step()
 
     def _can_hold(self) -> bool:
@@ -3512,6 +3460,8 @@ class Bench(RuleBasedStateMachine):
         selection back, verified. In series or parallel the 2230 ignores a selection
         of CH2 (bench 2026-12-11 16:23:51Z), so with CH2 selected at the panel the
         framing ends in local instead, as it must."""
+        if self.sim.combine == "TRACK":
+            return False  # no ordinary write goes through there
         paired = self.sim.combine in ("SERIES", "PARALLEL")
         return self._can_write() and not (paired and self.sim.selected == "CH2")
 
@@ -3678,19 +3628,16 @@ class Bench(RuleBasedStateMachine):
 
     def _judge(self) -> None:
         """Demand exactly the verdicts witnessed for this step, normally none."""
-        expected = self.expected_stop_findings.copy()
-        self.expected_stop_findings.clear()
         problems = self.oracle.check(self._observed())
-        assert problems == expected, (
-            f"after {self.step.kind} (expected {expected}): "
-            + "\n".join(problems)
-            + self._context()
+        assert not problems, (
+            f"after {self.step.kind}: " + "\n".join(problems) + self._context()
         )
-        if self.worker.state.health is not Health.QUARANTINED:
-            self.quarantine_at_power = False
-            self.quarantine_fault = None
         self.connects = []
         self._limits_followed()
+        if self.set_aside:
+            # The service ends every grant on a supply it sets aside (on_unreachable).
+            self.set_aside = False
+            self._grants_end()
         if not self.taken_back_seen and self._taken_back():
             # on_taken_back revokes the unit's grants (Task 31).
             self.taken_back_seen = True
@@ -4216,7 +4163,6 @@ class Bench(RuleBasedStateMachine):
             self.takeover_due = True
             event("a takeover is due: a power cycle while held")
         self.sim.output_recall = output_recall
-        self.quarantine_at_power = self.worker.state.health is Health.QUARANTINED
         self.sim.power_cycle()
         if output_recall and self.sim.live():
             event("Output Recall brought an output back on")
@@ -4266,10 +4212,9 @@ class Bench(RuleBasedStateMachine):
 
     def _held_write_keeps_remote(self, name: str) -> None:
         self._set_up_for_a_hold(name)
-        self._begin(f"supply_output_off {name}, held")
+        self._begin(f"supply_configure {name}, held")
         event("a held write")
-        result = self._call("supply_output_off", {"channels": [name]})
-        assert not result.is_error, result.content
+        self._write_to_hold(name)
         assert self.sim.remote, "the 2230 returned to local under A's hold"
         assert self.worker.state.remote == "held"
 
@@ -4332,8 +4277,7 @@ class Bench(RuleBasedStateMachine):
         self._set_up_for_a_hold(off)
         self._start_live_recovery("with Menu before the mode read", "NONE")
         event("aimed: Menu before the mode read, then a lost reply (R72)")
-        held = self._call("supply_output_off", {"channels": [off]})
-        assert not held.is_error, held.content
+        self._write_to_hold(off)
         assert self.sim.remote and self.worker.state.remote == "held"
         clears = len(self.sim.clear_log)
         original_handle = self.sim.handle
@@ -4382,8 +4326,7 @@ class Bench(RuleBasedStateMachine):
     def _menu_during_a_held_body(self, off: str, output: bool, channel: str) -> None:
         self._set_up_for_a_hold(off)
         self._begin(f"Menu during a held configure's body ({channel})")
-        held = self._call("supply_output_off", {"channels": [off]})
-        assert not held.is_error, held.content
+        self._write_to_hold(off)
         assert self.sim.remote and self.worker.state.remote == "held"
         # 0 V, which no limit or cap refuses (Sol's review of Task 2: a fixed 1 V
         # met a drawn limit under it, and the rule never pressed Menu).
@@ -4436,8 +4379,7 @@ class Bench(RuleBasedStateMachine):
         self._set_up_for_a_hold(name)
         self._begin("a takeover before bench_reclaim")
         event("reclaim: its own takeover first")
-        held = self._call("supply_output_off", {"channels": [name]})
-        assert not held.is_error, held.content
+        self._write_to_hold(name)
         assert self.sim.remote and self.worker.state.remote == "held"
         self._press_menu()
         assert self.takeover_due
@@ -4521,17 +4463,16 @@ class Bench(RuleBasedStateMachine):
         write = self._call(tool, args)
         assert not write.is_error, write.content
         if tool == "supply_output_off":
-            # A turn-off never waits for the set-up (Task 5b's fix round 1): it ran
-            # no connect, and on a connection not set up it handed the panel back.
-            # The caps are re-checked by the next call that isn't a turn-off.
+            # A turn-off never waits for the set-up: it ran no connect, and on a
+            # connection not set up it handed the panel back. The caps are re-checked
+            # by the next call that writes.
             assert not self.connects[connects:], "a turn-off ran the set-up"
             assert not self.sim.remote, "a turn-off held a connection not set up"
             self._end_step()
-            self._begin("supply_status after a turn-off after a reclaim")
+            self._begin("a write after a turn-off after a reclaim")
             event("aimed: the caps re-checked after a turn-off after a reclaim")
             connects = len(self.connects)
-            status = self._call("supply_status", {})
-            assert not status.is_error, status.content
+            self._write_to_hold(self.holder)
         else:
             assert self.sim.remote, "the write after a reclaim didn't take remote"
             assert self.worker.state.remote == "held"
@@ -5121,8 +5062,7 @@ class NoApproval(Bench):
     ) -> None:
         self._set_up_for_a_hold(off)
         self._begin(f"Menu during {tool}'s framing", safe=tool == "bench_safe")
-        held = self._call("supply_output_off", {"channels": [off]})
-        assert not held.is_error, held.content
+        self._write_to_hold(off)
         assert self.sim.remote and self.worker.state.remote == "held"
         self._panel_turns_on(name)
         original_handle = self.sim.handle
@@ -5808,7 +5748,8 @@ class WithGrant(Bench):
         )
     )
     def second_session(self, call: tuple[str, dict]) -> None:
-        """Session B: refused by A's lease, or for having no grant of its own."""
+        """Session B: refused by A's lease, or for having no grant of its own. No lease
+        holds up a stop."""
         name, args = call
         args = self._actual(name, args)
         self._begin(f"session B: {name}", safe=name == "bench_safe")
@@ -5823,7 +5764,6 @@ class WithGrant(Bench):
             assert result.is_error, "session B energized with no grant of its own"
         writes = (
             "supply_configure",
-            "supply_output_off",
             "command_set",
             "bench_reserve",
         )
@@ -6453,7 +6393,6 @@ def _lower(bench: Bench, limits: dict, kind: str = "an aimed lower"):
 def _verdict(bench: Bench) -> list[str]:
     """The oracle's problems with the step that just ran, once the bench is idle."""
     bench._settle()
-    bench.expected_stop_findings.clear()
     return bench.oracle.check(bench._observed())
 
 
@@ -7071,8 +7010,7 @@ def test_a_takeover_due_keeps_outside_the_grant_from_running(monkeypatch):
     bench = _started(WithGrant)
     try:
         assert _would_run(bench, "armed_on_outside_the_grant")
-        held = bench._call("supply_output_off", {"channels": ["CH1"]})
-        assert not held.is_error, held.content
+        bench._write_to_hold("CH1")
         bench._end_step()
         assert bench.sim.remote and bench.worker.state.remote == "held"
         bench.menu(False)
@@ -7376,10 +7314,9 @@ def test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard(
         bench.sim.panel_enable("CH1", True)
         bench.sim.panel_press_output()
         bench._end_step()
-        bench._begin("supply_output_off CH2")
-        off = bench._call("supply_output_off", {"channels": ["CH2"]})
+        bench._begin("a held write, CH2 off")
+        bench._write_to_hold("CH2")
         bench._end_step()
-        assert not off.is_error, off.content
         assert bench.sim.remote and bench.worker.state.remote == "held"
         assert bench.sim.selected == "CH1" and bench._live_now() == {"CH1"}
 
@@ -7478,8 +7415,7 @@ def test_the_live_setpoint_rule_selects_its_target_when_the_held_selection_diffe
     }
     data = SimpleNamespace(draw=lambda strategy, label: chosen[label])
     try:
-        held = bench._call("supply_output_off", {"channels": ["CH2"]})
-        assert not held.is_error, held.content
+        bench._write_to_hold("CH2")
         bench._end_step()
         assert bench.sim.remote and bench.worker.state.remote == "held"
         assert bench.sim.selected == "CH1"
@@ -7519,8 +7455,7 @@ def test_the_live_setpoint_rule_keeps_remote_for_a_channel_already_selected(
         bench.panel_enable("CH1", True)
         bench.panel_output()
         bench._end_step()
-        held = bench._call("supply_output_off", {"channels": ["CH2"]})
-        assert not held.is_error, held.content
+        bench._write_to_hold("CH2")
         bench._end_step()
         assert bench.sim.remote and bench.worker.state.remote == "held"
         assert bench.sim.selected == "CH1" and bench._live_now() == {"CH1"}
@@ -7610,16 +7545,15 @@ def test_above_the_grant_drops_a_hint_its_timer_contradicts(monkeypatch):
 
 
 def _live_ch1_held_in_remote(bench: Bench) -> None:
-    """The user turns CH1 on at the panel, and A's turn-off of CH2 then holds the
+    """The user turns CH1 on at the panel, and A's write, CH2 off, then holds the
     2230 in remote."""
     bench._begin("the panel turns CH1 on")
     bench.sim.panel_enable("CH1", True)
     bench.sim.panel_press_output()
     bench._end_step()
-    bench._begin("supply_output_off CH2")
-    off = bench._call("supply_output_off", {"channels": ["CH2"]})
+    bench._begin("a held write, CH2 off")
+    bench._write_to_hold("CH2")
     bench._end_step()
-    assert not off.is_error, off.content
     assert bench.sim.remote and bench.worker.state.remote == "held"
     assert bench._live_now() == {"CH1"}
 
@@ -8230,8 +8164,7 @@ def test_rule_12e_judges_on_connect_as_its_own_framing(monkeypatch, regressed):
     bench = _started(NoApproval)
     try:
         bench._begin("a held write")
-        held = bench._call("supply_output_off", {"channels": ["CH3"]})
-        assert not held.is_error, held.content
+        bench._write_to_hold("CH3")
         bench._end_step()
         assert bench.sim.remote and bench.worker.state.remote == "held"
         bench._begin("a replug, then supply_configure with Menu at on_connect's proof")
@@ -8337,8 +8270,7 @@ def test_rule_12e_sees_a_retry_after_menu_at_a_held_proof(monkeypatch, regressed
     bench = _started(NoApproval)
     try:
         bench._begin("a held write")
-        held = bench._call("supply_output_off", {"channels": ["CH3"]})
-        assert not held.is_error, held.content
+        bench._write_to_hold("CH3")
         bench._end_step()
         assert bench.sim.remote and bench.worker.state.remote == "held"
         driver = bench.app.drivers[UNIT]
@@ -8452,7 +8384,9 @@ def test_the_off_reading_evidence_ends_with_its_framing(monkeypatch, machine):
 
         bench._begin("supply_output_off with its restore's reply lost", fault=True)
         mark = len(bench.sim.received)
-        with patch.object(bench.sim, "handle", lose_the_restore):
+        # As when no time is left for a second try, so the driver's recover runs.
+        no_time = patch.object(bench.worker, "_escalation", lambda *args: None)
+        with no_time, patch.object(bench.sim, "handle", lose_the_restore):
             assert bench._call("supply_output_off", {}).is_error
         sent = bench.sim.received[mark:]
         assert armed and "SYSTEM:LOCAL" not in sent[: sent.index("*IDN?")]
@@ -9125,7 +9059,11 @@ def test_end_write_ends_the_mode_evidence_and_keeps_the_off_reading(
             seen["after"] = evidence, driver._off_read is ctx, driver._combine_read
 
         monkeypatch.setattr(driver, "end_write", observed)
-        bench._begin("a held turn-off of the holder")
+        bench._begin("a held write, the holder off")
+        bench._write_to_hold(bench.holder)
+        bench._end_step()
+        seen.clear()
+        bench._begin("a turn-off of the holder, held")
         result = bench._call("supply_output_off", {"channels": [bench.holder]})
         assert not result.is_error, result.content
         assert bench.sim.remote and bench.worker.state.remote == "held"
@@ -9224,9 +9162,9 @@ def test_a_sign_of_local_mode_carries_through_a_re_proof(monkeypatch, machine, w
     bench = _started(machine)
     try:
         driver = bench.app.drivers[UNIT]
-        bench._begin("a held turn-off of the holder")
-        result = bench._call("supply_output_off", {"channels": [bench.holder]})
-        assert not result.is_error and bench.worker.state.remote == "held"
+        bench._begin("a held write, the holder off")
+        bench._write_to_hold(bench.holder)
+        assert bench.worker.state.remote == "held"
         bench._end_step()
         off_check = driver._off_check
         seen: list[tuple[ClearEvidence, bool]] = []

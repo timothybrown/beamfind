@@ -747,7 +747,7 @@ async def a_stop_that_finds_a_takeover_reports_it_and_still_turns_off(r):
         patch.object(r.app.journal, "event", slow_event),
     ):
         assert not (await r.tool("load_input_off")).is_error
-    turned_off = [a.input, a.remote, a.off, a.input, a.measure]
+    turned_off = [a.input, a.remote, a.off, a.input, a.measure, a.local]
     assert saved == [("leases", turned_off, False), ("journal", turned_off, False)]
 
     # A stop that fails partway still reports it.
@@ -761,8 +761,10 @@ async def a_stop_that_finds_a_takeover_reports_it_and_still_turns_off(r):
         takeovers = r.worker.takeovers()
         r.tap.after[fails_after] = failure
         result = await r.tool("load_input_off")
-        assert result.is_error and "bench_safe" in text(result)
-        assert r.live == "unknown" and r.worker.takeovers() == takeovers + 1
+        assert result.is_error == r.sim.gone, text(result)
+        assert r.live == ("unknown" if r.sim.gone else "off")
+        assert not r.sim.gone or "bench_safe" in text(result)
+        assert r.worker.takeovers() == takeovers + 1
         r.sim.gone = False
         assert (await r.tool("bench_safe")).structured_content["all_off"]
         assert not (await r.tool("bench_reclaim", instruments=["load"])).is_error
@@ -794,32 +796,28 @@ async def a_takeover_during_a_stop_is_reported_and_the_input_is_turned_off_again
             await r.found_taken_back(result, takeovers)
 
 
-async def bench_safe_turns_off_past_leases_and_quarantine(r):
+async def every_stop_goes_past_leases_and_quarantine(r):
     a = r.adapter
-    a.on_off(r.sim)
     await r.reserve(r.other)
-    refused = await r.tool("load_input_off")
-    assert refused.is_error and "bench_safe" in text(refused)
-    assert r.sim.input_on
-    r.mark()
-    safe = await r.tool("bench_safe")
-    assert safe.structured_content["all_off"] and not r.sim.input_on
-    assert r.sent == [a.remote, a.off, a.input, a.measure, a.local]
+    for stop in ("load_input_off", "bench_safe"):
+        a.on_off(r.sim)
+        r.mark()
+        result = await r.tool(stop)
+        assert not result.is_error and not r.sim.input_on, text(result)
+        assert r.live == "off"
+        assert r.sent == [a.remote, a.off, a.input, a.measure, a.local]
 
-    a.on_off(r.sim)
-    await r.quarantine()
-    r.mark()
-    refused = await r.tool("load_input_off", r.other)
-    assert refused.is_error and "bench_safe" in text(refused)
-    assert r.sent == [] and r.sim.input_on
-    safe = await r.tool("bench_safe")
-    assert safe.structured_content["all_off"] and not r.sim.input_on
-    assert r.sent == [a.identify, a.remote, a.off, a.input, a.measure, a.local]
-    assert r.state.health is Health.OK
-    # The clear before them sends nothing, so only the audit log shows it.
-    records = r.app.journal.recent_audit(50)
-    audited = [record["command"] for record in records if "command" in record]
-    assert audited[-1 - len(r.sent) :] == [a.clear, *r.sent]
+        a.on_off(r.sim)
+        await r.quarantine()
+        r.mark()
+        result = await r.tool(stop, r.other)
+        assert not result.is_error and not r.sim.input_on, text(result)
+        assert r.sent == [a.identify, a.remote, a.off, a.input, a.measure, a.local]
+        assert r.live == "off" and r.state.health is Health.OK
+        # The clear before them sends nothing, so only the audit log shows it.
+        records = r.app.journal.recent_audit(50)
+        audited = [record["command"] for record in records if "command" in record]
+        assert audited[-1 - len(r.sent) :] == [a.clear, *r.sent]
 
     # A fault message in front of the identity's reply doesn't hold the stop up.
     a.on_off(r.sim)
@@ -1391,7 +1389,6 @@ async def a_silent_load_still_drawing_can_be_turned_off_once_it_answers(r):
     for tool, arguments, asked in (
         ("load_status", {}, [a.input]),
         ("command_query", query, [a.input, a.query]),
-        ("load_input_off", {}, [a.input]),
     ):
         await r.hold()
         await r.arm()
@@ -1409,13 +1406,15 @@ async def a_silent_load_still_drawing_can_be_turned_off_once_it_answers(r):
         assert r.app.arming.active(r.session.token) is None
 
 
-async def bench_safe_reaches_a_load_that_stopped_answering(r):
+async def a_stop_reaches_a_load_that_stopped_answering(r):
     a = r.adapter
     # Silent for two queries: it goes on to its emergency route by itself.
-    await r.hold()
-    r.turn_on()
-    r.tap.answers = {a.input: [b"", None], a.identify: [b"", None]}
-    assert (await r.tool("bench_safe")).structured_content["all_off"]
+    for stop in ("load_input_off", "bench_safe"):
+        await r.hold()
+        r.turn_on()
+        r.tap.answers = {a.input: [b"", None], a.identify: [b"", None]}
+        assert not (await r.tool(stop)).is_error
+        assert r.live == "off" and not r.sim.input_on
     assert not r.sim.input_on
     # Switched off: it says what it couldn't do, and works once the load answers.
     await r.hold()
@@ -1448,9 +1447,9 @@ async def a_load_that_loses_a_reply_but_says_who_it_is_is_set_aside(r):
         assert r.sent == asked and r.state.health is Health.QUARANTINED, answer
         assert r.live == "unknown" and not r.state.off_verified, answer
         r.tap.answers.clear()
-        refused = await r.tool("load_input_off")
-        assert refused.is_error and "bench_safe" in text(refused), answer
-        assert (await r.tool("bench_safe")).structured_content["all_off"], answer
+        stop = "bench_safe" if answer == "chatter" else "load_input_off"
+        assert not (await r.tool(stop)).is_error
+        assert r.live == "off" and r.state.health is Health.OK, answer
 
 
 async def a_waiting_stop_isnt_kept_waiting_for_the_identity(r):
@@ -1914,7 +1913,7 @@ CHECKS = {
         off_is_only_a_read_of_off,
         a_reading_that_another_reply_follows_is_unknown,
         input_off_works_while_the_user_has_the_panel_and_hands_it_back,
-        bench_safe_turns_off_past_leases_and_quarantine,
+        every_stop_goes_past_leases_and_quarantine,
         a_stop_that_finds_a_takeover_reports_it_and_still_turns_off,
         a_takeover_during_a_stop_is_reported_and_the_input_is_turned_off_again,
         a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way,
@@ -1925,7 +1924,7 @@ CHECKS = {
         a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on,
         a_held_load_switched_off_is_absent_until_it_answers,
         a_silent_load_still_drawing_can_be_turned_off_once_it_answers,
-        bench_safe_reaches_a_load_that_stopped_answering,
+        a_stop_reaches_a_load_that_stopped_answering,
         a_load_that_loses_a_reply_but_says_who_it_is_is_set_aside,
         a_waiting_stop_isnt_kept_waiting_for_the_identity,
         a_load_that_restarts_when_asked_who_it_is_is_no_takeover,

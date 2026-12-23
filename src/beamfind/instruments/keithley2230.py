@@ -170,6 +170,7 @@ from beamfind.instruments.base import (
     ToolError,
     ToolInput,
     ToolResult,
+    TurnOffArgs,
     status_identity,
     tool,
 )
@@ -208,7 +209,6 @@ from beamfind.workers import (
     TREATED_AS_TAKEN_BACK,
     UNTESTED,
     Health,
-    Priority,
     Route,
     SequenceContext,
     TurnOffFirst,
@@ -584,8 +584,8 @@ class ConfigureArgs(ToolInput):
         return self
 
 
-class OutputOffArgs(ToolInput):
-    channels: list[ChannelName] | None = Field(
+class OutputOffArgs(TurnOffArgs):
+    channels: list[str] | None = Field(
         None,
         description=(
             "Outputs to stop. Omit to turn every output off. A combined name"
@@ -593,16 +593,6 @@ class OutputOffArgs(ToolInput):
             f" or the pair turns the whole supply off. {_OUTPUT_NAMES}"
         ),
     )
-
-    @field_validator("channels")
-    @classmethod
-    def _non_empty_and_unique(cls, channels: list | None) -> list | None:
-        if channels is not None:
-            if not channels:
-                raise ValueError("name at least one channel, or leave it out")
-            if len(set(channels)) != len(channels):
-                raise ValueError("name each channel once")
-        return channels
 
 
 class ChannelSettings(BaseModel):
@@ -4043,7 +4033,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx.note(f"{tool} sent {self._name(ctx)} a USBTMC clear before turning it off")
         self.identify(ctx)
         named = tool == f"{self.unit.name}_output_off"
-        return self._turn_off(ctx, None, advise_bench_safe=named, read_mode=named)
+        return self._turn_off(ctx, None, advise=named, read_mode=named)
 
     # Channels the model lacks (design §8): the tools' schemas and the catalog name
     # CH1 to CH3, the whole family's, so a 2220 refuses CH3 at run time, before
@@ -4446,7 +4436,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ctx: SequenceContext,
         channels: list[str] | None,
         *,
-        advise_bench_safe: bool = False,
+        advise: bool = False,
         read_mode: bool = False,
     ) -> SafeReport:
         """Turn the master off for a whole-unit or possibly paired stop. Otherwise turn
@@ -4526,13 +4516,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._store(ctx, snap)
             finally:
                 self._turning_off = None
-        if advise_bench_safe:
+        if advise:
             # Use the scope of the actual stop, including any widening above.
             targets = self.layout.channels if channels is None else channels
             left = [n for n in targets if report.outputs.get(n) != "off"]
             if left:
                 read = ", ".join(f"{n} reads {report.outputs.get(n)}" for n in left)
-                ctx.note(f"{read} after this turn-off; {STILL_OFF}")
+                ctx.note(f"{read} after this turn-off. {self.stop_failed()}")
         return report
 
     def _off_check(
@@ -6958,7 +6948,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
         fn: Callable[[SequenceContext], T],
         *,
         writes: bool,
-        priority: Priority = Priority.NORMAL,
     ) -> T:
         """Run ``fn`` as one sequence on this unit's worker (Task 18's App holds
         them)."""
@@ -6969,8 +6958,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
             authority=call.authority,
             writes=writes,
             deadline_s=SEQUENCE_S,
-            priority=priority,
-            allow_unhealthy=name == "output_off" and call.authority.route == "safe",
         )
 
     def _status(self, ctx: SequenceContext) -> SupplyStatus:
@@ -7102,70 +7089,30 @@ class Keithley2230(SupplyLimitsTools, Driver):
             writes=True,
         )
 
-    def stops_on_safe_route(self, args: BaseModel, *, draining: bool) -> bool:
-        # A combined name always reaches both members, even if the mode changed.
-        return isinstance(args, OutputOffArgs) and not COMBINED_OUTPUTS.isdisjoint(
-            args.channels or ()
-        )
-
     @tool(name="output_off", title="Turn off supply outputs", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Turn off the requested supply outputs, which can also turn off other channels.
         In series or parallel, or if the mode is unknown, naming CH1 or CH2
         stops all outputs, even CH3 if present. Omit the list to stop all outputs.
-        Never asks and jumps the queue.
-        Naming V1+V2 or I1+I2 works past leases, drains and quarantine.
-        Emergency recovery stops the whole supply.
+        Never asks, jumps the queue, and works past leases, a restart and faults.
+        Recovery from a fault stops the whole supply. Another session or a grant
+        can turn an output on again. The result says so.
         Reports each channel as off, on or unknown, with its readings."""
-        channels = None if args.channels is None else list(args.channels)
-        skipped: list[str] = []
-        if channels is not None:
-            # A combined output names its members, in any mode (design §8): CH1
-            # and CH2 then widen to the master off whenever the supply may be paired.
-            channels = list(
-                dict.fromkeys(m for n in channels for m in members_of(self.layout, n))
-            )
-            # Turning off is never blocked by a channel the model lacks (design §8):
-            # the layout's channels named are turned off, and the rest are noted.
-            skipped = [n for n in channels if n not in self.layout.channels]
-            channels = [n for n in channels if n in self.layout.channels]
-            if not channels:
-                raise ToolError(
-                    f"output_off sent nothing: {self._lacking(skipped)}",
-                    unit=self.unit.name,
-                    next_step=(
-                        f"nothing was sent; name {self._instead()} to turn that"
-                        " channel off, or leave channels out to turn the master off;"
-                        " bench_safe turns every output off"
-                    ),
-                )
 
-        def turn_off(ctx: SequenceContext) -> SafeReport:
-            for name in skipped:
-                ctx.note(
-                    f"{name} isn't a channel of this model ({self._name(ctx)}"
-                    f" has only {listed(self.layout.channels)}), so there was"
-                    " nothing to turn off there"
-                )
+        def stop(ctx: SequenceContext, named: list[str] | None) -> SafeReport:
             if ctx.identity_delegated:
                 return self.emergency_off(ctx)
-            return self._turn_off(
-                ctx,
-                channels,
-                advise_bench_safe=True,
-                read_mode=True,
+            # A combined output names its members, in any mode (design §8): CH1 and CH2
+            # then widen to the master off whenever the supply may be paired.
+            channels = named and list(
+                dict.fromkeys(m for n in named for m in members_of(self.layout, n))
             )
+            return self._turn_off(ctx, channels, advise=True, read_mode=True)
 
-        try:
-            return await self._submit(
-                call, "output_off", turn_off, writes=True, priority=Priority.SAFE
-            )
-        except Exception as error:
-            # The worker omits the fallback on the safe route. A combined
-            # stop can fail before turn_off runs, including during a reopen.
-            if call.authority.route == "safe":
-                error.add_note(STILL_OFF)
-            raise
+        known = (*self.layout.channels, *self.layout.combined_outputs)
+        return await self.own_stop(
+            call, args.channels, known, stop, deadline_s=SEQUENCE_S
+        )
 
     @tool(
         name="preview_output_on",

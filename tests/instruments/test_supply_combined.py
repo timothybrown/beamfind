@@ -1660,7 +1660,7 @@ async def test_combined_stop_identity_refusal_names_bench_safe(
             assert sim.clears > clears
         assert sim.received[mark:] == ["*IDN?"]
         assert sim.live() == {"CH1", "CH2"}
-        assert "bench_safe still turns the outputs off" in text(result)
+        assert "Try bench_safe" in text(result)
         safe = await client.call_tool("bench_safe")
         assert not safe.is_error and safe.structured_content["all_off"], text(safe)
         assert not sim.live()

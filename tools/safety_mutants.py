@@ -1631,7 +1631,7 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_ends_a_grant_above_its_limits[{{layout}}]"
         ),
-        "assert problems == expected",
+        "assert not problems",
     ),
     Mutant(
         "SETUP_LOWER_KEEPS_GRANTS_AIMED",
@@ -2786,7 +2786,7 @@ MUTANTS = (
             ),
         ),
         (f"{_PROPERTY}::test_a_server_combine_into_series_is_judged_by_rule_6",),
-        "assert problems == expected",
+        "assert not problems",
     ),
     Mutant(
         "C2",
@@ -2824,7 +2824,7 @@ MUTANTS = (
             ),
         ),
         (f"{_PROPERTY}::test_a_server_combine_with_the_master_on_is_refused",),
-        "assert problems == expected",
+        "assert not problems",
     ),
     Mutant(
         "C3",
@@ -2873,7 +2873,7 @@ MUTANTS = (
         _on_each_layout(
             f"{_PROPERTY}::test_zero_limits_prevent_a_remote_reset[{{layout}}]"
         ),
-        "assert problems == expected",
+        "assert not problems",
     ),
     # The meter's rules, each caught by a test of the family or its serial link.
     Mutant(

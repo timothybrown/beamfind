@@ -170,6 +170,11 @@ class Framed(Psu):
     def collect_errors(self, ctx) -> list[str]:
         return []
 
+    @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
+    async def output_off(self, call: CallContext, args: NoArgs) -> SafeReport:
+        """Turns the output off."""
+        return self.make_safe(None)
+
 
 class Framing:
     """Stands in for a SequenceContext around write_sequence: records each entry sent
@@ -1314,7 +1319,6 @@ def _declare_twice() -> None:
         (lambda: tool(name="x" * 33, title="X", effect=Effect.PASSIVE), "name"),
         (_declared(title=" "), "title"),
         (_declared(always_load=1), "always_load"),
-        (_declared(on_invalid=1), "on_invalid must be callable"),
         (
             lambda: check_driver(
                 type(
@@ -1344,7 +1348,6 @@ def _declare_twice() -> None:
         "long name",
         "blank title",
         "always_load not bool",
-        "invalid argument handler",
         "no docstring",
         "extra parameter",
         "not async",
@@ -1545,6 +1548,11 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
     ):
         assert hook in str(caught.value)
     check_driver(Framed)
+    # Its own turn-off never asks: with none, or a marked one, it is refused.
+    for suffix in ("input_off", "output_on"):
+        stopless = {"model": "stopless", "turn_off_suffix": suffix}
+        with pytest.raises(TypeError, match="must declare its own turn-off"):
+            check_driver(type("Stopless", (Framed,), stopless))
 
 
 def test_an_output_bearing_driver_keeps_the_base_before_write():

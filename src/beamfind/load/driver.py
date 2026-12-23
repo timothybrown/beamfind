@@ -12,8 +12,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn
 
-from pydantic import BaseModel
-
 from beamfind.approval_text import checked_text_problem
 from beamfind.arming import LevelRange
 from beamfind.catalog.scpi import ParsedCommand
@@ -129,7 +127,6 @@ from beamfind.workers import (
     TREATED_AS_TAKEN_BACK,
     Cancelled,
     Health,
-    Priority,
     Refused,
     SequenceContext,
     TurnOffFirst,
@@ -145,7 +142,6 @@ FOUND_LOCAL = "found in local: it was power-cycled, or its panel was taken back"
 NOT_ANSWERING = (
     "the load isn't answering; if it's switched off, switch it on and try again"
 )
-PAST_EVERYTHING = "bench_safe requests a stop across the bench, even after a fault."
 PANEL_HAS_CONTROL = (
     "The panel has control. Use bench_reclaim to let Beamfind read the load"
     " again or bench_safe to turn it off."
@@ -181,10 +177,6 @@ def _sentence(words: str) -> str:
     first, space, rest = words.rstrip(".").partition(" ")
     first = first if "_" in first else f"{first[:1].upper()}{first[1:]}"
     return f"{first}{space}{rest}."
-
-
-class Unconfirmed(ToolError):
-    """The turn-on went out and then the link failed, so the input is unknown."""
 
 
 @dataclass(frozen=True)
@@ -675,8 +667,8 @@ class LoadDriver(LoadHooks, Driver):
             )
         elif found is not None and state.health in (Health.QUARANTINED, Health.WEDGED):
             reasons.append(
-                f"{unit} {INPUT} {found}: the load is set aside after a fault, so only"
-                " bench_safe turns it off and reads it again"
+                f"{unit} {INPUT} {found}: the load is set aside after a fault, and"
+                f" {unit}_input_off or bench_safe turns it off and reads it again"
             )
         elif found is not None:
             when = ""
@@ -684,7 +676,7 @@ class LoadDriver(LoadHooks, Driver):
                 when = " (after bench_reclaim, if the user has the panel)"
             reasons.append(
                 f"{unit} {INPUT} {found}: {unit}_status reads it again{when}, and"
-                f" {unit}_input_off (or bench_safe, if that is refused) turns it off"
+                f" {unit}_input_off turns it off"
             )
         if self.timer is not None:
             reasons.extend(self.timer.busy_reasons())
@@ -1176,76 +1168,22 @@ class LoadDriver(LoadHooks, Driver):
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
         return self._turn_off(ctx, emergency=True)
 
-    def _past_everything(self) -> str:
-        return f"{PAST_EVERYTHING} If it can't confirm off: {self.panel_stop()}"
-
-    def stops_on_safe_route(self, args: BaseModel, *, draining: bool) -> bool:
-        # While the service drains, only the safe route reaches a worker. At any other
-        # time this is an ordinary call, which another session's lease refuses.
-        return draining and isinstance(args, InputOffArgs)
-
-    @tool(
-        name="input_off",
-        title="Turn off the load's input",
-        effect=Effect.CONFIGURE,
-        on_invalid=lambda driver, _: driver._past_everything(),
-    )
+    @tool(name="input_off", title="Turn off the load's input", effect=Effect.CONFIGURE)
     async def input_off(self, call: CallContext, args: InputOffArgs) -> SafeReport:
         """Ask the load to turn its input off and check whether it reads off.
-        This session may use it without asking, and it jumps the queue. It works while
-        the user has the panel, then hands the panel back. That can interrupt someone
-        at the panel. Check the reading for off, on or unknown."""
-        unit = self.unit.name
-        route = call.authority.route
+        This session may use it without asking, and it jumps the queue. It works past
+        leases, a restart and faults, and while the user has the panel, then hands the
+        panel back. That can interrupt someone at the panel. Another session or a grant
+        can turn the input on again. The result says so. Check the reading for off, on
+        or unknown."""
 
-        def turn_off(ctx: SequenceContext) -> SafeReport:
+        def stop(ctx: SequenceContext, _: object) -> SafeReport:
             report = self._turn_off(ctx, emergency=ctx.identity_delegated)
             if report.outputs[INPUT] != "off":
-                ctx.note(PAST_EVERYTHING)
+                ctx.note(self.stop_failed())
             return report
 
-        async def submit() -> SafeReport:
-            return await call.app.workers[unit].submit(
-                turn_off,
-                label=f"{unit}_input_off",
-                authority=call.authority,
-                writes=True,
-                deadline_s=TURN_OFF_S,
-                priority=Priority.SAFE,
-                allow_unhealthy=route == "safe",
-            )
-
-        try:
-            try:
-                return await submit()
-            except DeviceGone:
-                # A load that restarts in the middle of a stop, or a cable plugged
-                # back in, takes a new connection. The worker opens one, and checks
-                # the identity again, only for a new call. Turning off twice is safe.
-                return await submit()
-        except Exception as error:
-            raised = self._failed_stop(error)
-            if raised is error:
-                raise
-            raise raised from error
-
-    def _failed_stop(self, error: Exception) -> Exception:
-        """What a failed turn-off raises: it always names bench_safe, which goes
-        past a lease and a quarantine, and the panel."""
-        raised = error
-        if isinstance(error, TransportError):
-            unit = self.unit.name
-            raised = ToolError(
-                f"{unit}'s link failed during the turn-off ({described(error)})."
-                f" {INPUT} is unknown.",
-                unit=unit,
-            )
-            for note in getattr(error, "__notes__", ()):
-                raised.add_note(note)
-        shown = "\n".join([str(raised), *getattr(raised, "__notes__", ())])
-        if "bench_safe" not in shown or self.panel_stop() not in shown:
-            raised.add_note(self._past_everything())
-        return raised
+        return await self.own_stop(call, None, [INPUT], stop, deadline_s=TURN_OFF_S)
 
     # The other tools
 
@@ -1946,11 +1884,12 @@ class LoadDriver(LoadHooks, Driver):
             return f" {INPUT} may be on. Use {off}."
         return f" {INPUT} now reads {live}. Turn it off with {off}."
 
-    def _lost_after_on(self, error: TransportError) -> Unconfirmed:
-        return Unconfirmed(
+    def _lost_after_on(self, error: TransportError) -> ToolError:
+        return ToolError(
             f"{INPUT} may be on. The link failed during turn-on, so Beamfind couldn't"
             f" confirm it. ({described(error)})",
             unit=self.unit.name,
+            next_step=f"turn it off with {self.unit.name}_input_off",
         )
 
     def _confirm_on(
@@ -2044,7 +1983,7 @@ class LoadDriver(LoadHooks, Driver):
         elif live == "unknown":
             ctx.note(
                 f"{INPUT} is unknown after the {after} and may be on. Turn it off with"
-                f" {unit}_input_off, or bench_safe if that is refused."
+                f" {unit}_input_off."
             )
 
     def _input_on(
@@ -2327,24 +2266,13 @@ class LoadDriver(LoadHooks, Driver):
         load early. Check status a second after turn-on. Taking remote control can
         interrupt someone at the panel."""
         unit = self.unit.name
-        worker = call.app.workers[unit]
-        try:
-            result = await worker.submit(
-                lambda ctx: self._input_on(ctx, args),
-                label=f"{unit}_input_on",
-                authority=call.authority,
-                writes=True,
-                deadline_s=30,
-            )
-        except Unconfirmed as error:
-            # Only now is it known whether recovery set the load aside, where the
-            # load's own turn-off is refused.
-            error.next_step = (
-                "turn it off with bench_safe"
-                if worker.state.health is Health.QUARANTINED
-                else f"turn it off with {unit}_input_off"
-            )
-            raise
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._input_on(ctx, args),
+            label=f"{unit}_input_on",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
         if isinstance(result, FailedRaise):
             for note in result.notes:
                 result.error.add_note(note)

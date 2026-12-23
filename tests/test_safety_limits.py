@@ -588,7 +588,7 @@ def test_recheck_after_panel_needs_the_current_target(channel, target):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_another_sessions_lease_blocks_only_the_individual_stop(bench, reverse):
+def test_another_sessions_lease_never_blocks_a_stop(bench, reverse):
     b = bench
     holder, other = (b.b, b.a) if reverse else (b.a, b.b)
     b._begin("explicit reservation")
@@ -604,11 +604,9 @@ def test_another_sessions_lease_blocks_only_the_individual_stop(bench, reverse):
     b._end_step()
     b.panel_output()
     b._end_step()
-    b._begin("a refused stop")
-    assert b._call("supply_output_off", {}, session=other).is_error
-    assert holder.info.public_id in b.step.stops[0].error
-    assert b.expected_stop_findings == ["supply_output_off did not turn off CH1"]
-    assert "CH1" in b._live_now()
+    b._begin("the supply's own stop")
+    assert not b._call("supply_output_off", {}, session=other).is_error
+    assert not b._live_now()
     b._end_step()
     b._begin("bench_safe ignores the lease", safe=True)
     assert not b._call("bench_safe", {}, session=other).is_error

@@ -4308,21 +4308,6 @@ class InstrumentWorker:
                 result.notes[:0] = pending
             else:
                 notes = [*pending, *notes]
-        if (
-            error is not None
-            and item.writes
-            and item.priority is Priority.SAFE
-            and not item.allow_unhealthy
-            and not any(
-                "bench_safe" in text
-                for text in [str(error), *notes, *getattr(error, "__notes__", ())]
-            )
-        ):
-            # A unit's turn-off that failed: bench_safe still turns it off.
-            notes = [
-                *notes,
-                f"{TURN_OFF_FALLBACK}. If it cannot confirm off, stop at the panel.",
-            ]
         if notes:
             if cancelled:
                 log.info(
