@@ -314,6 +314,7 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
     ("when", "why"),
     [
         ("replugged", "no longer has device 5"),
+        ("replugged before the open", "no longer has device 5"),
         ("another node", "is on "),
         ("added", "of `load`, which is in the bench file"),
         ("in use", "sent to it: the serial port is in use by another program."),
@@ -323,8 +324,8 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
 async def test_the_cable_is_looked_at_again_with_the_port_open(
     when, why, tmp_path, cables
 ):
-    """Before the first byte, and whatever is wrong then drops the answer from before.
-    Nothing waits for a port meanwhile: not a stop."""
+    """Before the first byte, and whatever is wrong then drops the answer from before. A
+    cable that changed while the record was written isn't opened at all. Nothing waits for a port meanwhile: not a stop."""
     meter = when == "replugged"  # what would get a Ctrl-C as it opens
     driver = "dmm4020" if meter else "owon_oel"
     sim, ids = (SimDMM4020(), FTDI) if meter else (SimOwonOEL(), CH340)
@@ -333,7 +334,7 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
 
     def meanwhile():
         stopped.append(anyio.from_thread.run(client.call_tool, "bench_safe"))
-        if when == "replugged":
+        if when.startswith("replugged"):
             cables.set_attribute("1-2", "devnum", "6")
         elif when == "another node":
             entry = cables.root / "class" / "tty" / "ttyUSB0"
@@ -353,9 +354,19 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
         assert (await ask(client, "1-2", driver))["outcome"] == "identified"
         assert "found" in app.setup_record.path.read_text()
         cables.log.clear()
-        cables.as_it_opens = meanwhile
+        opened = ["open, raised" if meter else "open, low", "close"]
+        if when == "replugged before the open":
+            begin, opened = app.setup_record.begin, []
+
+            def begin_then(*args, **more):
+                begin(*args, **more)
+                meanwhile()
+
+            app.setup_record.begin = begin_then
+        else:
+            cables.as_it_opens = meanwhile
         asked = await ask(client, "1-2", driver)
         assert asked["outcome"] == "not_asked" and why in asked["reason"]
-        assert cables.log == ["open, raised" if meter else "open, low", "close"]
+        assert cables.log == opened
         assert "found" not in app.setup_record.path.read_text()
         assert not stopped.pop().is_error

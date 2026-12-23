@@ -1230,7 +1230,7 @@ def _ask(
     NothingSent, with why, unless it may be asked (``may_be_asked``): it's neither in the
     bench file nor a worker's, and for USB it isn't one that isn't asked again. ``notes``
     gets what couldn't be recorded. Everything is checked and sent under the device's
-    lock, and again once its port is open. The first check is before the lock, so setup
+    lock, and again just before its port opens and once it's open. The first check is before the lock, so setup
     never takes the lock of an instrument that has an entry or a worker."""
     if app.scan_root is None:
         raise NothingSent(
@@ -1266,7 +1266,9 @@ def _ask(
             asking.may_be_asked(device)  # an edit may have added it meanwhile
 
         def open_transport() -> Transport:
-            return drivers[0].transport_to(node, asking.settings, still_the_one)
+            transport = drivers[0].transport_to(node, asking.settings, still_the_one)
+            still_the_one()  # as late as it can be: opening a port can reset a board
+            return transport
 
         keep = partial(_keep, app, device, notes=notes, then=asking.if_unrecorded)
 
