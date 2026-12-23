@@ -1,3 +1,4 @@
+4
 """Stateful scope tests through MCP, on the example bench."""
 
 import itertools
@@ -2079,7 +2080,7 @@ def test_lease_end_during_an_unfinished_single(machine, mode):
     assert eligible(machine, "on_screen")
     machine.on_screen()
     (result,) = machine.observer.history.results
-    assert result.warnings == (STOPPED_WARNING,)
+    assert result.warnings == (STOPPED_WARNING, COUNT_ZERO_WARNING)
     machine.safety()
 
 
@@ -2395,7 +2396,7 @@ def test_on_screen_after_lease_stop(machine, source):
         if e.kind == "command" and e.detail["text"] == "ACQuire:NUMACq?"
     ]
     assert counts == ["0"] * 4
-    assert result.warnings == (STOPPED_WARNING,)
+    assert result.warnings == (STOPPED_WARNING, COUNT_ZERO_WARNING)
     machine.safety()
 
 
@@ -2463,7 +2464,8 @@ def check_extra_warning(machine, count):
     machine.on_screen()
     (result,) = machine.observer.history.results
     assert result.label == "reused" and result.count == count
-    assert result.warnings == (STOPPED_WARNING,)
+    zero = (COUNT_ZERO_WARNING,) * (count == 0)
+    assert result.warnings == (STOPPED_WARNING, *zero)
     machine.safety()
 
 
@@ -2552,7 +2554,7 @@ def test_restart_during_a_single(machine, case):
     machine.on_screen()
     history = machine.observer.history
     (screen,) = history.results
-    assert screen.warnings == (STOPPED_WARNING,)
+    assert screen.warnings == (STOPPED_WARNING, COUNT_ZERO_WARNING)
     if case == "wrong_warning":
         history.results[0] = replace(screen, warnings=(COUNT_ZERO_WARNING,))
         with pytest.raises(AssertionError) as error:
@@ -2622,7 +2624,7 @@ def test_running_single_across_a_link_reset(link):
         assert not bench.sim.running and not bench.sim.record.complete
         bench.on_screen()
         (result,) = bench.observer.history.results
-        assert result.warnings == (STOPPED_WARNING,)
+        assert result.warnings == (STOPPED_WARNING, COUNT_ZERO_WARNING)
         bench.safety()
     finally:
         bench.teardown()
@@ -2655,7 +2657,7 @@ def test_stop_across_usb_replug(power_cycle):
         bench.on_screen()
         (result,) = bench.observer.history.results
         assert result.count == 0
-        assert result.warnings == (STOPPED_WARNING,)
+        assert result.warnings == (STOPPED_WARNING, COUNT_ZERO_WARNING)
         assert bench.tap.received[mark:].count("*ESR?") == 1
         assert bench.tap.received[mark:].count("ALLEv?") == 1
         bench.safety()
