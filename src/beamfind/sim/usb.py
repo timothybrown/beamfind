@@ -33,8 +33,8 @@ What it models, and how:
 - **The kernel log:** a simulated device has none (``kernel_lines``), and a fault's
   report says so.
 
-Its assumptions are in ``SIM_ASSUMPTIONS``, each saying whether the bench has
-settled it.
+``SIM_ASSUMPTIONS`` is its list of assumptions, in ``tests/sim/assumptions/usb.txt``:
+each says whether the bench has settled it.
 """
 
 import math
@@ -56,27 +56,6 @@ FIRST_DEVNUM = 2  # its devnum when the seam is made (1 is the root hub's)
 NO_KERNEL_LOG = "a simulated device has no kernel log"
 # How long after the 1 is written the usbtmc node comes back (SIM_ASSUMPTIONS).
 NODE_SETTLE_S = 0.5
-
-SIM_ASSUMPTIONS: list[str] = [
-    (
-        "Where it sits: the simulated device is at USB path 1-1, with the driver's"
-        " vendor ID, the product ID of its model's row and the bench file's USB"
-        " serial. Not yet settled on the bench."
-    ),
-    (
-        "Re-authorizing: after the pause the device is back as a new connection on"
-        " the same USB path and devnum. That a re-authorization keeps the path and"
-        " devnum is from the kernel's sysfs code; that the scope comes back as a new"
-        " connection was seen each time it was tried. Its usbtmc node is gone from"
-        " the 0 written until 0.5 s after the 1: the stricter guess, since how long"
-        " the kernel takes to bring it back hasn't been measured. Not yet settled on"
-        " the bench."
-    ),
-    (
-        "Replugs and power cycles: each gives the device the next devnum, on the"
-        " same USB path. Not yet settled on the bench."
-    ),
-]
 
 
 class _Reauthorizable(Protocol):

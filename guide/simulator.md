@@ -97,7 +97,7 @@ claude mcp add-json beamfind-sim '{"type": "stdio", "command": "uv", "args": ["r
 
 The simulated OEL1520 load has firmware V1.5.0. It starts afresh on each run, with its input off and nothing connected, so it reads 0 V. See [the load simulator](../DEVELOPMENT.md#checking-a-load-change).
 
-**What the simulator is, and isn't.** The supply simulator follows what the real 2230 showed on the bench wherever the bench has spoken, and the programmer manual elsewhere. Where it has to guess, it guesses the stricter way: it never accepts what the supply might refuse. Each behavior it models is listed in `SIM_ASSUMPTIONS` (`src/beamfind/sim/keithley2230.py`), with what it assumes and whether the bench has settled it. Its front panel also works in remote mode, unlike the real one, so tests cover the worst case. Its readings are exact, with no noise or settling, though a test can leave voltage on an output that's off.
+**What the simulator is, and isn't.** The supply simulator follows what the real 2230 showed on the bench wherever the bench has spoken, and the programmer manual elsewhere. Where it has to guess, it guesses the stricter way: it never accepts what the supply might refuse. Each behavior it models is listed in [its assumptions](../tests/sim/assumptions/keithley2230.txt), `SIM_ASSUMPTIONS` in the code, with what it assumes and whether the bench has settled it. Its front panel also works in remote mode, unlike the real one, so tests cover the worst case. Its readings are exact, with no noise or settling, though a test can leave voltage on an output that's off.
 
 The supply simulator uses a 2 s save delay. With Output Recall on, it restores every output that was live at any point in the last 2 s before power loss.
 
