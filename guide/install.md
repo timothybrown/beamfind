@@ -164,6 +164,18 @@ If your installed udev rule lacks the `05e6:2220` line, the AFG2021 line (`0699:
 
 Reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger` to update the device nodes, then replug the scope. A plain trigger sends a `change` event. The scope's `authorized` permissions need an `add` event.
 
+### If nothing answers after an update
+
+A new version that keeps crashing as it starts can use up the number of starts systemd allows, and then the old version can't start either. `beamfind status` says it can't reach the service. Check at the instruments what's on, since Beamfind can't turn anything off meanwhile. Then, on the lab machine:
+
+```sh
+systemctl --user reset-failed beamfind.socket beamfind.service
+systemctl --user start beamfind.socket
+beamfind status
+```
+
+If it still doesn't answer, `journalctl --user -u beamfind.service` says why.
+
 ### Forcing a restart
 
 **`beamfind restart --force` can restart a busy bench.** It skips the checks for every instrument, not only the one in the way. First finish other calls and run `bench_safe`, which ends every grant. Verify that every output reads off, and check at the panel any instrument Beamfind can't reach. Release every hold and account for each reason the restart was refused. Check the bench again afterwards.
