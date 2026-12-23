@@ -68,7 +68,7 @@ jobs:
           COMMIT: ${{ needs.tag.outputs.commit }}
           NOTES: ${{ needs.tag.outputs.notes }}
         run: |
-          now=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)
+          now=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
           if [ "$now" != "$COMMIT" ]; then
             echo "::error::$TAG moved to $now while the checks ran on $COMMIT"
             exit 1
