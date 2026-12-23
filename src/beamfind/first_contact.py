@@ -114,12 +114,16 @@ def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
 
 def known_from(drivers: Sequence[type[Driver]], reply: str) -> FirstContact | None:
     """What ``first_contact`` would find for ``drivers`` in a ``reply`` it read before,
-    with nothing sent; None if they don't ask alike or none takes the reply now."""
+    with nothing sent; None if they don't ask alike, or none takes the reply now or one
+    fails at it."""
     if not asks_alike(drivers):
         return None
     try:
         return FirstContact(*_known_to(drivers, reply), reply)
     except AnswerRefused:
+        return None
+    except Exception as error:  # noqa: BLE001 - one driver mustn't stop the whole scan
+        log.warning("reading an answer on record again: %s", _describe(error))
         return None
 
 

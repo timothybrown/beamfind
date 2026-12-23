@@ -20,6 +20,7 @@ import pytest
 from beamfind import setup_record, setup_tools
 from beamfind.bench_tools import STATUS_READ_S
 from beamfind.cli import render_status
+from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
@@ -608,7 +609,7 @@ async def test_status_names_what_isnt_set_up_and_never_waits(
 
 @pytest.mark.parametrize("asked", [True, False])
 async def test_an_add_that_isnt_what_the_instrument_says_is_refused(
-    asked, tmp_path, bus
+    asked, tmp_path, bus, monkeypatch
 ):
     """Both values are named, and nothing is written or journaled. The right entry goes in
     as it was approved. The instrument is asked once in all."""
@@ -620,6 +621,10 @@ async def test_an_add_that_isnt_what_the_instrument_says_is_refused(
         await settle(app)
         if asked:
             await identify(client, "2-1")
+            with monkeypatch.context() as faulty:  # one driver doesn't stop the scan
+                faulty.setattr(Keithley2230, "found_identity", lambda reply: 1 / 0)
+                [seen] = edited(await client.call_tool("bench_scan"))["devices"]
+                assert "ask it who it is" in seen["note"]
         else:  # through a driver that came since the start, for the same USB IDs
             folder = path.parent / "instruments"
             folder.mkdir()
