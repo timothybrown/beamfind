@@ -326,7 +326,7 @@ def chain(form, file):
 MINE = "70-beamfind-you.rules"
 JOIN = "sudo usermod -aG"
 ADD = "claude mcp add --scope user beamfind --"
-START = "Then start Claude Code with this line, and say: set up my bench"
+START = "Then start Claude Code with this line, and type: /mcp__beamfind__setup"
 AWAY = [
     "lab-host, use the name",
     "run `ssh-copy-id lab-host`",
@@ -467,6 +467,10 @@ GAPS = {
     "no Claude Code": (
         lambda m: m.says.update(claude=None),
         *(0, ["isn't on this computer. That's fine"], ["2.1.346"]),
+    ),
+    "an old Claude Code": (
+        lambda m: m.says.update(claude="2.1.99 (Claude Code)"),
+        *(1, ["2.1.246 or newer", "claude update"], ["ok Claude Code"]),
     ),
     "a failing service": (
         lambda m: setattr(m, "answer", cli.NoAnswer("no answer")),

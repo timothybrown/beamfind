@@ -773,7 +773,7 @@ def test_instructions_route_limit_changes_through_the_tools():
     rules = lines[start : start + 4]
     assert rules == [
         "- Change the bench file only with bench_file_edit or limits tools.",
-        "- Apply bench_file_edit with bench_restart and report file errors to the user.",
+        "- Apply bench_file_edit with restart or bench_restart, and report file errors.",
         "- Never edit bench.toml or restart the service another way.",
         "- With no instruments, offer /mcp__beamfind__setup.",
     ]

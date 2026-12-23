@@ -765,7 +765,7 @@ async def _not_set_up(app: App) -> str | None:
         return f"Beamfind can't tell what else is plugged in by USB: {problems[0]}."
     # An instrument taken out of the file runs until the restart.
     if line is None and not app.file_config.units and not app.workers:
-        return "No instruments are set up yet. Ask Claude to set up the bench."
+        return "No instruments are set up yet. /mcp__beamfind__setup adds them."
     return line
 
 
