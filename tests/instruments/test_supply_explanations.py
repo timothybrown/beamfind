@@ -10,7 +10,11 @@ from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_readbacks import stopped_install
 from tests.instruments.test_supply_cap_targets import target_text, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
-from tests.instruments.test_supply_limits_raise import raise_to, stop_after_command
+from tests.instruments.test_supply_limits_raise import (
+    cap_writes,
+    raise_to,
+    stop_after_command,
+)
 from tests.test_server import text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
@@ -408,7 +412,10 @@ async def test_missing_text(bench, monkeypatch, omit):
                 return lines
 
             monkeypatch.setattr(driver, "_explanations", missing)
+        mark = len(sim.sent)
         result = await raise_to(app, client, {CH: {"volts": 6}, "CH2": {"volts": 4}})
+        assert {s.channel for s in cap_writes(sim, mark)} == {"CH2"}
+        assert (sim.channels[CH].vlimit, sim.channels[CH].vlimit_on) == (3, True)
         assert driver.ceilings("CH2").volts == 4
         actual = result.is_error, sim.channels["CH2"].vlimit
         assert actual == (False, 4)

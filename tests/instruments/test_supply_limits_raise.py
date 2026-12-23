@@ -285,7 +285,12 @@ async def test_raise_refused_when_its_cap_cannot_be_read(bench, capped, unread):
     ],
     ids=["switched on", "switched off", "lowered"],
 )
-async def test_raise_refused_when_the_panel_changes_its_cap(bench, capped, read, then):
+@pytest.mark.parametrize(
+    "change", [{"volts": 5.0}, {"supply_volts_cap": False}], ids=["move", "drop"]
+)
+async def test_raise_refused_when_the_panel_changes_its_cap(
+    bench, capped, change, read, then
+):
     """The cap changes once the intent is written. It isn't the cap that the raise
     was checked against, so it stays as the panel set it."""
     async with bench() as (app, sim, path, client):
@@ -300,7 +305,7 @@ async def test_raise_refused_when_the_panel_changes_its_cap(bench, capped, read,
 
         app.journal.intent = then_change
         mark = len(sim.sent)
-        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        result = await raise_to(app, client, {capped: change})
         assert result.is_error and f"{capped}'s cap read" in text(result), text(result)
         assert cap_writes(sim, mark) == [] and cap(sim, capped) == then
         no_change(app, path, original, journaled=True)
@@ -1369,16 +1374,18 @@ async def test_a_kept_caps_step_lists_none_of_the_calls_checks(bench, capped):
 # round 3)
 
 
-@pytest.mark.parametrize("case", ["kept", "deferred", "stopped", "unread"])
+@pytest.mark.parametrize(
+    "case", ["kept", "deferred", "stopped", "unread", "state unread"]
+)
 @pytest.mark.parametrize("volts", ["none", 5.0])
 async def test_a_raise_that_drops_the_cap_finishes_after_the_rename(
     bench, capped, session, case, volts
 ):
     """A raise that stops managing the cap, to a number or to "none", gets past
     the rename on every path that leaves the cap: one kept tighter, one a
-    waiting turn-off deferred or stopped, one the follow couldn't read. Its
-    result and journal say done, and no notice shows "none" as a voltage
-    (Astra's reproduction, with that last check added)."""
+    waiting turn-off deferred or stopped, one whose value or state the follow
+    couldn't read. Its result and journal say done, and no notice shows "none" as a
+    voltage (Astra's reproduction, with that last check added)."""
     async with bench() as (app, sim, path, client):
         panel_on(sim, "CH1")
 
@@ -1390,8 +1397,11 @@ async def test_a_raise_that_drops_the_cap_finishes_after_the_rename(
         if case == "kept":
             sim.panel_set_vlimit(capped, 2.0, True)
             result = await write()
-        elif case == "unread":
-            undo = garble_caps_after_the_rename(app, sim, capped, read_back=False)
+        elif case.endswith("unread"):
+            query = "VOLTAGE:LIMIT" + (":STATE?" if case == "state unread" else "?")
+            undo = garble_caps_after_the_rename(
+                app, sim, capped, read_back=False, unread=query
+            )
             try:
                 result = await write()
             finally:
@@ -1415,7 +1425,7 @@ async def test_a_raise_that_drops_the_cap_finishes_after_the_rename(
         assert not result.is_error, text(result)
         assert op["status"] == "done", op
         followed = op["outcome_detail"]["followed"][capped]
-        assert followed == ("left" if case == "unread" else case), op
+        assert followed == ("left" if case.endswith("unread") else case), op
         assert "none V" not in text(result), text(result)
 
 

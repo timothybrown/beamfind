@@ -363,19 +363,23 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
 
 
 @pytest.mark.parametrize(
-    ("change", "missing"),
-    [({"volts": 4}, ["4 V"]), ({"supply_volts_cap": False}, [])],
-    ids=["move", "drop"],
+    ("found", "change", "missing"),
+    [
+        (6, {"volts": 4}, ["4 V"]),
+        (3, {"volts": 4}, []),  # within the new limit as it is
+        (6, {"supply_volts_cap": False}, []),
+    ],
+    ids=["down", "up", "drop"],
 )
 @pytest.mark.parametrize("last", ["unknown", "live"])
 async def test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off(
-    bench, monkeypatch, last, change, missing
+    bench, monkeypatch, last, found, change, missing
 ):
     """CH1 reads off. Just before the raise would write its cap, CH1 can't be read, or
     is turned on at the panel: the cap stays as it was, and is said to be missing if
-    the bench file still asks for one."""
+    it is looser than the bench file asks."""
     async with bench(audit=True, volts=3) as (app, sim, _, client):
-        sim.panel_set_vlimit("CH1", 6, True)
+        sim.panel_set_vlimit("CH1", found, True)
         query = SequenceContext.query
 
         def on_after_its_reading(ctx, entry, *args):
@@ -391,7 +395,7 @@ async def test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off(
         monkeypatch.setattr(SequenceContext, "query", on_after_its_reading)
         result = await raise_to(app, client, {"CH1": change})
         cap = sim.channels["CH1"]
-        assert (cap.vlimit, cap.vlimit_on) == (6, True)
+        assert (cap.vlimit, cap.vlimit_on) == (found, True)
         assert not result.is_error, text(result)
         assert sim.live() == ({"CH1"} if last == "live" else set())
         assert targets(await supply_notices(client)) == missing
