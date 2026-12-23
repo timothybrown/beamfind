@@ -100,8 +100,8 @@ follows. Last, the audit log records a ``restart`` event, best effort: a failure
 logged and the stop stands.
 
 **Stopping** (rulings R36 and R50). On SIGTERM or SIGINT, ``app.stop(drain_s)`` sets
-``draining``, so every new call but a stop (``bench_safe`` or an instrument's own) is refused as the service
-restarting, and drains the workers, while ``serve`` keeps accepting and serving
+``draining``, so every new call but a stop (``bench_safe`` or an instrument's own)
+is refused as the service restarting, and drains the workers, while ``serve`` keeps accepting and serving
 connections: a reconnecting bridge still reaches those, and is refused
 anything else. A drain_if_idle hold ends there: this drain is for good. Once drained it waits up to ``REPLY_S`` for the calls still in flight
 to be answered, so a client hears how its call ended; only then is ``serve``

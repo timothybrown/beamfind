@@ -401,7 +401,8 @@ def _internal(attempt: _Attempt, app: App) -> str:
     started and isn't read-only (or names units it writes), what it may have changed
     and what to check (ruling R44). Fixed words, and only the names of units the
     bench file has, each once: never the error's text or the arguments'. A unit's
-    status tool is named only if the registry has it. A turn-off names the way past it."""
+    status tool is named only if the registry has it. A turn-off that failed also
+    names bench_safe and the panel."""
     targets = attempt.units or []
     if not attempt.started or not (targets or attempt.writes):
         return INTERNAL_ERROR

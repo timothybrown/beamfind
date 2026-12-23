@@ -16,8 +16,8 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
 - the service: its ``start`` and its ``stop``, with whether it called that clean for
   this load, each worker item (``call``, then ``end``), each journal intent once
   synced and each outcome, each ``bench_safe`` begun, each of the load's own stops
-  accepted (``stopped``, which ends its cover and no grant), and the bench file's limits as
-  each is published;
+  accepted (``stopped``, which ends its cover and no grant), and the bench file's
+  limits as each is published;
 - the harness: each turn-on asked for, with the arguments that its prompt shows
   (``asked``), each ``bench_arm`` asked for, with its bounds and minutes (``arm``), and
   the name the service gave one that it granted (``grant``), each state of the input
