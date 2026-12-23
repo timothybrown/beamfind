@@ -44,8 +44,9 @@ import anyio
 import pytest
 import test_daemon
 import test_server as srv
-from test_bench_tools import panel_on
+from test_bench_tools import panel_on, quarantine
 from test_daemon import (
+    ARM,
     PROCESS_S,
     RESERVE,
     control,
@@ -568,13 +569,18 @@ def test_status_text_says_what_a_reader_could_miss():
     assert f"{stamp} supply_output_on" in text
 
 
-@pytest.mark.parametrize("condition", ["on", "absent", "lease"])
+@pytest.mark.parametrize(
+    "condition", ["on", "draining", "quarantined", "absent", "lease", "grant"]
+)
 async def test_safe_prints_report(bench_app, short_socket_path, capsys, condition):
-    """beamfind safe calls bench_safe, which runs past another session's lease, and
-    prints each instrument's report. An absent one is unknown, never off (exit 1)."""
+    """beamfind safe calls bench_safe and prints each instrument's report. bench_safe
+    is never blocked: it runs while the service drains, on a quarantined instrument,
+    past another session's lease and while another session holds a grant (which it
+    ends). An absent instrument is reported unknown, never off (exit 1)."""
     app = bench_app
     sim = app.sims["supply"]
-    sim.gone = condition == "absent"
+    if condition == "absent":
+        sim.gone = True
     try:
         async with (
             serving(app, short_socket_path),
@@ -583,10 +589,25 @@ async def test_safe_prints_report(bench_app, short_socket_path, capsys, conditio
             await settle(app)
             if condition == "lease":
                 assert not (await c.call_tool("bench_reserve", RESERVE)).is_error
-            panel_on(sim, "CH1")
+            if condition == "grant":
+                assert not (await c.call_tool("bench_arm", ARM)).is_error
+                assert app.arming.snapshot()
+            if condition == "draining":
+                assert await control(short_socket_path, "drain_if_idle") == {
+                    "idle": True
+                }
+            else:
+                panel_on(sim, "CH1")
+            if condition == "quarantined":
+                await quarantine(app, c)
             code, out, err = await run_async(
                 capsys, "safe", "--socket", str(short_socket_path)
             )
+            if condition == "grant":
+                assert app.arming.snapshot() == []
+            if condition == "lease":
+                [lease] = app.leases.snapshot()
+                assert lease["label"] == RESERVE["label"]  # bench_safe leaves it
     finally:
         sim.gone = False
     assert "supply" in out
@@ -614,6 +635,21 @@ def test_safe_with_no_outputs_reports_nothing_checked(monkeypatch, capsys):
         assert "on or unknown" not in err
         if options:
             assert json.loads(out) == report
+
+
+@pytest.mark.parametrize("state", ["on", "unknown"])
+def test_safe_fails_with_one_output_not_off(monkeypatch, capsys, state):
+    """Neither another output nor another instrument that read off makes up for it."""
+    units = {
+        "afg": {"outputs": {"CH1": "off"}},
+        "supply": {"outputs": {"CH1": "off", "CH2": state, "CH3": "off"}},
+    }
+    report = {"all_off": False, "units": units, "notes": []}
+    monkeypatch.setattr(cli, "_ask", lambda *args, **kwargs: report)
+    code, out, err = run(capsys, "safe")
+    assert code == 1
+    assert f"CH2 {state}" in out and "every switchable output read off" not in out
+    assert "not every switchable output read off" in err
 
 
 async def test_log_prints_the_audit_log(bench_app, short_socket_path, capsys):
