@@ -59,6 +59,7 @@ from beamfind.arming import LevelRange
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
+    IDN_FIELD,
     OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
@@ -71,9 +72,9 @@ from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
 from beamfind.sim.kernel import SimDevice
 from beamfind.sim.serial_port import SimLineDevice
-from beamfind.transports.base import AmbiguousIO, Transport
-from beamfind.transports.discovery import open_usbtmc
-from beamfind.transports.serial import LineFraming, LineSettings
+from beamfind.transports.base import AmbiguousIO, ContractViolation, Transport
+from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
+from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
     IDN_ENTRY,
@@ -273,6 +274,44 @@ def status_identity(identity: Identity | None) -> tuple[str | None, str | None]:
     if identity is None:
         return None, None
     return identity.row.idn_model, identity.firmware
+
+
+@dataclass(frozen=True)
+class IdentitySequence:
+    """Everything a family sends to learn who an instrument is, in order:
+
+    1. what opening the link sends by itself: ``opening``, the text the transport
+       reports it by (``opening_clear``), or None for nothing;
+    2. ``*IDN?``, once, and once more only if the reply raised one of ``again_after``,
+       which are replies read to their end, so nothing is left unread;
+    3. the error list, if ``error_list`` names its catalog entry: ``read_errors``
+       asks until it is empty, and returns what was in it from before.
+
+    Setup's first contact sends it whole (``first_contact``), to an instrument that
+    isn't in the bench file yet. An ordinary connection sends the same through the same
+    code: the transport's ``open``, ``ask_identity`` (``Driver.identify``) and, in its
+    set-up, the family's own read of the error list."""
+
+    opening: str | None = None
+    again_after: tuple[type[ContractViolation], ...] = ()
+    error_list: str | None = None
+    read_errors: Callable[[Callable[[], str]], list[str]] | None = None
+
+
+def declared_sequence(cls: type[Driver]) -> IdentitySequence | None:
+    """The sequence ``cls`` declares itself, or None: setup identifies through no
+    other, since a subclass may reach its instrument another way."""
+    return vars(cls).get("identity_sequence")
+
+
+def ask_identity(sequence: IdentitySequence | None, ask: Callable[[], str]) -> str:
+    """The reply to ``*IDN?``, which each ``ask`` sends once, repeated only as
+    ``sequence`` declares. A driver that declares none asks once."""
+    again_after = () if sequence is None else sequence.again_after
+    try:
+        return ask()
+    except again_after:
+        return ask()
 
 
 def untested_notice(
@@ -624,6 +663,10 @@ class Driver:
       ``line_settings_for`` joins to the unit's; None for a USBTMC driver;
     - ``wiring_keys``: the keys every unit's wiring table must have, exactly; None
       for any keys.
+    - ``identity_sequence``: what the family sends to learn who an instrument is
+      (``IdentitySequence``). Setup identifies only through a driver that declares its
+      own: a subclass doesn't take part with the one it inherits. None, the default,
+      asks ``*IDN?`` once on each connection, and setup sends nothing.
 
     How a quarantine ends:
 
@@ -674,6 +717,7 @@ class Driver:
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
     wiring_keys: ClassVar[frozenset[str] | None] = None
+    identity_sequence: ClassVar[IdentitySequence | None] = None
     simulator: ClassVar[
         Callable[
             [UnitConfig, Path | None, str | None, str | None],
@@ -761,6 +805,16 @@ class Driver:
                 f"the {cls.model} driver lists no USB IDs: it opens its own transport"
             )
         return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
+
+    @classmethod
+    def transport_to(cls, node: DeviceNode, settings: LineSettings | None) -> Transport:
+        """The transport ``open_transport`` makes, unopened, to a device already found,
+        so one that isn't in the bench file is reached the same way. ``settings`` is
+        a serial line's, and None for USBTMC. A family that overrides
+        ``open_transport`` and declares an ``identity_sequence`` overrides both."""
+        if cls.transport_kind == "serial":
+            raise NotImplementedError(f"the {cls.model} driver opens its own transport")
+        return usbtmc_transport(node, cls.stb_mode)
 
     @classmethod
     def line_settings_for(cls, unit: UnitConfig) -> LineSettings:
@@ -979,7 +1033,8 @@ class Driver:
         """Check that the instrument is the one the bench file names, from
         ``*IDN?`` (``check_identity``), and return its identity. Nothing is written
         to it before this passes (Design 5.2)."""
-        return self.check_identity(ctx.query(IDN_ENTRY))
+        ask = partial(ctx.query, IDN_ENTRY)
+        return self.check_identity(ask_identity(self.identity_sequence, ask))
 
     def check_identity(self, reply: str) -> Identity:
         """The identity an ``*IDN?`` reply names, if it is this unit's: four fields,
@@ -988,45 +1043,83 @@ class Driver:
         version; and no ``row_problem``. Otherwise ToolError, naming every field
         that failed. The worker checks every ``*IDN?`` reply on a connection with
         it, so it does no I/O."""
-        unit = self.unit.name
-        fields = [field.strip(self.idn_padding) for field in reply.split(",")]
+        expected = self.unit.instrument_serial
+
+        def serial_problem(serial: str) -> str | None:
+            if serial == expected:
+                return None
+            return f"serial: expected {expected!r}, found {serial!r}"
+
+        return self._identity_in(
+            reply, self.unit.name, serial_problem, self.row_problem
+        )
+
+    @classmethod
+    def found_identity(cls, reply: str) -> Identity:
+        """The identity an ``*IDN?`` reply names when no bench file entry says whose
+        it should be: ``check_identity``'s checks, without the entry's. ``serial`` is
+        what an entry's ``instrument_serial`` must say for ``check_identity`` to accept
+        the same reply. No I/O. A family whose ``check_identity`` reads the reply its
+        own way overrides both."""
+
+        def serial_problem(serial: str) -> str | None:
+            if IDN_FIELD.fullmatch(serial):
+                return None
+            return f"serial: the bench file can't hold {serial!r}"
+
+        return cls._identity_in(reply, None, serial_problem, lambda row: None)
+
+    @classmethod
+    def _identity_in(
+        cls,
+        reply: str,
+        unit: str | None,
+        serial_problem: Callable[[str], str | None],
+        row_problem: Callable[[ModelRow], str | None],
+    ) -> Identity:
+        """``check_identity`` for ``unit``, or ``found_identity`` with None."""
+        next_step = None if unit is None else IDENTITY_NEXT_STEP
+        fields = [field.strip(cls.idn_padding) for field in reply.split(",")]
         if len(fields) != 4:
             raise ToolError(
-                f"{unit}'s *IDN? read {reply!r}, not the four fields maker, model,"
-                " serial and firmware",
+                f"{unit or 'the instrument'}'s *IDN? read {reply!r}, not the four"
+                " fields maker, model, serial and firmware",
                 unit=unit,
                 command="*IDN?",
-                next_step=IDENTITY_NEXT_STEP,
+                next_step=next_step,
             )
         maker, model, serial, field = fields
         wrong = []
-        row = self.row_for(maker, model)
+        row = cls.row_for(maker, model)
         if row is None:
-            wrong.append(self._unlisted(maker, model))
-        if serial != self.unit.instrument_serial:
-            wrong.append(
-                f"serial: expected {self.unit.instrument_serial!r}, found {serial!r}"
-            )
-        firmware = self.parse_firmware(field)
+            wrong.append(cls._unlisted(maker, model))
+        problem = serial_problem(serial)
+        if problem is not None:
+            wrong.append(problem)
+        firmware = cls.parse_firmware(field)
         if not firmware:
             wrong.append(f"firmware: {field!r} doesn't read as a firmware version")
-        problem = None if row is None else self.row_problem(row)
+        problem = None if row is None else row_problem(row)
         if problem is not None:
             wrong.append(problem)
         if wrong:
+            what = (
+                f"the {cls.family_label} driver can't use this instrument"
+                if unit is None
+                else f"{unit} isn't the instrument the bench file names"
+            )
             raise ToolError(
-                f"{unit} isn't the instrument the bench file names: {'; '.join(wrong)}",
+                f"{what}: {'; '.join(wrong)}",
                 unit=unit,
                 command="*IDN?",
-                next_step=IDENTITY_NEXT_STEP,
+                next_step=next_step,
             )
         return Identity(row, serial, firmware)
 
-    def _unlisted(self, maker: str, model: str) -> str:
+    @classmethod
+    def _unlisted(cls, maker: str, model: str) -> str:
         """Why no row fits: the model under another maker, or not listed at all."""
-        makers = sorted(
-            {row.idn_maker for row in self.models if row.idn_model == model}
-        )
+        makers = sorted({row.idn_maker for row in cls.models if row.idn_model == model})
         if makers:
             expected = " or ".join(repr(known) for known in makers)
             return f"maker: expected {expected} for model {model!r}, found {maker!r}"
@@ -1312,6 +1405,7 @@ def _check_framework(cls: type[Driver]) -> None:
         raise TypeError(f"{name} must implement {', '.join(missing)}")
     check_hooks(cls, Driver, _HOOKS)
     _check_transport(cls, name)
+    _check_identity_sequence(cls, name)
     if cls.local_key is not None and inherits(cls, Driver, "hand_back"):
         raise TypeError(
             f"{name} has a local_key ({cls.local_key!r}), so it has a remote mode to"
@@ -1384,6 +1478,34 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         )
     if problems:
         raise TypeError(f"{name} is a serial driver, so it must {'; '.join(problems)}")
+
+
+def _check_identity_sequence(cls: type[Driver], name: str) -> None:
+    """A driver that declares its own ``identity_sequence`` reaches an instrument that
+    isn't in the bench file the same way as one that is: it declares what its serial
+    framing sends on opening, and each override of a method for a unit comes with one
+    of the method setup calls in its place."""
+    sequence = declared_sequence(cls)
+    if sequence is None:
+        return
+    problems = []
+    if cls.line_framing is not None:
+        byte = cls.line_framing.clear_byte
+        sent = None if byte is None else _clear_name(byte)
+        if sequence.opening != sent:
+            problems.append(f"declare opening={sent!r}, what its line_framing sends")
+    for for_unit, for_setup in (
+        ("open_transport", "transport_to"),
+        ("check_identity", "found_identity"),
+    ):
+        # The first class to define either one must define setup's.
+        first = next(c for c in cls.__mro__ if {for_unit, for_setup} & vars(c).keys())
+        if for_setup not in vars(first):
+            problems.append(f"override {for_setup} with {for_unit}")
+    if problems:
+        raise TypeError(
+            f"{name} declares an identity_sequence, so it must {'; '.join(problems)}"
+        )
 
 
 def _opens_a_unit(opener: object) -> bool:
@@ -1544,6 +1666,18 @@ def _model_row(row: object) -> bool:
     )
 
 
+def _sequence(value: IdentitySequence) -> bool:
+    return (
+        (value.opening is None or _words(value.opening))
+        and isinstance(value.again_after, tuple)
+        and all(_is_subclass(e, ContractViolation) for e in value.again_after)
+        and (
+            value.error_list is value.read_errors is None
+            or (_words(value.error_list) and callable(value.read_errors))
+        )
+    )
+
+
 _IDN_FIELD = "an *IDN? field: text, with no commas or surrounding spaces"
 _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "model": (
@@ -1626,6 +1760,14 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "line_framing": (
         "None or a LineFraming",
         lambda v: v is None or isinstance(v, LineFraming),
+    ),
+    "identity_sequence": (
+        (
+            "None or an IdentitySequence: opening None or non-empty text, again_after a"
+            " tuple of ContractViolation classes, and error_list and read_errors both"
+            " given or neither"
+        ),
+        lambda v: v is None or (isinstance(v, IdentitySequence) and _sequence(v)),
     ),
     "wiring_keys": (
         (

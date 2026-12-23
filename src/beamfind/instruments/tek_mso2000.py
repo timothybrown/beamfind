@@ -82,7 +82,7 @@ import numpy as np
 from beamfind.catalog.model import WIRE_INFIX, Form
 from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.numbers import Sentinel, parse_nr3
 from beamfind.scope.configure import check_averages, check_models, check_offset
 from beamfind.scope.driver import (
@@ -667,6 +667,7 @@ class TekMSO2000Family(ScopeDriver):
     vid = "0699"
     catalog_file = "tek_mso2000.json"
     stb_mode = StbMode.NONE
+    identity_sequence = IdentitySequence()
     simulator = _simulator
     family_label = "Tek MSO/DPO2000"
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH

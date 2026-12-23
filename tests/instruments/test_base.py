@@ -33,6 +33,7 @@ from beamfind.instruments.base import (
     CallContext,
     Driver,
     Identity,
+    IdentitySequence,
     ModelRow,
     SafeReport,
     ToolError,
@@ -1480,6 +1481,10 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("direct_sequence_s", math.inf),
         ("direct_sequence_s", "30"),
         ("limits_model", {"volts": "ceiling"}),
+        ("identity_sequence", "*IDN?"),
+        # Never again after a fault, which may have left a reply unread.
+        ("identity_sequence", IdentitySequence(again_after=(AmbiguousIO,))),
+        ("identity_sequence", IdentitySequence(error_list="system.error")),
     ],
 )
 def test_class_attributes_are_checked(attribute, value):
@@ -2179,6 +2184,14 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         bad = type("Bad", (SerialMeter,), {"model": "bad", attribute: value})
         with pytest.raises(TypeError, match=attribute):
             check_driver(bad)
+    # A sequence for setup: its framing sends Ctrl-C, and it overrides open_transport.
+    for opening, wanted in (
+        (None, "must declare opening='<clear byte 0x03>'"),
+        ("<clear byte 0x03>", "must override transport_to with open_transport$"),
+    ):
+        sequence = {"identity_sequence": IdentitySequence(opening=opening)}
+        with pytest.raises(TypeError, match=wanted):
+            check_driver(type("Bad", (SerialMeter,), {"model": "bad", **sequence}))
     with pytest.raises(TypeError, match="line_framing must be None"):
         check_driver(
             type("Bad", (Psu,), {"model": "bad", "line_framing": LineFraming()})

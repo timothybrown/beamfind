@@ -1,7 +1,7 @@
-"""Who an instrument is, asked by an ordinary connection.
+"""Who an instrument is, asked by an ordinary connection and by setup.
 
-``BEFORE`` is what each family's link carries when a connection asks, recorded from the
-code at 12ba7679. Each line gives the time, what reached the port and the timeout then
+``BEFORE`` is what each family's link carried when only a connection asked, recorded from
+the code at 12ba7679. Each line gives the time, what reached the port and the timeout then
 in force, so a changed byte, order or wait shows.
 """
 
@@ -12,17 +12,26 @@ import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig, load_bench
-from beamfind.instruments.base import ToolError
+from beamfind.first_contact import first_contact
+from beamfind.instruments import fluke45
+from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
+from beamfind.transports import discovery, owon_oel
 from beamfind.transports.base import AmbiguousIO, TransportError
+from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.owon_oel import SpoiledReply
+from beamfind.transports.serial import LineSettings
+from beamfind.transports.usbtmc import StbMode
+from beamfind.workers import Health
 from tests.test_generator_grants import SleepingClock
 from tests.test_server import running, settle
 
 pytestmark = pytest.mark.anyio
 
 EXAMPLE = load_bench(Path(__file__).resolve().parents[1] / "deploy/bench.example.toml")
+NODE = DeviceNode(Path("/dev/found"), "1-2", "", "", "")
+BAUD = {"meter": 9600, "load": 115200}
 
 
 def lose_reply(sim):
@@ -59,9 +68,8 @@ class Case(NamedTuple):
     change: object  # what is done to the simulated instrument first
     asked: list[str]  # the link until the identity is read or lost
     connection: list[str]  # then an ordinary connection's
-    # What setup may send in place of ``connection``, once it can ask, and its failure.
-    setup: list[str]
-    failure: type[Exception] | None = None
+    setup: list[str]  # and setup's, which is all that it sends
+    failure: type[Exception] | None = None  # what setup raises
 
 
 RESYNC = [
@@ -274,20 +282,51 @@ def link(monkeypatch, clock):
     return lines
 
 
-def bench(tmp_path, clock, unit) -> App:
+def bench(tmp_path, clock, unit, *, sim=None, **changes) -> App:
     """The service with one instrument of the example bench file, simulated."""
     return App(
         BenchConfig(
-            units={unit: EXAMPLE.units[unit]},
+            units={unit: EXAMPLE.units[unit].model_copy(update=changes)},
             state_dir=tmp_path,
         ),
         simulate=True,
+        sims=None if sim is None else {unit: sim},
         monotonic=clock.monotonic,
         boot=clock.boot,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,
     )
+
+
+def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None):
+    """Setup's first contact with ``sim``, through the family's real transport, on a
+    simulated port and clock."""
+
+    def usb(path):
+        assert path == NODE.path
+        return SimKernelPort(sim, clock=clock.monotonic, sleep=clock.sleep)
+
+    def serial(node, settings, **lines):
+        assert node == NODE
+        return SimSerialPort(sim, settings, clock=clock.monotonic, sleep=clock.sleep)
+
+    monkeypatch.setattr(discovery, "FdKernelPort", usb)
+    monkeypatch.setattr(fluke45, "open_serial_port", serial)
+    monkeypatch.setattr(owon_oel, "open_serial_port", serial)
+    settings = None
+    if cls.transport_kind == "serial":
+        baud = BAUD["load" if cls.model == "owon_oel" else "meter"]
+        settings = LineSettings(baud, 8, "none", 1, "none", cls.line_framing)
+
+    def found():
+        transport = cls.transport_to(NODE, settings)
+        transport._clock, transport._sleep = clock.monotonic, clock.sleep
+        if cls.model == "tek_mso2000":
+            transport.stb_mode = StbMode.POLL  # barred, it polls no status byte
+        return transport
+
+    return first_contact(cls, found, audit=audit, clock=clock.monotonic)
 
 
 @pytest.mark.parametrize("name", BEFORE)
@@ -301,3 +340,69 @@ async def test_a_connection_sends_what_it_always_has(name, tmp_path, clock, link
         expected = case.asked + case.connection
         ended = expected[-1].endswith("close")
         assert (link if ended else link[: len(expected)]) == expected
+
+
+@pytest.mark.parametrize("name", BEFORE)
+def test_setup_sends_the_same_and_nothing_else(
+    name, tmp_path, clock, link, monkeypatch
+):
+    case = BEFORE[name]
+    app = bench(tmp_path, clock, case.unit)
+    cls, sim = type(app.drivers[case.unit]), app.sims[case.unit]
+    if case.change is not None:
+        case.change(sim)
+    audited = []
+    if case.failure is not None:
+        with pytest.raises(case.failure):
+            ask(cls, sim, clock, monkeypatch)
+    else:
+        found = ask(cls, sim, clock, monkeypatch, lambda *sent: audited.append(sent))
+        assert found.identity.row in cls.models and found.identity.bench_checked
+        assert found.identity.serial == EXAMPLE.units[case.unit].instrument_serial
+        assert found.errors == ()
+        # What opening the link sent is audited too, as on a connection.
+        assert audited[0][0] == (cls.identity_sequence.opening or "*IDN?")
+    assert link == case.asked + case.setup
+
+
+@pytest.mark.parametrize("unit", ["afg", "meter"])
+async def test_an_instrument_setup_identified_connects_cleanly(
+    unit, tmp_path, clock, monkeypatch
+):
+    app = bench(tmp_path, clock, unit)
+    cls, sim = type(app.drivers[unit]), app.sims[unit]
+    if unit == "meter":
+        sim.set_extra_serial_digit(4)
+    found = ask(cls, sim, clock, monkeypatch)
+    # The seven digits on a DMM4020's label, whatever it added to them.
+    assert found.identity.serial == "1234567"
+    app = bench(tmp_path, clock, unit, sim=sim, instrument_serial=found.identity.serial)
+    async with running(app):
+        await settle(app)
+        state = app.workers[unit].state
+        assert state.health is Health.OK
+        # A resync's leftover interruption (-410), had setup left one, would be here.
+        assert not [note for note in state.connection_notes if "-410" in note]
+
+
+@pytest.mark.parametrize(
+    ("unit", "declared", "sent"),
+    [
+        # Inherited: a subclass may reach its instrument another way.
+        ("supply", {}, []),
+        # The resync isn't declared, so nothing follows it.
+        (
+            "afg",
+            {"identity_sequence": IdentitySequence()},
+            [*RESYNC[:-2], "6.35 close"],
+        ),
+    ],
+)
+def test_setup_goes_by_what_the_driver_itself_declares(
+    unit, declared, sent, tmp_path, clock, link, monkeypatch
+):
+    app = bench(tmp_path, clock, unit)
+    cls = type("Changed", (type(app.drivers[unit]),), declared)
+    with pytest.raises(ToolError, match="declares"):
+        ask(cls, app.sims[unit], clock, monkeypatch)
+    assert link == sent

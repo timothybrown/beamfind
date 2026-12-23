@@ -12,12 +12,20 @@ panel has control. It is never a reading.
 import re
 import time
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand, quantize
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import Identity, OutputState, ToolError, untested_notice
+from beamfind.instruments.base import (
+    Identity,
+    IdentitySequence,
+    OutputState,
+    ToolError,
+    ask_identity,
+    untested_notice,
+)
 from beamfind.load.approval import high
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
@@ -32,6 +40,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.owon_oel import LINE_FRAMING, OwonOELTransport, SpoiledReply
+from beamfind.transports.serial import LineSettings
 from beamfind.workers import IDN_ENTRY, Refused, SequenceContext
 
 COMPACT: Final = "compact"
@@ -202,6 +211,7 @@ class OwonOELFamily(LoadDriver):
     transport_kind = "serial"
     allow_usb_port = True  # the load's USB port reports no serial number
     line_framing = LINE_FRAMING
+    identity_sequence = IdentitySequence(again_after=(SpoiledReply,))
     sim_transport = OwonOELTransport
     serial_preview_settings = _PORT | _LINE
 
@@ -229,7 +239,14 @@ class OwonOELFamily(LoadDriver):
                 f"no USB serial port {unit.usb_vid}:{unit.usb_pid} with serial"
                 f" {unit.usb_serial!r} is plugged in"
             )
-        return OwonOELTransport.for_node(node, cls.line_settings_for(unit))
+        return cls.transport_to(node, cls.line_settings_for(unit))
+
+    @classmethod
+    def transport_to(
+        cls, node: discovery.DeviceNode, settings: LineSettings | None
+    ) -> Transport:
+        assert settings is not None
+        return OwonOELTransport.for_node(node, settings)
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
         """None for the front port with the verified line settings."""
@@ -295,7 +312,7 @@ class OwonOELFamily(LoadDriver):
             return None
 
     def read_identity(self, ctx: SequenceContext) -> str:
-        return self._query(ctx, IDN_ENTRY)
+        return ask_identity(self.identity_sequence, partial(ctx.query, IDN_ENTRY))
 
     def read_input(self, ctx: SequenceContext) -> str | None:
         """None when the query failed. Keep a local reply for the takeover check."""

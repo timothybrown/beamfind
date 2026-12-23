@@ -251,6 +251,11 @@ def open_usbtmc(
         raise DeviceGone(
             f"no USBTMC device {_ids(vid, pids)} with serial {usb_serial!r}"
         )
+    return usbtmc_transport(node, stb_mode)
+
+
+def usbtmc_transport(node: DeviceNode, stb_mode: StbMode) -> UsbtmcTransport:
+    """An unopened transport to ``node``, which it keeps (``device``)."""
 
     def open_port() -> KernelPort:
         try:
