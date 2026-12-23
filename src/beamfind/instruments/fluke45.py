@@ -32,7 +32,8 @@ The session: the connect sequence (``on_connect``: ``*ESR?``, ``PRINT 0``, LOCS)
 the start of every sequence (``_start``: ``*ESR?``'s power-on bit, read in one
 place, then the comparison with what Beamfind last set or read, and REMS for a
 change), the hand-back's LOCS, and the one recovery attempt (``recover``: Ctrl-C,
-then ``*IDN?``; otherwise the meter is absent, never quarantined).
+then ``*IDN?``, and the same comparison at once if a session held the meter;
+otherwise the meter is absent, never quarantined).
 """
 
 import contextlib
@@ -1450,9 +1451,15 @@ class Fluke45Family(MeterDriver):
         )
         if why is not None:
             self._held_line_dropped(ctx, why)
-            said += f". That counts as the panel taken back: {why}"
+            said += (
+                f". That counts as the panel taken back: {why}. Changes to its"
+                " settings wait for bench_reclaim"
+            )
         elif held:
-            said += ". Every setting still reads as before, so the session goes on"
+            said += (
+                ". Every setting Beamfind compares still reads as before, so the"
+                " session goes on"
+            )
         ctx.note(said)
         return Health.OK
 
@@ -1469,7 +1476,7 @@ class Fluke45Family(MeterDriver):
             # Reading it clears it, so a power cycle's bit can have gone with it.
             return "a power cycle may have been reported in that answer"
         if self._lost_one:
-            return "it is the second one lost, as opening panel menus does"
+            return "it is the second answer lost in this hold"
         self._lost_one = True
         self._set_up_link(ctx)
         fresh = self._configuration(ctx, self._number(ctx, "trigger"))

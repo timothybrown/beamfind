@@ -729,10 +729,13 @@ async def check_a_lost_prompt_recovers_once_and_names_the_menu(
         assert rig.health is Health.OK
         assert rig.worker.takeovers() == 0 and rig.worker.state.remote == "held"
         await rig.set(panel.setting)  # nothing changed at the panel: it goes on
-        lose(rig)
-        with pytest.raises(AmbiguousIO):
-            await rig.query(panel.query)
-        assert rig.worker.takeovers() == 1
+        for _ in range(2):  # the second one of this hold, then the first of the next
+            lose(rig)
+            with pytest.raises(AmbiguousIO):
+                await rig.query(panel.query)
+            assert rig.worker.takeovers() == 1
+            rig.hold = "held"  # reclaimed
+            await rig.set(panel.setting)
     # Someone at the panel around the lost answer: the recovery finds it itself.
     # A power cycle leaves every setting as it was here, but the lost line is the
     # one that would have reported it.
