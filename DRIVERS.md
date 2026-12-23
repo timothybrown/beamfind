@@ -497,6 +497,11 @@ says. If `validate_unit` (or a load's `unit_problem`) refuses some USB IDs or li
 `line_problem` too, so that setup opens no port for an entry that couldn't be added. `check_driver` can't
 check either of these.
 
+If the instrument's menu has several baud rates, list them in `menu_speeds` under each of the driver's
+names, the factory's first. One approval can then cover them all: `bench_identify_port` sends the clear
+byte once at each, on one opening of the port, and `*IDN?` only at the first that gives `=>`. This needs a
+`clear_byte`, prompts and a `SerialTransport`. The prompt calls the first one, at 8N1, the factory setting.
+
 ### Implement the hooks
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family

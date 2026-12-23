@@ -10,6 +10,7 @@ import sys
 import termios
 import time
 import tomllib
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
@@ -23,11 +24,12 @@ from beamfind.setup_tools import IdentifyPortArgs
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
+from beamfind.transports import serial
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.workers import Authority
 from tests.test_app_swap import write_bench
 from tests.test_first_contact import lose_reply
-from tests.test_server import new_session, settle, text
+from tests.test_server import new_session, settle, text, wait_for
 from tests.test_setup_tools import drop_in_meter, edit, edited, served, table
 from tests.transports.test_discovery import FakeTtys
 
@@ -41,6 +43,13 @@ RAISES = "Opening this port raises DTR and RTS, which resets some boards."
 LOWERS = (
     "Beamfind lowers DTR and RTS on this port. They may pulse as it opens, which resets"
     " some boards."
+)
+CTRL_C = "Ctrl-C. If that's answered, *IDN? once. Nothing else."
+AT_EACH = (
+    "Ctrl-C once at each speed, in this order: baud, then other_speeds. A meter set to"
+    " another speed gets it as noise. No speed is tried after the first that's answered,"
+    " which gets *IDN? once. Nothing else. It can take about 1 s for each speed. 9600 8N1 is"
+    " the factory setting, not read from the menu."
 )
 LOAD_TABLE = """
 [units.load]
@@ -82,9 +91,20 @@ class Port(SimSerialPort):
         sim = self.cables.behind[self.port]
         super().__init__(sim, self.lines, clock=time.monotonic, sleep=time.sleep)
 
+    @property
+    def baudrate(self):
+        return self.settings.baud
+
+    @baudrate.setter
+    def baudrate(self, baud):
+        self.cables.log.append(baud)
+        self.settings = replace(self.settings, baud=baud)
+
     def write(self, data):
         self.cables.log.append(bytes(data))
-        return super().write(data)
+        super().write(data)
+        self._received += self.cables.as_it_sends() or b""
+        return len(data)
 
     def close(self):
         self.cables.log.append("close")
@@ -95,15 +115,17 @@ class Port(SimSerialPort):
 
 
 class Cables(FakeTtys):
-    """``log`` has every open, write and close of a port, in order."""
+    """``log`` has every open, write, change of speed and close of a port, in order.
+    What ``as_it_sends`` returns comes back after a write, whatever the speed."""
 
     def __init__(self, tmp_path, monkeypatch):
         super().__init__(tmp_path / "sys")
-        self.behind, self.log, self.as_it_opens = {}, [], lambda: None
+        self.behind, self.log = {}, []
+        self.as_it_opens = self.as_it_sends = lambda: None
         self.dev.mkdir()
         monkeypatch.setattr(setup_tools, "DEV_ROOT", self.dev)
-        serial = SimpleNamespace(Serial=partial(Port, self))
-        monkeypatch.setitem(sys.modules, "serial", serial)
+        pyserial = SimpleNamespace(Serial=partial(Port, self))
+        monkeypatch.setitem(sys.modules, "serial", pyserial)
         monkeypatch.setattr(termios, "tcgetattr", lambda fd: [0] * 7)
         monkeypatch.setattr(termios, "tcsetattr", lambda *args: None)
         # Only Linux says which start of the computer this is.
@@ -140,6 +162,8 @@ async def approved(client, usb_path, driver, **changes) -> dict:
     model = {"dmm4020": "TEKTRONIX DMM4020", "owon_oel": "OWON OEL1520"}.get(driver)
     rows = [row for row in scan["supported"] if model in row["models"]]
     words = {name: rows[0][name] or "" if rows else "" for name in ("sends", "note")}
+    if rows and "other_speeds" in changes:
+        words["sends"] = rows[0]["sends_with_other_speeds"] or ""
     line = {**LINE, "baud": BAUD.get(driver, 9600)}
     call = {**words, **line, "driver": driver}
     return {**call, "cable": port["cable"], "port": port["node"], **changes}
@@ -209,6 +233,18 @@ REFUSED = {
     "another cable": ("1-3", "owon_oel", {}, "the load's own USB port"),
     "sends": ("1-3", "dmm4020", {"sends": "*IDN? once. Nothing else."}, "own words"),
     "note": ("1-3", "dmm4020", {"note": LOWERS}, "own words"),
+    # A list of speeds.
+    "speed": ("1-3", "dmm4020", {"other_speeds": [4800, 38400]}, "300, not 38400"),
+    "first speed": ("1-3", "dmm4020", {"baud": 38400, "other_speeds": [300]}, "not 38"),
+    "a Fluke 45's": ("1-3", "fluke45", {"other_speeds": [19200]}, "300, not 19200"),
+    "speed twice": ("1-3", "dmm4020", {"other_speeds": [300, 9600]}, "speed once"),
+    "a load's": ("1-4", "owon_oel", {"other_speeds": [9600]}, "no list of speeds"),
+    "native USB": ("1-8", "dmm4020", {"other_speeds": [4800]}, "ignores the speed"),
+    "one speed's words": (
+        *("1-3", "dmm4020"),
+        *({"other_speeds": [4800], "sends": CTRL_C}, "own words"),
+    ),
+    "a list's words": ("1-3", "dmm4020", {"sends": AT_EACH}, "own words"),
 }
 
 
@@ -222,6 +258,7 @@ async def test_a_port_that_isnt_as_approved_is_never_opened(tmp_path, cables):
         ids = {**FTDI, "serial": f"A{minor}"}
         cables.plug(f"ttyUSB{minor}", port, SimDMM4020(), **ids)
     cables.plug("ttyACM0", "1-7", SimDMM4020(), vid="05e6", pid="2230", serial="S1")
+    cables.plug("ttyACM1", "1-8", SimDMM4020(), **{**FTDI, "serial": "A8"})
     async with served(path) as (app, client):
         app.scan_root = cables.root
         await settle(app)
@@ -245,10 +282,9 @@ async def test_a_port_that_isnt_as_approved_is_never_opened(tmp_path, cables):
         # The scan says so too, of a cable that can't be asked about.
         ports = edited(await client.call_tool("bench_scan"))["serial_ports"]
         offered = {p["usb_path"]: "that lists its model" in str(p) for p in ports}
-        assert [port for port, can in offered.items() if can] == ["1-4", "1-3"]
+        assert [port for port, can in offered.items() if can] == ["1-8", "1-4", "1-3"]
 
 
-CTRL_C = "Ctrl-C. If that's answered, *IDN? once. Nothing else."
 ONCE_MORE = (
     "*IDN? once, and once more only if another message garbles the reply. Nothing else."
 )
@@ -337,6 +373,66 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         log = edited(await client.call_tool("bench_log", {"limit": 200}))["records"]
         audited = [record["command"] for record in log if record.get("unit") == "1-3"]
         assert len(audited) == cables.log.count("close") * len(sent)
+
+
+SPEEDS = [9600, 19200, 4800, 2400, 1200, 600, 300]  # a DMM4020's, as they're tried
+
+
+@pytest.mark.parametrize(
+    ("meter_at", "meanwhile", "tried", "says"),
+    [
+        (9600, None, 1, "answered at 9600 baud"),
+        (300, None, 7, "answered at 300 baud"),
+        (None, None, 7, "9600, 19200, 4800, 2400, 1200, 600 and 300 baud"),
+        # Another device that says so, and a few bytes that could be anything.
+        (None, b"\r\nKeyboardInterrupt\r\n>>> ", 1, "what's on this cable"),
+        (4800, b"\xf8?>\r\nlogin: ", 3, "login: ' came back at 9600 baud"),
+        (4800, "stop", 1, "Beamfind is restarting"),
+        (4800, "cancel", 1, None),
+    ],
+)
+async def test_each_speed_approved_is_tried_once_until_one_answers(
+    meter_at, meanwhile, tried, says, tmp_path, cables, monkeypatch
+):
+    """On one opening of the port, and what's on record is the speed that answered."""
+    monkeypatch.setattr(serial, "OPEN_CLEAR_S", 0.1)
+    sim = cables.plug("ttyUSB0", "1-3", SimDMM4020(echo=True), **FTDI)
+    at = LineSettings(meter_at or 9600, 8, "none", 1, "none", LineFraming())
+    sim.turn("line_settings", at)
+    sim.mute(meter_at is None)
+
+    def as_it_sends():
+        if meanwhile == "stop":
+            app.draining = True
+        elif meanwhile == "cancel":
+            anyio.from_thread.run_sync(scope.cancel)
+        elif cables.log.count(b"\x03") == 1:
+            return meanwhile
+
+    cables.as_it_sends = as_it_sends
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = cables.root
+        call = await approved(client, "1-3", "dmm4020", other_speeds=SPEEDS[1:])
+        assert call["sends"] == AT_EACH
+        with anyio.CancelScope() as scope:
+            asked = await ask(client, "1-3", "dmm4020", other_speeds=SPEEDS[1:])
+        await wait_for(lambda: cables.log[-1] == "close")
+        app.draining = False
+        tries = [step for speed in SPEEDS[:tried] for step in (speed, b"\x03")][1:]
+        found = [b"*IDN?\r\n"] if says and meter_at and meanwhile != "stop" else []
+        assert cables.log == ["open, raised", *tries, *found, "close"]
+        log = edited(await client.call_tool("bench_log"))["records"]
+        audited = [record["command"] for record in log if record.get("unit") == "1-3"]
+        assert len(audited) == tried + len(found)
+        if says is not None:
+            assert says in f"{asked['reason']} {asked['notes']}"
+            assert asked["outcome"] == ("identified" if found else "no_answer")
+        if found:
+            assert asked["add"]["baud"] == meter_at
+            rest = {"wiring_date": "2026-12-20", "current_jack": "none"}
+            wired = dict.fromkeys(("volts", "current", "connector"), "nothing")
+            after = {**asked["add"], **rest, "wiring": wired}
+            edited(await edit(client, "meter", after=after))
 
 
 @pytest.mark.parametrize(
