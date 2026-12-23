@@ -455,7 +455,8 @@ with those USB IDs.
 
 `identity_sequence` states everything the family sends to learn who an instrument is, so that setup can
 ask one that isn't in the bench file yet. `bench_identify` sends it to a USBTMC instrument. With `None`,
-the default, each connection asks `*IDN?` once and setup can't identify the instrument.
+the default, each connection asks `*IDN?` once and setup can't identify the instrument, so
+`bench_file_edit` adds it without checking the entry against it, and says so.
 
 - `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
 - `opening` is what opening the link sends by itself, in the words the transport reports it by. For a
