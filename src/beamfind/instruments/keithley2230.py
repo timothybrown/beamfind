@@ -3258,14 +3258,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         try:
             self._select(ctx, name)
         except ToolError as e:
-            channel["live"] = "unknown"  # nothing shows it still off
+            self._read_again(snap, name, "unknown", _bit(ctx.query("output.state")))
             seen.failed(f"{name}'s cap isn't installed: {e.what}")
             return
         master = _bit(ctx.query("output.state"))
         live = self._channel_live(ctx, master)
+        self._read_again(snap, name, live, master)
         if live != "off":
             seen.skip = _CapSkip(live, at_connect)
-            self._not_off_now(snap, name, live, master)
             return
         try:
             lowered = self._write_cap_read_setpoint(
@@ -3274,7 +3274,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         except ToolError as e:
             refused = isinstance(e, _CapEnableRefused)
             if refused:
-                self._not_off_now(snap, name, e.live, e.master)
+                self._read_again(snap, name, e.live, e.master)
             seen.failed(e.what, e.live if refused else None)
             return None
         self._notice(
@@ -3284,16 +3284,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return lowered
 
     @staticmethod
-    def _not_off_now(
+    def _read_again(
         snap: dict[str, Any], name: str, live: OutputState, master: bool | None
     ) -> None:
-        """``name``'s switches, read again, weren't off: ``snap`` takes that for the
-        earlier off, so nothing later in the call goes by it. If the master doesn't
-        read as it did, no other output's off stands either."""
+        """``name``'s switches were read again: ``snap`` takes that for the earlier
+        reading, so nothing later in the call goes by it. If the master doesn't read
+        as it did, no other output's off stands either, unless it is off now: then
+        they are off by it."""
+        changed = master is not False and master != snap["master"]
         for other, channel in snap["channels"].items():
             if other == name:
                 channel["live"] = live
-            elif channel["live"] == "off" and master != snap["master"]:
+            elif channel["live"] == "off" and changed:
                 channel["live"] = "unknown"
         snap["master"] = master
 

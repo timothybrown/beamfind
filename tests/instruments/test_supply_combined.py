@@ -556,6 +556,8 @@ async def test_leaving_a_mode_puts_the_caps_back(bench, managed):
         ("selection failed", "CH3", False),
         ("lit", "CH2", True),
         ("lit", "CH3", True),
+        ("only CH3 lit", "CH3", True),
+        ("selection failed, CH3 lit", "CH3", True),
     ],
 )
 async def test_a_cap_check_that_doesnt_read_off_replaces_the_earlier_off(
@@ -567,12 +569,13 @@ async def test_a_cap_check_that_doesnt_read_off_replaces_the_earlier_off(
         await enter(client, "series")
 
         def spoil(timeout):
-            if fault == "lit":
+            if "lit" in fault:
+                sim.panel_enable("CH2", fault == "lit")
                 sim.panel_enable("CH3", True)
                 sim.panel_press_output()
-            elif fault == "master unread":
+            if fault == "master unread":
                 sim.garble_next("OUTPUT?")
-            else:
+            elif "selection failed" in fault:
                 sim.garble_next("INSTRUMENT:SELECT?")
             return True
 
@@ -590,7 +593,7 @@ async def test_a_cap_check_that_doesnt_read_off_replaces_the_earlier_off(
         written = [] if refused or asked is None else [(asked, "VOLTAGE 2")]
         assert setpoint_writes(sim, mark) == written
         cached = app.workers["supply"].state.snapshot["channels"]
-        if refused or asked is None:
+        if (refused or asked is None) and fault != "only CH3 lit":
             assert cached["CH2"]["live"] != "off"
         if fault != "selection failed":  # CH3's off went by the master too
             assert cached["CH3"]["live"] != "off"
