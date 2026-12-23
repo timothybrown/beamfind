@@ -1639,7 +1639,7 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
     The entry's own ``check_identity`` decides, as it will on the connection after the
     restart. An instrument that setup can't ask, since its driver declares no sequence or
     lists no USB IDs, or drivers that don't ask alike claim it, is added unchecked, which
-    a note says, unless it's one that isn't asked again."""
+    a note says, unless it has answered before or it's one that isn't asked again."""
     root = app.scan_root
     cls, entry = type(driver), driver.unit
     if root is None:  # a simulation
@@ -1660,6 +1660,11 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
         return cls.vid is None or ids in {(cls.vid.lower(), p) for p in cls.pids()}
 
     there = [device for device in map(_usb_device, list_usbtmc(root)) if finds(device)]
+    if len(there) == 1:
+        said = _answer_on_record(app, there[0])
+        if said is not None:
+            _check_reply(driver, said.reply, there[0].usb_path)
+            return []
     loaded = [_loaded_for(app, device) for device in there]
     why = None
     if cls.vid is None:
@@ -1689,24 +1694,20 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
             next_step="have the user leave only one of them plugged in",
         )
     [device] = there
-    said = _answer_on_record(app, device)
-    if said is None:
-        if unit := _entry_for(app, app.config, device):
-            raise ToolError(
-                f"{UNCHANGED} Restart Beamfind first. The instrument was `{unit}`, which"
-                " was removed from the bench file, and Beamfind holds it until it"
-                " restarts.",
-                next_step="call bench_restart, then add it",
-            )
-        if cls.model not in _claimed_by(app, device.vid, device.pid):
-            raise ToolError(
-                f"{UNCHANGED} Beamfind hasn't loaded the {cls.model} driver yet, so it"
-                " can't ask the instrument who it is.",
-                next_step="call bench_restart, then add it",
-            )
-        return device
-    _check_reply(driver, said.reply, device.usb_path)
-    return []
+    if unit := _entry_for(app, app.config, device):
+        raise ToolError(
+            f"{UNCHANGED} Restart Beamfind first. The instrument was `{unit}`, which"
+            " was removed from the bench file, and Beamfind holds it until it"
+            " restarts.",
+            next_step="call bench_restart, then add it",
+        )
+    if cls.model not in _claimed_by(app, device.vid, device.pid):
+        raise ToolError(
+            f"{UNCHANGED} Beamfind hasn't loaded the {cls.model} driver yet, so it"
+            " can't ask the instrument who it is.",
+            next_step="call bench_restart, then add it",
+        )
+    return device
 
 
 def _check_port(app: App, driver: Driver, root: Path) -> None:

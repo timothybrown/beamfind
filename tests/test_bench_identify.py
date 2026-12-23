@@ -698,11 +698,15 @@ async def test_an_add_asks_an_instrument_plugged_in_since(tmp_path, bus):
 async def test_an_instrument_that_gave_no_answer_cant_be_added(tmp_path, bus):
     """Not after a restart either, nor through a driver that setup can't ask through: its
     worker would ask it again. One that such a driver is for, and that never was silent,
-    is added as before, and the result says that nothing checked it."""
+    is added as before, and the result says that nothing checked it, unless it has said
+    who it is."""
     path = example_path(tmp_path)
     ids = {"vid": SCOPE["vid"], "pid": SCOPE["pid"]}
     silent = bus.plug(0, "2-1", says(), serial="A1", **ids)
     other = bus.plug(1, "2-2", says(), serial="A2", **ids)
+    known = says("TEKTRONIX", "MSO2024B", "C3", "FV:v1.56")
+    bus.plug(2, "2-3", known, serial="A3", **ids)
+    record = tmp_path / "state" / setup_record.RECORD_FILE
     entry = {
         "driver": "tek_mso2000",
         "usb_serial": "A1",
@@ -710,19 +714,26 @@ async def test_an_instrument_that_gave_no_answer_cant_be_added(tmp_path, bus):
         "wiring_date": "2026-12-20",
         "wiring": {},
     }
-    for when in ("first", "restarted", "not alike"):
+    for when in ("first", "restarted", "not alike", "crashed"):
         if when == "not alike":
             folder = path.parent / "instruments"
             folder.mkdir()
             (folder / "mine.py").write_text(SHARES_THE_SCOPES_IDS)
+        elif when == "crashed":  # while it was asking
+            record.write_text(record.read_text().replace("unanswered", "asking"))
         async with served(path) as (app, client):
             app.scan_root = bus.root
             await settle(app)
+            if when == "first":
+                await identify(client, "2-3")
             for _ in range(2):
                 refused = await edit(client, "scope2", after=entry)
                 assert refused.is_error and "unplug its USB cable" in text(refused)
             assert silent.received == [b"*IDN?\n"] and not bench_edits(app)
-            if when == "not alike":
+            if when == "crashed":
+                answered = {**entry, "usb_serial": "A3"}
+                wrong = await edit(client, "scope2", after=answered)
+                assert wrong.is_error and "found 'C3'" in text(wrong)
                 unchecked = {**entry, "usb_serial": "A2"}
                 added = edited(await edit(client, "scope2", after=unchecked))
                 assert "didn't check" in added["notes"][0]
