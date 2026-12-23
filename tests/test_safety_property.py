@@ -1480,7 +1480,8 @@ class _ClearWitness:
       emergency_off not begun since (it drops the off reading as it begins, as the
       worker's escalation drops its verified off): the master by the latest
       OUTPUT?, and each channel by the replies after it, the latest of each kind,
-      and only once SELECT and SELECT? have confirmed its channel. A query whose
+      and only once SELECT and SELECT? have confirmed its channel. An output write
+      (the master, an enable or a channel's output) ends them all. A query whose
       reply never came, or came over its cap, is no reading. The voltage left on an
       output is no part of it."""
 
@@ -1747,7 +1748,9 @@ class _ClearWitness:
             return
         elif sent.sets(_SELECT):
             proven.selected = None
-        elif sent.asks(_MASTER):
+        elif sent.asks(_MASTER) or any(
+            map(sent.sets, (_MASTER, _ENABLE, _CHANNEL_OUTPUT))
+        ):
             proven.master = None
             proven.forget_readings()
         elif proven.enabled is None:
@@ -9273,13 +9276,21 @@ def test_a_joined_pair_is_off_for_a_clear_only_by_the_master(mode, master, off):
 
 @pytest.mark.parametrize(
     "later",
-    [_switches("CH2", "1", "1"), [("OUTPUT?", "bad")], [("OUTPUT?", "1")]],
-    ids=["an output on", "an unreadable master", "the master"],
+    [
+        _switches("CH2", "1", "1"),
+        [("OUTPUT?", "bad")],
+        [("OUTPUT?", "1")],
+        [("OUTPUT ON", None)],
+        [("OUTPUT:ENABLE 1", None)],
+        [("CHANNEL:OUTPUT OFF", None)],
+    ],
+    ids=lambda later: later[-1][0],
 )
 def test_a_later_reading_ends_an_off_reading(later):
     """The latest reading of each kind counts: an output read on against the
     master, or the master unread or read on (which starts the channels' readings
-    again), ends an off reading. The voltage left is no part of it."""
+    again), ends an off reading, and so does any output write. The voltage left is
+    no part of it."""
     witness = _transcript_witness()
     _play(witness, [*_proof("NONE"), ("OUTPUT?", "0"), ("MEASURE:VOLTAGE? CH1", "5")])
     assert witness.evidence("recover", False).off_read

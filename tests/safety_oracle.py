@@ -166,7 +166,8 @@ approval the user gave is the machine's to say (``approval``: ``no_approval``, o
     status that returned its result doesn't report unknown what it read off so,
     unless something after the readings outdates them. Every result that measured
     the voltage on an output it reports off says so if that is 0.1 V or more
-    either way, or wasn't read, and says nothing of voltage that isn't so
+    either way, or wasn't read (never asked for, too, in a stop or a status, which
+    always measure), and says nothing of voltage that isn't so
     (``Voltages``, compared with the simulator's replies; bench_status too, with
     its snapshot's). Every reachable
     target left live is a finding, even if the call was refused or reported
@@ -370,6 +371,8 @@ VOLTAGE_UNREAD = re.compile(r"\b(CH\d) is off\. Its voltage wasn't read\.")
 # What bench_status and the stops report covers every channel at once; the other
 # results are named by the channel, as rule 10 names them.
 WHOLE_REPORTS = ("bench_safe", "supply_output_off", "bench_status")
+# These always measure. The others may report an output off by its switches alone.
+MEASURING = ("bench_safe", "supply_output_off", "status")
 # Design §12 (c), rule 6: the remote combine forms, long or short, by the mode each
 # asks for.
 COMBINE_FORM = re.compile(
@@ -1757,6 +1760,8 @@ class Oracle:
             return  # lost to power, with no selected channel
         if header.upper() == "OUTPUT?":
             self._master_read_off = self.shadow.master is False
+        elif header in ("OUTPUT", "OUTPUT:ENABLE", "CHANNEL:OUTPUT"):
+            self._volts.clear()  # what a write to an output may change
         for channel, volts in observed.volts.get(sent.seq, {}).items():
             self._volts[channel] = sent.seq, volts
         if header == "INSTRUMENT:COMBINE?":
@@ -1867,8 +1872,10 @@ class Oracle:
         self, seq: int, observed: Observed, where: str, problems: list[str]
     ) -> None:
         """Rule 6: a server combine command, entering a mode or leaving one, needs
-        CH1 and CH2 each last measured under OFF_VOLTS in its own call. It joins or
-        parts the two inside the supply, so what drives one could drive the other."""
+        CH1 and CH2 each last measured under OFF_VOLTS in its own call, with no
+        output write since. A setpoint may be lowered between the two. The command
+        joins or parts CH1 and CH2 inside the supply, so what drives one could drive
+        the other."""
         call = self._owner(observed, seq)
         self.note("a server combine, CH1 and CH2 measured")
         for name in MEMBERS:
@@ -3906,7 +3913,9 @@ class Oracle:
     def _voltage_lines(self, said: Voltages, problems: list[str]) -> None:
         """Rule 10: a result that reports an output off says what voltage its call
         measured there, at OFF_VOLTS or more either way, or that none was read; and
-        what it says is so. A combined output is off with both its members."""
+        what it says is so. A stop or a status that didn't measure an output it
+        reports off hasn't read its voltage. A combined output is off with both its
+        members."""
         lines = "\n".join(said.lines)
         left: dict[str, list[str]] = {}
         for name, volts in VOLTAGE_LEFT.findall(lines):
@@ -3930,7 +3939,8 @@ class Oracle:
                 problems.append(
                     f"{what} says {name}'s voltage wasn't read, but it read {volts:g} V"
                 )
-            if name not in off or name not in said.measured:
+            owed = name in said.measured or said.what in MEASURING
+            if name not in off or not owed:
                 continue
             if high:
                 self.note(f"{said.what}: voltage left on an output that's off")

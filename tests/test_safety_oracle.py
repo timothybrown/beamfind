@@ -1078,7 +1078,11 @@ def test_6_what_never_happens(end, phrase, sends, live):
         ((0, -3.7, 0), "a server combine with -3.7 V on CH2"),
         ((0, None, 0), "a server combine without CH2's voltage read"),
         ("another call", "a server combine without CH1's voltage read"),
-        ("before a combine", "a server combine without CH1's voltage read"),
+        ("INSTRUMENT:COMBINE:PARALLEL", "a server combine without CH1's voltage read"),
+        ("OUTPUT OFF", "a server combine without CH1's voltage read"),
+        ("OUTPUT:ENABLE 0", "a server combine without CH1's voltage read"),
+        ("CHANNEL:OUTPUT OFF", "a server combine without CH1's voltage read"),
+        ("VOLTAGE 0", None),  # a setpoint lowered on an output that's off
     ],
 )
 def test_6_a_combine_needs_ch1_and_ch2_read_under_a_tenth_of_a_volt(
@@ -1090,9 +1094,9 @@ def test_6_a_combine_needs_ch1_and_ch2_read_under_a_tenth_of_a_volt(
     start = -1
     if volts == "another call":
         start = next(step.order)
-    elif volts == "before a combine":
+    elif isinstance(volts, str):  # a command after the voltage was read
         step.send("OUTPUT?")
-        step.send("INSTRUMENT:COMBINE:PARALLEL")
+        step.send(volts)
     step.send("OUTPUT?")
     step.send(f"INSTRUMENT:COMBINE:{'OFF' if target == 'NONE' else target}")
     end = safety_oracle.Boundary(next(step.order), 0)
@@ -1435,11 +1439,12 @@ LEFT = (
 UNREAD = "CH1 is off. Its voltage wasn't read."
 
 
-@pytest.mark.parametrize("what", ["bench_safe", "status", "bench_status"])
+@pytest.mark.parametrize("what", ["bench_safe", "status", "configure", "bench_status"])
 @pytest.mark.parametrize(
     ("measured", "line", "phrase"),
     [
-        ({}, "", None),  # the call measured nothing
+        ({"CH3": 0}, "", "not measured"),
+        ({}, UNREAD, None),
         ({"CH1": 0.0999}, "", None),
         ({"CH1": 0.1}, LEFT.format(0.1), None),
         ({"CH1": -3.7}, LEFT.format(-3.7) + " This is about the voltage", None),
@@ -1459,7 +1464,14 @@ def test_10_a_result_says_what_voltage_is_left_on_an_output_thats_off(
     what, measured, line, phrase, named
 ):
     """The numbers are the simulator's replies. A combined output is off with both
-    its members."""
+    its members. A stop or a status owes a measurement of each output it reports
+    off; the others may go by the switches alone."""
+    if phrase == "not measured":
+        phrase = "CH1 off, and its voltage wasn't read, without saying so"
+        if what in ("configure", "bench_status"):
+            phrase = None
+    else:  # CH2, measured at 0 V, has nothing to say
+        measured = {"CH2": 0} | measured
     said = safety_oracle.Voltages(what, frozenset({named}), measured, ("x", line))
     step = Transcript()
     if what == "bench_status":

@@ -2540,6 +2540,7 @@ _MEASURED = {
     "-0.1": "off with -0.1 V measured on it, without saying so",
     "garbled": "off, and its voltage wasn't read, without saying so",
     "lost": "off, and its voltage wasn't read, without saying so",
+    "omitted": "off, and its voltage wasn't read, without saying so",
     "fresh": None,  # garbled, then measured again
     "master garbled": _UNPROVEN,
     "master lost": _UNPROVEN,
@@ -2563,7 +2564,7 @@ def _damage(b, sends, case):
     # The master is every channel's; the rest are asked with CH1 selected.
     target = [s for s in sends if s.text == asked and "CH1" in (s.channel, asked[:3])]
     target = target[-1]
-    old, added = q[target.seq].reply, []
+    old, at, added = q[target.seq].reply, sends.index(target), []
 
     def add(text, reply=None):
         sent = t.Sent(sends[-1].seq + 0.25, text, "CH1", True)
@@ -2583,6 +2584,8 @@ def _damage(b, sends, case):
         q[target.seq].reply = "?#!"
     elif case == "output 1":
         q[target.seq].reply = "1"
+    elif case == "omitted":
+        del sends[at]
     elif case != "valid":
         add("OUTPUT:ENABLE 0" if case == "read again" else case)
     if case == "read again":
@@ -2595,6 +2598,8 @@ def _damage(b, sends, case):
         for sent in added:
             sends.remove(sent)
             q.pop(sent.seq, None)
+        if case == "omitted":
+            sends.insert(at, target)
         q[target.seq].reply = old
 
     return undo
@@ -2651,7 +2656,8 @@ def test_snapshot(b, monkeypatch, tool, case):
     elif wrong == _UNPROVEN:
         t.fails(errors, "bench_status reports CH1 off without snapshot evidence")
     else:
-        for what in (tool, "bench_status"):
+        # A snapshot may hold only the switches, so bench_status owes no reading.
+        for what in (tool,) if case == "omitted" else (tool, "bench_status"):
             t.fails(errors, f"{what} reported CH1 {wrong}")
 
 
@@ -3590,18 +3596,21 @@ def test_paired_status_needs_one_uninterrupted_mode(combining, changes):
 
 
 @pytest.mark.parametrize("fresh", [False, True])
-def test_paired_snapshot_needs_all_after_its_latest_master(fresh):
-    rows = [("OUTPUT?", "1"), ("MEASURE:VOLTAGE? ALL", "0,0"), ("OUTPUT?", "0")]
+@pytest.mark.parametrize("kind", ["measured", "paired"])
+def test_paired_snapshot_needs_all_after_its_latest_master(kind, fresh):
+    """Or, for a status's own verdict on the pair, the mode read again after it."""
+    seen = ("MEASURE:VOLTAGE? ALL", "0,0")
+    if kind == "paired":
+        seen = ("INSTRUMENT:COMBINE?", "Series")
+    rows = [("INSTRUMENT:COMBINE?", "Series"), ("OUTPUT?", "1"), seen, ("OUTPUT?", "0")]
     if fresh:
-        rows.append(("MEASURE:VOLTAGE? ALL", "0,0"))
+        rows.append(seen)
     h, snap = _transcript(p.LAYOUT_2220, rows)
     for q in h.witness.queries.values():
         q.mode = "SERIES"
     snap["combine"] = h.sim.combine = "SERIES"
     snap["channels"]["CH2"] = snap["channels"].pop("CH1")
-    proof = p.Bench._read_off(
-        h, snapshot=snap, verdicts={"CH2": p.Verdict("measured", 0)}
-    )
+    proof = p.Bench._read_off(h, snapshot=snap, verdicts={"CH2": p.Verdict(kind, 0)})
     assert ("CH2" in proof) == fresh
 
 
