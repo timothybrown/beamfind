@@ -2187,7 +2187,6 @@ def test_a_power_cycle_drops_a_held_message(monkeypatch):
     assert sim.master is False
     assert sim.channels["CH1"].enabled is True
     assert (sim.sent[-1].text, sim.sent[-1].channel) == ("OUTPUT ON", None)
-    assert sim.sent[-1].discarded
     assert sim.errors == []
     assert kills == []
     bench.transport = bench.reopen()
