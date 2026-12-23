@@ -9,7 +9,9 @@ offers, beside each unit's own tools.
   ``channels`` map gives each output's ``live`` state (the Keithley supply's shape,
   Task 15, with the channels of its layout):
   after hand-back the report labels these as the last readings. During a
-  takeover every output is unknown. "Found on" is each output last read on with no
+  takeover every output is unknown. ``voltages`` takes the snapshot's own
+  ``voltage_lines``, on the voltage left on an output that reads off, and adds when
+  they were read. "Found on" is each output last read on with no
   entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
   including those an earlier run left (read at start); nothing is replayed. Each
   unit's ``remote`` is ``taken_back`` while the lease manager records a takeover
@@ -66,6 +68,7 @@ import dataclasses
 import json
 import logging
 import math
+import time
 from collections.abc import Callable, Iterable
 from heapq import merge
 from operator import itemgetter
@@ -380,6 +383,14 @@ class UnitStatus(BaseModel):
     outputs: dict[str, OutputState] = Field(
         description="Last readings only after hand-back. All unknown during takeover."
     )
+    voltages: dict[str, str] = Field(
+        default_factory=dict,
+        exclude_if=_empty,
+        description=(
+            "Outputs that read off with voltage still on their terminals, or whose"
+            " voltage wasn't read, and when"
+        ),
+    )
     found_on: list[str] = Field(
         description="Outputs last read on that this service didn't turn on since it started"
     )
@@ -482,6 +493,7 @@ class BenchStatus(ToolResult):
                     "observed_at": u.observed_at,
                     "panel_handed_back_since_read": u.panel_handed_back_since_read,
                     "outputs": u.outputs,
+                    **({"voltages": u.voltages} if u.voltages else {}),
                     "no_timer": u.no_timer,
                     "found_on": u.found_on,
                     "lease": None if u.lease is None else u.lease.holder_id,
@@ -859,6 +871,10 @@ def _unit_status(
     observed = None if snapshot is None else snapshot.get("observed_at")
     if not isinstance(observed, (int, float)) or isinstance(observed, bool):
         observed = snapshot_at
+    # A driver's lines about the voltage on outputs that read off, with their
+    # reading's time. They stand only as long as the snapshot they came with.
+    left = {} if snapshot is None else snapshot.pop("voltage_lines", {})
+    read = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(observed))
     return UnitStatus(
         name=name,
         driver=driver.unit.driver,
@@ -875,6 +891,7 @@ def _unit_status(
         snapshot=snapshot,
         observed_at=observed,
         outputs=outputs,
+        voltages={name: f"{line} Read at {read}." for name, line in left.items()},
         found_on=[
             channel
             for channel, live in outputs.items()
@@ -956,6 +973,7 @@ def _panel_outputs(unit: UnitStatus, *, takeover_known: bool) -> None:
     for name, live in unit.outputs.items():
         if live == "off" or (unknown and live == "on"):
             unit.outputs[name] = "unknown"
+            unit.voltages.pop(name, None)
             unit.snapshot["channels"][name]["live"] = "unknown"
 
 
@@ -1270,6 +1288,9 @@ def _stopped_answering(report: SafeReport, unit: UnitState) -> None:
             old[name] = f"{state}, read before it stopped answering: {reading}"
     if changed:
         report.details.update(old)
+        # A line about the voltage left on an output that's off no longer holds.
+        off = tuple(f"{name} is off" for name in changed)
+        report.notes = [note for note in report.notes if not note.startswith(off)]
         report.notes.append(f"{_listed(changed)} {lost}")
 
 

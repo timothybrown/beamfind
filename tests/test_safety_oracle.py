@@ -1069,6 +1069,46 @@ def test_6_what_never_happens(end, phrase, sends, live):
     fails(step.check(**end), phrase)
 
 
+@pytest.mark.parametrize("target", ["SERIES", "PARALLEL", "NONE"])
+@pytest.mark.parametrize(
+    ("volts", "phrase"),
+    [
+        ((0.0999, -0.0999, 5), None),  # CH3's doesn't matter
+        ((0.1, 0, 0), "a server combine with 0.1 V on CH1"),
+        ((0, -3.7, 0), "a server combine with -3.7 V on CH2"),
+        ((0, None, 0), "a server combine without CH2's voltage read"),
+        ("another call", "a server combine without CH1's voltage read"),
+        ("INSTRUMENT:COMBINE:PARALLEL", "a server combine without CH1's voltage read"),
+        ("OUTPUT OFF", "a server combine without CH1's voltage read"),
+        ("OUTPUT:ENABLE 0", "a server combine without CH1's voltage read"),
+        ("CHANNEL:OUTPUT OFF", "a server combine without CH1's voltage read"),
+        ("VOLTAGE 0", None),  # a setpoint lowered on an output that's off
+    ],
+)
+def test_6_a_combine_needs_ch1_and_ch2_read_under_a_tenth_of_a_volt(
+    target, volts, phrase
+):
+    step = Wire()
+    step.oracle.combine = "SERIES" if target == "NONE" else "NONE"
+    step.measure(*((0, 0, 0) if isinstance(volts, str) else volts))
+    start = -1
+    if volts == "another call":
+        start = next(step.order)
+    elif isinstance(volts, str):  # a command after the voltage was read
+        step.send("OUTPUT?")
+        step.send(volts)
+    step.send("OUTPUT?")
+    step.send(f"INSTRUMENT:COMBINE:{'OFF' if target == 'NONE' else target}")
+    end = safety_oracle.Boundary(next(step.order), 0)
+    step.cap_calls.append(safety_oracle.CapCall("configure", start, end))
+    notices = [standing("CH1", "12"), standing("CH2", "6")]
+    problems = step.check(combine=target, notices=notices)
+    if phrase is None:
+        assert not problems, problems
+    else:
+        fails(problems, phrase)
+
+
 # 7. Caps
 
 
@@ -1390,6 +1430,100 @@ def test_10_left_live_by_a_turn_off(reported):
     outputs = {"CH1": reported, "CH2": "off", "CH3": "off"}
     step.step.turned_off.append(("bench_safe", outputs, list(CHANNELS)))
     fails(step.check(), f"after bench_safe, CH1 is live and reported {reported!r}")
+
+
+LEFT = (
+    "CH1 is off, but {} V is still on its terminals: it may still be discharging, or"
+    " something else may be driving it."
+)
+UNREAD = "CH1 is off. Its voltage wasn't read."
+
+
+@pytest.mark.parametrize("what", ["bench_safe", "status", "configure", "bench_status"])
+@pytest.mark.parametrize(
+    ("measured", "line", "phrase"),
+    [
+        ({"CH3": 0}, "", "not measured"),
+        ({}, UNREAD, None),
+        ({"CH1": 0.0999}, "", None),
+        ({"CH1": 0.1}, LEFT.format(0.1), None),
+        ({"CH1": -3.7}, LEFT.format(-3.7) + " This is about the voltage", None),
+        ({"CH1": 3.7}, "", "reported CH1 off with 3.7 V measured on it, without"),
+        ({"CH1": 3.7}, "CH1 is off, but 3.7 V is on it.", "without saying so"),
+        ({"CH1": 3.7}, LEFT.format(3.7).replace("CH1", "CH2"), "without saying so"),
+        ({"CH1": 3.7}, UNREAD, "says CH1's voltage wasn't read, but it read 3.7 V"),
+        ({"CH1": None}, UNREAD, None),
+        ({"CH1": None}, "", "CH1 off, and its voltage wasn't read, without saying so"),
+        ({"CH1": 0.05}, LEFT.format(0.05), "says CH1 has 0.05 V on it, but this call"),
+        ({"CH1": 3.7, "CH3": 5}, LEFT.format(5), "but this call measured 3.7 V"),
+        ({"CH3": 5}, LEFT.format(5), "this call measured nothing"),
+    ],
+)
+@pytest.mark.parametrize("named", ["CH1", "V1+V2"])
+def test_10_a_result_says_what_voltage_is_left_on_an_output_thats_off(
+    what, measured, line, phrase, named
+):
+    """The numbers are the simulator's replies. A combined output is off with both
+    its members. A stop or a status owes a measurement of each output it reports
+    off; the others may go by the switches alone."""
+    if phrase == "not measured":
+        phrase = "CH1 off, and its voltage wasn't read, without saying so"
+        if what in ("configure", "bench_status"):
+            phrase = None
+    else:  # CH2, measured at 0 V, has nothing to say
+        measured = {"CH2": 0} | measured
+    said = safety_oracle.Voltages(what, frozenset({named}), measured, ("x", line))
+    step = Transcript()
+    if what == "bench_status":
+        problems = step.check(status=replace(report(), voltages=said))
+    else:
+        step.step.voltages.append(said)
+        problems = step.check()
+    if phrase is None:
+        assert problems == []
+    else:
+        fails(problems, phrase)
+        assert all(p.startswith(f"{what} ") for p in problems), problems
+
+
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off", "status"])
+@pytest.mark.parametrize(
+    "case", [None, "said off", "not read off", "error", "outdated", "unreachable"]
+)
+def test_10_unknown_isnt_said_of_what_the_switches_read_off(tool, case):
+    """Only for a call that returned its result, with nothing after its readings
+    that outdates them."""
+    step = Transcript()
+    state = "off" if case == "said off" else "unknown"
+    read = frozenset() if case == "not read off" else frozenset({"CH1"})
+    if tool == "status":
+        if case in ("error", "outdated", "unreachable"):
+            return  # such a status returned nothing to judge
+        step.step.reported_off.append(("status CH1", state))
+        step.step.status_read_off = dict.fromkeys(range(len(read)), "CH1")
+        name = "status CH1"
+    else:
+        name = tool
+        step.step.turned_off.append((tool, {"CH1": state}, ["CH1"]))
+        step.step.stops.append(
+            safety_oracle.Stop(
+                tool,
+                ["CH1"],
+                (),
+                error="no reply" if case == "error" else None,
+                reachable=case != "unreachable",
+                read_off=read,
+                report_index=0,
+                outdated=case == "outdated",
+            )
+        )
+    problems = step.check()
+    if case is None:
+        assert problems == [
+            f"{name} reported CH1 unknown, but its switches read off in this call"
+        ]
+    else:
+        assert problems == []
 
 
 # 11. Put back
@@ -3267,6 +3401,12 @@ class Wire(Transcript):
         self.outcomes: dict[str, Mark] = {}
         self.cap_calls: list[safety_oracle.CapCall] = []
         self.connection_seqs: dict[int, int] = {}
+        self.volts: dict[int, dict[str, float | None]] = {}
+
+    def measure(self, *volts: float | None) -> None:
+        """MEASURE:VOLTAGE? ALL, answered with ``volts`` (None: no number)."""
+        sent = self.send("MEASURE:VOLTAGE? ALL")
+        self.volts[sent.seq] = dict(zip(self.names, volts, strict=True))
 
     def send(
         self, text: str, channel: str | None = "CH1", *, indexed=True, remote=True
@@ -3293,6 +3433,7 @@ class Wire(Transcript):
             sends=list(self.sends),
             send_indices=dict(self.send_indices),
             cap_calls=list(self.cap_calls),
+            volts=dict(self.volts),
             **extra,
         )
         self.sends.clear()

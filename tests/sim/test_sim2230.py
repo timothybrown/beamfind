@@ -16,6 +16,7 @@ kernel's own errors.
 
 import errno
 import json
+import math
 import os
 import re
 import shutil
@@ -548,6 +549,28 @@ def test_off_channels_read_exactly_zero(bench, query, reply):
     # SIM_ASSUMPTIONS' readings entry, settled by Task 29.
     bench.remote()
     assert bench.ask(query) == reply
+
+
+@pytest.mark.parametrize("decay_s", [None, 2.0])
+def test_an_output_that_is_off_shows_the_voltage_left_on_it(bench, decay_s):
+    # SIM_ASSUMPTIONS: held, or falling from the turn-off with its time constant. An
+    # output that is on reads what it drives.
+    sim = bench.sim
+    sim.channels["CH2"].volts = 5.0
+    sim.channels["CH2"].enabled = True
+    bench.remote()
+    sim.leave_voltage("CH2", 3.7, decay_s)
+    bench.send("OUTPUT ON")
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == "0, 5, 0"
+    bench.send("OUTPUT OFF")
+    assert sim.measured("CH2") == (3.7, 0)
+    bench.clock.sleep(2)
+    left = 3.7 if decay_s is None else 3.7 / math.e
+    assert sim.measured("CH2")[0] == pytest.approx(left)
+    # In series ALL repeats CH1's reading in CH2's slot, off as well.
+    sim.leave_voltage("CH1", -0.5)
+    sim.panel_combine("SERIES")
+    assert bench.ask("MEASURE:VOLTAGE? ALL") == "-0.5, -0.5, 0"
 
 
 # --- Outputs -----------------------------------------------------------------------
@@ -2883,6 +2906,7 @@ SETTLED_BY = {
     "Saved settings at power-up:": None,
     "A new sim:": None,
     "Readings are exact": "2026-12-09, 2026-12-10 and 2026-12-11",
+    "Voltage left on an output that is off:": None,
     "The USBTMC clear keeps": None,
     "A USBTMC clear leaves live outputs": "2026-12-11 16:45Z, 16:46Z and 16:50Z",
     "Single-quoted display text:": None,
