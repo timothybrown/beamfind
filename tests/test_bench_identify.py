@@ -81,6 +81,10 @@ class Bus(FakeSysfs):
         monkeypatch.setattr(discovery, "FdKernelPort", self.open)
         # The one wait that takes real time: for a reply an AFG may still owe.
         monkeypatch.setattr(tek_afg, "_SLOWEST_MS", 100)
+        # Only Linux says which start of the computer this is.
+        boot = tmp_path / "bus_boot"
+        boot.write_text("this start of the computer")
+        monkeypatch.setattr(setup_record, "BOOT_ID", boot)
 
     def open(self, node):
         self.as_it_opens()
@@ -400,6 +404,14 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     boot.write_text("another start of the computer")
     await ask("no_answer", "not_usable")
     assert len(asking) == 2 and unknown.received == [b"*IDN?\n"] * 4
+    # With no start of the computer known, an answer stands for nothing later.
+    boot.unlink()
+    bus.replug(0, "2-1", scope, devnum=97, **ids)
+    del scope.handle
+    scope.stalled = False
+    await ask("identified", "not_asked")
+    await ask("identified", "not_asked")
+    assert scope.received == [b"*IDN?\n"] * 3
 
 
 @pytest.mark.parametrize(

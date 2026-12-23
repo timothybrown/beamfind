@@ -131,13 +131,13 @@ class SetupRecord:
         return self._read().get(device.usb_path)
 
     def answer(self, device: UsbDevice) -> Asked | None:
-        """What ``device`` itself said since it was plugged in, or None. Unlike ``bars``,
-        in doubt it's None: a start of the computer that isn't known to be the same one
-        counts as another."""
+        """What ``device`` itself said since it was plugged in, or None. In doubt it's
+        None, unlike ``bars``: it takes two known boots that are the same to show that the
+        computer hasn't restarted since."""
         entry = self.read(device)
         if entry is None or (entry.outcome, entry.device) != ("found", device):
             return None
-        return entry if entry.boot == self._boot else None
+        return entry if self._boot and entry.boot == self._boot else None
 
     def begin(
         self, device: UsbDevice, still_there: Callable[[], object]
