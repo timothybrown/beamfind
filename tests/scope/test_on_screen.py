@@ -122,7 +122,6 @@ async def test_on_screen_after_panel_single_reused(bench):
         assert r.sim.record is record
         assert data["settings"]["trigger"]["mode"] == "auto"
         assert data["summaries"]["CH4"]["points"] == record.length
-        assert len(data["previews"]["CH4"]["max"]) == 100
         assert 'record="on_screen"' in r.app.registry.get("scope_capture").description
 
 

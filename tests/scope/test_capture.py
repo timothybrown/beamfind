@@ -162,7 +162,7 @@ async def test_capture_triggered_on_line(bench):
         assert data["settings"]["trigger"]["mode"] == "normal"
         assert data["settings"]["acquisition"]["numacq"] == 1
         assert data["summaries"]["CH4"]["points"] == 125000
-        assert len(data["previews"]["CH4"]["max"]) == 100
+        assert "previews" not in data
         assert r.sim.record.complete and not r.sim.record.untriggered
         assert r.sim.record.end_t - r.events("run")[0].t <= data["waited_s"] < 2.2
         assert r.sent[0] == "HEADer OFF"
@@ -501,10 +501,6 @@ async def test_published_data_equals_sim_record(bench, average):
             assert (
                 info.structured_content["channels"][ch]["summary"]
                 == data["summaries"][ch]
-            )
-            assert (
-                info.structured_content["channels"][ch]["preview"]
-                == data["previews"][ch]
             )
 
 

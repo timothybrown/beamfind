@@ -506,7 +506,11 @@ async def test_four_channel_default_result_under_25000_tokens(bench):
         assert "codes" not in channel
         assert channel["summary"]["points"] == len(codes)
         assert channel["summary"]["min"] == -0.75
-        assert len(channel["preview"]["min"]) == 100
+        assert "preview" not in channel
+    asked = {"capture_id": record.id, "preview": True}
+    result = await client.call_tool("capture_info", asked)
+    for channel in result.structured_content["channels"].values():
+        assert channel["preview"] == {"min": [-0.75] * 100, "max": [1.25] * 100}
     tools = {item.name: item for item in (await client.list_tools()).tools}
     for name in ("capture_list", "capture_info", "capture_window"):
         assert tools[name].annotations.read_only_hint is True
