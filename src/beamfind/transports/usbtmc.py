@@ -510,6 +510,51 @@ class UsbtmcTransport(Transport):
         return bool(port.transfer_attributes() & EOM)
 
 
+def _without_class_requests(
+    opener: Callable[[], Transport],
+    unit: str,
+    fail_closed: Callable[[str, ForeignTransport], None],
+) -> Callable[[], Transport]:
+    """``opener``, its every transport barred from USBTMC class control requests
+    before it opens (``bar_class_requests``): a scope unit's, its driver's own
+    ``open_transport``'s included (Global Constraints).
+
+    Only a UsbtmcTransport itself, never a subclass, can be barred: any other could
+    send one from its own open or receive, so it is refused unopened. That refusal,
+    or the barred transport's of a port of the family's own, fails the unit closed:
+    ``fail_closed`` is told, and from then on every open fails before ``opener`` is
+    asked. This bounds the framework's paths to the device; driver code is trusted: a
+    family that opened the node itself could send what it liked."""
+    why = (
+        f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
+        " while the MSO2024B was busy hung its USB link until a power cycle)"
+    )
+    refusals: list[ForeignTransport] = []  # the one, once there is one
+
+    def refused(error: ForeignTransport) -> None:
+        refusals.append(error)
+        fail_closed(unit, error)
+
+    def open_transport() -> Transport:
+        if refusals:
+            raise ForeignTransport(
+                f"{refusals[0]}; nothing is opened until the service restarts"
+            )
+        transport = opener()
+        if type(transport) is not UsbtmcTransport:
+            error = ForeignTransport(
+                f"{why}, but its transport ({type(transport).__qualname__}) isn't a"
+                " UsbtmcTransport, so its class requests can't be barred; nothing was"
+                " opened"
+            )
+            refused(error)
+            raise error
+        transport.bar_class_requests(why, refused)
+        return transport
+
+    return open_transport
+
+
 def _bars_port(port: KernelPort) -> bool:
     """Whether a barred transport can keep every class request off ``port``: only
     the real node's port and the simulator's, whose every path to the device this

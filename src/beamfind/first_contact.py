@@ -15,7 +15,6 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from beamfind.app import _without_class_requests
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.catalog.scpi import CommandRefused, render
 from beamfind.config import ConfigError
@@ -37,7 +36,7 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.serial import LineSettings
 from beamfind.transports.tek_afg import TekAFGTransport
-from beamfind.transports.usbtmc import StbMode
+from beamfind.transports.usbtmc import StbMode, _without_class_requests
 from beamfind.workers import IDN_ENTRY, PREPARE_S
 
 log = logging.getLogger(__name__)
