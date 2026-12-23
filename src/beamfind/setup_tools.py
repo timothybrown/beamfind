@@ -1,7 +1,9 @@
 """Setup tools for the bench file.
 
 - **bench_scan** (PASSIVE) lists USBTMC instruments from sysfs alone and matches
-  them to loaded drivers and the bench file. It also lists USB-serial cables
+  them to loaded drivers and the bench file. For each it says what bench_identify would
+  do, by that tool's own checks (``_may_be_asked``, ``_not_asked_again``) and in its
+  words, and gives a request for support for one that Beamfind can't use. It also lists USB-serial cables
   (``ttyUSB*``, ``ttyACM*`` with a USB device above them) from sysfs, with each
   node's group and whether the service's user can open it (``os.access``), and
   never opens one: what is at a cable's far end can't be told without sending it
@@ -104,11 +106,14 @@ from beamfind.config import (
 )
 from beamfind.effects import Effect
 from beamfind.first_contact import (
+    NO_ACCESS,
     AnswerRefused,
     FirstContact,
     NoFullAnswer,
     NothingSent,
+    asks_alike,
     first_contact,
+    not_alike,
 )
 from beamfind.instruments._supply_limits import SupplyLimitsTools
 from beamfind.instruments.base import (
@@ -236,6 +241,10 @@ class ScannedDevice(ScannedNode):
     driver: str | None
     models: list[str]
     unit: str | None
+    can_open: bool | None  # as a serial port's
+    can_be_asked: bool  # by bench_identify, now
+    note: str  # what bench_identify would do, or why it wouldn't ask
+    support_request: str | None  # ready to send, for one Beamfind can't use
 
 
 @dataclass(frozen=True)
@@ -275,6 +284,15 @@ class ScanResult(ToolResult):
             parts.append(f"USB details matched {', '.join(units)} in the bench file.")
         else:
             parts.append("No bench file entries matched.")
+        for device in self.devices:
+            if device.unit is None or device.can_open is False:
+                named = _usb_name(device)
+                parts.append(f"{named} (USB path {device.usb_path}): {device.note}")
+            if device.support_request is not None:
+                parts.append(
+                    "Its support_request is ready. The user can check it for serial"
+                    " numbers and send it."
+                )
         return " ".join(parts)
 
 
@@ -291,8 +309,36 @@ def _claimed_by(app: App, vid: str, pid: str) -> dict[str, type[Driver]]:
 
 def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
     drivers = _claimed_by(app, node.vid, node.pid)
+    _, can_open = _node_access(DEV_ROOT / Path(node.node).name)
+    problem = said = None
+    device = _usb_device(node)
+    if device is None:
+        problem = "Beamfind couldn't read its USB details. Call bench_scan again."
+    else:
+        try:
+            asked_through = _may_be_asked(app, device)
+            said = _not_asked_again(app, device)
+            if not asks_alike(asked_through):
+                problem = not_alike(asked_through)
+        except NothingSent as e:
+            problem = e.what
+    if said is not None:
+        problem = _BEFORE[said.outcome]
+    about = [problem or "bench_identify can ask it who it is."]
+    if drivers and can_open is False:
+        about = [problem, NO_ACCESS] if problem else [NO_ACCESS]
+    elif drivers and can_open is None:
+        about.append(_no_access(Path(node.node), None))
+    scanned = partial(
+        ScannedDevice,
+        **asdict(node),
+        can_open=can_open,
+        can_be_asked=problem is None and can_open is not False,
+        note=" ".join(about),
+    )
     if not drivers:
-        return ScannedDevice(**asdict(node), driver=None, models=[], unit=None)
+        request = None if device is None else _support_request(node)
+        return scanned(driver=None, models=[], unit=None, support_request=request)
 
     # A drop-in can share USB IDs with a built-in driver.
     driver = next(iter(drivers))
@@ -305,7 +351,56 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
             unit = entry.name
             break
     models = [row.idn_model for row in drivers[driver].rows_for_pid(node.pid)]
-    return ScannedDevice(**asdict(node), driver=driver, models=models, unit=unit)
+    unusable = said is not None and said.outcome == "not_usable"
+    request = _support_request(node, said) if unusable else None
+    return scanned(driver=driver, models=models, unit=unit, support_request=request)
+
+
+def _usb_device(node: ScannedNode) -> UsbDevice | None:
+    """The device as setup's checks take it, or None if its details weren't read."""
+    if not (node.vid and node.pid) or node.devnum is None:
+        return None
+    return UsbDevice(node.usb_path, node.vid, node.pid, node.usb_serial, node.devnum)
+
+
+def _usb_name(node: ScannedNode) -> str:
+    """What the instrument calls itself over USB, on one line."""
+    names = " ".join(filter(None, (node.manufacturer, node.product)))
+    return _printable(names) or f"USB instrument {node.vid}:{node.pid}"
+
+
+def _printable(text: str) -> str:
+    return "".join(c for c in text if c.isprintable())
+
+
+SUPPORT_FORM = (
+    "https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml"
+)
+
+
+def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
+    """The support form's answers, for an instrument that no driver lists or whose answer
+    can't be used (``said``). Only its USB IDs and names go in, and the maker, model and
+    firmware on record. A USB name can hold the USB serial number, so that's taken out."""
+
+    def public(*fields: str | None) -> str:
+        text = _printable(", ".join(field for field in fields if field))
+        serial = node.usb_serial
+        # A shorter one could be part of any name.
+        return text.replace(serial, "").strip() if len(serial) > 3 else text
+
+    names = public(node.manufacturer, node.product) or "none"
+    lines = [
+        f"USB vendor and product IDs: {node.vid}:{node.pid}",
+        f"Manufacturer and product names reported over USB: {names}",
+        "How does it connect? USB test and measurement standard (USBTMC)",
+    ]
+    if said is not None and said.model:
+        answer = public(said.maker, said.model, said.firmware)
+        lines.append(f"Maker, model and firmware in its *IDN? reply: {answer}")
+    return "\n".join(
+        [f"Please support this instrument. Send this at {SUPPORT_FORM}", *lines]
+    )
 
 
 # Where the serial nodes the scan names are, beside /sys.
@@ -647,12 +742,7 @@ def _ask(
         try:
             before = record.begin(device, partial(_find_again, root, usb_path, devnum))
         except RecordUnreadable as e:
-            raise NothingSent(
-                f"Beamfind can't read {record.path}, which says what mustn't be asked"
-                f" again: {e}. Have the user unplug the USB cable of each instrument that"
-                " isn't in the bench file and plug it in again, then ask the user to"
-                f" delete {record.path.name}."
-            ) from e
+            raise _unreadable(record.path, e) from e
         except OSError as e:
             raise NothingSent(
                 f"Beamfind couldn't write {record.path}, so it asked nothing:"
@@ -693,6 +783,29 @@ def _ask(
         found_as = {"driver": found.driver.model, "reply": found.reply}
         _keep(app, device, record.entry(device, "found", **found_as), notes)
         return device, found
+
+
+def _not_asked_again(app: App, device: UsbDevice) -> Asked | None:
+    """The entry on record that bars ``device``, for the scan. NothingSent, with why, if
+    it's being asked now or the record can't be read."""
+    record = app.setup_record
+    try:
+        entry = record.read(device)
+        if record.bars(entry, device) and entry.outcome == "asking":
+            if app.device_locks.busy(device.usb_path, device.devnum):
+                raise NothingSent("Beamfind is asking it now. Call bench_scan again.")
+            entry = record.read(device)  # settled before the lock was let go
+    except RecordUnreadable as e:
+        raise _unreadable(record.path, e) from e
+    return entry if record.bars(entry, device) else None
+
+
+def _unreadable(path: Path, error: RecordUnreadable) -> NothingSent:
+    return NothingSent(
+        f"Beamfind can't read {path}, which says what mustn't be asked again: {error}."
+        " Have the user unplug the USB cable of each instrument that isn't in the bench"
+        f" file and plug it in again, then ask the user to delete {path.name}."
+    )
 
 
 def _find_again(root: Path, usb_path: str, devnum: int) -> tuple[UsbDevice, DeviceNode]:
@@ -1965,6 +2078,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " test and measurement standard (USBTMC) appear. The models"
                 " listed are possibilities. Use the USB serial number for setup."
                 " Don't assume it matches the instrument's own serial number."
+                " Each one's note says whether bench_identify can ask it who it is,"
+                " and if not, why and what to do. support_request is text the user can"
+                " send to ask for support."
                 " bench_scan lists USB-serial cables separately without opening"
                 " their ports. It can't identify the instrument at the other end."
             ),

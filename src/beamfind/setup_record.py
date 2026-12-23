@@ -53,6 +53,12 @@ class DeviceLocks:
                     self._opened[unit] = key
             yield
 
+    def busy(self, usb_path: str, devnum: int) -> bool:
+        """Whether somebody has the device now."""
+        with self._guard:
+            lock = self._locks.get((usb_path, devnum))
+        return lock is not None and lock.locked()
+
     def opened_by(self, usb_path: str, devnum: int) -> str | None:
         """The unit whose worker opened the device last of all it opened, if any."""
         key = (usb_path, devnum)
@@ -116,6 +122,11 @@ class SetupRecord:
         if entry is None or entry.outcome == "found" or entry.device != device:
             return False
         return "" in (entry.boot, self._boot) or entry.boot == self._boot
+
+    def read(self, device: UsbDevice) -> Asked | None:
+        """The entry at ``device``'s USB path, which may be about another device
+        (``bars``). It takes no lock, since the file is only ever replaced whole."""
+        return self._read().get(device.usb_path)
 
     def begin(
         self, device: UsbDevice, still_there: Callable[[], object]

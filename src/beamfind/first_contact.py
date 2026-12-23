@@ -158,7 +158,7 @@ def first_contact(
     transport = waiting = unread = None
     try:
         if not asks_alike(drivers):
-            raise ToolError(_not_alike(drivers))
+            raise ToolError(not_alike(drivers))
         sequence = declared_sequence(cls)
         try:
             catalog = load_catalog(cls.catalog_path())
@@ -233,7 +233,7 @@ def _in_words(error: Exception) -> str:
     return getattr(error, "strerror", None) or str(error)
 
 
-def _not_alike(drivers: Sequence[type[Driver]]) -> str:
+def not_alike(drivers: Sequence[type[Driver]]) -> str:
     names = " and ".join(cls.model for cls in drivers)
     if len(drivers) == 1:
         why = f"the {names} driver declares no identity sequence"

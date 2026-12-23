@@ -7,6 +7,7 @@ reached through the family's real transport. The simulated port stands in for th
 import asyncio
 import errno
 import json
+import os
 import re
 import threading
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 import anyio
 import pytest
 
-from beamfind import setup_record
+from beamfind import setup_record, setup_tools
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
@@ -48,6 +49,7 @@ pytestmark = pytest.mark.anyio
 
 SCOPE = {"vid": "0699", "pid": "03a4", "product": "MSO2024B"}
 AFG = {"vid": "0699", "pid": "0349", "product": "AFG2021"}
+RIGOL = {"vid": "1ab1", "pid": "0e11", "product": "DP832 R0001", "serial": "R0001"}
 SHARES_THE_SCOPES_IDS = """\
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 
@@ -215,6 +217,8 @@ async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus, monkeypa
         try:
             calls.append(asyncio.create_task(identify(client, "2-1")))
             await wait_for(asked.is_set)
+            [scanned] = edited(await client.call_tool("bench_scan"))["devices"]
+            assert "is asking it now" in scanned["note"]
             calls.append(asyncio.create_task(identify(second, "2-1")))
             await wait_for(lambda: app.calls["bench_identify"] == 2)
             generation = app.workers["scope"].state.generation
@@ -439,3 +443,52 @@ async def test_instruments_with_one_usb_serial_are_kept_apart(
             assert "plug it in again. That's enough" in first["reason"]
             assert second["add"] is None and "can't be added" in second["notes"][-1]
         assert silent.received == [b"*IDN?\n"]
+
+
+async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
+    """In identify's own words, opening nothing. A request for support, also after a
+    restart, has what the instrument said and none of its serial numbers."""
+    path = example_path(tmp_path)
+    folder = path.parent / "instruments"
+    folder.mkdir()
+    (folder / "mine.py").write_text(SHARES_THE_SCOPES_IDS)
+    sims = [
+        bus.plug(0, "2-1", supply()),  # the bench file's
+        bus.plug(1, "2-2", supply("2231A-30-3"), serial="A2"),
+        bus.plug(2, "2-3", supply(), **RIGOL),
+        bus.plug(3, "2-4", supply(), serial="A4"),  # its node is closed to us
+        bus.plug(4, "2-5", supply(), serial="A5", **SCOPE),
+        bus.plug(5, "2-6", supply(), serial="A6"),
+    ]
+    bus.set_attribute("2-3", "manufacturer", "RIGOL TECHNOLOGIES")
+    bus.dev.mkdir()
+    for minor in range(6):
+        (bus.dev / f"usbtmc{minor}").touch()
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", bus.dev)
+    monkeypatch.setattr(os, "access", lambda node, mode: node.name != "usbtmc3")
+    async with served(path) as (app, client):
+        app.scan_root = bus.root
+        await identify(client, "2-2")
+    async with served(path) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+
+        def closed():
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+        bus.as_it_opens = closed
+        scanned = edited(await client.call_tool("bench_scan"))
+        *others, new = scanned["devices"]
+        answers = await identify(client, "2-1", "2-2", "2-3", "2-4", "2-5")
+    assert [d["note"] for d in others] == [answer["reason"] for answer in answers]
+    assert [d["can_be_asked"] for d in others] == [False] * 5
+    assert [d["can_open"] for d in others] == [True, True, True, False, True]
+    assert new["can_be_asked"] and "can ask it who it is" in new["note"]
+    requests = [device["support_request"] for device in scanned["devices"]]
+    assert [bool(r) for r in requests] == [False, True, True, False, False, False]
+    refused, rigol = requests[1:3]
+    assert "2231A-30-3" in refused and "1.15-1.03" in refused
+    assert "7000001" not in refused and "A2" not in refused
+    assert "1ab1:0e11" in rigol and "RIGOL TECHNOLOGIES, DP832" in rigol
+    assert "R0001" not in rigol
+    assert [len(sim.received) for sim in sims] == [0, 1, 0, 0, 0, 0]
