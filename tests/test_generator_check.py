@@ -111,7 +111,7 @@ class Story:
                 "service_timer": {
                     "channels": ["CH1"],
                     "timer_s": timer_s,
-                    "deadline_wall": self.t + timer_s,
+                    "deadline_wall": None if timer_s is None else self.t + timer_s,
                 },
             },
         )
@@ -205,6 +205,7 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
         (ARMED | {"grant": {"high": 0.5}}, 1.0, None, SESSION, UNAPPROVED),
         (ARMED | {"grant": {"channel": "CH2"}}, 1.0, None, SESSION, UNAPPROVED),
         (ARMED | {"grant": {}, "timer_s": 61}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {}, "timer_s": None}, 1.0, None, SESSION, UNAPPROVED),
         ({"label": "afg_configure"}, 1.0, None, SESSION, ["in afg_configure"]),
         # Its envelope is inside the limits: only the peak it shows is past them.
         (
@@ -232,6 +233,7 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
         "on_armed_outside_its_grant",
         "on_armed_with_a_grant_for_another_channel",
         "on_armed_with_a_timer_past_its_grant",
+        "on_armed_with_no_timer",
         "on_in_another_tools_call",
         "on_outside_the_limits",
         "live_under_another_sessions_cover",
