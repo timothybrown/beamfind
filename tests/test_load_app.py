@@ -143,9 +143,9 @@ class Bench(Rig):
 
     def last_unasked(self):
         """The newest change to a circuit that no session asked for."""
-        running, last = self.app.stimulus_snapshot("observer", "scope", 0)
+        running, sent = self.app.stimulus_snapshot("observer", "scope", 0)
         assert running == []
-        return last and (last[0], last[2])
+        return (sent[0][0], sent[0][2]) if sent else None
 
     def panel_way(self):
         """Whether a notice says how to turn the input off at the panel."""

@@ -362,6 +362,7 @@ class History(Observer):
         self.command = None
         self.arm = None
         self.mode = None
+        self.counted = {}  # each unit's last counted item, and its write
         self.history = ScopeObserved(
             "start",
             wall_of_sim=lambda t: WALL_START + t,
@@ -417,10 +418,10 @@ class History(Observer):
                 raise
             except BaseException:
                 if counts:
-                    self.history.other_writes.append(write)
+                    self.count_stimulus(ctx, write)
                 raise
             if counts:
-                self.history.other_writes.append(write)
+                self.count_stimulus(ctx, write)
             return reply
 
         def timed(ctx, text, transaction):
@@ -442,10 +443,10 @@ class History(Observer):
                 raise
             except BaseException as e:
                 if counts and not (timer and getattr(e, "write_not_started", False)):
-                    self.history.other_writes.append(write)
+                    self.count_stimulus(ctx, write)
                 raise
             if counts:
-                self.history.other_writes.append(write)
+                self.count_stimulus(ctx, write)
             return reply
 
         def observed(ctx, text, **transaction):
@@ -463,14 +464,13 @@ class History(Observer):
                 and transaction["kind"] == "set"
                 and not (ctx._worker_io or ctx._framing)
             ):
-                self.history.other_writes.append(
-                    (
-                        clock.wall(),
-                        ctx.unit.name,
-                        session.public_id,
-                        ctx._item.label,
-                    )
+                write = (
+                    clock.wall(),
+                    ctx.unit.name,
+                    session.public_id,
+                    ctx._item.label,
                 )
+                self.count_stimulus(ctx, write)
             if ctx.unit.name != "scope":
                 return transact(ctx, text, **transaction)
             name = self._owner(ctx)
@@ -686,6 +686,14 @@ class History(Observer):
             "bracket": data["bracket"],
             **lines,
         }
+
+    def count_stimulus(self, ctx, write):
+        """Count a call's last write alone, as the App stamps it."""
+        item, earlier = self.counted.get(write[1], (None, None))
+        if item is ctx._item:
+            self.history.other_writes.remove(earlier)
+        self.history.other_writes.append(write)
+        self.counted[write[1]] = ctx._item, write
 
     def check(self):
         self.events()
@@ -2642,6 +2650,8 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     machine.supply_configure(3, parallel=True)
     (fetch,) = machine.observer.history.results
     assert fetch.refusal and "supply_configure is still running" in fetch.refusal
+    machine.safety()
+    machine.advance(1)  # a poll reads READY after the configure
     machine.safety()
     machine.signal(True)
     machine.safety()
