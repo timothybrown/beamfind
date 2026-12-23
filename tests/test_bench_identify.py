@@ -7,6 +7,7 @@ reached through the family's real transport. The simulated port stands in for th
 import asyncio
 import errno
 import json
+import re
 import threading
 import time
 from functools import partial
@@ -31,6 +32,7 @@ from tests.test_server import (
     connected,
     new_session,
     settle,
+    text,
     wait_for,
 )
 from tests.test_setup_tools import (
@@ -103,6 +105,8 @@ async def identify(client, *usb_paths):
         if found["usb_path"] == path
     ]
     result = await client.call_tool("bench_identify", {"devices": named})
+    # In words a newcomer can use: no exception's class.
+    assert not re.search(r"[a-z](Error|IO|Gone|Exceeded|Uncertain)\b", text(result))
     return edited(result)["devices"]
 
 
@@ -134,11 +138,11 @@ async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus
         )
         assert new.received == [b"*IDN?\n"]
         assert (found["outcome"], found["model"]) == ("identified", "2220-30-1")
-        assert (found["tried_on_bench"], found["channels"]) == (False, ["CH1", "CH2"])
-        assert found["suggested_name"] == "supply3"
+        assert (found["tried_on_a_real_one"], found["product"]) == (False, "2230-30-1")
+        assert found["channels"] == ["CH1", "CH2"]
         # What it gives to add it with is taken as it is. The AFG's wouldn't be.
-        rest = ("wiring_date", "limits", "wiring")
-        after = {**found["add"], **{name: SUPPLY2[name] for name in rest}}
+        rest = {name: SUPPLY2[name] for name in found["add_also_needs"]}
+        after = {**found["add"], **rest}
         edited(await edit(client, found["suggested_name"], after=after))
         assert (await table(client, "supply3"))["instrument_serial"] == "7000001"
         assert generator["add"] is None
@@ -229,12 +233,23 @@ async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus, monkeypa
         assert silent.received == [b"*IDN?\n"]
 
 
+REASONS = {
+    "since the scan": "USB path 2-1 no longer has device 5",
+    "as it opens": "USB path 2-1 no longer has device 5",
+    "in use": "Nothing was sent to it: /dev/usbtmc0 is in use by another process.",
+    "not allowed": "Beamfind's service isn't allowed to open it yet",
+    "added": "of `supply2`, which is in the bench file",
+    "frozen": "A change to the bench file didn't finish",
+}
+
+
 @pytest.mark.parametrize(
     ("when", "port"),
     [
         ("since the scan", "2-1"),
         ("as it opens", "2-2"),
         ("in use", "2-1"),
+        ("not allowed", "2-1"),
         ("added", "2-1"),
         ("frozen", "2-1"),
     ],
@@ -250,6 +265,8 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
         bus.as_it_opens = lambda: None
         if when == "in use":
             raise TransportError("/dev/usbtmc0 is in use by another process")
+        if when == "not allowed":
+            raise PermissionError(errno.EACCES, "Permission denied")
         if when == "added":
             entry = {**SUPPLY2, "usb_serial": "A1"}
             adding = partial(edit, client, "supply2", after=entry)
@@ -269,12 +286,13 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
         named = {"devices": [{"usb_path": "2-1", "devnum": 5}]}
         result = edited(await client.call_tool("bench_identify", named))
         assert result["devices"][0]["outcome"] == "not_asked"
+        assert REASONS[when] in result["devices"][0]["reason"]
         assert ours.received == other.received == []
         [answer] = await identify(client, port)
         if when in ("added", "frozen"):
             assert answer["outcome"] == "not_asked" and ours.received == []
         else:
-            assert answer["serial"] == ("7000001" if when == "in use" else "7000002")
+            assert answer["serial"] == ("7000001" if ours.received else "7000002")
 
 
 async def test_an_older_call_leaves_a_newer_instruments_record(tmp_path, bus):
@@ -401,5 +419,6 @@ async def test_instruments_with_one_usb_serial_are_kept_apart(
         for expected in ("no_answer", "not_asked"):
             first, second = await identify(client, "2-1", "2-2")
             assert (first["outcome"], second["serial"]) == (expected, "7000001")
+            assert "plug it in again. That's enough" in first["reason"]
             assert second["add"] is None and "can't be added" in second["notes"][-1]
         assert silent.received == [b"*IDN?\n"]

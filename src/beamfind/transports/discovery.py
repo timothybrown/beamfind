@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from beamfind.transports.base import DeviceGone, TransportError, checked_open
+from beamfind.transports.base import DeviceGone, NoAccess, checked_open
 from beamfind.transports.usbtmc import (
     FdKernelPort,
     KernelPort,
@@ -270,7 +270,7 @@ def usbtmc_transport(
             if error.errno != errno.EACCES:
                 raise
             # Design 5.1: the user manager gets the group only when it restarts.
-            raise TransportError(
+            raise NoAccess(
                 f"no access to {node.path}: "
                 "the service's user lacks group testgear, or its systemd manager started"
                 " before the user joined it"

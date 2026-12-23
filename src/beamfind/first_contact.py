@@ -36,6 +36,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     ClearAttempt,
     DeadlineExceeded,
+    NoAccess,
     ReplyContract,
     ReplyKind,
     Transport,
@@ -189,11 +190,10 @@ def first_contact(
     except AnswerRefused:
         raise
     except Exception as error:
-        kind = NoFullAnswer if sent or isinstance(error, AmbiguousIO) else NothingSent
-        what = error.what if isinstance(error, ToolError) else _describe(error)
-        failure = kind(what)
-        if isinstance(failure, NoFullAnswer):
-            failure.errors = waiting
+        if not sent and not isinstance(error, AmbiguousIO):
+            raise NothingSent(_nothing_sent(error)) from error
+        failure = NoFullAnswer(_no_full_answer(error, sent))
+        failure.errors = waiting
         raise failure from error
     finally:
         try:
@@ -201,6 +201,36 @@ def first_contact(
                 transport.close()
         except Exception as error:  # noqa: BLE001 - what was found matters more
             log.warning("closing a first contact: %s", _describe(error))
+
+
+# What the user is told of a failure: the error in its own words, never its class.
+NO_ACCESS = (
+    "Beamfind's service isn't allowed to open it yet, so nothing was sent. Its account"
+    " needs Beamfind's USB rule and the group `testgear` (step 2 in guide/install.md)."
+    " After that, have the user reboot, or log out fully if lingering is off."
+)
+
+
+def _nothing_sent(error: Exception) -> str:
+    if isinstance(error, ToolError):
+        return error.what
+    if isinstance(error, NoAccess):
+        return NO_ACCESS
+    return f"Nothing was sent to it: {_in_words(error)}."
+
+
+def _no_full_answer(error: Exception, sent: list[str]) -> str:
+    if isinstance(error, ToolError):
+        return error.what
+    # An AFG's opening asks *IDN? too, among what the audit log names in full.
+    last = next((text for text in sent[-1:] if "*IDN?" not in text), "*IDN?")
+    return f"It was sent `{last}` and gave no full answer in time ({_in_words(error)})."
+
+
+def _in_words(error: Exception) -> str:
+    if isinstance(error, AmbiguousIO):
+        return error.detail
+    return getattr(error, "strerror", None) or str(error)
 
 
 def _not_alike(drivers: Sequence[type[Driver]]) -> str:
@@ -237,7 +267,10 @@ def _question(
         form = catalog.entry(entry_id).query
         text = "" if form is None else render(form, {})
     except (KeyError, TypeError, ValueError, CommandRefused) as error:
-        raise ToolError(f"Setup can't send {entry_id}: {_describe(error)}") from error
+        why = "it isn't there" if isinstance(error, KeyError) else _in_words(error)
+        raise ToolError(
+            f"Setup can't send {entry_id} from its catalog: {why}."
+        ) from error
     identity = entry_id == IDN_ENTRY
     if form is None or form.effect > most or (identity and text != "*IDN?"):
         raise ToolError(f"Setup can't send {entry_id} as its catalog has it: {text!r}")

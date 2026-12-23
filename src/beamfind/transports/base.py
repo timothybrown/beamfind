@@ -30,6 +30,10 @@ class TransportError(Exception):
     """The instrument couldn't be reached, or the transport refused the call."""
 
 
+class NoAccess(TransportError):
+    """The service's account may not open the device's node, so nothing was sent."""
+
+
 class DeviceGone(TransportError):
     """The device was unplugged or its node vanished (ENODEV, ENOENT, ESHUTDOWN)."""
 
