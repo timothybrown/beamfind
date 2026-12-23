@@ -46,7 +46,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 - Never hold up a turn-off for a question or a note.
 - Where **Expect** says **Refused**, the refusal is the pass. Don't look for a way round it.
 - **If not** says what to do when something doesn't match. **Stop** means [How to stop](#how-to-stop), then end the sheet. **Note it** means write it down and go on.
-- **`unknown` just after a turn-off can be normal.** With nothing connected, an output can hold a few tenths of a volt for a while, and Beamfind calls that `unknown`. If the display shows OFF, call `supply_status()` every 10 seconds for up to a minute. `unknown` that becomes `off` is a pass: write down how long it took. Only `on`, or still `unknown` after a minute, is a **Stop**. This goes for every turn-off in the sheet.
+- **Voltage left after a turn-off is normal.** With nothing connected, an output can hold a few tenths of a volt for a while. Beamfind still calls it `off`, and says what voltage is left: write that down and go on. An output that reads `on` or `unknown` after a turn-off is a **Stop**. This goes for every turn-off in the sheet.
 - **A slow answer is never a failure.** Before a step that needs CH1 on, call `supply_status()`. If CH1 went off because its timer ran out, write that down, call `supply_output_off()`, and do the step that turned it on again, prompt included. If the person answers after a timer has run out, go by what they saw before it did. If your reservation has run out, reserve again and go on.
 - If you can't time a wait yourself, ask the person to tell you when it's over.
 - After each part, list the results in the chat: the step, what Beamfind returned, and what the person saw, in their words. Leave out serial numbers.
@@ -101,7 +101,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 - **If not:** **Stop**.
 
 **8. Turn it off.** `supply_output_off()`
-- **Expect:** every output reads `off`, at once or within a minute, as the rules above say.
+- **Expect:** every output reads `off`, at once.
 - **Ask:** "Does every channel show OFF?"
 - **If not:** **Stop**. Write down any voltage it reported.
 
@@ -146,7 +146,7 @@ Use `supply_output_off()` with no channels in this part, even after a timer has 
 - `bench_release(instruments=["supply"])`.
 - **Ask:** "REM should be gone. Press **Output** once, and tell me straight away. What came on?"
 - **Then:** `supply_status()`. **Expect:** CH1 is `on` with `found_on` true, which means Beamfind didn't turn it on.
-- **Then:** `bench_safe()`. **Expect:** every output of `supply` reads `off`, and `all_off` is true. If CH1 reads `unknown` with OFF on the display, follow the rule above.
+- **Then:** `bench_safe()`. **Expect:** every output of `supply` reads `off`, and `all_off` is true.
 - **Ask:** "Does every channel show OFF?"
 - **If not:**
   - CH1 has already gone off by itself: the supply's own timer did that. **Note it** and go on. Don't ask for another press.
