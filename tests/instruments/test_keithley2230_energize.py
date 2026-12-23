@@ -29,7 +29,7 @@ from beamfind.instruments import keithley2230 as k2230
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded
-from beamfind.workers import Authority, Health, Priority, Refused
+from beamfind.workers import Authority, Health, Priority, Refused, SequenceContext
 
 pytestmark = pytest.mark.anyio
 
@@ -828,6 +828,40 @@ async def test_a_refusal_after_the_preparation_says_what_it_left(make_rig, maste
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
     assert_back_in_local(rig)
+
+
+@pytest.mark.parametrize("at", ["before the cap's value", "after it"])
+async def test_a_refused_cap_leaves_no_other_output_called_off(
+    make_rig, monkeypatch, at
+):
+    # Both outputs are enabled. The panel turns the master on as the turn-on puts
+    # CH1's cap in, so it is refused with both live: CH2's earlier off is over too.
+    rig = await ready_two(make_rig)
+    for name in TWO:
+        rig.sim.panel_enable(name, True)
+    rig.sim.panel_set_vlimit("CH1", 30, False)
+    owner, step = (
+        (rig.driver, "_prepare_cap")
+        if at == "before the cap's value"
+        else (SequenceContext, "send")
+    )
+    real = getattr(owner, step)
+
+    def pressed(ctx, *args):
+        if step == "_prepare_cap":
+            rig.sim.panel_press_output()
+            return real(ctx, *args)
+        real(ctx, *args)
+        if args[0] == "voltage.limit":
+            rig.sim.panel_press_output()
+
+    monkeypatch.setattr(owner, step, pressed)
+    with pytest.raises(ToolError, match="the channel reads on"):
+        await call(rig, "output_on", on_args(TWO))
+    assert rig.sim.live() == {"CH1", "CH2"}
+    read = rig.state.snapshot["channels"]
+    assert (read["CH1"]["live"], read["CH2"]["live"]) == ("on", "unknown")
+    assert ops(rig) == []
 
 
 async def test_a_stop_after_the_master_was_turned_on_puts_back_the_enables(make_rig):
