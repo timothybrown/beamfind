@@ -146,6 +146,12 @@ TRIGGER_POSITION = 50.0  # % of the record before the trigger, the delay off (p.
 ROLL_DIVS = 10  # a roll Single takes a screen
 ROLL_FROM_S = 40e-3  # in Auto, from this time/div up the scope rolls (bench 12:55Z)
 NO_DATA = 0x80  # each code of a record cut short: -128 (bench 2026-12-13 13:06Z)
+# What WAVFrm? sends when there is no recording (SIM_ASSUMPTIONS, No recording): how
+# many points, a channel's time/div, and the lines' interval and first time.
+PLACEHOLDER_POINTS = 100_000
+PLACEHOLDER_TIME_SCALE = 10e-6
+PLACEHOLDER_LINES_DT = 0.4e-9
+PLACEHOLDER_LINES_ZERO = -500e-6
 NOISE = (-1, 0, 0, 1)  # the codes' noise, drawn from the seed
 NOISE_POINTS = 4093  # how many noise draws a channel's record repeats
 SINE_STEPS = 1024  # a sine's table
@@ -293,7 +299,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " longer analog lengths. Both digital queries gave NR3. Infer the same"
         " halving whenever both pods have any line on at the 1 GS/s ceiling,"
         " otherwise keep the full length. On 2026-12-22 a half record came: 500000"
-        " samples beside a channel's 1000000. "
+        " samples beside a channel's 1000000. At 2 ns/div, D0 alone gave 50000"
+        " samples 2 ns apart, also beside CH1's 100000 at 1 ns from -50 us. The sim"
+        " halves nothing for one pod, so its lines are 1 ns apart there. "
         "Not yet settled on the bench."
     ),
     (
@@ -649,8 +657,30 @@ SIM_ASSUMPTIONS: list[str] = [
         " On 2026-12-13 13:06Z the new data began with -128. On 2026-12-19"
         " the previous trace survived byte for byte. Default to that harder"
         " case because the data looks valid. keep_ready_record=False selects"
-        " the incomplete trace. Not yet settled on the bench. Repeat with"
-        " the same prior trace at different times in READY to isolate the cause."
+        " the placeholder (No recording), as cancelled arms gave on 2026-12-22."
+        " Not yet settled on the bench. Repeat with the same prior trace at"
+        " different times in READY to isolate the cause."
+    ),
+    (
+        "No recording: on 2026-12-22 a Single that ended before one acquisition was"
+        " complete left an empty screen and count 0, after the panel's Run/Stop and"
+        " after a remote STOP in READY. WAVFrm? then sent a placeholder, whose times"
+        " were the same at every time/div and record length tried. CH1: 100000"
+        " points, 1 ns apart, from -50 us, all off the scale, at the V/div set now."
+        " D0: 100000 points, 0.4 ns apart, from -500 us, all high."
+        " Settled on the bench (2026-12-22)."
+    ),
+    (
+        "No recording, guesses: the 2026-12-13 13:06Z reply had the same shape and"
+        " began with -128, so take -128 throughout, all sixteen lines high, zeros"
+        " in the digital word's upper half and 10 us/div in both descriptions."
+        " A channel was offered as COMPOSITE_YT or as SINGULAR_YT, and what decides"
+        " it isn't known: placeholder_composition says which. Assume a continuous"
+        " run stopped before its first acquisition with nothing on screen does the"
+        " same, and that a channel turned on later answers as after any record."
+        " A trace kept after a stop in READY (Stop in READY) isn't a placeholder."
+        " Not yet settled on the bench. Read whole replies for a channel and the"
+        " lines after each kind of stop, with and without an earlier record."
     ),
     (
         "USB replug: continuous acquisition carried on (NUMACq 65 to 3117)."
@@ -798,10 +828,8 @@ SIM_ASSUMPTIONS: list[str] = [
         "Stops and runs: a continuous run keeps its last complete trace and"
         " count (2026-12-19, Normal at 1 s/div, stopped halfway through the"
         " next acquisition with 125000 valid points and count 3). Assume all"
-        " -128 for a channel in a Single stopped during a fill or partway through"
-        " Average,"
-        " the incomplete READY case"
-        " or a stop with no previous trace. A run starting brings a"
+        " -128 for a channel in a Single stopped partway through Average. A stop"
+        " before the first acquisition is under No recording. A run starting brings a"
         " count still to come forward so it lands before the run's zeroing, a"
         " zeroing drops only a zeroing still to come after it, and a restore drops"
         " only a zeroing still to come; running, each"
@@ -1030,7 +1058,8 @@ class Acquisition:
     ``force_origin``: ``remote`` or ``panel``); whether nothing did
     (``untriggered``: rolling, or Auto triggering itself); whether it ran to its
     end (``complete``; one cut short by a stop holds only -128 codes, though the
-    lines of an Average cut partway hold data); what started its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
+    lines of an Average cut partway hold data); whether WAVFrm? sends only the
+    ``placeholder`` for it, no acquisition being complete; what started its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
     the analog channels that were on. On an MSO, ``digital`` holds all sixteen
     lines, on or off.
 
@@ -1058,6 +1087,7 @@ class Acquisition:
     codes: dict[str, bytes] = field(default_factory=dict)
     displayed: bool = True  # an interrupted acquisition may never replace the trace
     digital: DigitalRecord | None = None
+    placeholder: bool = False
 
 
 @dataclass
@@ -1180,6 +1210,13 @@ def _quoted(label: str) -> str:
     return '"' + label.replace('"', '""') + '"'
 
 
+def _half_record(tdiv: float, length: int) -> float:
+    """Seconds from either end of an analog record to its centre. Points are never
+    closer than 1 ns, so a fast record is longer than the screen (bench 2026-12-22,
+    at 2 ns/div)."""
+    return max(PRE_DIVS * tdiv, length / MAX_SAMPLE_RATE / 2)
+
+
 def _byte(code: int) -> int:
     """A digitized sample as a byte. Reserve -128 for missing data."""
     return min(127, max(-127, code)) & 0xFF
@@ -1268,7 +1305,9 @@ class SimMSO2000(SimDevice):
       ``force_lag_s``, ``roll_s``, ``rearm_s``, ``linger_s`` and ``auto_wait_s``;
       they stay attributes a test may change.
     - ``keep_ready_record``: keep the previous trace after stopping a Single in
-      READY (2026-12-19). False selects the incomplete trace (2026-12-13).
+      READY (2026-12-19). False leaves no recording (2026-12-13 and 2026-12-22).
+    - ``placeholder_composition``, an attribute a test may set: what is offered for
+      a channel in Sample when there is no recording.
     - ``trigger_position``: the percentage of the record before the trigger while
       the delay is off, 0 to 100 (HORizontal:POSition, p. 2-169; the sim takes no
       command for it). Check with the delay off and several panel positions.
@@ -1357,6 +1396,7 @@ class SimMSO2000(SimDevice):
         self.linger_s = linger_s
         self.auto_wait_s = auto_wait_s
         self.keep_ready_record = keep_ready_record
+        self.placeholder_composition = "COMPOSITE_YT"
         self.trigger_position = trigger_position
         self.seed = seed
         self._logic_sample: int | None = None
@@ -1972,7 +2012,9 @@ class SimMSO2000(SimDevice):
         record = self._record_run(
             run, now, complete=False, displayed=not keep or self._record is None
         )
-        if run.single and run.done and last is not None and last.digital is not None:
+        if record.displayed and not run.done:
+            self._leave_no_recording(record)
+        elif run.single and run.done and last is not None and last.digital is not None:
             # An Average cut partway: its lines hold real data (bench 2026-12-22),
             # taken to be its last whole acquisition's.
             record.digital = last.digital
@@ -1980,6 +2022,18 @@ class SimMSO2000(SimDevice):
         self._stopped_ready = ready
         self._halt(run, now)
         self._log("stop", origin=origin, record=record.id)
+
+    def _leave_no_recording(self, record: Acquisition) -> None:
+        """Give ``record`` the placeholder's fixed shape (SIM_ASSUMPTIONS)."""
+        record.placeholder = True
+        record.length = PLACEHOLDER_POINTS
+        record.time_scale = PLACEHOLDER_TIME_SCALE
+        record.delay = 0.0
+        if record.digital is not None:
+            record.digital.length = PLACEHOLDER_POINTS
+            record.digital.dt = PLACEHOLDER_LINES_DT
+            record.digital.xzero = PLACEHOLDER_LINES_ZERO
+            record.codes["DIG"] = b"\x00\x00\xff\xff" * PLACEHOLDER_POINTS
 
     def _halt(self, run: _Acquiring, t: float) -> None:
         self._linger_state = self._shown(t)
@@ -2342,6 +2396,8 @@ class SimMSO2000(SimDevice):
             return ("SINGULAR_YT",)
         if cut and self._record.mode != "SAM":
             return ("SINGULAR_YT",)  # a cut Average (bench 2026-12-22)
+        if cut and self._record.placeholder:
+            return (self.placeholder_composition,)
         if self._stopped_ready or cut:
             return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
         return ("COMPOSITE_YT", "COMPOSITE_ENV")
@@ -2393,7 +2449,8 @@ class SimMSO2000(SimDevice):
             return self._digital_preamble()
         record = self._record
         if record is not None and ch in record.channels:
-            state, tdiv, length = record.settings[ch], record.time_scale, record.length
+            state = self.channels[ch] if record.placeholder else record.settings[ch]
+            tdiv, length = record.time_scale, record.length
             acq_mode, delay = record.mode, record.delay
         else:
             state, tdiv, length = (
@@ -2420,8 +2477,8 @@ class SimMSO2000(SimDevice):
             str(points),
             "Y",
             '"s"',
-            nr3(10 * tdiv / length),
-            nr3(delay - PRE_DIVS * tdiv),
+            nr3(2 * _half_record(tdiv, length) / length),
+            nr3(delay - _half_record(tdiv, length)),
             "0",
             '"V"',
             nr3(state.scale / LEVELS_PER_DIV[width]),
@@ -2510,8 +2567,9 @@ class SimMSO2000(SimDevice):
         if ch == "DIG":
             assert record.digital is not None
             return record.digital.codes()
-        dt = 10 * record.time_scale / record.length
-        first = record.delay - PRE_DIVS * record.time_scale  # point 0, from the trigger
+        half = _half_record(record.time_scale, record.length)
+        dt = 2 * half / record.length
+        first = record.delay - half  # point 0, from the trigger
         if record.trigger_t is not None:
             t_ref = record.trigger_t
         else:
