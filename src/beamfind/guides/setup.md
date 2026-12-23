@@ -165,9 +165,10 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    send its panel to the home screen and cancel an edit there.
    If the last edit's result says `restarting: true`, Beamfind is already
    restarting. If it says `false`, the edit is saved, so don't send it again.
-   Explain its `reasons` and follow its `next`. If the edit had no `restart`,
-   use `bench_release` to give back any instrument this session holds, and call
-   `bench_restart` when the bench is idle. If refused, explain why and wait.
+   Explain its `reasons` and wait, then follow its `next`. If the edit had no
+   `restart`, use `bench_release` to give back any instrument this session holds,
+   and call `bench_restart` when the bench is idle. If refused, explain why and
+   wait.
    Never restart another way. After reconnecting, check `bench_status`. Ask the
    user to type `/mcp` in Claude Code, pick `beamfind` and choose **Reconnect**
    to see a new instrument's tools. Show the user

@@ -2433,7 +2433,8 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
         f" This session holds {', '.join(held)}: call bench_release." if held else ""
     )
     done.next = (
-        f"Finish everything that reasons lists.{release} Then call bench_restart."
+        "Tell the user what reasons lists, and wait until it has ended."
+        f"{release} Then call bench_restart."
         f" {LIMITS_UNAVAILABLE} A command that a reason gives for the lab machine is"
         f" the user's to run, not yours. {change}"
     )
