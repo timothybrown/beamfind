@@ -241,6 +241,10 @@ _READING = rf"{_NUMBER}(?: [A-Z]+)?"
 _VALUE = re.compile(rf"({_NUMBER})(?: ([A-Z]+))?")
 _STREAMED = re.compile(rf"{_READING}(?:, ?{_READING})?")
 _ECHO = "*IDN?"
+# The menu's baud rates (DMM4020 p. 3-23; F45 p. 3-18). Both leave the factory at 9600,
+# 8 data bits, no parity and 1 stop bit (DMM4020 p. 4-4; F45 p. 5-2).
+_F45_SPEEDS = (9600, 4800, 2400, 1200, 600, 300)
+_DMM4020_SPEEDS = (9600, 19200, *_F45_SPEEDS[1:])
 SERIAL_NOTE = (
     "The meter's *IDN? serial field had extra characters after its seven-digit"
     " serial. Beamfind goes by the first seven digits, which should be the ones on its"
@@ -343,6 +347,11 @@ class Fluke45Family(MeterDriver):
     )
     transport_kind = "serial"
     line_framing = LineFraming(stream_line=stream_line)
+    menu_speeds: ClassVar = {
+        "fluke45": _F45_SPEEDS,
+        "dmm4020": _DMM4020_SPEEDS,
+        "fluke8808a": _DMM4020_SPEEDS,
+    }
     identity_sequence = IdentitySequence(opening="<clear byte 0x03>")  # Ctrl-C
     wiring_keys = frozenset({"volts", "current", "connector"})
     current_jacks = frozenset({"10A", "mA", "none"})
