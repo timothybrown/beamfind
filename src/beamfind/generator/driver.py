@@ -1974,7 +1974,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 )
             return result
         except BaseException:
-            status = "unknown"
+            status = "failed" if ctx.unsent else "unknown"  # as the worker journals it
             raise
         finally:
             if op_id is not None:
@@ -2475,7 +2475,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         except BaseException:
             if op_id is not None:
-                status = "unknown"
+                status = "failed" if ctx.unsent else "unknown"
                 if sent:
                     # What was sent isn't established: no unmarked live
                     # authority until a read does.

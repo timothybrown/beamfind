@@ -609,6 +609,10 @@ class SequenceContext:
         self._reporting = False  # inside report_writes_on_error()
         # The refusal of a write for a stop that ran or waits (``_check_age``).
         self._gave_way: Refused | None = None
+        # How many of its writes had gone out at its commit (not a raise's, which
+        # changes the bench file), and whether a stop refused the next one.
+        self._writes_at_commit: int | None = None
+        self._first_refused = False
         # On the worker's wall clock: when the last counted write's send began, the
         # call's stimulus (``finished``), None until one counts; and when the send of
         # the command now being sent began.
@@ -1264,6 +1268,7 @@ class SequenceContext:
         else:
             return
         refusal = self._gave_way = Refused(f"{why}, so {text} wasn't sent{then}")
+        self._first_refused = self._writes_at_commit == len(self._writes)
         if sent := self._writes:
             what = ", ".join(sent) if len(sent) <= 4 else f"{len(sent)} settings"
             refusal.add_note(f"Sent before that: {what}")
@@ -1347,6 +1352,13 @@ class SequenceContext:
         sequence (``_count_write``): a refusal after one can't say nothing
         changed."""
         return self._wrote
+
+    @property
+    def unsent(self) -> bool:
+        """Whether this call sent nothing after its commit but what takes energy away,
+        because a stop refused its first write, so its outcome is known: failed. False
+        after a lost reply or device, and for a raise."""
+        return self._first_refused and not self._fault_after_commit
 
     @contextmanager
     def report_writes_on_error(self) -> Iterator[None]:
@@ -3953,6 +3965,7 @@ class InstrumentWorker:
                     item.state = _ItemState.RUNNING
         if refusal is not None:
             self._refused_after_intent(ctx, op_id, refusal, AFTER_INTENT)
+        ctx._writes_at_commit = len(ctx._writes)
         return op_id
 
     def _commit_limits(
@@ -4282,7 +4295,10 @@ class InstrumentWorker:
         ctx: SequenceContext, error: BaseException | None
     ) -> tuple[Status, dict]:
         """A committed item's outcome: unknown if it raised, or met ambiguous I/O or a
-        lost device after the commit; otherwise what the sequence set."""
+        lost device after the commit; otherwise what the sequence set. One that a stop
+        refused before it sent anything (``ctx.unsent``) failed."""
+        if error is not None and ctx.unsent:
+            return "failed", {"reason": str(error)}
         if error is not None:
             return "unknown", {"error": _describe(error)}
         fault = ctx._ambiguous or ctx._gone

@@ -388,6 +388,8 @@ async def test_a_running_call_gives_way_to_the_timers_turn_off(
     assert not (await behind).is_error, text(await behind)
     assert f"a turn-off was waiting (service timer), so {refused} wasn't sent" in said
     assert refused not in sent and OFF[name] in sent and not on(bench, name)
+    if tool == "afg_output_on":  # nothing of it went out after its commit
+        assert bench.app.journal.operations()[-1]["status"] == "failed"
     transport.send = send
     again = await bench.call(tool, **arguments)
     assert not again.is_error, text(again)

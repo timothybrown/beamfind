@@ -923,7 +923,7 @@ async def test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back(
     assert rig.sim.live() == set()
     assert "OUTPUT ON" not in rig.sim.received
     assert [op["status"] for op in ops(rig)] == (
-        ["unknown"] if stopped == "committed" else []
+        ["failed"] if stopped == "committed" else []
     )
 
 
