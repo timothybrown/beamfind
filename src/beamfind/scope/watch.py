@@ -181,12 +181,12 @@ def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
     lease, or whose lease epoch changed, ends here and is cleaned up. Otherwise
     ``TRIGger:STATE?`` then ``ACQuire:STATE?``. Once done, check only the run
     state."""
-    if driver.pending_arm is not arm:
-        return False
     unit = driver.unit.name
     services = driver.services
     with driver._arm_lock:
         # In one step, since scope_arm gives the arm its lease's number as it returns.
+        if driver._pending_arm is not arm:
+            return False
         over = (
             not services.holds_lease(unit, arm.session_key)
             or services.lease_epoch(unit) != arm.lease_epoch
