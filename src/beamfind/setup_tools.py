@@ -595,8 +595,8 @@ SERIAL_PORT_NOTE = (
 NO_CABLE_SERIAL = "This cable reports no USB serial number."
 ASK_THE_PORT = (
     "Once the user says what's on it, bench_identify_port can ask it who it is. Copy"
-    " `node` into `port`, `cable` as it is, and `sends` and `note` from the driver's row"
-    " in `supported`."
+    " `node` into `port`, `cable` as it is, and `sends` and `note` from the row in"
+    " `supported` that lists its model."
 )
 
 
@@ -884,7 +884,7 @@ class IdentifyArgs(ToolInput):
 class IdentifyPortArgs(ToolInput):
     note: StrictStr = Field(
         description="What opening the port does, in Beamfind's words: copy note from the"
-        " driver's row in bench_scan's supported list"
+        " row that lists the instrument's model in bench_scan's supported list"
     )
     sends: StrictStr = Field(
         description="All that is sent, in Beamfind's words: copy sends from the same row"
@@ -3040,8 +3040,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " disturb a board, so first ask the user what's on the cable, and whether"
                 " any other program uses the port. Take the line settings from the"
                 " instrument's own menu and never guess them. Copy port (its node) and"
-                " cable from serial_ports in bench_scan, and sends and note from the"
-                " driver's row in supported. Give the arguments in the order listed, so"
+                " cable from serial_ports in bench_scan, and sends and note from the row"
+                " in supported that lists the instrument's model. Give the arguments in the order listed, so"
                 " that what matters most is nearest the choices in the prompt. A port that"
                 " the bench file or a connection has is refused, and so is any call whose"
                 " cable has changed or whose sends or note differ. The result gives the"

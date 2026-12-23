@@ -137,8 +137,8 @@ async def approved(client, usb_path, driver, **changes) -> dict:
     """The call as Claude makes it from a scan, for the cable at ``usb_path``."""
     scan = edited(await client.call_tool("bench_scan"))
     [port] = [p for p in scan["serial_ports"] if p["usb_path"] == usb_path]
-    family = {"dmm4020": "fluke45"}.get(driver, driver)
-    rows = [row for row in scan["supported"] if row["driver"] == family]
+    model = {"dmm4020": "TEKTRONIX DMM4020", "owon_oel": "OWON OEL1520"}.get(driver)
+    rows = [row for row in scan["supported"] if model in row["models"]]
     words = {name: rows[0][name] or "" if rows else "" for name in ("sends", "note")}
     line = {**LINE, "baud": BAUD.get(driver, 9600)}
     call = {**words, **line, "driver": driver}
@@ -244,7 +244,7 @@ async def test_a_port_that_isnt_as_approved_is_never_opened(tmp_path, cables):
         assert cables.log == [] and not app.setup_record.path.exists()
         # The scan says so too, of a cable that can't be asked about.
         ports = edited(await client.call_tool("bench_scan"))["serial_ports"]
-        offered = {p["usb_path"]: "bench_identify_port" in str(p) for p in ports}
+        offered = {p["usb_path"]: "that lists its model" in str(p) for p in ports}
         assert [port for port, can in offered.items() if can] == ["1-4", "1-3"]
 
 

@@ -60,7 +60,8 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      and to check that no other program uses the port. Then call
      `bench_identify_port` with the line settings and `driver` above. Copy the
      port's `node` into `port` and its `cable` as it is, and copy `sends` and
-     `note` from the driver's row in `supported`, word for word. Give the
+     `note`, word for word, from the row in `supported` that lists the
+     instrument's model (all three meter drivers are in one row). Give the
      arguments in the order the tool lists them. First tell the user that Claude
      Code will ask, that opening a port can reset some boards, and that they
      should check the port, driver and cable. **Tell them to scroll up if the
