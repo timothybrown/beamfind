@@ -270,6 +270,7 @@ GRANT_MINUTES = 60
 MARKED = {
     "bench_arm",
     "bench_file_edit",
+    "bench_identify_port",
     "bench_reclaim",
     "command_live",
     "supply_limits_raise",
