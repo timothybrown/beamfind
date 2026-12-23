@@ -500,7 +500,8 @@ check either of these.
 If the instrument's menu has several baud rates, list them in `menu_speeds` under each of the driver's
 names, the factory's first. One approval can then cover them all: `bench_identify_port` sends the clear
 byte once at each, on one opening of the port, and `*IDN?` only at the first that gives `=>`. This needs a
-`clear_byte`, prompts and a `SerialTransport`. The prompt calls the first one, at 8N1, the factory setting.
+`clear_byte`, prompts and a `SerialTransport`. The prompt says that `*IDN?` can take 2 s, the catalog's
+default deadline, and that the first speed, at 8N1, is the factory setting.
 
 ### Implement the hooks
 

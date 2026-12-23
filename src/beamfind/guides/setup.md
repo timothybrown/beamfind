@@ -174,11 +174,13 @@ Each call needs another approval. **Try several speeds only through `other_speed
 - Its cable must have a single port and a unique USB serial number.
 - Ask which cable is the meter's. If there are several and the user can't tell, have
   them unplug the others that nothing is using, then scan again.
-- If the user has read `baud`, `data_bits`, `parity` and `stop_bits` in its RS-232 menu,
-  match them exactly. If not, offer the factory's, and say that's what they are: 9600, 8,
-  `none` and 1. Then also give the rest of its row's `speeds` in `supported` as
-  `other_speeds`, and copy `sends_with_other_speeds` into `sends`. One approval covers
-  them all. Leave `other_speeds` out for a `/dev/ttyACM` port, which ignores the speed.
+- Match `baud`, `data_bits`, `parity` and `stop_bits` to its RS-232 menu. For any that
+  the user doesn't know, offer the factory's and say that's what it is: 9600, 8, `none`
+  and 1.
+- If the port isn't a `/dev/ttyACM` one, which ignores the speed, and the user doesn't
+  know the speed, give the first of its row's `speeds` in `supported` as `baud`, the rest
+  as `other_speeds`, and `sends_with_other_speeds` as `sends`. One approval covers them
+  all.
 - `flow_control` must be `none`. Have the user turn off print-only mode.
 - **A meter doesn't answer while its menu is open.** Have the user close it before the
   first call, and again after looking anything up.

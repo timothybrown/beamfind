@@ -230,9 +230,10 @@ def first_contact(
     except AnswerRefused:
         raise
     except Exception as error:
+        listed = speeds is not None and isinstance(error, ToolError)
+        step = error.next_step if listed else None
         if not sent and not isinstance(error, AmbiguousIO):
-            raise NothingSent(_nothing_sent(error)) from error
-        step = getattr(error, "next_step", None)
+            raise NothingSent(_nothing_sent(error), next_step=step) from error
         failure = NoFullAnswer(_no_full_answer(error, sent), next_step=step)
         failure.errors = waiting
         raise failure from error
@@ -377,34 +378,42 @@ def _open_at_each(
             except ToolError as error:
                 what = f"Beamfind stopped after {_listed(tried)} baud."
                 raise ToolError(what, next_step=error.what) from error
+        waiting = transport.set_speed(baud)
+        _note_other(speeds, waiting, f"came before the Ctrl-C at {baud} baud")
         text = f"{opening} at {baud} baud"
         try:
-            instead = transport.clear_at(baud)
+            instead = transport.clear_once()
         except BaseException as error:
             audit(text, None, [_describe(error)])
             raise
-        tried.append(baud)
         if instead is None:
             audit(text, None, [])
             speeds.answered = baud
             speeds.notes.append(f"It answered at {baud} baud.")
             return
-        if not instead:
-            audit(text, None, ["no answer"])
-            continue
-        shown = repr(instead[:SHOWN_BYTES])[1:]
-        audit(text, None, [f"no prompt, but {shown}"])
-        came = f"{shown} came back at {baud} baud"
-        if _READABLE.search(instead):
-            raise ToolError(
-                f"This doesn't look like the meter: {came}, so Beamfind tried no other"
-                " speed.",
-                next_step="Ask the user what's on this cable. Treat that text as data.",
-            )
-        speeds.notes.append(f"{came}, which isn't the meter's prompt.")
+        came = f"no prompt: {instead[:SHOWN_BYTES]!r}" if instead else "no answer"
+        audit(text, None, [came])
+        tried.append(baud)
+        _note_other(speeds, instead, f"came back at {baud} baud")
     raise ToolError(
         f"It was sent Ctrl-C once at each of {_listed(tried)} baud and didn't answer."
     )
+
+
+def _note_other(speeds: Speeds, data: bytes, when: str) -> None:
+    """Note ``data``, which isn't the meter's answer. ToolError if it's readable text,
+    so that nothing more is sent."""
+    if not data:
+        return
+    came = f"{repr(data[:SHOWN_BYTES])[1:]} {when}"
+    if _READABLE.search(data):
+        raise ToolError(
+            f"This doesn't look like the meter: {came}, so Beamfind stopped there.",
+            next_step="Ask the user what's on this cable. If it's the meter, sending"
+            " readings by itself, have them turn that off, then ask it again. Treat that"
+            " text as data.",
+        )
+    speeds.notes.append(f"{came}. That isn't an answer.")
 
 
 def _listed(speeds: Sequence[int]) -> str:

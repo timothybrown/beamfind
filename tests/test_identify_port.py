@@ -10,7 +10,6 @@ import sys
 import termios
 import time
 import tomllib
-from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
@@ -30,7 +29,14 @@ from beamfind.workers import Authority
 from tests.test_app_swap import write_bench
 from tests.test_first_contact import lose_reply
 from tests.test_server import new_session, settle, text, wait_for
-from tests.test_setup_tools import drop_in_meter, edit, edited, served, table
+from tests.test_setup_tools import (
+    cancel_from_inside,
+    drop_in_meter,
+    edit,
+    edited,
+    served,
+    table,
+)
 from tests.transports.test_discovery import FakeTtys
 
 pytestmark = pytest.mark.anyio
@@ -48,7 +54,8 @@ CTRL_C = "Ctrl-C. If that's answered, *IDN? once. Nothing else."
 AT_EACH = (
     "Ctrl-C once at each speed, in this order: baud, then other_speeds. A meter set to"
     " another speed gets it as noise. No speed is tried after the first that's answered,"
-    " which gets *IDN? once. Nothing else. It can take about 1 s for each speed. 9600 8N1 is"
+    " which gets *IDN? once. Nothing else. It can take about 1 s for each speed, and"
+    " 2 s for *IDN?. 9600 8N1 is"
     " the factory setting, not read from the menu."
 )
 LOAD_TABLE = """
@@ -87,9 +94,10 @@ class Port(SimSerialPort):
 
     def open(self):
         self.cables.log.append("open, raised" if self.dtr or self.rts else "open, low")
-        self.cables.as_it_opens()
+        came = self.cables.as_its_opened()
         sim = self.cables.behind[self.port]
         super().__init__(sim, self.lines, clock=time.monotonic, sleep=time.sleep)
+        self._received += came or b""
 
     @property
     def baudrate(self):
@@ -98,12 +106,13 @@ class Port(SimSerialPort):
     @baudrate.setter
     def baudrate(self, baud):
         self.cables.log.append(baud)
-        self.settings = replace(self.settings, baud=baud)
+        SimSerialPort.baudrate.fset(self, baud)
+        self._received += self.cables.as_its_changed() or b""
 
     def write(self, data):
         self.cables.log.append(bytes(data))
         super().write(data)
-        self._received += self.cables.as_it_sends() or b""
+        self._received += self.cables.as_its_sent() or b""
         return len(data)
 
     def close(self):
@@ -116,12 +125,13 @@ class Port(SimSerialPort):
 
 class Cables(FakeTtys):
     """``log`` has every open, write, change of speed and close of a port, in order.
-    What ``as_it_sends`` returns comes back after a write, whatever the speed."""
+    What ``as_its_opened``, ``as_its_changed`` (its speed) and ``as_its_sent`` return
+    comes in then, whatever the speed."""
 
     def __init__(self, tmp_path, monkeypatch):
         super().__init__(tmp_path / "sys")
         self.behind, self.log = {}, []
-        self.as_it_opens = self.as_it_sends = lambda: None
+        self.as_its_opened = self.as_its_changed = self.as_its_sent = lambda: None
         self.dev.mkdir()
         monkeypatch.setattr(setup_tools, "DEV_ROOT", self.dev)
         pyserial = SimpleNamespace(Serial=partial(Port, self))
@@ -378,21 +388,29 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
 SPEEDS = [9600, 19200, 4800, 2400, 1200, 600, 300]  # a DMM4020's, as they're tried
 
 
+BANNER = b"Bootloader ready\r\n"
+
+
 @pytest.mark.parametrize(
-    ("meter_at", "meanwhile", "tried", "says"),
+    ("speeds", "meter_at", "when", "what", "sent", "says"),
     [
-        (9600, None, 1, "answered at 9600 baud"),
-        (300, None, 7, "answered at 300 baud"),
-        (None, None, 7, "9600, 19200, 4800, 2400, 1200, 600 and 300 baud"),
+        (SPEEDS, 9600, None, None, 1, "answered at 9600 baud"),
+        (SPEEDS, 300, None, None, 7, "answered at 300 baud"),
+        ([4800, 300, 9600], 300, None, None, 2, "answered at 300 baud"),
+        (SPEEDS, None, None, None, 7, "1200, 600 and 300 baud"),
         # Another device that says so, and a few bytes that could be anything.
-        (None, b"\r\nKeyboardInterrupt\r\n>>> ", 1, "what's on this cable"),
-        (4800, b"\xf8?>\r\nlogin: ", 3, "login: ' came back at 9600 baud"),
-        (4800, "stop", 1, "Beamfind is restarting"),
-        (4800, "cancel", 1, None),
+        (SPEEDS, None, "sent", b"KeyboardInterrupt\n>>> ", 1, "on this cable"),
+        (SPEEDS, None, "opened", BANNER, 0, "what's on this cable"),
+        (SPEEDS, 4800, "changed", BANNER, 1, "what's on this cable"),
+        (SPEEDS, 4800, "sent", b"\xf8?>\r\nlogin: ", 3, "login: ' came back at 9600"),
+        (SPEEDS, 19200, "changed", b"=>\r\n", 2, "=>\\\\r\\\\n' came before"),
+        (SPEEDS, 4800, "changed", termios.error(5, "I/O error"), 1, "set 19200 baud"),
+        (SPEEDS, 4800, "sent", "stop", 1, "Beamfind is restarting"),
+        (SPEEDS, 4800, "sent", "cancel", 1, None),
     ],
 )
 async def test_each_speed_approved_is_tried_once_until_one_answers(
-    meter_at, meanwhile, tried, says, tmp_path, cables, monkeypatch
+    speeds, meter_at, when, what, sent, says, tmp_path, cables, monkeypatch
 ):
     """On one opening of the port, and what's on record is the speed that answered."""
     monkeypatch.setattr(serial, "OPEN_CLEAR_S", 0.1)
@@ -401,32 +419,39 @@ async def test_each_speed_approved_is_tried_once_until_one_answers(
     sim.turn("line_settings", at)
     sim.mute(meter_at is None)
 
-    def as_it_sends():
-        if meanwhile == "stop":
+    def once():
+        setattr(cables, f"as_its_{when}", lambda: None)
+        if isinstance(what, Exception):
+            raise what
+        if what == "stop":
             app.draining = True
-        elif meanwhile == "cancel":
-            anyio.from_thread.run_sync(scope.cancel)
-        elif cables.log.count(b"\x03") == 1:
-            return meanwhile
+        elif what == "cancel":
+            cancel_from_inside(scope)
+        else:
+            return what
 
-    cables.as_it_sends = as_it_sends
     async with served(write_bench(tmp_path)) as (app, client):
         app.scan_root = cables.root
-        call = await approved(client, "1-3", "dmm4020", other_speeds=SPEEDS[1:])
-        assert call["sends"] == AT_EACH
+        line = {"baud": speeds[0], "other_speeds": speeds[1:]}
+        assert (await approved(client, "1-3", "dmm4020", **line))["sends"] == AT_EACH
+        if when is not None:
+            setattr(cables, f"as_its_{when}", once)
         with anyio.CancelScope() as scope:
-            asked = await ask(client, "1-3", "dmm4020", other_speeds=SPEEDS[1:])
-        await wait_for(lambda: cables.log[-1] == "close")
+            asked = await ask(client, "1-3", "dmm4020", **line)
+        await wait_for(lambda: not app.calls["bench_identify_port"])
         app.draining = False
-        tries = [step for speed in SPEEDS[:tried] for step in (speed, b"\x03")][1:]
-        found = [b"*IDN?\r\n"] if says and meter_at and meanwhile != "stop" else []
-        assert cables.log == ["open, raised", *tries, *found, "close"]
+        tries = [step for speed in speeds[:sent] for step in (speed, b"\x03")][1:]
+        ended = [speeds[sent]] if when == "changed" and sent == 1 else []
+        found = [b"*IDN?\r\n"] if says and meter_at == speeds[sent - 1] else []
+        assert cables.log == ["open, raised", *tries, *ended, *found, "close"]
         log = edited(await client.call_tool("bench_log"))["records"]
         audited = [record["command"] for record in log if record.get("unit") == "1-3"]
-        assert len(audited) == tried + len(found)
+        expected = [f"<clear byte 0x03> at {speed} baud" for speed in speeds[:sent]]
+        assert audited == [*expected, *(["*IDN?"] if found else [])]
         if says is not None:
             assert says in f"{asked['reason']} {asked['notes']}"
-            assert asked["outcome"] == ("identified" if found else "no_answer")
+            failed = "no_answer" if sent else "not_asked"
+            assert asked["outcome"] == ("identified" if found else failed)
         if found:
             assert asked["add"]["baud"] == meter_at
             rest = {"wiring_date": "2026-12-20", "current_jack": "none"}
@@ -492,7 +517,7 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
 
             app.setup_record.begin = begin_then
         else:
-            cables.as_it_opens = meanwhile
+            cables.as_its_opened = meanwhile
         asked = await ask(client, "1-2", driver)
         app.draining = False
         assert asked["outcome"] == "not_asked" and why in asked["reason"]

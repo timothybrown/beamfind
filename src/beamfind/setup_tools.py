@@ -347,12 +347,10 @@ class SupportedModels(BaseModel):
     )
     speeds: list[int] | None = Field(
         None,
-        description="The baud rates in its menu. If the user hasn't read which one is"
-        " set, give the first as baud in bench_identify_port, the rest as other_speeds,"
-        " and sends_with_other_speeds as sends",
+        description="The baud rates in its menu, the factory's first",
     )
     sends_with_other_speeds: str | None = Field(
-        None, description="Copy it into sends in place of sends, with other_speeds"
+        None, description="What sends is in bench_identify_port with other_speeds"
     )
 
 
@@ -616,10 +614,16 @@ SERIAL_PORT_NOTE = (
     " emulating a Fluke 45."
 )
 NO_CABLE_SERIAL = "This cable reports no USB serial number."
+# When to give the list, and its words with it.
+GIVE_SPEEDS = (
+    "If the port isn't a /dev/ttyACM one, that row has speeds and the user doesn't know"
+    " which one is set, give the first as baud, the rest as other_speeds, and"
+    " sends_with_other_speeds as sends."
+)
 ASK_THE_PORT = (
     "Once the user says what's on it, bench_identify_port can ask it who it is. Copy"
     " `node` into `port`, `cable` as it is, and `sends` and `note` from the row in"
-    " `supported` that lists its model."
+    f" `supported` that lists its model. {GIVE_SPEEDS}"
 )
 
 
@@ -903,7 +907,7 @@ class IdentifyArgs(ToolInput):
 
 
 _FROM_THE_MENU = (
-    "As in the instrument's own menu, or the factory's if the user hasn't read it"
+    "As in the instrument's own menu, or the factory's if the user doesn't know it"
 )
 
 
@@ -928,9 +932,8 @@ class IdentifyPortArgs(ToolInput):
     other_speeds: list[Baud] = Field(
         default_factory=list,
         max_length=len(BAUD_RATES),
-        description="Only if the user hasn't read the speed in the menu: the baud rates"
-        " to try after baud, in order, from speeds in the same row. Never for a"
-        " /dev/ttyACM port",
+        description="The baud rates to try after baud, in order, from speeds in the"
+        " same row, for a user who doesn't know which is set",
     )
     baud: Baud = Field(description=f"{_FROM_THE_MENU}. Tried first")
     driver: StrictStr = Field(
@@ -1319,8 +1322,8 @@ def _port_words(cls: type[Driver], driver: str) -> dict[str, str] | None:
             f"{name} once at each speed, in this order: baud, then other_speeds. A"
             f" {cls.instrument_label} set to another speed gets it as noise. No speed is"
             f" tried after the first that's answered, which gets {asks}. Nothing else. It"
-            f" can take about {OPEN_CLEAR_S:g} s for each speed. {listed[0]} 8N1 is the"
-            " factory setting, not read from the menu."
+            f" can take about {OPEN_CLEAR_S:g} s for each speed, and 2 s for *IDN?."
+            f" {listed[0]} 8N1 is the factory setting, not read from the menu."
         )
     return words
 
@@ -1616,7 +1619,8 @@ def _identify_one(
             notes=notes,
         )
     except NothingSent as e:
-        return answer(outcome="not_asked", reason=e.what, notes=notes)
+        reason = " ".join(filter(None, (e.what, e.next_step)))
+        return answer(outcome="not_asked", reason=reason, notes=notes)
     identity, driver = found.identity, found.driver
     # One that Beamfind can't use has a note of its own (``_cant_be_added``).
     untested = driver.untested(identity) if identity.row.supported else None
@@ -3157,12 +3161,11 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " what's on a cable, and opening a port or sending to it can reset or"
                 " disturb a board, so first ask the user what's on the cable, and whether"
                 " any other program uses the port. Take the line settings from the"
-                " instrument's own menu. If the user hasn't read them, offer the"
-                " factory's, say that's what they are, and give other_speeds: one"
-                " approval then covers those speeds. Copy port (its node) and"
+                " instrument's own menu. For any that the user doesn't know, offer the"
+                " factory's and say that's what it is. Copy port (its node) and"
                 " cable from serial_ports in bench_scan, and sends and note from the row"
-                " in supported that lists the instrument's model. With other_speeds, copy"
-                " that row's sends_with_other_speeds into sends."
+                f" in supported that lists the instrument's model. {GIVE_SPEEDS}"
+                " One approval then covers them all."
                 " Give the arguments in the order listed, so that what matters most is"
                 " nearest the choices in the prompt. A port that"
                 " the bench file or a connection has is refused, and so is any call whose"

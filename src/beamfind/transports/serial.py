@@ -381,7 +381,7 @@ class SerialTransport(Transport):
         self.just_cleared = True
 
     def open_unsent(self) -> None:
-        """Open the port and send nothing, for ``clear_at``."""
+        """Open the port and send nothing, for ``set_speed`` and ``clear_once``."""
         if self._port is not None:
             raise TransportError("already open")
         self.opening_clear = None
@@ -399,24 +399,29 @@ class SerialTransport(Transport):
         self._unsolicited.clear()
         self.unsolicited_dropped = 0
 
-    def clear_at(self, baud: int) -> bytes | None:
+    def set_speed(self, baud: int) -> bytes:
         """For setup, which looks for a meter's speed on a port it opened once: change
-        the open port to ``baud``, then send the clear byte once. None if its ``=>``
-        came within OPEN_CLEAR_S, else what came instead, and the transport stays
-        poisoned."""
+        the open port to ``baud`` and empty it. Returns what was in it. Nothing is sent,
+        and the transport is poisoned until ``clear_once`` gets its ``=>``."""
+        port = self._require_open()
+        self._poison("its speed was changed")
+        if baud != self.settings.baud:
+            try:
+                port.baudrate = baud
+            except _PORT_ERRORS as error:
+                why = _describe(_as_oserror(error))
+                raise TransportError(f"couldn't set {baud} baud: {why}") from error
+            self.settings = replace(self.settings, baud=baud)
+        return self._discard_until_quiet(port, self._clock() + DRAIN_MAX_S)
+
+    def clear_once(self) -> bytes | None:
+        """After ``set_speed``: send the clear byte once. None if its ``=>`` came within
+        OPEN_CLEAR_S, else what came instead, and the transport stays poisoned."""
         port = self._require_open()
         clear_byte = self.settings.framing.clear_byte
         assert clear_byte is not None
         deadline = self._clock() + OPEN_CLEAR_S
         self._command = _clear_name(clear_byte)
-        self._poison("a clear did not finish")
-        if baud != self.settings.baud:
-            try:
-                port.baudrate = baud
-            except _PORT_ERRORS as error:
-                raise self._failed("write", _as_oserror(error)) from error
-            self.settings = replace(self.settings, baud=baud)
-        self._discard_until_quiet(port, deadline)
         self._write_clear_byte(port, clear_byte, deadline)
         instead: list[bytes] = []
         if not self._await_ready(port, deadline, instead):
@@ -644,9 +649,11 @@ class SerialTransport(Transport):
                 self._set_aside(text)
             self._partial_drained = bool(self._buffer)
 
-    def _discard_until_quiet(self, port: SerialPort, deadline: float) -> None:
-        """Read and drop what arrives until the port has been quiet for 50 ms, for
-        at most 0.3 s, so stale output can't pass for the clear's answer."""
+    def _discard_until_quiet(self, port: SerialPort, deadline: float) -> bytes:
+        """Read what arrives until the port has been quiet for 50 ms, for at most
+        0.3 s, so stale output can't pass for the clear's answer. Returns it, for setup
+        alone: everyone else drops it."""
+        dropped = b""
         self._buffer.clear()
         self._partial_drained = False
         start = self._clock()
@@ -656,8 +663,9 @@ class SerialTransport(Transport):
             now = self._clock()
             stop = min(last + DRAIN_QUIET_S, limit)
             if now >= stop:
-                return
-            if self._read_chunk(port, stop - now):
+                return dropped
+            if chunk := self._read_chunk(port, stop - now):
+                dropped += chunk
                 last = self._clock()
 
     def _write_clear_byte(
