@@ -477,25 +477,34 @@ def test_safe_report():
     ("reply", "named"),
     [
         (
-            "Tektronix, 2230-30-1, 1234567, 1.15-1.03",
+            "Tektronix, 2230-30-1, C000202, 1.15-1.03",
             ("maker", "'Keithley instruments'", "'Tektronix'"),
         ),
         (
-            "Keithley instruments, 2231A-30-3, 1234567, 1.15-1.03",
+            "Keithley instruments, 2231A-30-3, C000202, 1.15-1.03",
             ("model", "'2231A-30-3'", "isn't one this driver lists"),
         ),
         (
             "Keithley instruments, 2230-30-1, 7654321, 1.15-1.03",
-            ("serial", "'1234567'", "'7654321'"),
+            ("serial", "'C000202'", "'7654321'"),
         ),
-        ("Keithley instruments, 2230-30-1, 1234567, ", ("firmware", "''")),
+        (
+            "Keithley instruments, 2230-30-1, c000202, 1.15-1.03",
+            ("serial", "'C000202'", "'c000202'"),
+        ),
+        ("Keithley instruments, 2230-30-1, C000202, ", ("firmware", "''")),
     ],
-    ids=["maker", "model", "serial", "firmware"],
+    ids=["maker", "model", "serial", "serial's case", "firmware"],
 )
 def test_identify_checks_all_four_fields(reply, named, unit_config):
+    class Own(Psu):  # a private driver may look its rows up on the instance
+        def row_for(self, maker, model):
+            return super().row_for(maker, model)
+
     ctx = Recording({"common.idn": reply})
+    driver = Own(unit_config(driver="testpsu", instrument_serial="C000202"))
     with pytest.raises(ToolError) as caught:
-        make_psu(unit_config).identify(ctx)
+        driver.identify(ctx)
     text = str(caught.value)
     for part in named:
         assert part in text

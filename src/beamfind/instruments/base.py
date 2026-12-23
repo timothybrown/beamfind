@@ -808,10 +808,12 @@ class Driver:
 
     @classmethod
     def transport_to(cls, node: DeviceNode, settings: LineSettings | None) -> Transport:
-        """The transport ``open_transport`` makes, unopened, to a device already found,
-        so one that isn't in the bench file is reached the same way. ``settings`` is
-        a serial line's, and None for USBTMC. A family that overrides
-        ``open_transport`` and declares an ``identity_sequence`` overrides both."""
+        """For setup: the transport ``open_transport`` makes, unopened, to a device
+        already found, so one that isn't in the bench file is reached the same way.
+        ``settings`` is a serial line's, and None for USBTMC. A family that overrides
+        ``open_transport`` and declares an ``identity_sequence`` overrides both.
+        ``open_transport`` never calls this one, since a driver that declares none may
+        use its name."""
         if cls.transport_kind == "serial":
             raise NotImplementedError(f"the {cls.model} driver opens its own transport")
         return usbtmc_transport(node, cls.stb_mode)
@@ -1050,8 +1052,8 @@ class Driver:
                 return None
             return f"serial: expected {expected!r}, found {serial!r}"
 
-        return self._identity_in(
-            reply, self.unit.name, serial_problem, self.row_problem
+        return _identity_in(
+            self, reply, self.unit.name, serial_problem, self.row_problem
         )
 
     @classmethod
@@ -1067,63 +1069,7 @@ class Driver:
                 return None
             return f"serial: the bench file can't hold {serial!r}"
 
-        return cls._identity_in(reply, None, serial_problem, lambda row: None)
-
-    @classmethod
-    def _identity_in(
-        cls,
-        reply: str,
-        unit: str | None,
-        serial_problem: Callable[[str], str | None],
-        row_problem: Callable[[ModelRow], str | None],
-    ) -> Identity:
-        """``check_identity`` for ``unit``, or ``found_identity`` with None."""
-        next_step = None if unit is None else IDENTITY_NEXT_STEP
-        fields = [field.strip(cls.idn_padding) for field in reply.split(",")]
-        if len(fields) != 4:
-            raise ToolError(
-                f"{unit or 'the instrument'}'s *IDN? read {reply!r}, not the four"
-                " fields maker, model, serial and firmware",
-                unit=unit,
-                command="*IDN?",
-                next_step=next_step,
-            )
-        maker, model, serial, field = fields
-        wrong = []
-        row = cls.row_for(maker, model)
-        if row is None:
-            wrong.append(cls._unlisted(maker, model))
-        problem = serial_problem(serial)
-        if problem is not None:
-            wrong.append(problem)
-        firmware = cls.parse_firmware(field)
-        if not firmware:
-            wrong.append(f"firmware: {field!r} doesn't read as a firmware version")
-        problem = None if row is None else row_problem(row)
-        if problem is not None:
-            wrong.append(problem)
-        if wrong:
-            what = (
-                f"the {cls.family_label} driver can't use this instrument"
-                if unit is None
-                else f"{unit} isn't the instrument the bench file names"
-            )
-            raise ToolError(
-                f"{what}: {'; '.join(wrong)}",
-                unit=unit,
-                command="*IDN?",
-                next_step=next_step,
-            )
-        return Identity(row, serial, firmware)
-
-    @classmethod
-    def _unlisted(cls, maker: str, model: str) -> str:
-        """Why no row fits: the model under another maker, or not listed at all."""
-        makers = sorted({row.idn_maker for row in cls.models if row.idn_model == model})
-        if makers:
-            expected = " or ".join(repr(known) for known in makers)
-            return f"maker: expected {expected} for model {model!r}, found {maker!r}"
-        return f"model {model!r} isn't one this driver lists"
+        return _identity_in(cls, reply, None, serial_problem, lambda row: None)
 
     @classmethod
     def parse_firmware(cls, field: str) -> str | None:
@@ -1364,6 +1310,64 @@ class Driver:
         return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
+def _identity_in(
+    driver: Driver | type[Driver],
+    reply: str,
+    unit: str | None,
+    serial_problem: Callable[[str], str | None],
+    row_problem: Callable[[ModelRow], str | None],
+) -> Identity:
+    """``check_identity`` on a driver for its ``unit``, or ``found_identity`` on a
+    class, with None. A driver may read a field or find a row its own way, on the
+    instance or the class, so each is asked of ``driver``."""
+    next_step = None if unit is None else IDENTITY_NEXT_STEP
+    fields = [field.strip(driver.idn_padding) for field in reply.split(",")]
+    if len(fields) != 4:
+        raise ToolError(
+            f"{unit or 'the instrument'}'s *IDN? read {reply!r}, not the four"
+            " fields maker, model, serial and firmware",
+            unit=unit,
+            command="*IDN?",
+            next_step=next_step,
+        )
+    maker, model, serial, field = fields
+    wrong = []
+    row = driver.row_for(maker, model)
+    if row is None:
+        wrong.append(_unlisted(driver, maker, model))
+    problem = serial_problem(serial)
+    if problem is not None:
+        wrong.append(problem)
+    firmware = driver.parse_firmware(field)
+    if not firmware:
+        wrong.append(f"firmware: {field!r} doesn't read as a firmware version")
+    problem = None if row is None else row_problem(row)
+    if problem is not None:
+        wrong.append(problem)
+    if wrong:
+        what = (
+            f"the {driver.family_label} driver can't use this instrument"
+            if unit is None
+            else f"{unit} isn't the instrument the bench file names"
+        )
+        raise ToolError(
+            f"{what}: {'; '.join(wrong)}",
+            unit=unit,
+            command="*IDN?",
+            next_step=next_step,
+        )
+    return Identity(row, serial, firmware)
+
+
+def _unlisted(driver: Driver | type[Driver], maker: str, model: str) -> str:
+    """Why no row fits: the model under another maker, or not listed at all."""
+    makers = sorted({row.idn_maker for row in driver.models if row.idn_model == model})
+    if makers:
+        expected = " or ".join(repr(known) for known in makers)
+        return f"maker: expected {expected} for model {model!r}, found {maker!r}"
+    return f"model {model!r} isn't one this driver lists"
+
+
 def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:
     """``end_write`` inside ``ctx.cleanup()``, unless the transport is poisoned or
     closed. A module function, so no driver can override it."""
@@ -1488,6 +1492,7 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     sequence = declared_sequence(cls)
     if sequence is None:
         return
+    check_hooks(cls, Driver, ("transport_to", "found_identity"))
     problems = []
     if cls.line_framing is not None:
         byte = cls.line_framing.clear_byte
@@ -1879,8 +1884,8 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
         )
 
 
-# Driver's own methods that aren't hooks: what a driver calls or, for the transport,
-# what ``_check_transport`` checks.
+# Driver's own methods that aren't hooks: what a driver calls or, for the transport
+# and setup, what ``_check_transport`` and ``_check_identity_sequence`` check.
 _NOT_HOOKS = frozenset(
     {
         "catalog_path",
@@ -1889,6 +1894,9 @@ _NOT_HOOKS = frozenset(
         "rows_for_pid",
         "pids",
         "open_transport",
+        # Setup's own, checked with the sequence that lets a driver take part.
+        "transport_to",
+        "found_identity",
         "limit_notices_for",
         *_FRAMEWORK,
     }

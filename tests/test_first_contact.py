@@ -14,7 +14,7 @@ from beamfind.app import App
 from beamfind.config import BenchConfig, load_bench
 from beamfind.first_contact import first_contact
 from beamfind.instruments import fluke45
-from beamfind.instruments.base import IdentitySequence, ToolError
+from beamfind.instruments.base import IdentitySequence, ToolError, check_driver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import discovery, owon_oel
@@ -388,8 +388,9 @@ async def test_an_instrument_setup_identified_connects_cleanly(
 @pytest.mark.parametrize(
     ("unit", "declared", "sent"),
     [
-        # Inherited: a subclass may reach its instrument another way.
-        ("supply", {}, []),
+        # Inherited: a subclass may reach its instrument another way, and use any name
+        # for that.
+        ("supply", {"transport_to": classmethod(lambda cls, serial: None)}, []),
         # The resync isn't declared, so nothing follows it.
         (
             "afg",
@@ -403,6 +404,7 @@ def test_setup_goes_by_what_the_driver_itself_declares(
 ):
     app = bench(tmp_path, clock, unit)
     cls = type("Changed", (type(app.drivers[unit]),), declared)
+    check_driver(cls)  # it loads, whatever setup makes of it
     with pytest.raises(ToolError, match="declares"):
         ask(cls, app.sims[unit], clock, monkeypatch)
     assert link == sent

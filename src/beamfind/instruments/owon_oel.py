@@ -239,7 +239,7 @@ class OwonOELFamily(LoadDriver):
                 f"no USB serial port {unit.usb_vid}:{unit.usb_pid} with serial"
                 f" {unit.usb_serial!r} is plugged in"
             )
-        return cls.transport_to(node, cls.line_settings_for(unit))
+        return OwonOELTransport.for_node(node, cls.line_settings_for(unit))
 
     @classmethod
     def transport_to(

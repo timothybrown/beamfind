@@ -265,6 +265,19 @@ def _identity_line(reply: str) -> str | None:
     return kept[0] if len(kept) == 1 else None
 
 
+def _link_to(node: discovery.DeviceNode, settings: LineSettings) -> SerialTransport:
+    """The cable at ``node``, unopened, with the family's stream test."""
+    return SerialTransport(
+        lambda: open_serial_port(node, settings),
+        settings,
+        clock=time.monotonic,
+        sleep=time.sleep,
+        node=str(node.path),
+        usb_path=node.usb_path,
+        stream_line=settings.framing.stream_line,
+    )
+
+
 def _simulator(
     unit: UnitConfig,
     state_file: object,
@@ -366,22 +379,14 @@ class Fluke45Family(MeterDriver):
                 f"no USB-serial cable {unit.usb_vid}:{unit.usb_pid} with serial"
                 f" {unit.usb_serial!r} is plugged in"
             )
-        return cls.transport_to(node, cls.line_settings_for(unit))
+        return _link_to(node, cls.line_settings_for(unit))
 
     @classmethod
     def transport_to(
         cls, node: discovery.DeviceNode, settings: LineSettings | None
     ) -> Transport:
         assert settings is not None
-        return SerialTransport(
-            lambda: open_serial_port(node, settings),
-            settings,
-            clock=time.monotonic,
-            sleep=time.sleep,
-            node=str(node.path),
-            usb_path=node.usb_path,
-            stream_line=settings.framing.stream_line,
-        )
+        return _link_to(node, settings)
 
     # Identity
 
