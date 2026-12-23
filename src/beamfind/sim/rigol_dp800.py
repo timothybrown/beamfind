@@ -1,0 +1,621 @@
+"""Rigol DP800 supplies over USBTMC, simulated from the programming guide alone.
+
+No DP800 has been on the bench. Each behaviour here is either what Rigol's DP800
+Programming Guide (PGH03109-1110) says or a guess, and where the guide is silent or
+contradicts itself the guess is the one that's harder for a driver. ``SIM_ASSUMPTIONS``
+is the list of them, each with its page, in ``tests/sim/assumptions/rigol_dp800.txt``.
+
+``SimRigolDP800`` is a DP832, DP822 or DP821, each with or without the A. The DP831,
+DP811 and DP813 answer ``*IDN?`` and nothing else.
+
+Several things here move an output with no command from the server: the panel and the
+supply itself. The ``log`` says for each change who caused it.
+"""
+
+import errno
+import re
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from decimal import ROUND_HALF_UP, Decimal
+from math import inf
+from typing import Any, Literal
+
+OPTIONS = (
+    "DP8-ACCURACY",
+    "DP8-ANALYZER",
+    "DP8-MONITOR",
+    "DP8-LAN",
+    "DP8-RS232",
+    "DP8-TRIGGER",
+)
+REPLY_DELAY_S = 0.2
+ERROR_QUEUE_SIZE = 20
+
+# Only the first text is the guide's. The others are SCPI's own.
+ERRORS = {
+    -113: "Undefined header; keyword cannot be found",
+    -222: "Data out of range",
+    -224: "Illegal parameter value",
+    -350: "Queue overflow",
+    -410: "Query INTERRUPTED",
+    -420: "Query UNTERMINATED",
+}
+
+Origin = Literal["server", "panel", "supply", "power"]
+Protection = Literal["OVP", "OCP"]
+
+
+@dataclass(frozen=True)
+class SimEvent:
+    """One entry of the log, in the order things happened.
+
+    ``origin`` is who caused it: the ``server`` , the ``panel`` (also a load that a test
+    connects), the ``supply`` by itself or the ``power`` switch.
+
+    Kinds: ``write`` and ``query`` (a command as received, before it acts),
+    ``refused`` (the last one did nothing, with the error's code), ``key``, ``clear``
+    and ``power``. A ``change`` names the setting in ``detail``, with its channel if
+    it has one and its ``old`` and ``new`` values.
+    """
+
+    t: float
+    origin: Origin
+    kind: str
+    detail: str
+    channel: str | None = None
+    old: Any = None
+    new: Any = None
+
+
+@dataclass(frozen=True)
+class _Rating:
+    """One channel's figures: the ratings, the settable maxima, the most that a trip
+    level takes, and the current step and lowest OCP level, each with the
+    high-resolution option and without."""
+
+    amps: str
+    max_volts: str
+    max_amps: str
+    max_ovp: str
+    max_ocp: str
+    amps_step: tuple[str, str]
+    min_ocp: tuple[str, str]
+
+
+@dataclass(frozen=True)
+class _Model:
+    channels: tuple[_Rating, ...] = ()  # none: only *IDN? is modelled
+    all_options: bool = False
+
+
+_30V = _Rating("3", "32", "3.2", "33", "3.3", ("0.001", "0.001"), ("0.001", "0.001"))
+_5V = replace(_30V, max_volts="5.3", max_ovp="5.5")
+_20V = _Rating("5", "21", "5.3", "22", "5.5", ("0.001", "0.01"), ("0.0001", "0.01"))
+_5V_16A = _Rating(
+    "16", "5.3", "16.4", "5.5", "16.8", ("0.001", "0.01"), ("0.001", "0.01")
+)
+_60V = _Rating("1", "63", "1.05", "66", "1.1", ("0.0001", "0.001"), ("0.0001", "0.01"))
+_8V = _Rating("10", "8.4", "10.5", "8.8", "11", ("0.001", "0.01"), ("0.001", "0.01"))
+
+_BASE_MODELS = {
+    "DP832": _Model((_30V, _30V, _5V)),
+    "DP822": _Model((_20V, _5V_16A)),
+    "DP821": _Model((_60V, _8V)),
+    "DP831": _Model(),
+    "DP813": _Model(),
+    "DP811": _Model(),
+}
+MODELS = _BASE_MODELS | {
+    name + "A": replace(model, all_options=True) for name, model in _BASE_MODELS.items()
+}
+_VOLTS_STEP = ("0.001", "0.01")
+
+
+@dataclass
+class _Channel:
+    volts: Decimal
+    amps: Decimal
+    ovp: Decimal
+    ocp: Decimal
+    output: bool = False
+
+
+class _Refused(Exception):
+    """The command does nothing, has no reply and queues this error."""
+
+
+def _header(pattern: str) -> re.Pattern[str]:
+    """A printed header as a pattern: its capitals are the short form, brackets hold
+    what may be left out, and ``<n>`` is the channel."""
+
+    def word(found: re.Match[str]) -> str:
+        short = "".join(c for c in found[0] if not c.islower())
+        return f"(?:{found[0].upper()}|{short})"
+
+    text = pattern.replace("*", r"\*").replace("[", "(?:").replace("]", ")?")
+    return re.compile(re.sub("[A-Z][A-Za-z]*", word, text).replace("<n>", r"(\d*)"))
+
+
+# Each header, then the method for its set form and for its query, with anything fixed
+# that the method also takes.
+_COMMANDS = tuple(
+    (_header(pattern), on_set, on_query)
+    for pattern, on_set, on_query in (
+        ("*IDN", None, ("_q_idn",)),
+        ("*OPT", None, ("_q_opt",)),
+        ("*CLS", ("_s_nothing",), None),
+        (":INSTrument:NSELect", ("_s_select",), ("_q_select",)),
+        (
+            "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+            ("_s_setpoint", "volts"),
+            ("_q_setpoint", "volts"),
+        ),
+        (
+            "[:SOURce[<n>]]:CURRent[:LEVel][:IMMediate][:AMPLitude]",
+            ("_s_setpoint", "amps"),
+            ("_q_setpoint", "amps"),
+        ),
+        (":MEASure:ALL[:DC]", None, ("_q_measure",)),
+        (":OUTPut[:STATe]", ("_s_output",), ("_q_switch", "output")),
+        (":OUTPut:CVCC", None, ("_q_mode",)),
+        (":OUTPut:MODE", None, ("_q_mode",)),
+        (":OUTPut:OVP:VALue", ("_s_level", "ovp"), ("_q_level", "ovp")),
+        (":OUTPut:OCP:VALue", ("_s_level", "ocp"), ("_q_level", "ocp")),
+        (":SYSTem:ERRor", None, ("_q_error",)),
+        (":SYSTem:LOCal", ("_s_remote", False), None),
+        (":SYSTem:REMote", ("_s_remote", True), None),
+        (":SYSTem:POWEron", None, ("_q_power_on",)),
+    )
+)
+_NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d{1,2})?)(M?[VA])?")
+_SWITCH = {"ON": True, "OFF": False}
+
+
+def _rounded(value: Decimal, step: Decimal) -> Decimal:
+    return (value / step).quantize(Decimal(1), ROUND_HALF_UP) * step + 0  # never -0
+
+
+def _shown(value: Decimal, step: Decimal) -> str:
+    return f"{value:.{-step.as_tuple().exponent}f}"
+
+
+class SimRigolDP800:
+    """A DP800 as the simulated kernel port drives it (``beamfind.sim.kernel``).
+
+    ``options`` lists what a model without the A has fitted. Give the port the same
+    ``clock``. ``loads`` is ohms per channel, where no entry is an open circuit.
+
+    The ``panel_`` methods are a person at the front. They raise ValueError for a value
+    or a setting that the supply doesn't have. ``shut_off`` is the supply's monitor or
+    over-temperature protection turning an output off.
+
+    ``clear_recovers = False`` plays a worse supply, where a USBTMC clear leaves a
+    wedged link wedged.
+    """
+
+    def __init__(
+        self,
+        model: str = "DP832",
+        *,
+        options: Iterable[str] = (),
+        serial: str = "1234567",
+        firmware: str = "00.01.17",
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._lock = threading.RLock()
+        self.clock = clock
+        self.model = model
+        self.serial = serial
+        self.firmware = firmware
+        self._row = MODELS[model]
+        self.options = frozenset(OPTIONS if self._row.all_options else options)
+        if unknown := self.options - set(OPTIONS):
+            raise ValueError(f"no such option: {sorted(unknown)}")
+        self._fine = 0 if "DP8-ACCURACY" in self.options else 1
+        self.volts_step = Decimal(_VOLTS_STEP[self._fine])
+        self.names = tuple(f"CH{n}" for n in range(1, len(self._row.channels) + 1))
+        self._ratings = dict(zip(self.names, self._row.channels, strict=True))
+        self.loads: dict[str, float] = {}
+        self.reply_delay_s = REPLY_DELAY_S
+        self.clear_recovers = True
+        self._powered = True
+        self._unplugged = False
+        self.stalled = False
+        self.connection = 0
+        self.power_on_last = False
+        self.remote = False
+        self.errors: list[int] = []
+        self._replies: deque[tuple[float, bytes]] = deque()
+        self._log: list[SimEvent] = []
+        self._origin: Origin = "power"
+        self._t = clock()
+        self._factory()
+
+    def _factory(self) -> None:
+        self._channels = {
+            name: _Channel(
+                volts=Decimal(0),
+                amps=Decimal(rating.amps),
+                ovp=Decimal(rating.max_ovp),
+                ocp=Decimal(rating.max_ocp),
+            )
+            for name, rating in self._ratings.items()
+        }
+        self.selected = "CH1"
+
+    # --- What tests read --------------------------------------------------------
+
+    @property
+    def log(self) -> list[SimEvent]:
+        with self._lock:
+            return self._log
+
+    def channel(self, name: str) -> _Channel:
+        """A copy of the channel's state now."""
+        with self._lock:
+            return replace(self._channels[name])
+
+    def measured(self, name: str) -> tuple[float, float]:
+        """The volts and amps at the terminals now."""
+        with self._lock:
+            return self._output(name)[:2]
+
+    # --- Time, and who acts -----------------------------------------------------
+
+    @contextmanager
+    def _acting(self, origin: Origin) -> Iterator[None]:
+        """What changes inside is ``origin``'s doing."""
+        with self._lock:
+            self._origin, self._t = origin, self.clock()
+            yield
+
+    def _event(self, kind: str, detail: str = "") -> None:
+        self._log.append(SimEvent(self._t, self._origin, kind, detail))
+
+    def _set(self, name: str | None, setting: str, value: Any) -> None:
+        """Change one setting of a channel, or of the supply, and log it."""
+        target = self if name is None else self._channels[name]
+        old = getattr(target, setting)
+        if old != value:
+            setattr(target, setting, value)
+            self._log.append(
+                SimEvent(self._t, self._origin, "change", setting, name, old, value)
+            )
+
+    # --- Outputs ----------------------------------------------------------------
+
+    def _output(self, name: str) -> tuple[float, float, str]:
+        channel = self._channels[name]
+        if not channel.output:
+            return 0.0, 0.0, "CV"
+        return self._into_load(name, channel.volts, channel.amps)
+
+    def _into_load(
+        self, name: str, volts: Decimal, amps: Decimal
+    ) -> tuple[float, float, str]:
+        v, limit, load = float(volts), float(amps), self.loads.get(name, inf)
+        wanted = round(v / load, 9) if load else (inf if v else 0.0)
+        if wanted > limit:
+            return round(limit * load, 9), limit, "CC"
+        return v, wanted, "CV" if wanted < limit else "UR"
+
+    def _switch(self, name: str, on: bool) -> None:
+        """Switch one output."""
+        channel = self._channels[name]
+        if channel.output == on:
+            return
+        self._set(name, "output", on)
+
+    # --- The link (SimDevice) ---------------------------------------------------
+
+    @property
+    def gone(self) -> bool:
+        with self._lock:
+            return self._unplugged or not self._powered
+
+    @gone.setter
+    def gone(self, value: bool) -> None:
+        """Pull the USB cable, or plug it in again. Everything else goes on."""
+        with self._lock:
+            if value and not self._unplugged and self._powered:
+                self._disconnect()
+            self._unplugged = value
+
+    def _disconnect(self) -> None:
+        self.connection += 1
+        self.stalled = False
+        self._replies.clear()
+
+    def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
+        with self._lock:
+            if not self._replies or self._replies[0][0] > self.clock():
+                return None
+            ready_at, data = self._replies.popleft()
+            if len(data) > max_len:
+                self._replies.appendleft((ready_at, data[max_len:]))
+            return data[:max_len], len(data) <= max_len
+
+    def reply_pending(self) -> bool:
+        with self._lock:
+            return bool(self._replies) and self._replies[0][0] > self.clock()
+
+    def on_unanswered_read(self) -> None:
+        with self._lock:
+            self.stalled = True
+            self._queue(-420)
+
+    def clear(self) -> None:
+        with self._acting("server"):
+            self._event("clear")
+            if self.clear_recovers:
+                self.stalled = False
+                self._replies.clear()
+
+    def stb(self) -> int:
+        raise OSError(errno.EIO, "READ_STB isn't known to work on a DP800")
+
+    def handle(self, message: bytes) -> None:
+        with self._lock:
+            if self.gone or self.stalled:
+                return
+            if self._replies:
+                self._queue(-410)
+            for line in message.decode("latin-1").removesuffix("\n").split("\n"):
+                if line:
+                    with self._acting("server"):
+                        self._command(line)
+
+    def _queue(self, code: int) -> None:
+        if len(self.errors) < ERROR_QUEUE_SIZE:
+            self.errors.append(code)
+        else:
+            self.errors[-1] = -350
+
+    def _command(self, text: str) -> None:
+        header, _, rest = text.upper().partition(" ")
+        query = header.endswith("?")
+        self._event("query" if query else "write", text)
+        if self.names:
+            self._set(None, "remote", True)
+        try:
+            reply = self._run(header.removesuffix("?"), query, rest)
+        except _Refused as refused:
+            self._queue(refused.args[0])
+            self._event("refused", str(refused.args[0]))
+        else:
+            if reply is not None:
+                ready_at = self.clock() + self.reply_delay_s
+                self._replies.append((ready_at, (reply + "\n").encode("ascii")))
+
+    def _run(self, header: str, query: bool, rest: str) -> str | None:
+        if ";" not in rest and (self.names or header == "*IDN"):
+            for pattern, *forms in _COMMANDS:
+                found = pattern.fullmatch(header)
+                if found and (form := forms[query]):
+                    method, *fixed = form
+                    args = rest.split(",") if rest else []
+                    if pattern.groups:
+                        args.insert(0, f"CH{found[1]}" if found[1] else self.selected)
+                    return getattr(self, method)(args, *fixed)
+        raise _Refused(-113)
+
+    # --- Arguments --------------------------------------------------------------
+
+    def _name(self, args: list[str]) -> str:
+        """Take the channel off the front. Without one it's the selected channel."""
+        if not args or not args[0].startswith("CH"):
+            return self.selected
+        if args[0] not in self._channels:
+            raise _Refused(-224)
+        return args.pop(0)
+
+    def _last(self, args: list[str], choices: Iterable[str]) -> str:
+        if len(args) != 1 or args[0] not in choices:
+            raise _Refused(-224)
+        return args[0]
+
+    def _end(self, args: list[str]) -> None:
+        if args:
+            raise _Refused(-224)
+
+    def _step(self, name: str, quantity: str) -> Decimal:
+        if quantity in ("volts", "ovp"):
+            return self.volts_step
+        return Decimal(self._ratings[name].amps_step[self._fine])
+
+    def _checked(self, name: str, quantity: str, value: Decimal) -> Decimal:
+        """The value as the supply keeps it. Raises ValueError if it's out of range."""
+        rating = self._ratings[name]
+        step, low = self._step(name, quantity), Decimal(0)
+        if quantity == "ovp":
+            low = step
+        elif quantity == "ocp":
+            low = Decimal(rating.min_ocp[self._fine])
+            step = max(step, low)
+        kept = _rounded(value, step)
+        if not low <= value <= Decimal(getattr(rating, "max_" + quantity)) or (
+            low and not kept
+        ):
+            raise ValueError(f"{name} doesn't take {value} for {quantity}")
+        return kept
+
+    def _value(self, args: list[str], name: str, quantity: str) -> Decimal:
+        unit = "V" if quantity in ("volts", "ovp") else "A"
+        found = _NUMBER.fullmatch(args[0]) if len(args) == 1 else None
+        if found is None or (found[2] or unit)[-1] != unit:
+            raise _Refused(-224)
+        value = Decimal(found[1]) * (Decimal("0.001") if found[2] == "M" + unit else 1)
+        try:
+            return self._checked(name, quantity, value)
+        except ValueError:
+            raise _Refused(-222) from None
+
+    # --- Commands ---------------------------------------------------------------
+
+    def _q_idn(self, args: list[str]) -> str:
+        self._end(args)
+        return f"RIGOL TECHNOLOGIES,{self.model},{self.serial},{self.firmware}"
+
+    def _q_opt(self, args: list[str]) -> str:
+        self._end(args)
+        return ",".join(name if name in self.options else "0" for name in OPTIONS)
+
+    def _s_nothing(self, args: list[str]) -> None:
+        self._end(args)
+
+    def _q_error(self, args: list[str]) -> str:
+        self._end(args)
+        if not self.errors:
+            return '0,"No error"'
+        code = self.errors.pop(0)
+        return f'{code},"{ERRORS[code]}"'
+
+    def _s_remote(self, args: list[str], remote: bool) -> None:
+        self._end(args)
+        self._set(None, "remote", remote)
+
+    def _q_power_on(self, args: list[str]) -> str:
+        self._end(args)
+        return "LAST" if self.power_on_last else "DEFAULT"
+
+    def _s_select(self, args: list[str]) -> None:
+        numbers = [name[2:] for name in self.names]
+        self._set(None, "selected", "CH" + self._last(args, numbers))
+
+    def _q_select(self, args: list[str]) -> str:
+        self._end(args)
+        return self.selected[2:]
+
+    def _s_setpoint(self, args: list[str], quantity: str) -> None:
+        name = self._name(args)
+        value = self._value(args, name, quantity)
+        self._set(name, quantity, value)
+
+    def _q_setpoint(self, args: list[str], quantity: str) -> str:
+        return self._q_level(args, quantity)
+
+    def _s_level(self, args: list[str], quantity: str) -> None:
+        name = self._name(args)
+        self._set(name, quantity, self._value(args, name, quantity))
+
+    def _q_level(self, args: list[str], quantity: str) -> str:
+        name = self._name(args)
+        self._end(args)
+        return _shown(
+            getattr(self._channels[name], quantity), self._step(name, quantity)
+        )
+
+    def _q_measure(self, args: list[str]) -> str:
+        name = self._name(args)
+        self._end(args)
+        volts, amps, _ = self._output(name)
+        return f"{volts:.4f},{amps:.4f},{volts * amps:.3f}"
+
+    def _q_mode(self, args: list[str]) -> str:
+        name = self._name(args)
+        self._end(args)
+        return self._output(name)[2]
+
+    def _s_output(self, args: list[str]) -> None:
+        name = self._name(args)
+        self._switch(name, _SWITCH[self._last(args, _SWITCH)])
+
+    def _q_switch(self, args: list[str], setting: str) -> str:
+        name = self._name(args)
+        self._end(args)
+        return "ON" if getattr(self._channels[name], setting) else "OFF"
+
+    # --- The panel, the loads and the power switch --------------------------------
+
+    def _press(self, key: str) -> None:
+        if not self._powered:
+            raise ValueError("the supply has no power")
+        self._event("key", key)
+
+    @contextmanager
+    def _panel(self, key: str) -> Iterator[None]:
+        """A person changes a setting. In remote they press Back first."""
+        with self._acting("panel"):
+            self._press(key)
+            self._set(None, "remote", False)
+            yield
+
+    def panel_output_key(self, name: str) -> None:
+        """Press a channel's On/Off key, which works in remote as well."""
+        with self._acting("panel"):
+            self._press(f"{name} on/off")
+            self._switch(name, not self._channels[name].output)
+
+    def panel_select(self, name: str) -> None:
+        with self._panel(name):
+            self._set(None, "selected", self.names[self.names.index(name)])
+
+    def panel_set(
+        self, name: str, *, volts: str | None = None, amps: str | None = None
+    ) -> None:
+        with self._panel(f"{name} setpoint"):
+            if amps is not None:
+                self._set(name, "amps", self._checked(name, "amps", Decimal(amps)))
+            if volts is not None:
+                self._set(name, "volts", self._checked(name, "volts", Decimal(volts)))
+
+    def panel_set_protection(
+        self,
+        name: str,
+        which: Protection,
+        *,
+        level: str,
+    ) -> None:
+        setting = which.lower()
+        with self._panel(f"{name} {which}"):
+            self._set(name, setting, self._checked(name, setting, Decimal(level)))
+
+    def panel_set_power_on(self, *, last: bool) -> None:
+        with self._panel("power-on"):
+            self._set(None, "power_on_last", last)
+
+    def set_load(self, name: str, ohms: float | None) -> None:
+        """Connect a resistor to a channel. None takes it away."""
+        if name not in self._channels or (ohms is not None and ohms < 0):
+            raise ValueError("no such load")
+        with self._acting("panel"):
+            self._event("change", f"load on {name} {ohms}")
+            self.loads.pop(name, None)
+            if ohms is not None:
+                self.loads[name] = ohms
+
+    def shut_off(self, name: str) -> None:
+        """The supply turns an output off by itself, with no trip to show for it."""
+        with self._acting("supply"):
+            self._switch(name, False)
+
+    def switch_off(self) -> None:
+        with self._acting("power"):
+            if not self._powered:
+                return
+            self._event("power", "off")
+            for name in self.names:
+                self._set(name, "output", False)
+            if not self._unplugged:
+                self._disconnect()
+            self._powered = False
+
+    def switch_on(self) -> None:
+        """Power up with the outputs off, in the state the power-on setting picks."""
+        with self._acting("power"):
+            if self._powered:
+                return
+            self._powered = True
+            self._event("power", "on, last" if self.power_on_last else "on, default")
+            self.remote = False
+            self.errors = []
+            if not self.power_on_last:
+                self._factory()
+
+    def power_cycle(self) -> None:
+        self.switch_off()
+        self.switch_on()

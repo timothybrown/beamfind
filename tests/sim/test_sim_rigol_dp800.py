@@ -1,0 +1,275 @@
+"""The simulated Rigol DP800, against what its programming guide says and against the
+guesses made where the guide says nothing (``SIM_ASSUMPTIONS``)."""
+
+import re
+from decimal import Decimal
+
+import pytest
+from conftest import INTERNAL, FakeClock, sim_assumptions
+
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.rigol_dp800 import OPTIONS, SimRigolDP800
+from beamfind.transports.base import DeviceGone
+
+SIM_ASSUMPTIONS = sim_assumptions("rigol_dp800")
+
+NO_ERROR = '0,"No error"'
+UNKNOWN = '-113,"Undefined header; keyword cannot be found"'
+OUT_OF_RANGE = '-222,"Data out of range"'
+BAD_VALUE = '-224,"Illegal parameter value"'
+
+
+class Supply:
+    def __init__(self, model="DP832", **kwargs):
+        self.clock = FakeClock()
+        self.sim = SimRigolDP800(model, clock=self.clock.monotonic, **kwargs)
+        self.reopen()
+
+    def reopen(self):
+        self.port = SimKernelPort(self.sim, self.clock.monotonic, self.clock.sleep)
+
+    def write(self, text):
+        self.port.write(text.encode("ascii") + b"\n")
+
+    def read(self):
+        return self.port.read(256).decode("ascii").removesuffix("\n")
+
+    def ask(self, text):
+        self.write(text)
+        return self.read()
+
+    def error_after(self, text):
+        self.write(text)
+        return self.ask(":SYST:ERR?")
+
+    def send(self, *texts):
+        for text in texts:
+            assert self.error_after(text) == NO_ERROR, text
+
+    def on(self):
+        """The channels that read on."""
+        return [n for n in self.sim.names if self.ask(f":OUTP? {n}") == "ON"]
+
+    def changes(self, setting):
+        return [
+            (e.origin, e.channel, e.new)
+            for e in self.sim.log
+            if e.kind == "change" and e.detail == setting
+        ]
+
+
+@pytest.mark.parametrize(
+    "model,fitted,reply",
+    [
+        ("DP832", (), "0,0,0,0,0,0"),
+        ("DP821", ("DP8-LAN",), "0,0,0,DP8-LAN,0,0"),
+        ("DP822", ("DP8-TRIGGER", "DP8-ACCURACY"), "DP8-ACCURACY,0,0,0,0,DP8-TRIGGER"),
+        *((model, (), ",".join(OPTIONS)) for model in ("DP832A", "DP822A", "DP821A")),
+        *((m + a, (), None) for m in ("DP831", "DP813", "DP811") for a in ("", "A")),
+    ],
+)
+def test_identity_and_options(model, fitted, reply):
+    supply = Supply(model, options=fitted)
+    assert supply.ask("*IDN?") == f"RIGOL TECHNOLOGIES,{model},1234567,00.01.17"
+    if reply is None:
+        for query in ("*OPT?", ":SYST:ERR?", ":OUTP? CH1", ":MEAS:ALL? CH1"):
+            supply.write(query)
+            with pytest.raises(TimeoutError):
+                supply.read()
+            supply.port.clear()
+        return
+    assert supply.ask("*OPT?") == reply
+
+
+@pytest.mark.parametrize(
+    "model,fitted,channel,tops,lowest_levels",
+    [
+        ("DP832", (), 1, "32.00 3.200 33.00 3.300", "0.01 0.001"),
+        ("DP832", (), 3, "5.30 3.200 5.50 3.300", "0.01 0.001"),
+        ("DP832", OPTIONS[:1], 2, "32.000 3.200 33.000 3.300", "0.001 0.001"),
+        ("DP832A", (), 3, "5.300 3.200 5.500 3.300", "0.001 0.001"),
+        ("DP822", (), 1, "21.00 5.30 22.00 5.50", "0.01 0.01"),
+        ("DP822", (), 2, "5.30 16.40 5.50 16.80", "0.01 0.01"),
+        ("DP822A", (), 1, "21.000 5.300 22.000 5.500", "0.001 0.001"),
+        ("DP822A", (), 2, "5.300 16.400 5.500 16.800", "0.001 0.001"),
+        ("DP821", (), 1, "63.00 1.050 66.00 1.100", "0.01 0.010"),
+        ("DP821", (), 2, "8.40 10.50 8.80 11.00", "0.01 0.01"),
+        ("DP821A", (), 1, "63.000 1.0500 66.000 1.1000", "0.001 0.0001"),
+        ("DP821A", (), 2, "8.400 10.500 8.800 11.000", "0.001 0.001"),
+    ],
+)
+def test_a_value_is_kept_to_the_step_or_refused(
+    model, fitted, channel, tops, lowest_levels
+):
+    supply = Supply(model, options=fitted)
+    lows = [None, None, *map(Decimal, lowest_levels.split())]
+    for form, top, low in zip(
+        (
+            (f":SOUR{channel}:VOLT", ""),
+            (f":SOUR{channel}:CURR", ""),
+            (":OUTP:OVP:VAL", f"CH{channel}"),
+            (":OUTP:OCP:VAL", f"CH{channel}"),
+        ),
+        tops.split(),
+        lows,
+        strict=True,
+    ):
+        header, name = form
+        step = Decimal(1).scaleb(Decimal(top).as_tuple().exponent)
+        comma = name and name + ","
+
+        def kept(value, header=header, name=name, comma=comma):
+            supply.send(f"{header} {comma}{value}")
+            return supply.ask(f"{header}? {name}".rstrip())
+
+        if low is not None:
+            assert supply.ask(f"{header}? {name}") == top  # the factory's level
+            assert Decimal(kept(low)) == low
+            assert Decimal(kept(low * Decimal("1.5"))) == 2 * low
+        assert kept(Decimal(top) - step / 2) == top
+        below = -step if low is None else low * Decimal("0.4")
+        for value in (Decimal(top) + step, Decimal(top) + step / 10, below):
+            assert supply.error_after(f"{header} {comma}{value}") == OUT_OF_RANGE
+        assert supply.ask(f"{header}? {name}".rstrip()) == top
+
+
+def test_switches_setpoints_and_readings_belong_to_one_channel():
+    supply = Supply()
+    supply.send(":INST:NSEL 2", ":OUTPUT:STATE CH1,ON")
+    assert supply.on() == ["CH1"] and supply.ask(":OUTP?") == "OFF"
+    # With no channel named it's the selected one, whatever the guide's tables say.
+    supply.send(":OUTP ON", ":VOLT 3", ":SOUR:CURR 500mA", ":SOUR1:VOLT 5")
+    assert supply.on() == ["CH1", "CH2"]
+    assert [supply.ask(f":SOUR{n}:VOLT?") for n in "123"] == ["5.00", "3.00", "0.00"]
+    assert [supply.ask(f":SOUR{n}:CURR?") for n in "12"] == ["3.000", "0.500"]
+    supply.sim.set_load("CH1", 10)
+    for amps, reading, mode in (
+        ("1", "5.0000,0.5000,2.500", "CV"),
+        ("0.5", "5.0000,0.5000,2.500", "UR"),
+        ("0.4", "4.0000,0.4000,1.600", "CC"),
+    ):
+        supply.send(f":SOUR1:CURR {amps}")
+        assert supply.ask(":MEAS:ALL? CH1") == reading
+        assert supply.ask(":OUTP:CVCC? CH1") == mode
+    for bad in ("CH1,0", "CH1,FALSE", "CH4,OFF", "CH1, OFF", "ALL,OFF", "CH1"):
+        assert supply.error_after(f":OUTP {bad}") == BAD_VALUE
+    assert Supply("DP821").error_after(":INST:NSEL 3") == BAD_VALUE
+    supply.send(":OUTP CH1,OFF")
+    assert supply.on() == ["CH2"]
+    assert supply.ask(":MEAS:ALL? CH1") == "0.0000,0.0000,0.000"
+
+    # A key toggles, in remote too, and leaves the supply there. Back is another key.
+    assert supply.sim.remote
+    supply.sim.panel_output_key("CH1")
+    supply.sim.panel_output_key("CH2")
+    assert supply.sim.remote and supply.on() == ["CH1"]
+    supply.write(":SYST:LOC")
+    assert not supply.sim.remote
+    supply.sim.shut_off("CH1")
+    assert supply.on() == [] and supply.changes("output") == [
+        ("server", "CH1", True),
+        ("server", "CH2", True),
+        ("server", "CH1", False),
+        ("panel", "CH1", True),
+        ("panel", "CH2", False),
+        ("supply", "CH1", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ":FOO?",
+        ":OUTP:TIME:STAT? P30V",
+        ":OUTPU? CH1",
+        "OUTP? CH1",
+        ":OUTP? CH1\r",
+        ":OUTP CH1,OFF;:OUTP? CH1",
+    ],
+)
+def test_a_query_it_does_not_know_costs_the_link(text):
+    supply = Supply()
+    supply.send(":OUTP CH1,ON")
+    supply.write(text)
+    assert supply.sim.log[-1].kind == "refused"
+    with pytest.raises(TimeoutError):
+        supply.read()
+    with pytest.raises(BrokenPipeError):
+        supply.write(":OUTP CH1,OFF")
+    supply.reopen()
+    supply.sim.clear_recovers = False
+    supply.port.clear()
+    with pytest.raises(BrokenPipeError):
+        supply.write(":OUTP CH1,OFF")
+    supply.sim.clear_recovers = True
+    supply.port.clear()
+    assert supply.on() == ["CH1"]  # a clear leaves the output on, and the errors
+    first, second = supply.ask(":SYST:ERR?"), supply.ask(":SYST:ERR?")
+    assert first in (UNKNOWN, BAD_VALUE) and second.startswith("-420")
+    assert supply.ask(":SYST:ERR?") == NO_ERROR
+
+    # An unread reply comes first, even through a new descriptor.
+    supply.write(":OUTP? CH1")
+    supply.clock.sleep(1)
+    supply.reopen()
+    assert supply.ask(":OUTP? CH2") == "ON"
+    assert supply.read() == "OFF"
+    assert supply.ask(":SYST:ERR?").startswith("-410")
+    supply.write(":OUTP? CH1")
+    supply.port.clear()
+    assert supply.ask(":OUTP? CH2") == "OFF"
+    for _ in range(25):
+        supply.write(":FOO 1")
+    codes = [supply.ask(":SYST:ERR?").split(",")[0] for _ in range(21)]
+    assert codes == ["-113"] * 19 + ["-350", "0"]
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_a_replug_keeps_everything_and_a_power_cycle_what_the_setting_says(last):
+    supply = Supply()
+    sim, clock = supply.sim, supply.clock
+    supply.send(":SOUR1:VOLT 5", ":OUTP:OVP:VAL CH1,4")
+    supply.send(":SOUR2:VOLT 2", ":INST:NSEL 2", ":OUTP CH2,ON", ":OUTP CH3,ON")
+    sim.panel_set_power_on(last=last)
+    old = supply.port
+    supply.write(":OUTP? CH1")
+    sim.gone = True
+    clock.sleep(6)
+    sim.gone = False
+    with pytest.raises(DeviceGone):
+        old.read(100)
+    supply.reopen()
+    assert supply.on() == ["CH2", "CH3"] and supply.ask(":SOUR2:VOLT?") == "2.00"
+    assert supply.ask(":SYST:POWE?") == ("LAST" if last else "DEFAULT")
+
+    sim.power_cycle()
+    with pytest.raises(DeviceGone):
+        supply.write(":OUTP CH1,OFF")
+    supply.reopen()
+    assert supply.on() == []
+    assert supply.changes("output")[-2:] == [
+        ("power", "CH2", False),
+        ("power", "CH3", False),
+    ]
+    assert supply.ask(":SYST:ERR?") == NO_ERROR
+    expected = ["5.00", "4.00", "2"]
+    if not last:
+        expected = ["0.00", "33.00", "1"]
+    asked = (":SOUR1:VOLT?", ":OUTP:OVP:VAL? CH1", ":INST:NSEL?")
+    assert [supply.ask(query) for query in asked] == expected
+
+
+# The guide's pages, by chapter.
+PAGES = {"1": 13, "2": 158, "3": 6, "4": 18, "5": 12}
+
+
+def test_every_assumption_cites_a_page_or_says_it_is_a_guess():
+    for assumption in SIM_ASSUMPTIONS:
+        assert "Not yet settled on the bench" in assumption, assumption
+        assert not INTERNAL.search(assumption), assumption
+        cited = re.findall(r"\b([1-5])-(\d+)", assumption)
+        assert cited or re.search(r"\b[Gg]uess", assumption), assumption
+        assert all(1 <= int(page) <= PAGES[chapter] for chapter, page in cited)
+    openings = [assumption.split(":")[0] for assumption in SIM_ASSUMPTIONS]
+    assert len(openings) == len(set(openings))
+    assert all(len(opening) < 40 for opening in openings)
