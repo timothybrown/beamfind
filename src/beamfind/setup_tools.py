@@ -1083,7 +1083,10 @@ def _identify_one(
         step = "" if e.next_step is None else f" Next step: {e.next_step}."
         return answer(
             outcome="not_usable",
-            reason=f"It answered, and Beamfind can't use the answer: {e.what}{step}",
+            reason=f"It answered, and Beamfind can't use the answer:"
+            f" {e.what.rstrip('.')}.{step}"
+            " If Beamfind doesn't support this model, bench_scan has a request for"
+            " support ready to send.",
             maker=e.maker,
             model=e.model,
             firmware=e.firmware,

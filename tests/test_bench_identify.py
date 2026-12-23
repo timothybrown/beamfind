@@ -406,6 +406,7 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
 
     _, refused = await ask("identified", "not_usable")
     assert (refused["model"], refused["firmware"]) == ("2231A-30-3", "1.15-1.03")
+    assert "bench_scan has a request for support" in refused["reason"]
     assert refused["serial"] is None and "C1" in record.read_text()
     again, _ = await ask("identified", "not_asked")
     assert again["serial"] == "C1" and scope.received == [b"*IDN?\n"]
