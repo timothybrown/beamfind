@@ -406,6 +406,7 @@ CATALOG_ENTRIES_READ = (
     "select",
     "channel.scale",
     "channel.offset",
+    "channel.position",
     "channel.coupling",
     "channel.gain",
     "channel.probe_type",
@@ -525,6 +526,7 @@ def test_a_sentinel_is_never_a_reading(unit_config):
     d = driver(unit_config)
     channel = d.channel_get(FakeCtx(replies), "CH1")
     assert channel.volts_per_div is None and channel.offset_v is None
+    assert channel.position_div is None
     assert channel.probe_ratio is None
     assert channel.bandwidth_limit is None
     timebase = d.timebase_get(FakeCtx(replies))

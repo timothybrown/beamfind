@@ -1185,7 +1185,7 @@ async def test_direct_scope_refusals_give_the_index_page(bench):
             assert result.is_error
             assert "not catalogued yet" in text(result)
             assert f"p. {page}" in text(result)
-        result = await client.call_tool("command_set", query("scope", "CH1:POS 1"))
+        result = await client.call_tool("command_set", query("scope", "ACQ:NUMAC 1"))
         assert result.is_error and "has no set form" in text(result)
         assert tap.received[mark:] == []
 

@@ -1934,6 +1934,7 @@ _SETTING_LABELS = {
     "enabled": "on or off state",
     "volts_per_div": "scale",
     "offset_v": "offset",
+    "position_div": "vertical position",
     "probe_ratio": "probe ratio",
     "probe_type": "probe type",
     "bandwidth_limit": "bandwidth limit",
