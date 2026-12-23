@@ -52,6 +52,11 @@ RESTARTED_CALL = (
     "Beamfind restarted; this call may or may not have run: check bench_status"
 )
 INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+ERAS = ["handshake", "2026-07-28"]
+# Why a held call was never sent.
+LATE = "Beamfind didn't answer for 2 s"
+STOPPED = "Beamfind was away and a turn-off came after this call"
+FULL = "Beamfind is away and too much is already waiting for it"
 
 
 def json_line(message: dict) -> bytes:
@@ -99,6 +104,12 @@ def tools_call(request_id: object, modern: bool = False, **arguments) -> dict:
     }
 
 
+def call(request_id: object, name: str) -> dict:
+    """A ``tools/call`` of ``name``."""
+    message = request(request_id, "tools/call")
+    return message | {"params": {"name": name, "arguments": {}}}
+
+
 def request(request_id: object, method: str) -> dict:
     return {"jsonrpc": "2.0", "id": request_id, "method": method}
 
@@ -115,9 +126,28 @@ def cancelled(request_id: object) -> dict:
     }
 
 
-def replay_of(request_id: str) -> dict:
-    """The bridge's replay of ``initialize()``: the same request, its own ID."""
-    return initialize() | {"id": request_id}
+def not_sent(request_id: object, why: str, era: str) -> dict:
+    """The answer to a call that was held and never sent."""
+    text = (
+        f"{why}, so this call was not sent and nothing ran. Check bench_status once"
+        " it's back. If it's still wanted, ask the user again. bench_safe and the off"
+        " tools are still passed on."
+    )
+    fields = {"content": [{"type": "text", "text": text}], "isError": True}
+    if era != "handshake":
+        fields["resultType"] = "complete"
+    return result(request_id, **fields)
+
+
+def discover() -> dict:
+    meta = {PROTOCOL_VERSION_META_KEY: "2026-07-28", CLIENT_CAPABILITIES_META_KEY: {}}
+    return request(0, "server/discover") | {"params": {"_meta": meta}}
+
+
+def replay_of(request_id: str, era: str = "handshake") -> dict:
+    """The bridge's replay of what opened the session: the same request, its own ID."""
+    opening = initialize() if era == "handshake" else discover()
+    return opening | {"id": request_id}
 
 
 class Peer:
@@ -397,15 +427,39 @@ def handshake(client: BridgeProcess, peer: Peer, request_id: object = 0) -> None
     assert peer.message() == INITIALIZED
 
 
-def accept_replay(service: FakeService, token: str, number: int = 1) -> Peer:
-    """Accept the reconnected bridge: its hello with the same token, then the replayed
-    initialize (answered) and the initialized notification."""
+def open_session(client: BridgeProcess, peer: Peer, era: str) -> None:
+    """The session's start in ``era``. On 2026-07-28 it is Claude Code's when discovery
+    takes over 3 s: it sends initialize too, which the service refuses."""
+    if era == "handshake":
+        handshake(client, peer)
+        return
+    client.send(discover())
+    client.send(initialize(1))
+    assert [peer.message(), peer.message()] == [discover(), initialize(1)]
+    peer.send(result(0, supportedVersions=[era], capabilities={}))
+    peer.send({"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "no"}})
+    assert ids([client.message(), client.message()]) == [0, 1]
+
+
+def answer_replay(peer: Peer, number: int = 1, era: str = "handshake") -> None:
+    """Answer the replay; in the handshake era its notification follows."""
+    replay_id = f"beamfind-bridge-replay-{number}"
+    if era == "handshake":
+        peer.send(initialize_result(replay_id))
+        assert peer.message() == INITIALIZED
+    else:
+        peer.send(result(replay_id, supportedVersions=[era], capabilities={}))
+
+
+def accept_replay(
+    service: FakeService, token: str, number: int = 1, era: str = "handshake"
+) -> Peer:
+    """Accept the reconnected bridge: its hello with the same token, then the replay
+    of what opened the session, answered."""
     peer = service.accept()
     assert hello_token(peer) == token
-    replay_id = f"beamfind-bridge-replay-{number}"
-    assert peer.message() == replay_of(replay_id)
-    peer.send(initialize_result(replay_id))
-    assert peer.message() == INITIALIZED
+    assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}", era)
+    answer_replay(peer, number, era)
     return peer
 
 
@@ -470,6 +524,7 @@ def test_constants_match_the_service():
     assert bridge.BYE_KEY == connection.BYE_KEY
     assert bridge.CONTROL_KEY == connection.CONTROL_KEY
     assert bridge.RECONNECT_LIMIT_S == 150
+    assert bridge.CALL_WAIT_S == 15
 
 
 def test_the_socket_path_comes_from_the_option_then_the_environment():
@@ -491,6 +546,7 @@ def test_the_socket_path_comes_from_the_option_then_the_environment():
         (["--socket", "/nonexistent", "--reconnect-limit", "0"], 2, "--reconnect"),
         (["--socket", "/nonexistent", "--reconnect-limit", "nan"], 2, "--reconnect"),
         (["--socket", "/nonexistent", "--reconnect-limit", "inf"], 2, "--reconnect"),
+        (["--socket", "/nonexistent", "--call-wait", "0"], 2, "--call-wait"),
         ([], 2, "BEAMFIND_SOCKET"),  # no socket named anywhere
     ],
 )
@@ -553,7 +609,9 @@ def test_waits_for_the_service_at_start(short_socket_path, start_bridge):
 
 
 def test_a_line_of_exactly_the_limit_passes_both_ways(service, start_bridge):
-    client = start_bridge()
+    """And a call that waited too long behind it, the service being slow to read it, is
+    answered as not sent."""
+    client = start_bridge("--call-wait", "1")
     peer = service.accept()
     hello_token(peer)
 
@@ -564,13 +622,19 @@ def test_a_line_of_exactly_the_limit_passes_both_ways(service, start_bridge):
         return line
 
     line = longest(partial(tools_call, 1), "x")
-    writer = threading.Thread(target=client.write, args=(line,), daemon=True)
+    behind = json_line(call(2, "supply_output_on"))
+    writer = threading.Thread(target=client.write, args=(line + behind,), daemon=True)
     writer.start()
-    assert peer.line(timeout=30) + b"\n" == line
-    writer.join(WAIT_S)
+    start = peer.read_bytes(1000)
+    writer.join(WAIT_S)  # the bridge has read both
+    time.sleep(1.2)
+    assert start + peer.line(timeout=30) + b"\n" == line
+    late = not_sent(2, "Beamfind didn't answer for 1 s", "2026-07-28")
+    assert client.message() == late
     reply = longest(partial(result, 1), "y")
     peer.send(reply)
     assert client.line(timeout=30) + b"\n" == reply
+    peer.quiet()
 
 
 def test_a_line_over_the_limit_exits_1(service, start_bridge):
@@ -652,7 +716,7 @@ def test_a_last_line_without_its_newline_is_dropped(service, start_bridge):
 # --- Losing the service ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("era", ["handshake", "2026-07-28"])
+@pytest.mark.parametrize("era", ERAS)
 def test_in_flight_tools_call_gets_a_valid_result_in_each_era(
     service, start_bridge, era
 ):
@@ -691,7 +755,7 @@ def test_in_flight_tools_call_gets_a_valid_result_in_each_era(
     if modern:
         peer = service.accept()
         assert hello_token(peer) == token
-        peer.quiet()  # nothing is replayed on this era
+        peer.quiet()  # no server/discover got a result, so nothing is replayed
     else:
         peer = accept_replay(service, token)
     assert ids(round_trip(client, peer, 8)) == [8]
@@ -824,24 +888,29 @@ def test_replays_initialize_and_hides_reply(service, start_bridge):
     client.assert_secret(token)
 
 
-def test_a_second_loss_during_the_replay_replays_again(service, start_bridge):
-    """Whatever the service sends before it answers the replayed initialize is
-    dropped. If it dies before it answers, the bridge reconnects and replays again."""
+@pytest.mark.parametrize("era", ERAS)
+def test_a_second_loss_during_the_replay_replays_again(service, start_bridge, era):
+    """Whatever the service sends before it answers the replay is dropped. If it dies
+    before it answers, the bridge reconnects and replays again, and a call held since
+    the first loss is still sent once."""
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
-    handshake(client, peer)
+    open_session(client, peer, era)
     service.restart()
     for number in (1, 2):
         peer = service.accept()
         assert hello_token(peer) == token
-        assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}")
+        assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}", era)
+        if number == 1:
+            client.send(call(5, "supply_output_on"))
+            time.sleep(QUIET_S)  # held before the second loss
         peer.send({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
         peer.send(result(0, stale=True))
         if number == 1:
             service.restart()
-    peer.send(initialize_result("beamfind-bridge-replay-2"))
-    assert peer.message() == INITIALIZED
+    answer_replay(peer, 2, era)
+    assert peer.message() == call(5, "supply_output_on")
     assert ids(round_trip(client, peer, 1)) == [1]
 
 
@@ -874,27 +943,141 @@ def test_failed_replay_exits_1(service, start_bridge, reply):
     client.assert_secret(token)
 
 
-def test_client_line_during_backoff_waits_for_replay(service, start_bridge):
-    """A tools/call written while the service is away waits, and arrives only after
-    the replayed handshake."""
+@pytest.mark.parametrize("era", ERAS)
+def test_client_line_during_backoff_waits_for_replay(service, start_bridge, era):
+    """Nothing written while the service is away passes before the service has answered
+    the replay, though its socket takes the connection. While the first line is still
+    going out, a turn-off that comes answers the turn-on held behind it."""
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
-    handshake(client, peer)
+    open_session(client, peer, era)
     service.stop()
     time.sleep(0.3)
-    client.send(tools_call(1))
+    big = request(1, "tools/list") | {"params": {"pad": "x" * (4 * 1024 * 1024)}}
+    client.send(big)  # more than the socket holds
+    client.send(call(2, "supply_output_on"))
     time.sleep(0.5)  # the bridge is backing off
     service.start()
     peer = service.accept()
     assert hello_token(peer) == token
-    assert peer.message() == replay_of("beamfind-bridge-replay-1")
+    assert peer.message() == replay_of("beamfind-bridge-replay-1", era)
     peer.quiet()  # nothing passes the replay
-    peer.send(initialize_result("beamfind-bridge-replay-1"))
-    assert peer.message() == INITIALIZED
-    assert peer.message() == tools_call(1)
-    peer.send(result(1, content=[], isError=False))
-    assert client.message() == result(1, content=[], isError=False)
+    answer_replay(peer, 1, era)
+    start = peer.read_bytes(1000)
+    client.send(call(3, "bench_safe"))
+    time.sleep(QUIET_S)  # read by the bridge, whose write is stuck
+    assert start + peer.line() + b"\n" == json_line(big)
+    assert peer.message() == call(3, "bench_safe")
+    assert client.message() == not_sent(2, STOPPED, era)
+    assert ids(round_trip(client, peer, 4)) == [4]
+    client.assert_secret(token)
+
+
+SENT, DROPPED = "sent", "dropped"  # else, why the call is answered as not sent
+
+
+def held_in_time() -> list[tuple[dict, str]]:
+    return [
+        (call(1, "supply_output_on"), SENT),
+        (request(2, "tools/list"), SENT),
+        (call(3, "afg_configure"), SENT),
+    ]
+
+
+def held_too_long() -> list[tuple[dict, str]]:
+    return [
+        (call(1, "bench_safe"), SENT),
+        (call(2, "supply_output_off"), SENT),
+        (call(3, "load_input_off"), SENT),
+        (cancelled(3), SENT),
+        (call(4, "supply_output_on"), LATE),
+        (call(5, "bench_status"), LATE),
+        (call(6, "mains_shutoff"), LATE),  # not a name the bridge knows
+        (request(7, "tools/list"), SENT),
+        (call(8, "load_input_on"), DROPPED),
+        (cancelled(8), DROPPED),
+    ]
+
+
+def held_before_a_turn_off() -> list[tuple[dict, str]]:
+    return [
+        (call(1, "supply_output_on"), STOPPED),
+        (request(2, "tools/list"), SENT),
+        (call(3, "supply_output_off"), SENT),
+        (call(4, "afg_output_on"), STOPPED),
+        (call(5, "bench_safe"), SENT),
+        (call(6, "supply_output_on"), SENT),  # asked for after the stop
+    ]
+
+
+def held_with_no_room() -> list[tuple[dict, str]]:
+    return [
+        *((request(n, "tools/list"), SENT) for n in range(bridge.HELD_LINES)),
+        (call("on", "supply_output_on"), FULL),
+        (call("safe", "bench_safe"), SENT),
+    ]
+
+
+def held_with_no_room_for_its_bytes() -> list[tuple[dict, str]]:
+    def longest(request_id: int) -> dict:
+        message = request(request_id, "tools/list") | {"params": {"pad": ""}}
+        room = bridge.MAX_LINE + 1 - len(json_line(message))
+        return message | {"params": {"pad": "x" * room}}
+
+    return [
+        (longest(1), SENT),
+        (longest(2), SENT),
+        (call(3, "supply_output_on"), FULL),
+        (call(4, "bench_safe"), SENT),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("era", "silent"), [("handshake", False), ("2026-07-28", True)]
+)
+@pytest.mark.parametrize(
+    "lines",
+    [
+        held_in_time,
+        held_too_long,
+        held_before_a_turn_off,
+        held_with_no_room,
+        held_with_no_room_for_its_bytes,
+    ],
+)
+def test_what_becomes_of_a_line_held_while_the_service_is_away(
+    service, start_bridge, era, silent, lines
+):
+    """Each line the client writes while the service is away is sent once it is back,
+    in order; or its call is answered once as not sent, after the limit or at once, and
+    never sent; or it was cancelled, and neither. With ``silent``, the socket takes the
+    bridge's connection halfway, as systemd's does, and says nothing."""
+    held = lines()
+    late = any(fate == LATE for _, fate in held)
+    client = start_bridge("--call-wait", "2" if late else "60")
+    peer = service.accept()
+    token = hello_token(peer)
+    open_session(client, peer, era)
+    service.stop()
+    time.sleep(0.3)  # the bridge has seen it go
+    began = time.monotonic()
+    client.write(b"".join(json_line(message) for message, _ in held))
+    if silent:
+        time.sleep(1.0)
+        service.start()
+    answered = [(m["id"], why) for m, why in held if why not in (SENT, DROPPED)]
+    assert [client.message() for _ in answered] == [
+        not_sent(request_id, why, era) for request_id, why in answered
+    ]
+    if late:  # counted from when the bridge read it, not from when it connected
+        assert 1.9 < time.monotonic() - began < 2.8
+    if not silent:
+        service.start()
+    peer = accept_replay(service, token, era=era)
+    for message in (message for message, fate in held if fate == SENT):
+        assert peer.message() == message
+    assert ids(round_trip(client, peer, "after")) == ["after"]  # and nothing else
     client.assert_secret(token)
 
 

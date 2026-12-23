@@ -9,15 +9,17 @@ of the values it shares with the connection layer (``MAX_LINE`` and the keys).
 
 **Options.** The socket is ``--socket``, else ``$BEAMFIND_SOCKET``, else
 ``$XDG_RUNTIME_DIR/beamfind/mcp.sock``. ``--reconnect-limit SECONDS`` (default
-``RECONNECT_LIMIT_S``) bounds each outage.
+``RECONNECT_LIMIT_S``) bounds each outage. ``--call-wait SECONDS`` (default
+``CALL_WAIT_S``) is how long a tool call may wait for the service.
 
 **Threads.** One owner thread (the caller of ``main``) holds the socket and its
-generation, the requests in flight, the synthetic replies and the order of lines to
-stdout. A stdin reader hands it lines one at a time (a queue of size 1), so a slow or
-absent service holds stdin back instead of the bridge buffering it. A socket reader
-per connection feeds it the service's lines, tagged with the connection's generation,
-so nothing from an older connection is ever forwarded. The reader closes its socket
-when it ends; the owner only shuts it down.
+generation, the lines held, the requests in flight, the synthetic replies and the
+order of lines to stdout. A stdin reader hands it each line with the time it was
+read, and stops reading only while the owner has left ``HELD_LINES`` lines or
+``HELD_BYTES`` bytes untaken. A socket reader per connection feeds it the service's
+lines, tagged with the connection's generation, so nothing from an older connection
+is ever forwarded. The reader closes its socket when it ends; the owner only shuts it
+down.
 
 **Start.** The first line on every connection is the hello, ``{"beamfind_hello":
 {"session_token": <uuid4>, "label": "bridge"}}``, with a token made at start and
@@ -33,15 +35,40 @@ is dropped: only the bridge speaks for the session.
 **Tracking.** Each client request (a JSON-RPC request the service would read as one)
 is ``unsent`` until its write starts, ``possibly sent`` from then, and ``answered``
 (no longer tracked) when the service's response passes. The client's ``initialize``
-requests and ``notifications/initialized`` line are recorded, and the last
-``initialize`` that got a result, with its protocol version, is the one replayed.
-The session is in the handshake era once the client has sent ``initialize``,
-otherwise in the 2026-07-28 era.
+and ``server/discover`` requests and its ``notifications/initialized`` line are
+recorded, and the last of each request that got a result is the one replayed (an
+``initialize`` with its protocol version). The session is in the handshake era once
+an ``initialize`` got a result, or one was sent and no ``server/discover`` got one: a
+client that waited too long for its discovery sends ``initialize`` too, and the
+service refuses that. Otherwise it is in the 2026-07-28 era.
+
+**No call runs long after it was made.** Somebody who approved a turn-on, saw nothing
+happen and reached for the wiring mustn't have it come on then:
+- Nothing of the client's is passed on until the service has answered on the new
+  connection (step 6 below): systemd's socket accepts one while no service runs, and
+  what is sent there waits with no limit.
+- While the service is away, the client's lines are read and held, in order, each
+  with the time it was read (on a clock that counts time asleep).
+- A ``tools/call`` that has waited ``--call-wait`` is answered at that moment as not
+  sent, a tool error, and never sent. Its age is checked again as it is about to be
+  sent, whatever it waited for.
+- **A turn-off is never held back:** ``bench_safe`` and every name ending in ``_off``
+  go on however late, once the service has answered. The bridge goes by the name
+  alone, and ``check_driver`` keeps the drivers' names to it. Any other name falls
+  under the limit. One that comes while calls are held also answers every other
+  ``tools/call`` before it as not sent: whoever asks for a stop doesn't want the
+  start waiting ahead of it.
+- A held ``tools/call`` the client cancels is dropped, with its cancellation and no
+  answer. A turn-off goes on, and its cancellation after it.
+- At most ``HELD_LINES`` lines and ``HELD_BYTES`` bytes are held. Past that a
+  ``tools/call`` is answered as not sent, any other request gets an internal error,
+  and a notification is dropped, so stdin is always read. A turn-off is held anyway.
+- Everything else waits for the service, as long as the outage may last.
 
 **When the connection closes or fails:**
-1. Nothing more is forwarded. The client line waiting in the queue stays there.
-   (A write that fails leaves the socket shut down; lines the service sent before
-   its end still pass, and its end is the reader's EOF.)
+1. Nothing more is forwarded, and the client's lines are held. (A write that fails
+   leaves the socket shut down; lines the service sent before its end still pass, and
+   its end is the reader's EOF.)
 2. Each ``possibly sent`` request gets exactly one response and is never forwarded
    again: a ``tools/call`` a tool error saying the call may or may not have run
    (with ``"resultType": "complete"`` on the 2026-07-28 era), anything else an
@@ -55,7 +82,11 @@ otherwise in the 2026-07-28 era.
    ``beamfind-bridge-replay-<n>``; every other line from the service is dropped
    until its response, which must be a result naming the same protocol version
    (else exit 1) and is dropped too. Then ``notifications/initialized``.
-7. Forwarding resumes, the waiting line first.
+   If a ``server/discover`` succeeded instead, that is sent again the same way. Any
+   answer to it will do, an error too: it shows that the service is there, and each
+   request on that era names its own version. With neither on record, forwarding
+   resumes at once.
+7. Forwarding resumes, the held lines first.
 8. Past the limit: exit 1.
 
 **Exit.** On stdin EOF (or a client that stops reading stdout) the bridge says
@@ -82,7 +113,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -100,6 +131,15 @@ RESTARTED_CALL = (
     "Beamfind restarted; this call may or may not have run: check bench_status"
 )
 RESTARTED = "Beamfind restarted"
+# Why a tools/call was never sent, and what every such answer goes on to say.
+LATE = "Beamfind didn't answer for {:g} s"
+STOPPED = "Beamfind was away and a turn-off came after this call"
+FULL = "Beamfind is away and too much is already waiting for it"
+NOT_SENT = (
+    ", so this call was not sent and nothing ran. Check bench_status once it's back."
+    " If it's still wanted, ask the user again. bench_safe and the off tools are still"
+    " passed on."
+)
 INTERNAL_ERROR = -32603
 INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
 
@@ -112,6 +152,17 @@ BACKOFF_FIRST_S = 0.2
 BACKOFF_MAX_S = 2.0
 CONNECT_S = 5.0
 READ_CHUNK = 64 * 1024
+# How long a tools/call may wait for the service (the user's choice: an ordinary
+# restart takes a few seconds), and the builder's bounds on what is held meanwhile:
+# far more than Claude Code sends, and two of the longest lines.
+CALL_WAIT_S = 15.0
+HELD_LINES = 1000
+HELD_BYTES = 2 * (MAX_LINE + 1)
+
+# The turn-offs, by name (module docstring). Each instrument's ends in its driver's
+# turn_off_suffix, which check_driver keeps to this.
+SAFE_TOOL = "bench_safe"
+OFF_ENDING = "_off"
 
 # A request's states (module docstring: tracking).
 UNSENT = "unsent"
@@ -145,13 +196,24 @@ def main(argv: list[str] | None = None) -> int:
             f" the handshake) before the bridge exits 1 (default {RECONNECT_LIMIT_S:g})"
         ),
     )
+    parser.add_argument(
+        "--call-wait",
+        type=_seconds,
+        default=CALL_WAIT_S,
+        metavar="SECONDS",
+        help=(
+            "how long a tool call may wait for the service before it is answered as not"
+            f" sent (default {CALL_WAIT_S:g}); bench_safe and the off tools are passed"
+            " on however late"
+        ),
+    )
     args = parser.parse_args(argv)
     path = socket_path(args.socket, os.environ)
     if path is None:
         parser.error(
             "no socket: give --socket, or set BEAMFIND_SOCKET or XDG_RUNTIME_DIR"
         )
-    return _Bridge(path, args.reconnect_limit).run()
+    return _Bridge(path, args.reconnect_limit, args.call_wait).run()
 
 
 def socket_path(option: str | None, environ: Mapping[str, str]) -> str | None:
@@ -176,6 +238,12 @@ def _seconds(text: str) -> float:
             f"must be a positive number of seconds: {text!r}"
         )
     return value
+
+
+def _clock() -> float:
+    """Seconds on a clock that goes on while the machine sleeps: Linux's
+    ``CLOCK_BOOTTIME``, or macOS's ``CLOCK_MONOTONIC``, which does there."""
+    return time.clock_gettime(getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC))
 
 
 def _say(text: str) -> None:
@@ -223,6 +291,7 @@ class _LineReader:
 @dataclass(frozen=True)
 class _ClientLine:
     line: bytes
+    read_at: float  # ``_clock()``, once the whole line was read
 
 
 @dataclass(frozen=True)
@@ -237,23 +306,31 @@ class _ServerLine:
 
 
 class _Inbox:
-    """Where the readers leave lines for the owner. The client's side holds one line
-    (a queue of size 1): the stdin reader waits while it's full. The service's side
-    is a queue in order; it holds only what the service sent, which is bounded by what
-    the client asked."""
+    """Where the readers leave lines for the owner, each side in order. The stdin
+    reader waits while the client's side is full. The service's side holds only what
+    the service sent, which is bounded by what the client asked."""
 
     def __init__(self) -> None:
         self._condition = threading.Condition()
-        self._line: bytes | None = None
+        self._client: deque[_ClientLine] = deque()
         self._end: _ClientEnd | None = None
         self._server: deque[_ServerLine] = deque()
 
     def put_client(self, line: bytes) -> None:
+        read = _ClientLine(line, _clock())
         with self._condition:
-            while self._line is not None:
+            while self._client and _full(self._client, line):
                 self._condition.wait()
-            self._line = line
+            self._client.append(read)
             self._condition.notify_all()
+
+    def take_client(self) -> list[_ClientLine]:
+        """Every client line read so far, without waiting."""
+        with self._condition:
+            lines = list(self._client)
+            self._client.clear()
+            self._condition.notify_all()
+            return lines
 
     def end_client(self, error: str | None) -> None:
         with self._condition:
@@ -270,17 +347,16 @@ class _Inbox:
     ) -> _ServerLine | _ClientLine | _ClientEnd | None:
         """The next thing for the owner, or None at ``until`` (monotonic; None: no
         limit). The service's lines come first. A client line is taken only with
-        ``take_client``; the end of stdin comes after the waiting line when taking
+        ``take_client``; the end of stdin comes after the waiting lines when taking
         them, and at once otherwise."""
         with self._condition:
             while True:
                 if self._server:
                     return self._server.popleft()
-                if take_client and self._line is not None:
-                    line, self._line = self._line, None
+                if take_client and self._client:
                     self._condition.notify_all()
-                    return _ClientLine(line)
-                if self._end is not None and (self._line is None or not take_client):
+                    return self._client.popleft()
+                if self._end is not None and not (take_client and self._client):
                     return self._end
                 if until is None:
                     self._condition.wait()
@@ -300,6 +376,20 @@ class _Request:
     state: str = UNSENT
 
 
+@dataclass(frozen=True)
+class _Held:
+    """A client's line held while the service is away. What it says is parsed again as
+    it is sent: a parsed line can take many times its bytes."""
+
+    line: bytes
+    read_at: float
+    request: _Request | None
+    expires: bool  # a tools/call that isn't a turn-off
+
+    def is_request(self, key: tuple[str, int | str]) -> bool:
+        return self.request is not None and _key(self.request.id) == key
+
+
 class _ClientGone(Exception):
     """Stdout can't be written: the client has gone."""
 
@@ -311,10 +401,16 @@ class _Bridge:
     """The owner (module docstring). ``run`` returns the exit status."""
 
     def __init__(
-        self, path: str, limit: float, stdin: int = 0, stdout: int = 1
+        self,
+        path: str,
+        limit: float,
+        call_wait: float,
+        stdin: int = 0,
+        stdout: int = 1,
     ) -> None:
         self._path = path
         self._limit = limit
+        self._call_wait = call_wait
         self._stdin = stdin
         self._stdout = stdout
         token = str(uuid.uuid4())
@@ -326,13 +422,17 @@ class _Bridge:
         self._sock: socket.socket | None = None
         self._generation = 0
         self._broken = False  # a write failed: waiting for the reader's end
+        # The client's lines that wait for the service, in order.
+        self._held: deque[_Held] = deque()
         # Tracking (module docstring).
         self._requests: dict[tuple[str, int | str], _Request] = {}
         self._resolved: set[tuple[str, int | str]] = set()  # given a synthetic reply
         self._handshake = False  # the client sent initialize
-        self._initializing: dict[tuple[str, int | str], dict] = {}
-        self._replay: dict | None = None  # the initialize that got a result
+        # Each initialize and server/discover in flight, and the last that got a result.
+        self._openings: dict[tuple[str, int | str], dict] = {}
+        self._replay: dict | None = None
         self._replay_version: object = None
+        self._discover: dict | None = None
         self._initialized: bytes | None = None
         self._replays = 0
 
@@ -400,8 +500,8 @@ class _Bridge:
         return sock, None
 
     def _start(self, sock: socket.socket, deadline: float) -> object:
-        """A new connection: the hello, and the replay if the session had a
-        handshake. None once forwarding can resume, ``_RETRY`` if the connection
+        """A new connection: the hello, and the replay of what opened the session, if
+        something did. None once forwarding can resume, ``_RETRY`` if the connection
         ended first, else the exit status."""
         self._generation += 1
         self._sock = sock
@@ -415,15 +515,16 @@ class _Bridge:
         if not self._write(self._hello):
             self._drop()
             return _RETRY
-        if self._replay is None:
+        opening = self._replay or self._discover
+        if opening is None:
             return None
         self._replays += 1
         replay_id = f"{REPLAY_PREFIX}{self._replays}"
-        if not self._write(_json_line(self._replay | {"id": replay_id})):
+        if not self._write(_json_line(opening | {"id": replay_id})):
             self._drop()
             return _RETRY
         outcome = self._await_replay(replay_id, deadline)
-        if outcome is not None:
+        if outcome is not None or self._replay is None:
             return outcome
         if not self._write(self._initialized or INITIALIZED):
             self._drop()
@@ -431,20 +532,21 @@ class _Bridge:
         return None
 
     def _await_replay(self, replay_id: str, deadline: float) -> object:
-        """Wait for the replayed initialize's response, dropping every other line
-        from the service; None if it matches the first one."""
+        """Wait for the replay's response, dropping every other line from the service;
+        None once it has answered, an initialize as it did the first one."""
         generation = self._generation
         while True:
-            event = self._inbox.next(until=deadline, take_client=False)
+            event = self._away(deadline)
             if event is None:
+                replayed = "server/discover" if self._replay is None else "initialize"
                 _say(
-                    "gave up: the service didn't answer the replayed initialize within"
+                    f"gave up: the service didn't answer the replayed {replayed} within"
                     f" {self._limit:g} s"
                 )
                 return self._leave(1)
             if isinstance(event, _ClientEnd):
                 return self._end(event)
-            if isinstance(event, _ClientLine) or event.generation != generation:
+            if event.generation != generation:
                 continue
             if event.line is None:
                 self._drop()
@@ -452,6 +554,8 @@ class _Bridge:
             message = _parse(event.line)
             if not _is_response(message) or message["id"] != replay_id:
                 continue
+            if self._replay is None:
+                return None  # a server/discover: the service is there
             answer = message.get("result")
             if "error" in message or not isinstance(answer, dict):
                 _say("the service refused the replayed initialize; exiting")
@@ -466,27 +570,116 @@ class _Bridge:
             return None
 
     def _idle(self, until: float) -> int | None:
-        """Wait until ``until`` with no connection, watching for the end of stdin;
-        the client's line waits. None at ``until``, else the exit status."""
+        """Wait until ``until`` with no connection, watching for the end of stdin.
+        None at ``until``, else the exit status."""
         while True:
-            event = self._inbox.next(until=until, take_client=False)
+            event = self._away(until)
             if event is None:
                 return None
             if isinstance(event, _ClientEnd):
                 return self._end(event)
             # A line from a connection that has ended: ignored.
 
+    # --- Holding ------------------------------------------------------------------
+
+    def _away(self, until: float) -> _ServerLine | _ClientEnd | None:
+        """The next thing but a client's line, or None at ``until``: what the owner
+        waits with while the service hasn't answered. The client's lines are held, and
+        each call is answered once it has waited ``--call-wait``."""
+        while True:
+            self._not_sent(LATE.format(self._call_wait), waited=self._call_wait)
+            oldest = next((h.read_at for h in self._held if h.expires), None)
+            wake = until
+            if oldest is not None:
+                left = self._call_wait - (_clock() - oldest)
+                wake = min(until, time.monotonic() + left)
+            event = self._inbox.next(until=wake, take_client=True)
+            if isinstance(event, _ClientLine):
+                self._hold(event)
+            elif event is not None or time.monotonic() >= until:
+                return event
+
+    def _hold(self, read: _ClientLine) -> None:
+        """Hold a line, or deal with it now (module docstring: no call runs long after
+        it was made)."""
+        message = _parse(read.line)
+        if _for_the_service(message):
+            return
+        cancelled = _cancelled(message)
+        if cancelled is not None:
+            for held in self._held:
+                if held.expires and held.is_request(cancelled):
+                    self._held.remove(held)
+                    self._resolved.add(cancelled)
+                    return
+        request = _request(message)
+        if _turns_off(message):
+            self._not_sent(STOPPED, waited=0)
+        elif _full(self._held, read.line):
+            self._no_room(request)
+            return
+        self._held.append(
+            _Held(read.line, read.read_at, request, expires=_expires(message))
+        )
+
+    def _hold_what_was_read(self) -> None:
+        for read in self._inbox.take_client():
+            self._hold(read)
+
+    def _not_sent(self, why: str, waited: float) -> None:
+        """Answer, and drop, each held call but the turn-offs that was read at least
+        ``waited`` seconds ago."""
+        read_by = _clock() - waited
+        kept: deque[_Held] = deque()
+        dropped: list[_Held] = []
+        for held in self._held:
+            late = held.expires and held.read_at <= read_by
+            (dropped if late else kept).append(held)
+        if not dropped:
+            return
+        self._held = kept
+        _say(f"{why}: {len(dropped)} call(s) answered as not sent")
+        for held in dropped:
+            self._refuse(held.request, why)
+
+    def _refuse(self, request: _Request | None, why: str) -> None:
+        """The one answer of a tools/call that is never sent."""
+        if request is None:  # no ID to answer
+            return
+        self._resolved.add(_key(request.id))
+        self._emit(_tool_error(request, why + NOT_SENT, self._legacy()))
+
+    def _no_room(self, request: _Request | None) -> None:
+        """No more can be held: answer a line that isn't a turn-off now."""
+        _say(f"{FULL}: dropped a line from the client")
+        if request is None:
+            return
+        if request.method == "tools/call":
+            self._refuse(request, FULL)
+        else:
+            self._resolved.add(_key(request.id))
+            self._emit(_error(request, FULL))
+
     # --- Forwarding ---------------------------------------------------------------
 
     def _forward(self) -> int | None:
         """Relay lines until the connection ends (None) or the bridge must exit."""
         generation = self._generation
+        self._hold_what_was_read()  # the service's answer may have been taken first
         while True:
+            if self._held and not self._broken:
+                # What has been read by now counts too: a turn-off drops the calls
+                # before it.
+                self._hold_what_was_read()
+                if self._held:
+                    held = self._held.popleft()
+                    self._from_client(held.line, held.read_at)
+                continue
             event = self._inbox.next(until=None, take_client=not self._broken)
             if isinstance(event, _ClientEnd):
                 return self._end(event)
             if isinstance(event, _ClientLine):
-                self._from_client(event.line)
+                self._from_client(event.line, event.read_at)
             elif event.generation != generation:
                 continue
             elif event.line is None:
@@ -495,26 +688,24 @@ class _Bridge:
             else:
                 self._from_service(event.line)
 
-    def _from_client(self, line: bytes) -> None:
+    def _from_client(self, line: bytes, read_at: float) -> None:
+        """Send a client's line on, unless it is a call that has waited too long."""
         message = _parse(line)
-        if isinstance(message, dict):
-            if any(key in message for key in SERVICE_KEYS):
-                _say(
-                    "dropped a beamfind_ record from the client: only the bridge"
-                    " speaks for the session"
-                )
-                return
-            if self._cancels_resolved(message):
-                return
+        if _for_the_service(message) or _cancelled(message) in self._resolved:
+            return
         request = _request(message)
+        if _expires(message) and _clock() - read_at >= self._call_wait:
+            self._refuse(request, LATE.format(self._call_wait))
+            return
         if request is not None:
             key = _key(request.id)
             self._resolved.discard(key)
             self._requests[key] = request
-            self._initializing.pop(key, None)  # the ID now names this request
+            self._openings.pop(key, None)  # the ID now names this request
             if request.method == "initialize":
                 self._handshake = True
-                self._initializing[key] = message
+            if request.method in ("initialize", "server/discover"):
+                self._openings[key] = message
             request.state = POSSIBLY_SENT  # from the moment its write starts
         elif _is_notification(message, "notifications/initialized"):
             self._initialized = line
@@ -523,16 +714,6 @@ class _Bridge:
             # (its EOF, since the socket is shut down) resolves what was in flight.
             self._broken = True
             self._shutdown(self._sock)
-
-    def _cancels_resolved(self, message: dict) -> bool:
-        """A cancellation of a request that already got its synthetic response."""
-        if message.get("method") != "notifications/cancelled" or "id" in message:
-            return False
-        params = message.get("params")
-        if not isinstance(params, dict):
-            return False
-        key = _key(params.get("requestId"))
-        return key is not None and key in self._resolved
 
     def _from_service(self, line: bytes) -> None:
         message = _parse(line)
@@ -548,15 +729,18 @@ class _Bridge:
                     return
                 if request is not None:
                     request.state = ANSWERED
-                initialize = self._initializing.pop(key, None)
+                opening = self._openings.pop(key, None)
                 answer = message.get("result")
                 if (
-                    initialize is not None
+                    opening is not None
                     and "error" not in message
                     and isinstance(answer, dict)
                 ):
-                    self._replay = initialize
-                    self._replay_version = answer.get("protocolVersion")
+                    if opening["method"] == "initialize":
+                        self._replay = opening
+                        self._replay_version = answer.get("protocolVersion")
+                    else:
+                        self._discover = opening
         self._emit(line)
 
     def _lost(self) -> None:
@@ -568,7 +752,7 @@ class _Bridge:
             if request.state == POSSIBLY_SENT
         ]
         self._requests.clear()
-        self._initializing.clear()
+        self._openings.clear()
         for key, request in in_flight:
             request.state = ANSWERED
             self._resolved.add(key)
@@ -581,7 +765,11 @@ class _Bridge:
             )
         )
         for _, request in in_flight:
-            self._emit(_restarted(request, self._handshake))
+            self._emit(_restarted(request, self._legacy()))
+
+    def _legacy(self) -> bool:
+        """Whether the session is in the handshake era (module docstring)."""
+        return self._replay is not None or (self._handshake and self._discover is None)
 
     # --- Ending -------------------------------------------------------------------
 
@@ -720,6 +908,53 @@ def _request(message: object) -> _Request | None:
     return _Request(message["id"], method)
 
 
+def _full(lines: Collection[_ClientLine | _Held], line: bytes) -> bool:
+    """Whether ``lines`` (each with its ``line``) has no room for ``line``."""
+    size = sum(len(each.line) for each in lines)
+    return len(lines) >= HELD_LINES or size + len(line) > HELD_BYTES
+
+
+def _for_the_service(message: object) -> bool:
+    """A record only the bridge may send, from the client: noted, and to be dropped."""
+    if not isinstance(message, dict) or not any(key in message for key in SERVICE_KEYS):
+        return False
+    _say(
+        "dropped a beamfind_ record from the client: only the bridge speaks for the"
+        " session"
+    )
+    return True
+
+
+def _cancelled(message: object) -> tuple[str, int | str] | None:
+    """The request a cancellation names, or None for anything else."""
+    if not _is_notification(message, "notifications/cancelled"):
+        return None
+    params = message.get("params")
+    return _key(params.get("requestId")) if isinstance(params, dict) else None
+
+
+def _is_call(message: object) -> bool:
+    return isinstance(message, dict) and message.get("method") == "tools/call"
+
+
+def _turns_off(message: object) -> bool:
+    """A call of a turn-off, by its name alone (module docstring)."""
+    params = message.get("params") if _is_call(message) else None
+    name = params.get("name") if isinstance(params, dict) else None
+    return isinstance(name, str) and is_turn_off(name)
+
+
+def is_turn_off(name: str) -> bool:
+    """Whether the bridge passes a tool on however late: ``bench_safe``, and the off
+    tool of each instrument."""
+    return name == SAFE_TOOL or name.endswith(OFF_ENDING)
+
+
+def _expires(message: object) -> bool:
+    """A call that mustn't run late: any but a turn-off."""
+    return _is_call(message) and not _turns_off(message)
+
+
 def _is_replay_id(request_id: object) -> bool:
     return isinstance(request_id, str) and request_id.startswith(REPLAY_PREFIX)
 
@@ -744,14 +979,19 @@ def _is_response(message: object) -> bool:
 def _restarted(request: _Request, handshake: bool) -> bytes:
     """The one response a request in flight at a restart gets."""
     if request.method == "tools/call":
-        result: dict = {
-            "content": [{"type": "text", "text": RESTARTED_CALL}],
-            "isError": True,
-        }
-        if not handshake:
-            result["resultType"] = "complete"  # the 2026-07-28 era requires it
-        return _json_line({"jsonrpc": "2.0", "id": request.id, "result": result})
-    error = {"code": INTERNAL_ERROR, "message": RESTARTED}
+        return _tool_error(request, RESTARTED_CALL, handshake)
+    return _error(request, RESTARTED)
+
+
+def _tool_error(request: _Request, text: str, handshake: bool) -> bytes:
+    result: dict = {"content": [{"type": "text", "text": text}], "isError": True}
+    if not handshake:
+        result["resultType"] = "complete"  # the 2026-07-28 era requires it
+    return _json_line({"jsonrpc": "2.0", "id": request.id, "result": result})
+
+
+def _error(request: _Request, text: str) -> bytes:
+    error = {"code": INTERNAL_ERROR, "message": text}
     return _json_line({"jsonrpc": "2.0", "id": request.id, "error": error})
 
 
