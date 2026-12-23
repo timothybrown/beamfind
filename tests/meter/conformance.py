@@ -51,10 +51,13 @@ power, and the texts of an ordinary direct setting and query):
   meter and across a power cycle, never send the remote command, and the panel
   stays usable.
 - ``a_lost_prompt_recovers_once_and_names_the_menu``: a dropped line is ambiguous;
-  recovery sends the clear, then ``*IDN?``, never the lost command again. Both
-  answered: the meter stays OK and the error says the panel may be in a menu (a
-  takeover while held). With the menu still open: the meter is absent, and the
-  reason names the menu, the power switch and the RS-232 settings.
+  recovery sends the clear, then ``*IDN?``, and never a lost change again. Both
+  answered: the meter stays OK, and the error says that the answer was lost and that
+  a menu may have been open. While held, recovery then reads every setting, and the
+  hold stays only if each is as before; a second dropped line in the same hold is a
+  takeover, and so is one that was a change of Beamfind's or that may have reported
+  a power cycle. With the menu still open: the meter is absent, the reason names the
+  menu, the power switch and the RS-232 settings, and while held it is a takeover.
 - ``the_meter_is_never_quarantined_or_wedged``: a meter switched off, a reply with
   no prompt and a bad ``*ESR?`` reply leave it OK or absent, never quarantined or
   wedged; nothing it does keeps a restart waiting, and once back the next call
@@ -136,6 +139,7 @@ class Panel:
     open_menu: SimHook
     close_menu: SimHook
     drop_line: SimHook  # the next line is dropped, unanswered
+    press_modifier: SimHook  # a modifier key, such as REL or HOLD, in local
     switch_off: SimHook
     switch_on: SimHook
     setting: str
@@ -687,40 +691,99 @@ async def check_reads_never_lock_the_panel(
 async def check_a_lost_prompt_recovers_once_and_names_the_menu(
     family, make_sim, tmp_path, *, panel: Panel, **_
 ) -> None:
-    # One line dropped, the menu closed by the time recovery runs: OK, with the
-    # menu advice, and while held a takeover.
+    def lose(rig, *at_the_panel):
+        """Drop the line after the next ``*ESR?``, once, with that done before it."""
+        done = []
+
+        def after_esr(_):
+            if not done:
+                done.append(True)
+                for act in at_the_panel:
+                    act(rig.sim)
+                panel.drop_line(rig.sim)
+
+        rig.after_reply("common.esr", after_esr)
+
+    # One line dropped, no menu open by the time recovery runs: a lost answer. The
+    # meter is OK, and while held the hold stays until a second one.
     async with meter_rig(family, make_sim, tmp_path) as rig:
         rig.hold = "held"
         await rig.set(panel.setting)
-        await rig.query(panel.query)
         start = len(rig.sim.log)
-        panel.drop_line(rig.sim)
+        lose(rig)
         with pytest.raises(AmbiguousIO) as caught:
             await rig.query(panel.query)
         notes = " ".join(getattr(caught.value, "__notes__", ()))
-        assert "may be in a menu" in notes and "close it" in notes, notes
-        # The lost line, then the clear, then *IDN?: the lost one isn't sent again
-        # (what follows is the worker's hand-back, after the takeover).
+        assert "lost the answer" in notes and "one may have been" in notes, notes
+        assert "the session goes on" in notes, notes
+        # The lost line, then the clear, then *IDN?, before anything else.
         traffic = [
             e.detail.get("text", "<clear>")
             for e in rig.sim.log[start:]
             if e.kind in ("clear", "line")
         ]
-        assert traffic[:3] == [caught.value.command, "<clear>", rig.wire("common.idn")]
+        lost = traffic.index("<clear>") - 1
+        assert traffic[lost] == caught.value.command
+        assert traffic[lost + 2] == rig.wire("common.idn"), traffic
+        assert _setters(rig, traffic[lost + 3 :]) in ([], ["PRINT 0"]), traffic
         assert rig.health is Health.OK
+        assert rig.worker.takeovers() == 0 and rig.worker.state.remote == "held"
+        await rig.set(panel.setting)  # nothing changed at the panel: it goes on
+        for _ in range(2):  # the second one of this hold, then the first of the next
+            lose(rig)
+            with pytest.raises(AmbiguousIO):
+                await rig.query(panel.query)
+            assert rig.worker.takeovers() == 1
+            rig.hold = "held"  # reclaimed
+            await rig.set(panel.setting)
+    # Someone at the panel around the lost answer: the recovery finds it itself.
+    # A power cycle leaves every setting as it was here, but the lost line is the
+    # one that would have reported it.
+    for act in (lambda sim: panel.fix_range(sim, 2), panel.press_modifier, None):
+        async with meter_rig(family, make_sim, tmp_path) as rig:
+            rig.hold = "held"
+            await rig.set(panel.setting)
+            if act is None:
+                panel.drop_line(rig.sim)  # the call's first line, *ESR?
+            else:
+                lose(rig, panel.take_back, act)
+            with pytest.raises(AmbiguousIO):
+                await rig.query(panel.query)
+            assert rig.worker.takeovers() == 1, "settings not compared at once"
+            assert rig.health is Health.OK
+    # The answer to a change of Beamfind's own is lost: whether it took can't be told
+    # from a change at the panel, and it isn't sent again.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set(panel.setting)
+        before_write = rig.driver.before_write
+
+        def drop_it(ctx, form):
+            before_write(ctx, form)
+            panel.drop_line(rig.sim)
+
+        rig.driver.before_write = drop_it
+        with pytest.raises(AmbiguousIO):
+            await rig.set(panel.other_setting)
+        assert rig.lines.count(panel.other_setting) == 1
         assert rig.worker.takeovers() == 1
     # The menu still open: Ctrl-C answers, *IDN? doesn't, and the meter is absent.
-    async with meter_rig(family, make_sim, tmp_path) as rig:
-        panel.open_menu(rig.sim)
-        with pytest.raises(AmbiguousIO):
-            await rig.query(panel.query)
-        assert rig.health is Health.ABSENT
-        reason = rig.worker.state.health_reason or ""
-        for words in ("menu", "power switch", "RS-232"):
-            assert words in reason, reason
-        panel.close_menu(rig.sim)
-        assert (await rig.query(panel.query)).reply.strip()
-        assert rig.health is Health.OK
+    for held in (False, True):
+        async with meter_rig(family, make_sim, tmp_path) as rig:
+            if held:
+                rig.hold = "held"
+                await rig.set(panel.setting)
+                panel.take_back(rig.sim)
+            panel.open_menu(rig.sim)
+            with pytest.raises(AmbiguousIO):
+                await rig.query(panel.query)
+            assert rig.health is Health.ABSENT and rig.worker.takeovers() == held
+            reason = rig.worker.state.health_reason or ""
+            for words in ("menu", "power switch", "RS-232"):
+                assert words in reason, reason
+            panel.close_menu(rig.sim)
+            assert (await rig.query(panel.query)).reply.strip()
+            assert rig.health is Health.OK
 
 
 async def check_the_meter_is_never_quarantined_or_wedged(
