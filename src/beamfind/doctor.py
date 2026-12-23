@@ -433,22 +433,28 @@ def _instrument_name(node: ScannedNode, drivers: dict[str, type[Driver]]) -> str
 
 
 def _may_open(node: Path) -> dict:
-    """``can_open`` and ``group`` are bench_scan's. ``by_group`` says that the access is
-    the group's, and ``joined`` that it will be, once the service starts again."""
+    """``can_open`` and ``group`` are bench_scan's. ``by`` says how the service gets in:
+    as the owner, by the group, as everyone may, or by a desktop "login", which is all
+    that's left: systemd puts the account of a login in the node's access list. ``joined``
+    says that the group will let it in, once the service starts again."""
     group, can_open = _node_access(node)
-    by_group = False
+    by = None
     with suppress(OSError):
         found = node.stat()
-        by_group = (
-            bool(can_open)
-            and found.st_uid != os.getuid()
-            and found.st_gid in _own_groups()
-        )
+        everyone = stat.S_IROTH | stat.S_IWOTH
+        if found.st_uid == os.getuid():
+            by = "owner"
+        elif found.st_gid in _own_groups():
+            by = "group"
+        elif found.st_mode & everyone == everyone:
+            by = "everyone"
+        else:
+            by = "login"
     return {
         "node": str(node),
         "group": group,
         "can_open": can_open,
-        "by_group": by_group,
+        "by": by,
         "joined": _joined(node),
     }
 
@@ -616,18 +622,16 @@ def access_lines(report: Report, answer: dict, share: Path) -> None:
         what = f"{port} (`{unit}` in the bench file)"
         if unit is None:
             _other_cable(report, cable, answer, share)
-        elif cable["can_open"]:
+        elif _stays_open(cable):
             report.ok(f"Serial: the service can open {what}{_through(cable)}.")
         elif cable["can_open"] is None:
             report.fix(f"Serial: the service can't find {what}. {_REPLUG}")
         elif cable["joined"]:
-            report.fix(
-                f"Serial: the service can't open {what} yet. {_joined_text(cable)}"
-            )
+            report.fix(f"Serial: the service {_not_yet(cable, what)}")
         else:
             gaps.append(
-                f"Serial: the service can't open {what} yet. The group {cable['group']}"
-                " has it now."
+                f"Serial: the service {_not_yet(cable, what)} The group"
+                f" {cable['group']} has it now."
             )
             cables.append(cable)
     for gap in gaps:
@@ -646,9 +650,24 @@ def access_lines(report: Report, answer: dict, share: Path) -> None:
 _REPLUG = "Unplug its USB cable and plug it in again."
 
 
+def _stays_open(found: dict) -> bool:
+    return bool(found["can_open"]) and found["by"] != "login"
+
+
+def _not_yet(found: dict, what: str) -> str:
+    """What the service can't do yet, and the way out if that's only a reboot."""
+    text = f"can't open {what} yet."
+    if found["can_open"]:
+        text = (
+            f"can open {what} only through a desktop login, and may lose that when you"
+            " log out."
+        )
+    return f"{text} {_joined_text(found)}" if found["joined"] else text
+
+
 def _through(found: dict) -> str:
     """How the service gets in, where that isn't as the owner."""
-    if not found["by_group"]:
+    if found["by"] != "group":
         return ""
     return f" through the group {found['group']}, which is fine as it is"
 
@@ -670,10 +689,10 @@ def _instrument_lines(report: Report, answer: dict) -> list[str]:
             _no_node(report, name, answer["module"])
         elif found["can_open"] is None:
             report.fix(f"USB: the service can't find {what}. {_REPLUG}")
-        elif not found["can_open"]:
-            gap = f"USB: the service can't open {what} yet."
+        elif not _stays_open(found):
+            gap = f"USB: the service {_not_yet(found, what)}"
             if found["joined"]:
-                report.fix(f"{gap} {_joined_text(found)}")
+                report.fix(gap)
             else:
                 gaps.append(gap)
         elif found.get("can_reset", True):
@@ -723,7 +742,7 @@ def _no_node(report: Report, name: str, module: str) -> None:
 def _other_cable(report: Report, cable: dict, answer: dict, share: Path) -> None:
     """A serial cable outside the bench file: not a gap, since it may be anything."""
     seen = f"{cable['node']} ({cable['name']}) isn't in the bench file. It may be anything."
-    if cable["can_open"]:
+    if _stays_open(cable):
         report.note(
             f"{seen} If it's an instrument, the service can open it: ask Claude to set up"
             " the bench."
@@ -731,10 +750,13 @@ def _other_cable(report: Report, cable: dict, answer: dict, share: Path) -> None
     elif cable["can_open"] is None:
         report.note(f"{seen} The service can't find its port.")
     elif cable["joined"]:
-        report.note(f"{seen} If it's an instrument: {_joined_text(cable)}")
+        report.note(f"{seen} The service {_not_yet(cable, 'it')}")
     else:
         before, commands, after = _way_in(answer, False, [cable], share)
-        use = f"{seen} If it's an instrument, paste what's below. {before}"
+        use = (
+            f"{seen} The service {_not_yet(cable, 'it')} If it's an instrument, paste"
+            f" what's below. {before}"
+        )
         report.note(use, *commands, after=after)
 
 

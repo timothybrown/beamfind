@@ -57,6 +57,7 @@ class Machine(FakeTtys):
         self.groups, self.database = {"you"}, {"you"}
         self.known = dict(GROUPS)
         self.owned: dict[str, tuple[int, str, int]] = {}
+        self.login: set[str] = set()  # nodes a desktop login's access list opens
         self.says = {"loginctl": "yes", "claude": "2.1.346 (Claude Code)"}
         self.systemctl = {"is-enabled": "enabled", "is-active": "active"}
         self.answer = None  # the service's, or what cli.control raises
@@ -107,6 +108,8 @@ class Machine(FakeTtys):
         owned = self.owned.get(os.path.realpath(path))
         if owned is None:
             return self._real_access(path, mode)
+        if Path(path).name in self.login:
+            return True
         uid, group, bits = owned
         shift = 6 if uid == self.uid else 3 if group in self.groups else 0
         return (bits >> shift) & mode == mode
@@ -137,9 +140,13 @@ class Machine(FakeTtys):
         for name, line in lists.items():
             (self.modules / f"modules.{name}").write_text(f"{line}\n")
 
-    def cable(self, name="ttyUSB0", serial="A1B2C3D4", usb_path="3-2.4"):
+    def cable(self, name="ttyUSB0", serial="A1B2C3D4", usb_path="3-2.4", mode=0o660):
         self.add_cable(name, usb_path, serial=serial)
-        self.own(self.dev / name, "dialout")
+        self.own(self.dev / name, "dialout", mode)
+
+    def second_cable(self, **how):
+        """The other meter's."""
+        self.cable("ttyUSB1", "SECOND", "3-2.5", **how)
 
     def join(self, *groups, service=True):
         self.database |= set(groups)
@@ -157,8 +164,10 @@ def machine(tmp_path, monkeypatch):
 
 @pytest.fixture
 def app(tmp_path, machine):
-    """The tests' bench, a supply and a meter on a cable, with this machine's sysfs."""
-    bench = "".join((FIXTURES / f"{x}.toml").read_text() for x in ("bench", "meter"))
+    """The tests' bench, a supply and two meters on cables, with this machine's sysfs."""
+    supply, meter = ((FIXTURES / f"{x}.toml").read_text() for x in ("bench", "meter"))
+    second = meter.replace("units.meter", "units.second").replace("A1B2C3D4", "SECOND")
+    bench = f"{supply}{meter}\n{second}"
     app = from_file(write_bench(tmp_path, bench))
     app.scan_root = machine.root
     return app
@@ -330,6 +339,20 @@ GAPS = {
         1,
         ["can't reset its USB link", chain("", MINE)],
         ["Reboot", "--cable"],
+    ),
+    "a desktop login": (  # the second cable's port is open to everyone
+        lambda m: (
+            *(m.login.update(("usbtmc0", "ttyUSB0")), m.supply(mode=0o660)),
+            *(m.cable(), m.second_cable(mode=0o666)),
+        ),
+        1,
+        [
+            "usbtmc0 only through a desktop login",
+            "(`meter` in the bench file) only through a desktop login",
+            "ok Serial: the service can open",
+            chain("--cable ttyUSB0 ", MINE),
+        ],
+        ["Reboot"],
     ),
     "joined later": (
         lambda m: (m.join("testgear", service=False), m.supply("testgear", 0o660)),
