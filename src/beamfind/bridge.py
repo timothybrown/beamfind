@@ -71,9 +71,9 @@ happen and reached for the wiring mustn't have it come on then:
    leaves the socket shut down; lines the service sent before its end still pass, and
    its end is the reader's EOF.)
 2. Each tracked request gets exactly one response and is never forwarded
-   again: a ``tools/call`` a tool error saying the call may or may not have run
-   (with ``"resultType": "complete"`` on the 2026-07-28 era), anything else an
-   internal error. A later cancellation of one of them is dropped.
+   again: a ``tools/call`` a tool error saying the call may or may not have run, or,
+   for a turn-off, to call it again (with ``"resultType": "complete"`` on the
+   2026-07-28 era), anything else an internal error. A later cancellation of one of them is dropped.
 3. The old connection's lines are ignored from then on.
 4. The bridge reconnects, waiting ``BACKOFF_FIRST_S`` and doubling to
    ``BACKOFF_MAX_S`` between attempts. The limit covers the connect, the hello and
@@ -131,16 +131,20 @@ REPLAY_PREFIX = "beamfind-bridge-replay-"
 RESTARTED_CALL = (
     "Beamfind restarted; this call may or may not have run: check bench_status"
 )
+RESTARTED_OFF = (
+    "Beamfind restarted; this turn-off may not have run: call it again, and check"
+    " that everything reads off"
+)
 RESTARTED = "Beamfind restarted"
 # Why a tools/call was never sent, and what every such answer goes on to say.
 LATE = "Beamfind didn't answer for {:g} s"
 STOPPED = "Beamfind was away and a turn-off came after this call"
 FULL = "Beamfind is away and too much is already waiting for it"
 NOT_SENT = (
-    ", so this call was not sent and nothing ran. Check bench_status once it's back."
-    " If it's still wanted, ask the user again. bench_safe and the off tools are still"
-    " passed on."
+    ", so this call was not sent and did not run. Call it again once bench_status"
+    " answers; a marked tool asks the user by itself."
 )
+STILL_OFF = " bench_safe and the off tools are still passed on."
 INTERNAL_ERROR = -32603
 INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
 
@@ -369,6 +373,7 @@ class _Request:
 
     id: int | str
     method: str
+    turns_off: bool = False  # a call of a turn-off
 
 
 @dataclass(frozen=True)
@@ -649,7 +654,7 @@ class _Bridge:
         if request is None:  # no ID to answer
             return
         self._resolved.add(_key(request.id))
-        self._emit(_tool_error(request, why + NOT_SENT, self._legacy()))
+        self._emit(_tool_error(request, why + NOT_SENT + STILL_OFF, self._legacy()))
 
     def _no_room(self, request: _Request | None) -> None:
         """No more can be held: answer a line that isn't a turn-off now."""
@@ -903,7 +908,7 @@ def _request(message: object) -> _Request | None:
         or not (params is None or isinstance(params, dict))
     ):
         return None
-    return _Request(message["id"], method)
+    return _Request(message["id"], method, _turns_off(message))
 
 
 def _full(lines: Collection[_ClientLine | _Held], line: bytes) -> bool:
@@ -977,7 +982,8 @@ def _is_response(message: object) -> bool:
 def _restarted(request: _Request, handshake: bool) -> bytes:
     """The one response a request in flight at a restart gets."""
     if request.method == "tools/call":
-        return _tool_error(request, RESTARTED_CALL, handshake)
+        text = RESTARTED_OFF if request.turns_off else RESTARTED_CALL
+        return _tool_error(request, text, handshake)
     return _error(request, RESTARTED)
 
 

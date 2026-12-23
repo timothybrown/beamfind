@@ -129,9 +129,9 @@ def cancelled(request_id: object) -> dict:
 def not_sent(request_id: object, why: str, era: str) -> dict:
     """The answer to a call that was held and never sent."""
     text = (
-        f"{why}, so this call was not sent and nothing ran. Check bench_status once"
-        " it's back. If it's still wanted, ask the user again. bench_safe and the off"
-        " tools are still passed on."
+        f"{why}, so this call was not sent and did not run. Call it again once"
+        " bench_status answers; a marked tool asks the user by itself. bench_safe and"
+        " the off tools are still passed on."
     )
     fields = {"content": [{"type": "text", "text": text}], "isError": True}
     if era != "handshake":
@@ -765,18 +765,21 @@ def test_in_flight_tools_call_gets_a_valid_result_in_each_era(
 def test_two_outstanding_ids_each_resolved_once(service, start_bridge):
     """A tools/call and another request in flight each get one response (a tool error
     and an internal error) and are never sent to the new service. An answer that
-    comes for them later is dropped."""
+    comes for them later is dropped. A turn-off's says to call it again."""
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
     handshake(client, peer)
     client.send(tools_call(1))
     client.send(request("two", "tools/list"))
+    client.send(call("off", "supply_output_off"))
     assert peer.message() == tools_call(1)
     assert peer.message() == request("two", "tools/list")
+    assert peer.message() == call("off", "supply_output_off")
     service.restart()
 
-    first, second = client.message(), client.message()
+    first, second, off = client.message(), client.message(), client.message()
+    assert off["id"] == "off" and "call it again" in off["result"]["content"][0]["text"]
     assert first["id"] == 1 and first["result"]["isError"] is True
     assert second == {
         "jsonrpc": "2.0",
