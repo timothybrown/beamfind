@@ -1503,6 +1503,7 @@ def _partial(driver: ScopeDriver, count: int, target: int) -> ToolError:
         )
     return ToolError(reason, unit=driver.unit.name, next_step="re-run the capture")
 
+
 def capture_on_screen(
     driver: ScopeDriver,
     ctx: SequenceContext,
