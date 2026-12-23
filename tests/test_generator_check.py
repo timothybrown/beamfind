@@ -305,6 +305,8 @@ def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
 # offset of 0.0015 V rounded), so a high peak of +0.2005 V, half its 1 mV step
 # past a bound of +0.2 V.
 HALF_PAST = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.197"
+# The same turned over: a low peak of -0.2005 V.
+HALF_BELOW = "SOURce1:VOLTage:LEVel:IMMediate:HIGH 0.197"
 
 
 def covered_at_two_tenths(story: Story | None = None) -> Story:
@@ -469,6 +471,14 @@ COARSE = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude"
             ),
         ),
         ("cover", "0.397", None),
+        (
+            "cover, below",
+            "0.3971",
+            (
+                f"G2: {HALF_BELOW!r} left CH1's peaks -0.2006 V to +0.1966 V outside"
+                " -0.2 V to +0.2 V"
+            ),
+        ),
         ("coarse cover", "0.211", None),
         (
             "coarse cover",
@@ -495,6 +505,8 @@ def test_g1_g2_a_peak_half_a_step_past_its_bound_counts_as_at_it(
     story.call("afg_configure")
     if coarse:
         story.set(f"{COARSE} {amplitude}", amplitude=amplitude)
+    elif bound == "cover, below":
+        story.set(HALF_BELOW, amplitude=amplitude, offset="-0.002")
     else:
         story.set(HALF_PAST, amplitude=amplitude, offset="0.002")
     story.end()

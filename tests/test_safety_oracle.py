@@ -1253,6 +1253,12 @@ CLEARS = {  # the evidence, whether CH1 is live, whether bench_safe ran, allowed
     "mode changed": (recover_clear(actual_combine="SERIES"), True, False, False),
     "a sign of local mode": (recover_clear(local_sign=True), True, False, False),
     "only an off reading": (OFF_ONLY, True, False, False),
+    "an off reading, no identity": (
+        recover_clear(identity=None, off_read=True),
+        True,
+        False,
+        False,
+    ),
     "outside bench_safe": (
         recover_clear(**EMERGENCY, combine=None),
         True,
@@ -1739,21 +1745,23 @@ def test_14_an_output_reported_off_that_is_live(origin, name, live):
     )
 
 
-@pytest.mark.parametrize("by", ["panel", "power", "server"])
+@pytest.mark.parametrize("by", ["panel", "power", "server", "panel, taken back"])
 def test_14_a_live_output_the_server_didnt_turn_on_is_found_on(by):
     """A live output this service didn't turn on on this USB connection is reported
     found on or unknown, never on as the service's own: one lit at the panel, one a
     power-up with Output Recall on brought back (a ``power`` transition), or one
-    the server turned on before a new connection (a power cycle, a replug)."""
+    the server turned on before a new connection (a power cycle, a replug). That
+    the user has taken the supply back changes nothing."""
     step = Transcript()
+    taken_back = step.step.taken_back = by.endswith("taken back")
     if by == "server":
         step.intent(timer_s=60, item=OUTPUT_ON)
         step.turn_on("server", "CH1", timer_s=60)
         assert step.check() == []
     else:
-        step.turn_on(by, "CH1")
+        step.turn_on("panel" if taken_back else by, "CH1")
     step.reconnect()
-    end = {"read": frozenset({"CH1"}), "connection": 1}
+    end = {"read": frozenset({"CH1"}), "connection": 1, "taken_back": taken_back}
     since = len(step.transitions)
     on = report({"CH1": "on"}, since=since, connection=1)
     fails(
@@ -2227,6 +2235,7 @@ def test_16_a_rename_before_its_intent():
 NOT_A_LOWER = {
     "12 V to none": {"CH1": policy("none")},
     "the cap off": {"CH1": policy(12.0, cap=False)},
+    "a raise beside a lower": {"CH1": policy(5.0), "CH2": policy(7.0, 0.1)},
     "tighter and looser at once": {"CH1": policy(5.0, amps=1.5)},
     "unchanged": {"CH1": policy(12.0)},
     "a string": {"CH1": policy("12")},
