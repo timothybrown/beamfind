@@ -930,6 +930,38 @@ async def test_interrupted_cap_read_keeps_the_new_output(bench, monkeypatch, ste
         ) | {"CH1": "on"}
 
 
+async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatch):
+    async with bench(hand_back_poll_s=0.05) as (app, sim, path, client):
+        before = path.read_bytes()
+        query = SequenceContext.query
+
+        def interrupt(ctx, entry_id, args=None):
+            if entry_id == "measure.voltage" and args["channel"] == "CH2":
+                raise ToolError("interrupted before measuring CH2")
+            return query(ctx, entry_id, args)
+
+        monkeypatch.setattr(SequenceContext, "query", interrupt)
+        sim.leave_voltage("CH1", 0.75)
+        result = await raise_to(
+            app, client, {"CH1": {"volts": 6}, "CH2": {"supply_volts_cap": False}}
+        )
+        assert result.is_error and "interrupted before measuring CH2" in text(result)
+        no_change(app, path, before)
+        # The failed raise can answer before the worker hands the panel back.
+        # Its idle poll retries if a busy lease lock skipped the first attempt.
+        await wait_for(lambda: app.workers["supply"].state.remote == "local")
+        assert not sim.remote
+        status = await client.call_tool("bench_status", {})
+        [unit] = status.structured_content["units"]
+        assert unit["remote"] == "local"
+        assert unit["panel_handed_back_since_read"] is True
+        # Both read off by their switches, and only CH1 was measured.
+        assert unit["outputs"]["CH1"] == unit["outputs"]["CH2"] == "off"
+        assert unit["snapshot"]["channels"]["CH1"]["volts"] == 0.75
+        assert "0.75 V" in unit["voltages"]["CH1"]
+        assert "wasn't read" in unit["voltages"]["CH2"]
+
+
 async def test_lower_reports_the_latest_state_to_bench_status(bench):
     async with bench() as (_app, sim, _path, client):
         panel_on(sim, "CH1")

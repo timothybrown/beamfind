@@ -3030,13 +3030,15 @@ async def test_configure_refused_in_a_combined_mode(make_rig, monkeypatch, wire_
         ("parallel", "CH2", "Joining would connect it to CH1."),
         ("off", "CH1", "Changing the mode needs CH1 and CH2 under 0.1 V."),
         ("series", "unread", "Joining would connect it to CH2."),
+        ("series", "too late", ""),
     ],
 )
 async def test_a_change_of_the_mode_needs_ch1_and_ch2_under_a_tenth_of_a_volt(
-    make_rig, unit_config, mode, left, why
+    make_rig, unit_config, monkeypatch, mode, left, why
 ):
-    """Every output reads off by its switches. CH3's voltage is no part of it, and
-    is said beside the change."""
+    """Every output reads off by its switches, and that stands if the deadline
+    comes before the check is done ("too late", at the current). CH3's voltage is
+    no part of it, and is said beside the change."""
     unit = unit_config()
     for name in ("V1+V2", "I1+I2"):
         unit.limits[name] = {"volts": 20, "amps": 1}
@@ -3052,15 +3054,29 @@ async def test_a_change_of_the_mode_needs_ch1_and_ch2_under_a_tenth_of_a_volt(
     if left == "unread":
         rig.sim.garble_next("MEASURE:VOLTAGE? ALL")
         found = "CH1 is off, but its voltage wasn't read. "
+    elif left == "too late":
+        found = "deadline passed before 'MEASURE:CURRENT? ALL'"
     else:
         rig.sim.leave_voltage(left, 0.1)
         found = f"{left} is off, but 0.1 V is on its terminals. "
     mark = len(rig.sim.received)
-    with pytest.raises(ToolError, match=re.escape(found + why)):
-        await change(mode)
+    with monkeypatch.context() as patch:
+        if left == "too late":
+            query = SequenceContext.query
+
+            def expire(ctx, entry, *args, **kwargs):
+                if entry == "measure.current":
+                    ctx.deadline = ctx.clock() - 1
+                return query(ctx, entry, *args, **kwargs)
+
+            patch.setattr(SequenceContext, "query", expire)
+        with pytest.raises((ToolError, DeadlineExceeded), match=re.escape(found + why)):
+            await change(mode)
     sent = rig.sent_since(mark)
     assert not any(text.startswith("INSTRUMENT:COMBINE:") for text in sent)
-    if left != "unread":
+    cached = rig.state.snapshot["channels"]
+    assert {channel["live"] for channel in cached.values()} == {"off"}
+    if left in ("CH1", "CH2"):
         rig.sim.leave_voltage(left, -0.0999)
     lines = [note for note in await change(mode) if " is off, " in note]
     assert [line[:20] for line in lines] == ["CH3 is off, but 5 V "]
@@ -3198,11 +3214,18 @@ async def test_named_paired_stop_uses_the_master(
 
 
 @layouts
-async def test_named_paired_stop_garbled_readback(make_rig, unit_config, layout):
+@pytest.mark.parametrize("mode", ["SERIES", "unread"])
+async def test_named_paired_stop_garbled_readback(make_rig, unit_config, layout, mode):
+    # With the mode unread too, CH1's own switches read off, being disabled. That
+    # doesn't stand in for the master.
     rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
     panel_on(rig.sim, *layout.channels)
-    rig.sim.panel_combine("SERIES")
+    if mode == "unread":
+        rig.sim.panel_enable("CH1", False)
+        rig.sim.garble_next("INSTRUMENT:COMBINE?")
+    else:
+        rig.sim.panel_combine(mode)
     rig.sim.garble_next("OUTPUT?")
     report = await rig.call("output_off", {"channels": ["CH2"]})
     assert not rig.sim.live()
