@@ -121,6 +121,7 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
+from beamfind.words import described
 from beamfind.workers import (
     IDN_ENTRY,
     STARTUP,
@@ -167,10 +168,6 @@ AFTER_TURN_OFF = " after a turn-off."
 
 # What a sequence is for, which decides how it takes and leaves remote control.
 type Purpose = Literal["stop", "write", "change", "read", "query"]
-
-
-def _described(error: BaseException) -> str:
-    return f"{type(error).__name__}: {error}"
 
 
 def _with_way(error: ToolError) -> str:
@@ -1138,7 +1135,7 @@ class LoadDriver(LoadHooks, Driver):
             raise
         except Exception as e:  # noqa: BLE001 - noted, and the turn-off goes on
             ctx.note(
-                f"The check for a takeover failed ({_described(e)}). The turn-off went"
+                f"The check for a takeover failed ({described(e)}). The turn-off went"
                 " on without it."
             )
         self._unreported = local
@@ -1168,7 +1165,7 @@ class LoadDriver(LoadHooks, Driver):
             self._record(ctx, "unknown")
             unit = self.unit.name
             raise ToolError(
-                f"{unit}'s link couldn't be cleared: {_described(e)}",
+                f"{unit}'s link couldn't be cleared: {described(e)}",
                 unit=unit,
                 next_step=self.panel_stop(),
             ) from e
@@ -1239,7 +1236,7 @@ class LoadDriver(LoadHooks, Driver):
         if isinstance(error, TransportError):
             unit = self.unit.name
             raised = ToolError(
-                f"{unit}'s link failed during the turn-off ({_described(error)})."
+                f"{unit}'s link failed during the turn-off ({described(error)})."
                 f" {INPUT} is unknown.",
                 unit=unit,
             )
@@ -1952,7 +1949,7 @@ class LoadDriver(LoadHooks, Driver):
     def _lost_after_on(self, error: TransportError) -> Unconfirmed:
         return Unconfirmed(
             f"{INPUT} may be on. The link failed during turn-on, so Beamfind couldn't"
-            f" confirm it. ({_described(error)})",
+            f" confirm it. ({described(error)})",
             unit=self.unit.name,
         )
 

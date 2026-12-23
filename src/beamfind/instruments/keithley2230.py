@@ -201,6 +201,7 @@ from beamfind.supply.high_voltage import (
 )
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from beamfind.words import described, listed
 from beamfind.workers import (
     HAND_BACK,
     TAKEN_BACK,
@@ -326,7 +327,7 @@ def _supply_policy_problem(
     elif channel not in layout.channels:
         return (
             f"{channel}: a {layout.name} supply has no {channel}: use"
-            f" {_listed(layout.channels)}"
+            f" {listed(layout.channels)}"
         )
     rating = dict(zip(("volts", "amps"), layout.rating(channel), strict=True))
     for name, symbol in _QUANTITIES:
@@ -368,7 +369,7 @@ def _unit_layout(unit: UnitConfig) -> Layout:
         if within:
             fewest = min(within, key=lambda one: len(one.channels))
             missing = [ch for ch in fewest.channels if ch not in unit.limits]
-            text += f", leaving out {_listed(missing)}"
+            text += f", leaving out {listed(missing)}"
         raise ConfigError(text)
     missing = [name for name in layout.combined_outputs if name not in unit.limits]
     if missing:
@@ -377,14 +378,6 @@ def _unit_layout(unit: UnitConfig) -> Layout:
             f"units.{unit.name}.limits: add the missing combined outputs:\n{lines}"
         )
     return layout
-
-
-def _listed(channels: Iterable[str]) -> str:
-    """Channel names in words: "CH1 and CH2", "CH1, CH2 and CH3"."""
-    names = list(channels)
-    if len(names) < 2:
-        return "".join(names)
-    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 @dataclass(frozen=True)
@@ -1037,10 +1030,6 @@ def _timer_setting(timer_s: int | str) -> str:
 def _timer_text(delay: float | None, on: bool | None) -> str:
     state = "unreadable" if on is None else ("on" if on else "off")
     return f"{_shown_number(delay, 's')} ({state})"
-
-
-def _described(error: BaseException) -> str:
-    return f"{type(error).__name__}: {error}"
 
 
 def _measured(channel: dict[str, Any]) -> Measured:
@@ -1727,7 +1716,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if extra_wiring:
             raise ConfigError(
                 f"supply {unit.name}: wiring names {', '.join(extra_wiring)}, which a"
-                f" {layout.name} supply doesn't have: use {_listed(layout.channels)}"
+                f" {layout.name} supply doesn't have: use {listed(layout.channels)}"
             )
 
     def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
@@ -1763,12 +1752,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if isinstance(row, SupplyRow) and row.layout is layout:
             return None
         has = (
-            _listed(row.layout.channels)
+            listed(row.layout.channels)
             if isinstance(row, SupplyRow)
             else "no layout this driver knows"
         )
         return (
-            f"the bench file's limits name {_listed(layout.channels)} (a {layout.name}"
+            f"the bench file's limits name {listed(layout.channels)} (a {layout.name}"
             f" supply), but this supply is a {row.idn_model}, which has {has}"
         )
 
@@ -4064,8 +4053,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """That a call names channels outside the layout: "it names CH3, and the 2220
         has only CH1 and CH2"."""
         return (
-            f"it names {_listed(names)}, and the {self.layout.model_prefix} has only"
-            f" {_listed(self.layout.channels)}"
+            f"it names {listed(names)}, and the {self.layout.model_prefix} has only"
+            f" {listed(self.layout.channels)}"
         )
 
     def _channel_problem(self, form: Form, args: Mapping[str, Any]) -> str | None:
@@ -4087,7 +4076,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if isinstance(value, int) and value > len(channels):
                 return (
                     f"its <{name}> is {value}, a channel number, and the"
-                    f" {self.layout.model_prefix} has only {_listed(channels)}"
+                    f" {self.layout.model_prefix} has only {listed(channels)}"
                 )
         return None
 
@@ -4633,7 +4622,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         except Exception as e:  # noqa: BLE001 - a turn-off is never blocked
             ctx.note(
                 f"the combine mode couldn't be read after the turn-off"
-                f" ({_described(e)}): {self.unit.name}_status reads it again"
+                f" ({described(e)}): {self.unit.name}_status reads it again"
             )
             return
         snap["combine"] = now
@@ -5675,7 +5664,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 except Exception as e:  # noqa: BLE001 - keep the original failure
                     master = None
                     parts.append(
-                        f"OUTPUT OFF to the whole supply failed ({_described(e)}):"
+                        f"OUTPUT OFF to the whole supply failed ({described(e)}):"
                         f" {what} may be live: {keep_enable}"
                     )
                 else:
@@ -5697,7 +5686,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ctx.send("output.enable", {"enable": 0})
                 got = _bit(ctx.query("output.enable"))
             except Exception as e:  # noqa: BLE001 - noted; the stop's own error stands
-                why = e.what if isinstance(e, ToolError) else _described(e)
+                why = e.what if isinstance(e, ToolError) else described(e)
                 left[name] = (confirmed and not disabling, why)
                 continue
             # Its other readings are stale now: only the enable was read.
@@ -5749,7 +5738,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 outputs, _ = self._off_check(ctx, snap, {})
             except Exception as e:  # noqa: BLE001 - keep the original failure
                 master = None
-                unverified = _described(e)
+                unverified = described(e)
             else:
                 master = snap["master"]
                 for line in self._voltage_lines(snap).values():
@@ -7149,7 +7138,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             for name in skipped:
                 ctx.note(
                     f"{name} isn't a channel of this model ({self._name(ctx)}"
-                    f" has only {_listed(self.layout.channels)}), so there was"
+                    f" has only {listed(self.layout.channels)}), so there was"
                     " nothing to turn off there"
                 )
             if ctx.identity_delegated:
