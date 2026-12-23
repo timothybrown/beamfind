@@ -286,7 +286,8 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         opened = "open, raised" if meter else "open, low"
         assert cables.log == [opened, *sent, "close"]
         if outcome == "no_answer":
-            assert "baud rate" in asked["reason"] and asked["add"] is None
+            advice = "again with the menu's" if meter else "set the instrument to match"
+            assert advice in asked["reason"] and asked["add"] is None
         elif change is not None:
             [unsupported] = asked["notes"]
             assert asked["add"] is None and "OEL8511 yet" in unsupported

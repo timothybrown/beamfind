@@ -1076,12 +1076,6 @@ class _OnPort:
 
     reports_no_serial: ClassVar = "its cable reports no USB serial number"
     another: ClassVar = "another cable"
-    if_silent: ClassVar = (
-        "Ask the user whether it's switched on, whether it's on this cable, and what its"
-        " menu gives for the baud rate and the other line settings. If one differs, call"
-        " bench_identify_port again with the menu's. Never try a list of speeds: each"
-        " call needs the user's approval."
-    )
     if_unusable: ClassVar = f"the user can ask for support at {SUPPORT_FORM}"
     if_unrecorded: ClassVar = "Call bench_identify_port again before adding it."
 
@@ -1098,6 +1092,30 @@ class _OnPort:
     @property
     def line(self) -> dict[str, str | int]:
         return {name: getattr(self.args, name) for name in LINE_FIELDS}
+
+    @property
+    def fields(self) -> dict[str, Any]:
+        """What the driver's ``line_problem`` takes."""
+        cable = self.args.cable
+        return {"usb_vid": cable.vid, "usb_pid": cable.pid, **self.line}
+
+    @property
+    def if_silent(self) -> str:
+        cls = self.app.driver_classes[self.args.driver]
+        another = 4800 if self.args.baud == 9600 else 9600
+        if cls.line_problem({**self.fields, "baud": another}) is None:
+            differs = "If one differs, call bench_identify_port again with the menu's."
+        else:
+            differs = (
+                "The driver takes no others than these, so if one differs, have the user"
+                " set the instrument to match, and to SCPI if its menu has that. Then"
+                " call bench_identify_port again as before."
+            )
+        return (
+            "Ask the user whether it's switched on, whether it's on this cable, and what"
+            f" its menu gives for the baud rate and the other line settings. {differs}"
+            " Never try a list of speeds: each call needs the user's approval."
+        )
 
     @property
     def settings(self) -> LineSettings:
@@ -1145,10 +1163,7 @@ class _OnPort:
         words = _port_words(cls)
         if words is None:
             raise NothingSent(not_alike([cls]))
-        cable = {"usb_vid": device.vid, "usb_pid": device.pid}
-        problem = flow_problem(cls, args.flow_control) or cls.line_problem(
-            {**cable, **self.line}
-        )
+        problem = flow_problem(cls, args.flow_control) or cls.line_problem(self.fields)
         if problem is not None:
             raise NothingSent(f"{problem[:1].upper()}{problem[1:].rstrip('.')}.")
         if (args.sends, args.note) != (words["sends"], words["note"]):
