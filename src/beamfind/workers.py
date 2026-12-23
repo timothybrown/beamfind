@@ -132,7 +132,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum, auto
 from types import MappingProxyType
@@ -1753,12 +1753,17 @@ class InstrumentWorker:
         # (authority, unit, generation, before, after): without one, every raise
         # is refused.
         authorize_limits: Callable[..., None] | None = None,
+        # Around the open of the device on a USB path, which setup may be asking.
+        device_lock: Callable[
+            [str | None], AbstractContextManager[None]
+        ] = lambda usb_path: nullcontext(),
     ) -> None:
         self.unit = unit
         self.state = UnitState(name=unit.name)
         self.draining = False
         self._driver = driver
         self._open_transport = open_transport
+        self._device_lock = device_lock
         self._catalog = catalog
         self._journal = journal
         self._admit = admit
@@ -3154,7 +3159,8 @@ class InstrumentWorker:
         self._node = getattr(transport, "node", None) or self._node
         self._usb_path = getattr(transport, "usb_path", None) or self._usb_path
         try:
-            transport.open()
+            with self._device_lock(getattr(transport, "usb_path", None)):
+                transport.open()
         except BaseException:
             self._audit_opening_clear(transport)
             try:

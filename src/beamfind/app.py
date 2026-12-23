@@ -142,7 +142,12 @@ import time
 from annotationlib import Format
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -179,6 +184,7 @@ from beamfind.service_timer import (
     run_timer,
     suspend_counting_clock,
 )
+from beamfind.setup_record import DeviceLocks
 from beamfind.setup_tools import (
     EDIT_RUNNING,
     EDIT_WAITING,
@@ -192,7 +198,7 @@ from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
-from beamfind.transports.discovery import SysfsUsb
+from beamfind.transports.discovery import SysfsUsb, UsbAccess
 from beamfind.transports.serial import SerialTransport
 from beamfind.transports.usbtmc import (
     ForeignTransport,
@@ -363,6 +369,7 @@ class App:
         # thread, which a turn-off needs (a lease check, a new connection).
         self.disk_read_limiter = anyio.CapacityLimiter(4)
         self.setup_limiter = anyio.CapacityLimiter(1)
+        self.device_locks = DeviceLocks()  # shared by setup and the workers' opens
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -1271,7 +1278,25 @@ class App:
             bench_frozen=lambda: self.frozen_reason is not None,
             frozen_limit_units=lambda: self._frozen_limit_units.get(name),
             frozen_notice=self.frozen_notice,
+            device_lock=partial(self._device_lock, name, usb),
         )
+
+    def _device_lock(
+        self, unit: str, usb: UsbAccess | None, usb_path: str | None
+    ) -> AbstractContextManager[None]:
+        """What a worker holds as it opens the device on ``usb_path``: the lock setup
+        holds while it asks that same device who it is, never another's. Setup asks no
+        device that the bench file or a worker has, so a turn-off has nothing to wait for
+        here. A device that can't be read is opened without the lock."""
+        device = None
+        if usb is not None and usb_path is not None:
+            try:
+                device = usb.device_at(usb_path)
+            except Exception as e:  # noqa: BLE001 - never a reason not to open it
+                log.warning("%s: couldn't read USB path %s: %s", unit, usb_path, e)
+        if device is None:
+            return nullcontext()
+        return self.device_locks.held(device.usb_path, device.devnum, unit=unit)
 
     def _attach_drivers(self) -> None:
         """Lend each driver its services (``Driver.attach``), once its worker is
