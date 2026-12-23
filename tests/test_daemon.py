@@ -1234,6 +1234,40 @@ async def test_tools_list_answers_while_a_unit_initializes(
         held.set()
 
 
+async def test_only_a_held_panel_preserves_cached_off(tmp_path, clock):
+    """Without a fresh idle read, only a continuous hold protects an off
+    reading. No idle poll runs while the test sets the record."""
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        hand_back_poll_s=None,
+    )
+    async with srv.running(app):
+        await settle(app)
+        state = app.workers["supply"].state
+        unknown = [
+            f"supply: {name} unknown"
+            for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
+        ]
+        assert daemon.busy_reasons(app, []) == unknown
+        app.on_taken_back("supply", "the user pressed Menu (the test)")
+        assert app.leases.taken_back("supply") is not None
+        assert app.leases.snapshot() == []
+        assert daemon.busy_reasons(app, []) == unknown
+        assert app.leases.reclaim(["supply"]) == ["supply"]
+        state.remote = "unknown"
+        assert daemon.busy_reasons(app, []) == unknown
+        state.remote = "held"
+        assert daemon.busy_reasons(app, []) == []
+        assert state.health is Health.OK
+        outputs = {name: c["live"] for name, c in state.snapshot["channels"].items()}
+        assert set(outputs.values()) == {"off"}, outputs
+
+
 async def test_a_driver_that_cant_say_is_busy(bench_app, short_socket_path, caplog):
     """A driver's busy_reasons that fails counts as busy (failing closed), and the
     service log has why."""
