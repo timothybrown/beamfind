@@ -41,9 +41,12 @@ async def change(client, unit, old, new, **more):
     return await edit(client, unit, before=before, after=after, **more)
 
 
+UNREACHED = ["supply: hasn't been reached. Its outputs are unknown and may be on."]
+
+
 async def restarting(**_) -> dict:
     """A restart's answer, with no restart."""
-    return {"restarting": True, "unreached": []}
+    return {"restarting": True, "unreached": UNREACHED}
 
 
 @pytest.mark.parametrize(
@@ -83,6 +86,7 @@ async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
                 done = edited(await change(client, "supply", old, new, **asked))
                 assert done["changes"] == [f'instrument_serial: "{old}" → "{new}"']
         assert NEVER_CONTROLLED in done["saved" if way == "restart" else "next"]
+        assert done.get("unreached") == (UNREACHED if way == "restart" else None)
         if way == "failed":  # one more edit, which changes nothing
             await the_rename_fails(app, client, monkeypatch)
             assert "no room" in text(await change(client, "supply", RIGHT, WRONG))
