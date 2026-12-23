@@ -680,6 +680,8 @@ async def test_removed_unit_only_reads_and_turns_off(tmp_path):
         app.sims["supply"].leave_voltage("CH1", 3.7)
         edited(await edit(client, "supply", before=whole))
         assert app.retiring == {"supply"}
+        status = edited(await client.call_tool("bench_status"))
+        assert status["units"] and "not_set_up" not in status  # it still runs
         configured = await client.call_tool(
             "supply_configure", {"channels": {"CH1": {"volts": 5.0, "amps": 0.2}}}
         )
