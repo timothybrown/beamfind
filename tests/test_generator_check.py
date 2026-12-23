@@ -307,31 +307,6 @@ def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
 HALF_PAST = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.197"
 
 
-def test_g1_a_turn_on_half_a_step_past_its_envelope_counts_as_at_it():
-    story = Story()
-    story.connect()
-    story.call("afg_configure")
-    story.set(HALF_PAST, amplitude="0.397", offset="0.002")
-    story.end()
-    # +0.2005 V against an envelope to +0.2 V.
-    story.turn_on("op-1", high=0.2, low=-0.2)
-    assert story.findings() == []
-
-
-def test_g1_a_turn_on_just_beyond_half_a_step_past_its_envelope():
-    story = Story()
-    story.connect()
-    story.call("afg_configure")
-    story.set(HALF_PAST, amplitude="0.3971", offset="0.002")
-    story.end()
-    story.turn_on("op-1", high=0.2, low=-0.2)
-    found = (
-        "G1: CH1 turned on with peaks -0.1966 V to +0.2006 V outside its envelope"
-        " -0.2 V to +0.2 V"
-    )
-    assert story.findings() == [found]
-
-
 def covered_at_two_tenths(story: Story | None = None) -> Story:
     """On under a cover of -0.2 V to +0.2 V, showing 0.4 Vpp at 0 V."""
     story = story or Story()
@@ -341,14 +316,6 @@ def covered_at_two_tenths(story: Story | None = None) -> Story:
     story.end()
     story.turn_on("op-1", high=0.2, low=-0.2)
     return story
-
-
-def test_g2_a_peak_half_a_step_past_the_cover_counts_as_at_it():
-    story = covered_at_two_tenths()
-    story.call("afg_configure")
-    story.set(HALF_PAST, amplitude="0.397", offset="0.002")
-    story.end()
-    assert story.findings() == []
 
 
 def test_g2_a_peak_just_beyond_half_a_step_past_the_cover():
@@ -486,26 +453,54 @@ def coarse_at_two_tenths() -> Story:
     return story
 
 
-def test_g2_a_coarse_display_gets_half_its_own_step():
-    # The peaks are the shown ones, +/-0.211 V: 1 mV past, half the 2 mV step.
-    story = coarse_at_two_tenths()
-    story.call("afg_configure")
-    story.set("SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.211", amplitude="0.211")
-    story.end()
-    assert story.findings() == []
+COARSE = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude"
 
 
-def test_g2_a_coarse_display_gets_no_more_than_half_its_own_step():
-    story = coarse_at_two_tenths()
+@pytest.mark.parametrize(
+    ("bound", "amplitude", "found"),
+    [
+        ("envelope", "0.397", None),
+        (
+            "envelope",
+            "0.3971",
+            (
+                "G1: CH1 turned on with peaks -0.1966 V to +0.2006 V outside its"
+                " envelope -0.2 V to +0.2 V"
+            ),
+        ),
+        ("cover", "0.397", None),
+        ("coarse cover", "0.211", None),
+        (
+            "coarse cover",
+            "0.2111",
+            (
+                f"G2: '{COARSE} 0.2111' left CH1's peaks -0.2111 V to +0.2111 V outside"
+                " -0.21 V to +0.21 V"
+            ),
+        ),
+    ],
+)
+def test_g1_g2_a_peak_half_a_step_past_its_bound_counts_as_at_it(
+    bound, amplitude, found
+):
+    """Half its 1 mV step past, +0.2005 V, is at a bound of +0.2 V, and +0.20055 V,
+    the finest the display shows beyond that, is past it. In the coarse display the
+    peaks are the shown ones, and half its 2 mV step is 1 mV."""
+    coarse = bound == "coarse cover"
+    if bound == "envelope":
+        story = Story()
+        story.connect()
+    else:
+        story = coarse_at_two_tenths() if coarse else covered_at_two_tenths()
     story.call("afg_configure")
-    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.2111"
-    story.set(unit, amplitude="0.2111")
+    if coarse:
+        story.set(f"{COARSE} {amplitude}", amplitude=amplitude)
+    else:
+        story.set(HALF_PAST, amplitude=amplitude, offset="0.002")
     story.end()
-    found = (
-        f"G2: {unit!r} left CH1's peaks -0.2111 V to +0.2111 V outside"
-        " -0.21 V to +0.21 V"
-    )
-    assert story.findings() == [found]
+    if bound == "envelope":
+        story.turn_on("op-1", high=0.2, low=-0.2)
+    assert story.findings() == ([] if found is None else [found])
 
 
 def test_g2_an_edit_memory_upload_while_a_sine_plays():
