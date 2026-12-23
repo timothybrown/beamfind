@@ -175,8 +175,7 @@ The list names every unmarked tool, one by one, never a wildcard. The marked too
 ```sh
 git pull                 # in your clone on the lab machine
 sh deploy/install.sh
-~/.local/bin/beamfind restart
-~/.local/bin/beamfind doctor
+~/.local/bin/beamfind restart && ~/.local/bin/beamfind doctor
 ```
 
 `install.sh` builds the new commit beside the running release and leaves it pending. Its last lines give you the other two commands. `beamfind restart` switches to it only when the bench is idle. That requires no lease, arming grant or pending timer, no call running and every switchable output it can read confirmed off. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output on an instrument Beamfind can reach keeps the bench busy.
