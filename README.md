@@ -42,7 +42,7 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning), Claude Code on the lab machine itself, and any Linux but Arch. The OEL85 load isn't supported. Only a Mac over ssh was tested. Version 0.1.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning), Claude Code on the lab machine itself, and any Linux but Arch. The OEL85 load isn't supported. Only a Mac over ssh was tested. Version 0.2.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
