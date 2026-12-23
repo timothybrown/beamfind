@@ -12,7 +12,7 @@
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
 12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
-13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning, and never more acquisitions than were completed. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
+13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning, and never more acquisitions than the counter can hold. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
 16. Transfer and restore byte requests are covered by a synced busy marker, cleared afterwards unless the process died.
@@ -264,6 +264,7 @@ class ScopeObserved:
 
 _IMAGE_SETTINGS = {"SAVE:IMAGE:FILEFORMAT", "HARDCOPY:INKSAVER"}
 _STATE_QUERIES = {"ACQUIRE:STATE?", "TRIGGER:STATE?"}
+_ZERO_WITHIN_S = 1.0  # A RUN zeroes the count within this.
 _PANEL_CHECKS = _STATE_QUERIES | {"ACQUIRE:NUMACQ?"}
 _CAPTURE_TOOLS = {"scope_capture", "scope_fetch"}
 _ARM_TOOLS = {"scope_arm", "scope_fetch"}
@@ -2419,10 +2420,8 @@ class _Transcript:
             elif count == 0 and COUNT_ZERO_WARNING in outcome.warnings:
                 matches = True
             elif STOPPED_WARNING in outcome.warnings:
-                # Perhaps partial, as it says, but never more than was completed.
-                matches = record is not None and count <= self.completed_counts.get(
-                    record.id, 0
-                )
+                # Perhaps partial, as it says, but never more than was counted.
+                matches = count <= self._most_counted(commands)
             elif self._lines_alone_in_sample(outcome, commands):
                 matches = (
                     record is not None
@@ -2439,6 +2438,30 @@ class _Transcript:
                 13,
                 f"{outcome.tool} Average count disagrees with NUMAVG or the completed records",
             )
+
+    def _most_counted(self, commands: list[_Command]) -> int:
+        """The most that the scope's counter can hold at this read: what the latest
+        run completed, or what stood before it if a restore came before the run's
+        zero, which it cancels (SIM_ASSUMPTIONS)."""
+        reads = [c.index for c in commands if c.has("ACQUIRE:NUMACQ?") and not c.lost]
+        most = before = 0
+        began = float("-inf")
+        for index, _, event in self.events:
+            if index >= max(reads, default=0):
+                break
+            if event.kind == "run":
+                if event.t >= began + _ZERO_WITHIN_S:
+                    before = 0  # the zero before this one has landed
+                before, most, began = max(before, most), 0, event.t
+            elif event.kind == "power_cycle":
+                before = most = 0
+            elif event.kind == "acquisition" and event.detail["complete"]:
+                most += 1
+            elif event.kind == "command" and event.t < began + _ZERO_WITHIN_S:
+                command = self.commands[event.detail["seq"]]
+                if command.has("*RST") and not command.lost:
+                    most = max(most, before)
+        return most
 
     def _lines_alone_in_sample(
         self, outcome: ToolOutcome, commands: list[_Command]

@@ -663,17 +663,29 @@ async def test_restore_cannot_silently_truncate_a_wide_average(bench):
         assert not r.store.list()
 
 
-async def test_a_reduced_target_does_not_retire_the_stop(bench):
+@pytest.mark.parametrize("then", ["fewer averages", "a cut Single, its zero cancelled"])
+async def test_the_count_left_by_a_stop_does_not_retire_it(bench, then):
     async with bench() as r:
         r.average()
-        await tool(r, "scope_status")
+        snap = await tool(r, "scope_setup_snapshot")
         partial(r, 3)
         await tool(r, "scope_configure", run=False)
+        warning = stop_warning(r)
         r.clock.sleep(2)
         await tool(r, "scope_status")
-        r.sim.turn("ACQuire:NUMAVg", "2")
+        if then == "fewer averages":
+            r.sim.turn("ACQuire:NUMAVg", "2")
+        else:
+
+            def late_single():
+                r.clock.sleep(3.1)
+                r.sim.press_single()
+                r.sim.press_stop()
+
+            r.after("SET?", late_single)
+            await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
         assert r.sim.numacq == 3
-        assert stop_warning(r) in (await screen(r))["warnings"]
+        assert warning in (await screen(r))["warnings"]
 
 
 @pytest.mark.parametrize("query", ["ACQUIRE:NUMACQ", "WAVFRM"])
