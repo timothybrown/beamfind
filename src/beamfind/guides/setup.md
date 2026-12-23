@@ -98,6 +98,10 @@ prompt. Their names start with the instrument's.
   DMM4020 or 8808A, some 10 A changes can open or close a circuit, and changing mA
   ranges can break it briefly.
 
+**11. Finish with a fresh start.** Before the first real work, have the user type
+`/clear`, or start a new session, in every session that was open. Only then does Claude
+get Beamfind's notes on the new instruments. Reconnect brings just their tools.
+
 ## Supply
 
 - Give `volts` and `amps` for every channel and for both combined outputs, `V1+V2` and
