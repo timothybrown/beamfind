@@ -443,11 +443,11 @@ class SimRigolDP800:
 
     def _switch(self, name: str, on: bool) -> None:
         """Switch one output, and with sync its partner as well. An ON is copied even
-        if this one was on already."""
-        changes = self._channels[name].output != on
+        if this one was on already, but not if a trip blocks it."""
+        channel, partner = self._channels[name], self._partner(name)
+        changes = channel.output != on
         self._switch_one(name, on)
-        partner = self._partner(name)
-        if self.sync and partner and (on or changes):
+        if self.sync and partner and channel.output == on and (on or changes):
             self._switch_one(partner, on)
 
     def _switch_one(self, name: str, on: bool) -> None:

@@ -2,8 +2,8 @@
 # list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
 # the bench has settled it. A line break reads as a space. The pages are those of the
 # DP800 Programming Guide, PGH03109-1110, as it prints them (DP800 PG). What the guide
-# doesn't say is marked as a guess. A guess is the harder one for a driver unless it says
-# otherwise.
+# doesn't say is marked as a guess. It's the one that's harder for a driver, except where
+# the entry calls it the easier.
 
 Identity: *IDN? gives the maker, the model, the serial number and the digital board's
 version, with commas between (DP800 PG p. 2-24). Guess: the maker reads RIGOL
@@ -197,8 +197,9 @@ yet settled on the bench.
 
 On/off sync: it follows the switch of the channels that can track (DP800 PG p. 2-122).
 Guess: without tracking on, both ways, and whatever switched the output: a command, a
-key, a trip, the delayer or a trigger. An ON is copied even if that channel was on. An
-OFF is copied only if it was on. Not yet settled on the bench.
+key, a trip, the delayer or a trigger. An ON is copied even if that channel was on, but
+not if a trip blocks it. An OFF is copied only if it was on. Not yet settled on the
+bench.
 
 Models with no pair: guess: they don't know :SYSTem:ONOFFSync? and :SYSTem:TRACKMode?,
 which the guide describes for models that track (DP800 PG pp. 2-122, 2-126). Not yet

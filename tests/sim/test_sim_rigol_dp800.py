@@ -259,6 +259,8 @@ def test_tracking_copies_the_volts_and_sync_the_switch():
     assert supply.on() == ["CH1", "CH2", "CH3"]
     supply.send(":SOUR1:VOLT 7")
     assert supply.on() == ["CH3"]  # CH1 trips, and CH2 goes with it
+    supply.send(":OUTP CH1,ON")
+    assert supply.on() == ["CH3"]  # the trip blocks it, so there's nothing to copy
 
     without = Supply("DP822A")
     assert without.ask(":OUTP:TRAC? CH1") == "NONE"
@@ -314,7 +316,7 @@ def test_a_delayer_and_a_timer_go_on_by_themselves(end, ends_on):
     "kind,response,wire,expected",
     [
         ("RISE", "ON", (True, False, True), (True, False, True)),
-        ("FALL", "ALTER", (True, False, True), (False, True, False)),
+        ("FALL", "ALTER", (True, False, True, False), (False, True, True, False)),
         ("HIGH", "ON", (True, False, True), (True, True, True)),
         ("LOW", "OFF", (True, False), (False, False)),
     ],
@@ -329,6 +331,8 @@ def test_a_trigger_input_switches_an_output(kind, response, wire, expected):
     for high, reads in zip(wire, expected, strict=True):
         sim.drive_line("D1", high)
         assert supply.on() == (["CH2", "CH3"] if reads else [])
+        if response == "ALTER":
+            continue  # the next falling edge turns them off
         # An OFF holds unless a level that turns on is still there.
         supply.send(":OUTP CH2,OFF", ":OUTP CH3,OFF")
         held = kind == "HIGH" and high
@@ -337,6 +341,7 @@ def test_a_trigger_input_switches_an_output(kind, response, wire, expected):
     assert ("CH2" in supply.on()) is (kind != "LOW")  # held off
     supply.send(":TRIG:IN D1,OFF", ":OUTP CH2,OFF", ":OUTP CH3,OFF")
     sim.drive_line("D1", not high)
+    sim.drive_line("D1", high)
     assert supply.on() == []
 
     # The bus trigger moves the levels, and turns the outputs on.
