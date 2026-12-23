@@ -5290,7 +5290,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 )
                 try:
                     held = self._readings[name].volts  # as last read back
-                    near = held >= OFF_VOLTS and abs(volts - held) <= 0.05 * held
+                    # The nanovolt keeps exactly 5% in, whatever rounding does.
+                    near = held >= OFF_VOLTS and abs(volts - held) <= 0.05 * held + 1e-9
                 except Exception:  # noqa: BLE001 - never in the way of a turn-off
                     near = False  # not read back, or a broken notice record
                 if near:

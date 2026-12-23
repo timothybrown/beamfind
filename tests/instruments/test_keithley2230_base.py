@@ -1637,6 +1637,7 @@ def test_off_verdict(master, enabled, output, expected):
         (5, -3.7, False),
         (5, 4.75, True),
         (5, 4.74, False),
+        (1, 0.95, True),  # exactly 5%, which floating point puts just past it
         (5, -5, False),
         (0.099, 0.1, False),
         ("set since", 5, "status"),  # only a status reads the new setting back
