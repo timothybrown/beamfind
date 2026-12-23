@@ -45,7 +45,7 @@ async def test_scan_edit_and_reload_add_a_load_found_by_port(tmp_path, monkeypat
         assert preview["shown"] == [
             "INPUT up to 30 V, 2 A and the model's rating in watts"
         ]
-        edited(
+        added = edited(
             await client.call_tool(
                 "bench_file_edit",
                 {
@@ -56,6 +56,7 @@ async def test_scan_edit_and_reload_add_a_load_found_by_port(tmp_path, monkeypat
                 },
             )
         )
+        assert added["allow_rules"][1] == "mcp__beamfind__load_input_off"
         cables.set_attribute("1-2", "serial", "7654321")  # its port still names it
         cables.add_cable("ttyUSB1", "1-3", "1a86", "7523", serial=None)
         ports = edited(await client.call_tool("bench_scan"))["serial_ports"]
