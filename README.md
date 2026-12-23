@@ -75,7 +75,7 @@ To run the simulator without the demo, see [guide/simulator.md](guide/simulator.
 
 These steps connect a Keithley 2220 or 2230 to Claude Code on the lab machine, and only read it. **This arrangement hasn't been tried yet.** For another instrument or computer, or if a step fails, see [guide/install.md](guide/install.md).
 
-You need Linux with systemd, and the code: the demo's first two lines above. Before you start:
+You need Linux with systemd, git and the `beamfind` folder. If you don't have the folder from the demo, get it with `git clone https://github.com/timothybrown/beamfind.git`. Before you start:
 
 - **Turn the supply's outputs off and disconnect everything from them.**
 - **Turn Output Recall off** (Menu > User Settings). With it on, outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up. Check them after every power cycle.
