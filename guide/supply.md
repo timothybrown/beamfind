@@ -28,7 +28,7 @@ This table lists the 30 tools you have with the supply alone. The example bench 
 | `bench_identify` | CONFIGURE | Ask USB instruments that aren't in the bench file who they are, and get the values to add each with. Changes nothing, except that it reads and empties an AFG2021's error list. One that has answered since it was plugged in isn't asked again: its earlier answer is given, with the time. |
 | `bench_identify_port` | ENERGIZE, marked | Open one serial port and ask what's on it who it is, with the driver and line settings you approve, then close it. Turns nothing on. Each call needs approval, even under a grant. |
 | `bench_file_read` | PASSIVE | Show the instruments and settings in the bench file as Beamfind last loaded or wrote it. |
-| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is. With `restart: true`, Beamfind then restarts if the bench is idle. |
+| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is, and so is a serial one's until `bench_identify_port` has had its answer. With `restart: true`, Beamfind then restarts if the bench is idle. |
 | `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. The bench must be idle. Names each instrument it couldn't reach. |
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |

@@ -37,7 +37,7 @@
   with neither the writer nor the setup tools' thread held, and the second run checks
   everything again. One that isn't asked again can't be added, since its worker would
   ask it. A serial instrument's addition, or its move to another port, never opens the
-  port (``_check_port``), and isn't checked until ``PORT_RECORDS``.
+  port: it needs the answer that bench_identify_port got there (``_check_port``).
 - **A removal of a unit with outputs** runs as an item on its worker, which reads
   every output off first (``Driver.outputs_not_off``), before anything touches the
   disk, so a stalled disk never holds back a turn-off queued behind it on that
@@ -2065,10 +2065,7 @@ def _no_absent(fields: dict[str, Any], what: str) -> None:
 
 
 UNCHANGED = "The bench file is unchanged."
-# Whether a serial instrument's addition or move needs what its port said on record. The
-# call that makes such records, bench_identify_port, turns this on: before it exists,
-# nothing could be added.
-PORT_RECORDS = False
+UNCHECKED = "Beamfind didn't check this entry against the instrument."
 
 
 def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]:
@@ -2085,8 +2082,9 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
     if root is None:  # a simulation
         return []
     if cls.transport_kind == "serial":
-        if PORT_RECORDS and declared_sequence(cls) is not None:
-            _check_port(app, driver, root)
+        if declared_sequence(cls) is None:
+            return [f"{UNCHECKED} {not_alike([cls])}"]
+        _check_port(app, driver, root)
         return []
 
     def finds(device: UsbDevice | None) -> bool:
@@ -2103,7 +2101,7 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
     if len(there) == 1:
         said = _answer_on_record(app, there[0])
         if said is not None:
-            _check_reply(driver, said.reply, there[0].usb_path)
+            _check_reply(driver, said.reply, there[0].usb_path, ask="bench_identify")
             return []
     loaded = [_loaded_for(app, device) for device in there]
     why = None
@@ -2117,7 +2115,7 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
         for device in there:
             if (said := _not_asked_again(app, device)) is not None:
                 raise ToolError(f"{UNCHANGED} {_BEFORE[said.outcome]}")
-        return [f"Beamfind didn't check this entry against the instrument. {why}"]
+        return [f"{UNCHECKED} {why}"]
     if not there:
         raise ToolError(
             f"{UNCHANGED} Beamfind can't find an instrument for the {cls.model} driver"
@@ -2162,6 +2160,7 @@ def _check_port(app: App, driver: Driver, root: Path) -> None:
             entry.usb_serial or None,
             usb_port=entry.usb_port,
             sysfs_root=root,
+            dev_root=DEV_ROOT,
         )
         cable = None if node is None else SysfsUsb(root).device_at(node.usb_path)
     except (DiscoveryError, OSError, ValueError) as e:
@@ -2170,15 +2169,24 @@ def _check_port(app: App, driver: Driver, root: Path) -> None:
         raise ToolError(f"{UNCHANGED} Its USB-serial cable isn't plugged in.")
     said = _answer_on_record(app, cable)
     line = {name: getattr(entry, name) for name in LINE_FIELDS}
+    settings = ", ".join(f"{name} {value}" for name, value in line.items())
+    ask = (
+        f"bench_identify_port with port {node.path}, driver {entry.driver}, {settings}"
+    )
     if said is None or said.driver != cls.model or said.line != line:
+        unit = _entry_for(app, app.config, cable)
+        restart = ""
+        if unit is not None or entry.driver not in app.driver_classes:
+            restart = "call bench_restart, which has to come first. Then "
         raise ToolError(
-            f"{UNCHANGED} Nothing has said who it is on the cable at USB path"
-            f" {cable.usb_path} since it was plugged in, through the {cls.model} driver"
-            " with these line settings.",
-            next_step="call bench_identify_port with the same port, driver and line"
-            " settings, then try again",
+            f"{UNCHANGED} Beamfind adds a serial instrument, or moves it to another port,"
+            " only once it has said who it is. Nothing has on the cable at USB path"
+            f" {cable.usb_path} since it was plugged in, through the {entry.driver} driver"
+            " with these line settings, or it gave no answer when it was last asked.",
+            next_step=f"{restart}have the user switch the instrument on, then call {ask},"
+            " and try again",
         )
-    _check_reply(driver, said.reply, cable.usb_path)
+    _check_reply(driver, said.reply, cable.usb_path, ask=ask)
 
 
 def _loaded_for(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
@@ -2187,8 +2195,9 @@ def _loaded_for(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
     return tuple(dict.fromkeys(_claimed_by(app, device.vid, device.pid).values()))
 
 
-def _check_reply(driver: Driver, reply: str, usb_path: str) -> None:
-    """Refuse the entry unless its own driver takes ``reply``, as on a connection."""
+def _check_reply(driver: Driver, reply: str, usb_path: str, *, ask: str) -> None:
+    """Refuse the entry unless its own driver takes ``reply``, as on a connection. ``ask``
+    is the call that gives the right values."""
     try:
         driver.check_identity(reply)
     except Exception as e:  # any failure of the check counts, as it does there
@@ -2198,7 +2207,7 @@ def _check_reply(driver: Driver, reply: str, usb_path: str) -> None:
             f"{UNCHANGED} The new entry gives instrument_serial"
             f" {driver.unit.instrument_serial!r}, and the instrument at USB path"
             f" {usb_path} answered {reply.strip()!r}. What doesn't fit: {why.rstrip('.')}.",
-            next_step="call bench_identify for the values to add it with, and compare"
+            next_step=f"call {ask} for the values to add it with, and compare"
             " them with the instrument's label",
         ) from e
 
@@ -2443,9 +2452,11 @@ def _write(
         if isinstance(checked, UsbDevice):
             return checked
         notes = checked
-    elif plan.action == "change" and "usb_port" in plan.after and PORT_RECORDS:
+    elif plan.action == "change" and "usb_port" in plan.after:
         driver = _driver_class(app, new.driver)(new, sleep=app.sleep)
-        _check_against_instrument(app, driver)
+        checked = _check_against_instrument(app, driver)
+        assert isinstance(checked, list)  # only a serial driver takes a port
+        notes = checked
     elif plan.action == "remove" and old is not None and old.limits:
         # An earlier edit may have added or replaced this instrument since startup.
         driver = app.drivers.get(unit)
@@ -3009,7 +3020,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " the bench file or a connection has is refused, and so is any call whose"
                 " cable has changed or whose sends or note differ. The result gives the"
                 " model, serial number and firmware, a suggested name, and what to add it"
-                " with and still ask the user for. If there's no answer, ask the user"
+                " with and still ask the user for. bench_file_edit needs this answer"
+                " before it adds a serial instrument or moves it to another port, with the"
+                " same cable, driver and line settings. If there's no answer, ask the user"
                 " for the baud rate again: another call needs another approval."
             ),
             input_model=IdentifyPortArgs,
@@ -3052,7 +3065,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " shown lines from bench_file_read for the proposed limits. A USB"
                 " instrument must be plugged in: its entry is refused if it isn't what the"
                 " instrument says it is. If it hasn't said so since it was plugged in, the"
-                " add asks it once, as bench_identify does. To remove"
+                " add asks it once, as bench_identify does. An instrument on a serial"
+                " cable must have answered bench_identify_port first. To remove"
                 " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
