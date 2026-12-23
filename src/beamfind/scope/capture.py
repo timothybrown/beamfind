@@ -1381,15 +1381,24 @@ def _fetch(
             stage, plan.asked, waves.digital, lines, settings["trigger"]
         )
     if suspects:
-        # The lines, read by now, would have settled that there is no recording.
-        names = " and ".join(suspects)
+        names, one = " and ".join(suspects), len(suspects) == 1
+        again = f"read it again without {names}. A new capture would replace it"
+        if waves.digital is not None:  # their samples show that there is a recording
+            raise ToolError(
+                f"the scope has a recording, but {names} {'is' if one else 'are'} off"
+                f" the scale throughout in it, or {'isn' if one else 'aren'}'t part of"
+                " it",
+                unit=ctx.unit.name,
+                next_step=again,
+            )
         raise ToolError(
             f"either the scope has no recording, or {names}"
-            f" {'was' if len(suspects) == 1 else 'were'} off the scale throughout",
+            f" {'was' if one else 'were'} off the scale throughout",
             unit=ctx.unit.name,
-            next_step="take a new capture, with a longer timeout or a trigger that"
-            " comes, and with a larger volts_per_div if the signal was off the scale."
-            f" To read only the other sources, leave out {names}.",
+            next_step=again
+            if len(waves.channels) > len(suspects)
+            else "take a new capture, with a longer timeout or a trigger that comes, and"
+            " with a larger volts_per_div if the signal was off the scale",
         )
     # A RUN can leave the previous count visible for 0.46 s (bench 2026-12-13).
     driver.sleep(0.5)

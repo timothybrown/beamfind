@@ -257,9 +257,13 @@ async def test_immediate_fetch_after_beamfind_capture(bench):
 
 
 NO_RECORDING = (
-    "the scope has no recording: its last Single ended before one was complete"
+    "the scope has no recording: it was stopped before an acquisition was complete"
 )
 EITHER = "either the scope has no recording, or CH1 was off the scale throughout"
+RECORDED = (
+    "the scope has a recording, but CH1 is off the scale throughout in it, or isn't"
+    " part of it"
+)
 
 
 # Bench, 2026-12-22. A placeholder's times never follow the settings. The records
@@ -274,6 +278,8 @@ EITHER = "either the scope has no recording, or CH1 was off the scale throughout
         ("cancel", ["CH1"], EITHER),
         ("cancel", ["CH1", "D0"], NO_RECORDING),
         ("cancel, singular", ["CH1"], "COMPOSITE_YT"),
+        ("lookalike", ["CH1", "D0"], RECORDED),
+        ("lookalike", ["CH1", "CH4"], EITHER),
         ("changed", ["CH1", "D0"], None),
         ("fastest", ["CH1", "D0"], None),
         ("delayed", ["CH1", "D0"], None),
@@ -311,7 +317,10 @@ async def test_the_placeholder_is_refused_and_a_real_record_read(
         if refusal is not None:
             message = await screen(r, *sources, refusal=refusal)
             assert ("either" in message) == (refusal == EITHER)
-            assert "take a new capture" in message or how == "cancel, singular"
+            if how == "lookalike":  # a new capture would replace the rest
+                assert "read it again without CH1" in message
+            else:
+                assert "take a new capture" in message or how == "cancel, singular"
             assert not r.store.list()
             return
         data = await screen(r, *sources)

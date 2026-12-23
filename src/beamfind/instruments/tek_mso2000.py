@@ -2035,7 +2035,7 @@ class TekMSO2000Family(ScopeDriver):
             raise refuse("XINCR", "isn't a time above 0")
         if interval < NO_RECORDING_BELOW_S:
             raise ToolError(
-                "the scope has no recording: its last Single ended before one was"
+                "the scope has no recording: it was stopped before an acquisition was"
                 " complete",
                 unit=self.unit.name,
                 next_step="take a new capture, with a longer timeout or a trigger that"
