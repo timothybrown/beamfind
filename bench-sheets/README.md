@@ -16,6 +16,8 @@ Your result tells everyone whether that model works. It can move a model from "s
 
 The times are estimates. **The short version, parts 1 to 3, is worth sending by itself.** You can do the rest another day.
 
+**The sheets are new.** Only parts 1 to 3 of the supply sheet have been run, once, on a Keithley 2230-30-1. Every step matched, though nobody looked at the display at two of them. The rest hasn't been run on an instrument yet, so a sheet itself can be wrong. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
+
 Every sheet goes in the same order: read the instrument with nothing connected, change settings with the outputs off, turn on at low values and off again, then live changes, timers and the panel, and last a pulled cable and a power cycle. The meter and scope have no output to turn on, so they take readings there instead.
 
 ## Before you start

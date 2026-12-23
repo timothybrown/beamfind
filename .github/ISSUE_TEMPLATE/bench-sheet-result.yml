@@ -44,7 +44,7 @@ body:
     id: mismatch
     attributes:
       label: What didn't match?
-      description: Give each step's number, what you expected and what happened. If everything matched, enter "None".
+      description: Give each step's number, what you expected and what happened. If the sheet itself was wrong or unclear, say where. If everything matched, enter "None".
     validations:
       required: true
   - type: textarea
