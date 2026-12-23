@@ -485,8 +485,10 @@ class _Checker:
                 call is not None
                 and call.turned_on is not None
                 and not (call.tripped or self.doubt)
+                and call.asked is not None
+                and call.asked["own_stops"] == self.own_stops
+                and call.asked["safes"] == self.safes
             ):
-                assert call.asked is not None
                 self.cover = _Cover(
                     call.session,
                     MODES[call.asked["mode"]],

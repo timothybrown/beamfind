@@ -1013,8 +1013,8 @@ def _expect_json(setpoints: dict[str, tuple[float, float]]) -> str:
 
 def _timer_setting(timer_s: int | str) -> str:
     """What output_on set a channel's timer to, as its notes say it."""
-    if timer_s == NO_TIMER:
-        return "off (timer_s none)"
+    if timer_s == NO_TIMER:  # turned off only after the commit
+        return "as it was, or off if this call had turned it off (timer_s none)"
     return f"set to {timer_s} s (on)"
 
 
@@ -5039,7 +5039,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     channel = carrier[name]
                     self._select(ctx, channel)
                     if enabled is False:
-                        with ctx.taking_energy_away():
+                        with ctx.taking_energy_away("channel.output", "output.enable"):
                             ctx.send("channel.output", {"state": False})
                             ctx.send("output.enable", {"enable": 0})
                     self._write_setpoints(ctx, channel, volts, amps)
@@ -5919,7 +5919,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
         if not was_enabled:
             enabled_here[name] = False
-        ctx.send("output.enable", {"enable": 1})
+        try:
+            ctx.send("output.enable", {"enable": 1})
+        except Refused:  # never sent
+            enabled_here.pop(name, None)
+            raise
         channel["enabled"] = got = _bit(ctx.query("output.enable"))
         if not was_enabled:
             enabled_here[name] = got is True
@@ -6001,7 +6005,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     covered too: in a combined mode the panel's Output key would light
                     the pair (Task 4 review, Important 4)."""
                     if enabled_here or (enabled_before and self._may_be_paired()):
-                        with ctx.taking_energy_away():
+                        with ctx.taking_energy_away("output.enable", "output.state"):
                             note = self._put_back(
                                 ctx,
                                 snap,
@@ -6958,6 +6962,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         fn: Callable[[SequenceContext], T],
         *,
         writes: bool,
+        outlives_stops: bool = False,
     ) -> T:
         """Run ``fn`` as one sequence on this unit's worker (Task 18's App holds
         them)."""
@@ -6967,7 +6972,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             label=f"{self.unit.name}_{name}",
             authority=call.authority,
             writes=writes,
-            outlives_stops=name == "limits_lower",
+            outlives_stops=outlives_stops or name == "limits_lower",
             deadline_s=SEQUENCE_S,
         )
 
@@ -7098,6 +7103,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             "configure",
             lambda ctx: self._configure(ctx, wanted, args.combine),
             writes=True,
+            # One that only disables channels takes energy away, as a stop does.
+            outlives_stops=args.combine is None
+            and all(
+                change.model_dump(exclude_none=True) == {"enabled": False}
+                for change in wanted.values()
+            ),
         )
 
     @tool(name="output_off", title="Turn off supply outputs", effect=Effect.CONFIGURE)

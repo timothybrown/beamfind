@@ -76,7 +76,12 @@ from beamfind.journal import public_id
 from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
 from beamfind.sim.kernel import SimDevice
 from beamfind.sim.serial_port import SimLineDevice
-from beamfind.transports.base import AmbiguousIO, ContractViolation, Transport
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    DeviceGone,
+    Transport,
+)
 from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
 from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
@@ -254,6 +259,41 @@ class SafeReport(ToolResult):
     details: dict[str, str] = {}
     cannot_switch: list[str] = []
     errors: list[str] = []
+
+
+def live_in(snapshot: dict | None, name: str) -> OutputState:
+    """An output's state in a driver's snapshot: unknown unless that says on or off."""
+    channels = snapshot.get("channels") if snapshot is not None else None
+    entry = channels.get(name) if isinstance(channels, dict) else None
+    live = entry.get("live") if isinstance(entry, dict) else None
+    return live if live in ("on", "off") else "unknown"
+
+
+def stopped_answering(report: SafeReport, unit: UnitState) -> None:
+    """The instrument stopped answering after its outputs were read: report each one
+    that read off as unknown, unless recovery went well and read it again. One that
+    read on stays on. Once any has changed, the details of every output that wasn't
+    read again say that its reading is from before."""
+    # After a failed recovery the snapshot can still be the one from before.
+    now = unit.snapshot if unit.health is Health.OK else None
+    lost = "read off, then stopped answering before the check finished"
+    changed = []
+    old = {}
+    for name, state in report.outputs.items():
+        live = live_in(now, name)
+        reading = report.details.get(name, state)
+        if state == "off" and live != "off":
+            changed.append(name)
+            report.outputs[name] = live
+            old[name] = f"{live}: {lost}. The reading was: {reading}"
+        elif live == "unknown":
+            old[name] = f"{state}, read before it stopped answering: {reading}"
+    if changed:
+        report.details.update(old)
+        # A line about the voltage left on an output that's off no longer holds.
+        off = tuple(f"{name} is off" for name in changed)
+        report.notes = [note for note in report.notes if not note.startswith(off)]
+        report.notes.append(f"{listed(changed)} {lost}")
 
 
 @dataclass(frozen=True)
@@ -1088,12 +1128,33 @@ class Driver:
         def sequence(ctx: SequenceContext) -> SafeReport:
             whole = ctx.identity_delegated or not named
             report = stop(ctx, None if whole else named)
-            if named and whole and len(named) < len(by_name):
+            if ctx.identity_delegated:
+                only = f", not only {listed(named)}" if named else ""
                 ctx.note(
                     f"{unit} was set aside after a fault, so this stop covered every"
-                    f" output, not only {listed(named)}"
+                    f" output{only}. Every grant for it has ended"
                 )
+
+            def link_failed() -> None:
+                before = dict(report.outputs)
+                stopped_answering(report, ctx.unit)
+                if report.outputs != before:
+                    report.notes.append(self.stop_failed())
+
+            ctx.if_link_fails(link_failed)
             return report
+
+        async def submit(*, again: bool = False) -> SafeReport:
+            return await call.app.workers[unit].submit(
+                sequence,
+                label=f"{unit}_{self.turn_off_suffix}",
+                authority=dataclasses.replace(call.authority, route="safe"),
+                writes=True,
+                deadline_s=deadline_s,
+                priority=Priority.SAFE,
+                allow_unhealthy=True,
+                overtakes=not again,
+            )
 
         try:
             if lacking and not named:
@@ -1104,16 +1165,12 @@ class Driver:
                     next_step="name one of those, or leave channels out to stop them all",
                 )
             with anyio.CancelScope(shield=True):
-                report = await call.app.workers[unit].submit(
-                    sequence,
-                    label=f"{unit}_{self.turn_off_suffix}",
-                    authority=dataclasses.replace(call.authority, route="safe"),
-                    writes=True,
-                    deadline_s=deadline_s,
-                    priority=Priority.SAFE,
-                    allow_unhealthy=True,
-                    overtakes=True,
-                )
+                try:
+                    report = await submit()
+                except DeviceGone:
+                    # One that restarts, or whose cable goes back in, takes a new
+                    # connection. Turning off twice is safe.
+                    report = await submit(again=True)
         except Exception as error:
             raised: Exception = error
             if isinstance(error, OSError):  # one that the server wouldn't show
@@ -1150,17 +1207,20 @@ class Driver:
         arming = getattr(call.app, "arming", None)
         session = call.authority.session
         me = None if session is None else public_id(session)
-        held: list[dict] = []
+        held: list[dict] | None = []
         if leases is not None:
+            held = None
             with anyio.move_on_after(1.0):
                 held = await anyio.to_thread.run_sync(
                     leases.snapshot, abandon_on_cancel=True
                 )
         ways = [
             f"{lease['label']} ({lease['holder_id']}) holds it"
-            for lease in held
+            for lease in held or ()
             if lease["unit"] == unit and lease["holder_id"] != me
         ]
+        if held is None:
+            ways.append("another session may hold it, which couldn't be checked")
         for grant in [] if arming is None else arming.snapshot():
             if unit in grant["envelope"]:
                 own = grant["session_id"] == me
@@ -1567,11 +1627,19 @@ def check_driver(cls: type) -> None:
             _spec(found, "instrument", None)
         except (TypeError, ValueError) as e:
             raise TypeError(f"{found.where}: {e}") from e
-    if cls.output_bearing and not any(
-        found.declaration.name == cls.turn_off_suffix
-        and found.declaration.effect is Effect.CONFIGURE
+    stops = [
+        found.declaration
         for found in found_tools
-    ):
+        if found.declaration.name == cls.turn_off_suffix
+        and found.declaration.effect is Effect.CONFIGURE
+    ]
+    if any("own_stop" not in stop.fn.__code__.co_names for stop in stops):
+        raise TypeError(
+            f"{cls.__qualname__}'s turn-off, {cls.turn_off_suffix!r}, must call"
+            " self.own_stop itself: without it an earlier turn-on could still run"
+            " after the stop"
+        )
+    if cls.output_bearing and not stops:
         raise TypeError(
             f"{cls.__qualname__} is output-bearing, so it must declare its own"
             f" turn-off, a CONFIGURE tool named {cls.turn_off_suffix!r}"

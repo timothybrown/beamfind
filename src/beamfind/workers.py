@@ -596,7 +596,7 @@ class SequenceContext:
         self._write_wall: float | None = None
         self._send_wall: float | None = None
         self._framing = 0  # how many framing() blocks are open
-        self._taking_away = 0  # how many taking_energy_away() blocks are open
+        self._taking_away: tuple[str, ...] = ()  # taking_energy_away()'s entries
         self._busy_reason: str | None = None  # the open busy() block's, if any
         # Remote while held: the unit's mode as the item began, and whether this
         # item has reported a takeover, or found the unit taken back when it
@@ -929,22 +929,23 @@ class SequenceContext:
             self._framing -= 1
 
     @contextmanager
-    def taking_energy_away(self) -> Iterator[None]:
+    def taking_energy_away(self, *entries: str) -> Iterator[None]:
         """A sequence that only takes energy away, such as putting back the enables of
-        a turn-on that was refused. Inside it a write that turns something off (every
-        argument false or 0) goes out even for a call that a stop has overtaken. Any
-        other write is still refused then."""
-        self._taking_away += 1
+        a turn-on that was refused. ``entries`` are the outputs' switches it turns off:
+        inside it, one of those with every argument false or 0 goes out even for a call
+        that a stop has overtaken. Any other write is still refused then."""
+        outer, self._taking_away = self._taking_away, entries
         try:
             yield
         finally:
-            self._taking_away -= 1
+            self._taking_away = outer
 
     @contextmanager
     def optional_io(self, sent: list[tuple[str, dict | None]]) -> Iterator[None]:
         """Work that is only optional, such as a limits change's cap work once the
         bench file is written: before each command, a turn-off queued behind this
-        sequence raises TurnOffFirst instead, so it waits for no more I/O. Each
+        sequence, or a stop accepted since its call was made, raises TurnOffFirst
+        instead, so it waits for no more I/O. Each
         command that goes out is appended to ``sent`` as its entry ID (a query's
         ending in "?") and arguments, so the caller can say what a stopped write
         left. Memory only."""
@@ -957,7 +958,7 @@ class SequenceContext:
     def _yield_to_turn_off(self, entry: str, args: dict | None) -> None:
         if self._optional is None:
             return
-        if self._worker._turn_off_waiting():
+        if self._worker._turn_off_waiting() or self._worker._overtaken(self._item):
             raise TurnOffFirst(f"a turn-off was waiting, so {entry} wasn't sent")
         self._optional.append((entry, args))
 
@@ -1072,7 +1073,7 @@ class SequenceContext:
         self._check_cleanup(form)
         self._check_identity(form, "set")
         text = self._render(form, args)
-        self._before_write(form, text, args)
+        self._before_write(form, text, entry_id, args)
         if block is None:
             self._transact(text, kind="set", form=form, expect=self._set_reply(form))
         else:
@@ -1202,11 +1203,13 @@ class SequenceContext:
         if parsed.kind == "query":
             self._check_verified(form, text, entry.id)
             return self._read(entry.id, text, form)
-        self._before_write(form, text, parsed.args)
+        self._before_write(form, text, entry.id, parsed.args)
         self._transact(text, kind="set", form=form, expect=self._set_reply(form))
         return None
 
-    def _before_write(self, form: Form, text: str, args: Mapping | None) -> None:
+    def _before_write(
+        self, form: Form, text: str, entry_id: str, args: Mapping | None
+    ) -> None:
         """The driver's ``before_write`` for a set form about to go, rendered: one
         the caller's sequence sends, not a framing's or the worker's own, the writes
         ``_count_write`` counts. Then, for every set, the identity again, since what
@@ -1217,9 +1220,9 @@ class SequenceContext:
         # What the hook read may have voided the identity (a meter's power-on bit).
         self._check_identity(form, "set")
         self._check_identity_kept(form)
-        self._check_age(text, args)
+        self._check_age(text, entry_id, args)
 
-    def _check_age(self, text: str, args: Mapping | None) -> None:
+    def _check_age(self, text: str, entry_id: str, args: Mapping | None) -> None:
         """Right before a write: refuse one of a call that a stop has overtaken, but not
         clean-up, recovery, the worker's own set-up, what frames the sequence, or a
         write that takes energy away (``taking_energy_away``)."""
@@ -1228,7 +1231,7 @@ class SequenceContext:
             or self._recovering
             or self._worker_io
             or self._framing
-            or (self._taking_away and args and not any(args.values()))
+            or (entry_id in self._taking_away and args and not any(args.values()))
         )
         if not exempt and self._worker._overtaken(self._item):
             earlier = ". What this call sent before that stands" if self._wrote else ""

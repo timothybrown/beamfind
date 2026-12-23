@@ -44,7 +44,7 @@ offers, beside each unit's own tools.
   failure never hides another's report, and an unreachable unit is reported with
   every switchable output unknown and the fault's report (Design 13).
   Nothing is reported off without a reading, nor once the instrument has stopped
-  answering after it (``_stopped_answering``).
+  answering after it (``stopped_answering``).
 - **bench_arm** (ENERGIZE, so the user approves it in Claude Code's prompt): any
   call ends the session's earlier grant first, refused or not (ruling R41), one the
   server's argument validation refuses included (its ``on_invalid``); then it reads
@@ -110,7 +110,9 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    live_in,
     status_identity,
+    stopped_answering,
 )
 from beamfind.journal import APPROVAL_ROUTES, Journal, JournalError
 from beamfind.leases import (
@@ -133,7 +135,6 @@ from beamfind.workers import (
     Refused,
     SequenceContext,
     TransportFault,
-    UnitState,
     UnitUnavailable,
     _reported,
 )
@@ -782,16 +783,9 @@ def _copied(snapshot: object) -> dict | None:
     return None
 
 
-def _live(snapshot: dict | None, name: str) -> OutputState:
-    channels = snapshot.get("channels") if snapshot is not None else None
-    entry = channels.get(name) if isinstance(channels, dict) else None
-    live = entry.get("live") if isinstance(entry, dict) else None
-    return live if live in ("on", "off") else "unknown"
-
-
 def _outputs(app: App, unit: str, snapshot: dict | None) -> dict[str, OutputState]:
     names = output_names(app, unit, snapshot)
-    return {name: _live(snapshot, name) for name in names}
+    return {name: live_in(snapshot, name) for name in names}
 
 
 def _remote(
@@ -1259,37 +1253,10 @@ def _safe_sequence(driver: Any) -> Callable[[SequenceContext], SafeReport]:
             report = driver.emergency_off(ctx)
         else:
             report = driver.make_safe(ctx)
-        ctx.if_link_fails(lambda: _stopped_answering(report, ctx.unit))
+        ctx.if_link_fails(lambda: stopped_answering(report, ctx.unit))
         return report
 
     return turn_off
-
-
-def _stopped_answering(report: SafeReport, unit: UnitState) -> None:
-    """The instrument stopped answering after its outputs were read: report each one
-    that read off as unknown, unless recovery went well and read it again. One that
-    read on stays on. Once any has changed, the details of every output that wasn't
-    read again say that its reading is from before."""
-    # After a failed recovery the snapshot can still be the one from before.
-    now = unit.snapshot if unit.health is Health.OK else None
-    lost = "read off, then stopped answering before the check finished"
-    changed = []
-    old = {}
-    for name, state in report.outputs.items():
-        live = _live(now, name)
-        reading = report.details.get(name, state)
-        if state == "off" and live != "off":
-            changed.append(name)
-            report.outputs[name] = live
-            old[name] = f"{live}: {lost}. The reading was: {reading}"
-        elif live == "unknown":
-            old[name] = f"{state}, read before it stopped answering: {reading}"
-    if changed:
-        report.details.update(old)
-        # A line about the voltage left on an output that's off no longer holds.
-        off = tuple(f"{name} is off" for name in changed)
-        report.notes = [note for note in report.notes if not note.startswith(off)]
-        report.notes.append(f"{listed(changed)} {lost}")
 
 
 def _completed(app: App, name: str, report: SafeReport) -> SafeReport:

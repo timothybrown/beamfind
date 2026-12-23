@@ -125,6 +125,7 @@ from beamfind.workers import (
     STARTUP,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
+    TURN_OFF_FALLBACK,
     Cancelled,
     Health,
     Refused,
@@ -1180,7 +1181,7 @@ class LoadDriver(LoadHooks, Driver):
         def stop(ctx: SequenceContext, _: object) -> SafeReport:
             report = self._turn_off(ctx, emergency=ctx.identity_delegated)
             if report.outputs[INPUT] != "off":
-                ctx.note(self.stop_failed())
+                ctx.note(f"{TURN_OFF_FALLBACK}.")  # the panel's way is noted already
             return report
 
         return await self.own_stop(call, None, [INPUT], stop, deadline_s=TURN_OFF_S)

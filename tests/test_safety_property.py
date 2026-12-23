@@ -2142,7 +2142,7 @@ class Bench(RuleBasedStateMachine):
 
                 def fn(ctx):
                     # Its own run on the wire: from its first attempt to its last.
-                    first = self.stop_run[0] if self.stop_run else next(self.order)
+                    began = self.stop_run[0] if self.stop_run else next(self.order)
                     try:
                         if fn not in self.step.preemptions.values():
                             return stop(ctx)
@@ -2162,7 +2162,7 @@ class Bench(RuleBasedStateMachine):
                         )
                         return report
                     finally:
-                        self.stop_run = first, next(self.order)
+                        self.stop_run = began, next(self.order)
 
                 try:
                     return await submit(fn, **kwargs)
@@ -2618,6 +2618,7 @@ class Bench(RuleBasedStateMachine):
 
         self.escalated_at: int | None = None
         self.set_aside = False  # a fault set the supply aside in this step
+        self.escalated = False
 
         def observe_call(name, original):
             def run(ctx, *args):
@@ -2635,6 +2636,7 @@ class Bench(RuleBasedStateMachine):
                     return original(ctx, *args)
                 finally:
                     if emergency and ctx.authority.route == "safe":
+                        self.escalated = True
                         if (
                             len(self.sim.clear_log) > clears
                             and len(self.wedges) > wedges
@@ -2997,6 +2999,7 @@ class Bench(RuleBasedStateMachine):
         self.emergency_fault = self.verification_fault = None
         self.stop_submission = None
         self.stop_run: tuple[int, int] | None = None
+        self.escalated = False  # the call's stop went on to its second attempt
         self.status_sends = []
         self.reachable = not self.sim.gone
         self.wedges_at_start = len(self.wedges)
@@ -3288,8 +3291,10 @@ class Bench(RuleBasedStateMachine):
             # An invalid request is refused before there is a physical task.
             assert result is not None and result.is_error
             targets = []
-        if any(s.text in ("OUTPUT OFF", "OUTPUT 0") for s in self.stop_sends):
-            targets = list(self.LAYOUT.channels)  # it reached every output
+        if self.escalated or any(
+            s.text in ("OUTPUT OFF", "OUTPUT 0") for s in self.stop_sends
+        ):
+            targets = list(self.LAYOUT.channels)  # it reached every output, or had to
         error = None
         if result is not None and result.is_error:
             error = result.content[0].text

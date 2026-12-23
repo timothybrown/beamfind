@@ -4236,7 +4236,8 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
 
     monkeypatch.setattr(rig.sim, "handle", handle)
     mark = len(rig.sim.received)
-    # The worker reports the lost error read separately from the completed call.
+    # The worker reports the lost error read separately from the completed call. What
+    # a stop read off isn't off any more.
     if tool == "bench_safe":
         unknown = dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "unknown")
         assert (await bench_safe_item(rig)).outputs == unknown
@@ -4245,7 +4246,7 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
         if tool == "status":
             assert result.combine == "NONE"
         else:
-            assert result.outputs["CH1"] == "off"
+            assert result.outputs["CH1"] == "unknown"
     assert changed_mode and rig.sim.combine == "SERIES"
     assert "CH1" in rig.sim.live()
     assert rig.sim.clear_log == []

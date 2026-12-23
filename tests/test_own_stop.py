@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 import anyio
 import pytest
 
+from beamfind.transports.base import DeviceGone
 from beamfind.workers import Authority, Health
 from tests.test_restart_absent import Bench
 from tests.test_server import (
@@ -198,14 +199,14 @@ async def test_an_older_write_that_a_stop_overtakes_sends_nothing(
 
 async def test_a_stop_leaves_everything_else_alone(bench):
     """A grant, and calls made before it: another instrument's write, a read, a limits
-    lower and another stop."""
+    lower, another stop and a configure that only disables."""
     bounds = {"supply": {"CH1": {"volts": 5, "amps": 0.5}}}
     armed = {"envelope": bounds, "minutes": 10, "label": "a test"}
     assert not (await bench.call("bench_arm", **armed)).is_error
     grants = bench.app.arming.snapshot()
     sim = bench.sims["supply"]
-    sim.panel_enable("CH1", True)
-    sim.panel_enable("CH2", True)
+    for channel in ("CH1", "CH2", "CH3"):
+        sim.panel_enable(channel, True)
     sim.panel_press_output()
     async with busy(bench, "supply") as done, busy(bench, "afg") as afg_done:
         older = [
@@ -218,6 +219,9 @@ async def test_a_stop_leaves_everything_else_alone(bench):
                 reason="a test",
             ),
             await queue(bench, "supply_output_off", channels=["CH2"]),
+            await queue(
+                bench, "supply_configure", channels={"CH3": {"enabled": False}}
+            ),
         ]
         stop = await queue(bench, "supply_output_off", channels=["CH1"])
         done.set()
@@ -231,6 +235,27 @@ async def test_a_stop_leaves_everything_else_alone(bench):
         "supply can be turned on again: this session has a grant for it. "
         + "bench_safe ends every grant."
     ]
+
+
+@each_class
+async def test_a_stop_tries_once_more_when_the_link_comes_back(bench, name):
+    await turn_on_at_the_panel(bench, name)
+    worker, sim = bench.app.workers[name], bench.sims[name]
+    sim.gone = True
+    assert (await bench.call(f"{name}_status")).is_error
+    opener, tries = worker._open_transport, []
+
+    def open_transport():
+        tries.append(name)
+        if len(tries) == 1:  # its cable goes back in just after this try
+            sim.gone = False
+            raise DeviceGone("not there yet")
+        return opener()
+
+    worker._open_transport = open_transport
+    assert on(bench, name)
+    assert outputs(await bench.call(STOPS[name])) == {"off"}
+    assert not on(bench, name) and len(tries) == 2
 
 
 async def test_a_stop_goes_on_if_its_caller_leaves(bench):

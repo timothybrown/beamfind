@@ -548,7 +548,7 @@ async def a_readback_that_differs_stops_before_inp_1(
 @cases(
     bench_safe={
         "happens": lambda r: r.worker.begin_safe(),
-        "says": "send the turn-on. A stop ran after this call was made, so",
+        "says": "A turn-off was waiting. No settings were sent.",
     },
     timer_loop={
         "happens": lambda r: r.driver.timer.stopped(),

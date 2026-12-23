@@ -340,8 +340,9 @@ async def test_bench_safe_reports_every_unit_when_one_is_absent(
         ("gone", "stays on", Health.ABSENT, ALL_UNKNOWN | {"CH1": "on"}),
     ],
 )
-async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
-    app, session, monkeypatch, fault, start, health, outputs
+@pytest.mark.parametrize("stop", ["bench_safe", "supply_output_off"])
+async def test_a_stop_reports_what_is_known_after_its_last_query_fails(
+    app, session, monkeypatch, fault, start, health, outputs, stop
 ):
     """The outputs read off, then the worker's read of the error queue fails: they
     are unknown, unless recovery (in remote, under a hold) read them off again. One
@@ -370,15 +371,19 @@ async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
         monkeypatch.setattr(driver, "collect_errors", failing)
         if fault == "no recovery":
             monkeypatch.setattr(driver, "recover", broken)
-        safe = await c.call_tool("bench_safe")
+        result = await c.call_tool(stop)
         status = unit_status(await c.call_tool("bench_status"))
-    report = safe_report(safe)
+    safe = result.structured_content
+    report = safe_report(result) if stop == "bench_safe" else safe
     assert status["health"] == health
     known = health is Health.OK
     assert report["outputs"] == outputs
     if fault != "no recovery":  # bench_status then still shows the old snapshot
         assert status["outputs"] == (ALL_OFF if known else ALL_UNKNOWN)
-    assert safe.structured_content["all_off"] is known
+    if stop == "bench_safe":
+        assert safe["all_off"] is known
+    else:
+        assert any("Try bench_safe" in note for note in report["notes"]) is not known
     lost = "read off, then stopped answering before the check finished"
     assert any(lost in note for note in report["notes"]) is not known
     # What is left on an output that's off isn't said of one now unknown.

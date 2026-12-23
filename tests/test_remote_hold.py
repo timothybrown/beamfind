@@ -940,7 +940,8 @@ async def test_off_read_before_local_doesnt_license_a_clear_after_it(
         await srv.settle(app)
         off = results["off"]
         assert not off.is_error, srv.text(off)
-        assert off.structured_content["outputs"]["CH1"] == "off"  # as it read them
+        # It read off, and the link failed after that.
+        assert off.structured_content["outputs"]["CH1"] == "unknown"
         assert sim.clear_log == []
         assert sim.received[mark:][-2:] == ["SYSTEM:LOCAL", "SYSTEM:ERROR?"]
         assert "CH1" in sim.live()

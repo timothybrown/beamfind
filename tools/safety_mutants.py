@@ -260,7 +260,7 @@ _WRITES_PAST_A_STOP = (
 )
 _OPTIONAL_IO_IGNORES_TURN_OFF = (
     "src/beamfind/workers.py",
-    "        if self._worker._turn_off_waiting():\n",
+    "        if self._worker._turn_off_waiting() or self._worker._overtaken(self._item):\n",
     "        if False:\n",
 )
 _PROPERTY = "tests/test_safety_property.py"
@@ -3417,7 +3417,7 @@ MUTANTS = (
         "a call goes on writing after a stop that it was made before, so a load's"
         " turn-on sends INP 1 though one ran since its commit",
         None,
-        (_WRITES_PAST_A_STOP,),
+        (_OPTIONAL_IO_IGNORES_TURN_OFF, _WRITES_PAST_A_STOP),
         _load_check(
             "input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped",
             "bench_safe",

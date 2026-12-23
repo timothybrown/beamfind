@@ -173,7 +173,9 @@ class Framed(Psu):
     @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: NoArgs) -> SafeReport:
         """Turns the output off."""
-        return self.make_safe(None)
+        return await self.own_stop(
+            call, None, ["CH1"], lambda ctx, _: self.make_safe(ctx), deadline_s=30
+        )
 
 
 class Framing:
@@ -1553,6 +1555,17 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         stopless = {"model": "stopless", "turn_off_suffix": suffix}
         with pytest.raises(TypeError, match="must declare its own turn-off"):
             check_driver(type("Stopless", (Framed,), stopless))
+
+    class Alone(Framed):
+        model = "alone"
+
+        @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
+        async def output_off(self, call: CallContext, args: NoArgs) -> SafeReport:
+            """Turns the output off by itself."""
+            return self.make_safe(None)
+
+    with pytest.raises(TypeError, match="must call self.own_stop itself"):
+        check_driver(Alone)
 
 
 def test_an_output_bearing_driver_keeps_the_base_before_write():

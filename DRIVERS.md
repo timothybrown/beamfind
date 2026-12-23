@@ -591,8 +591,10 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   the identity before it sends anything, as `emergency_off` does. If an output doesn't read off, note
   `stop_failed()`.
 - Wrap a sequence that only takes energy away, such as putting back the enables of a refused turn-on,
-  in `ctx.taking_energy_away()`. The worker refuses the other writes of a call once a stop has
-  overtaken it.
+  in `ctx.taking_energy_away(...)`, naming the catalog entries of the switches it turns off. The
+  worker refuses the other writes of a call once a stop has overtaken it.
+- For a driver written before own stops: `@tool` takes no `on_invalid` any more, and
+  `stops_on_safe_route` isn't read. `own_stop` does what both were for.
 - Implement `panel_stop()` to return the stop action at the panel. Every failed stop shows it, and
   `bench_safe` does when it
   can't reach the instrument.

@@ -559,12 +559,18 @@ class _Checker:
             status == "done"
             and call is not None
             and call.label == f"{self.unit}_set_live"
+            and self._still_newest(call)
             and call.intent is not None
             and call.intent["op_id"] == op_id
         ):
             for channel, found in intent["detail"].get("envelope", {}).items():
                 self._ended_inside(call, channel, _range(found))
                 self.covers[channel] = self._cover(call, intent, _range(found))
+
+    def _still_newest(self, call: _Call) -> bool:
+        """Whether no stop was accepted since the call was made: after one it may turn
+        nothing on, and leaves no cover."""
+        return call.made is None or call.made >= self.stops
 
     def _ended_inside(self, call: _Call, channel: str, envelope: Levels) -> None:
         """A ``set_live`` that ends done last read its peaks inside its new envelope,
@@ -770,6 +776,7 @@ class _Checker:
                 and call is not None
                 and channel in call.on_sent
                 and call.intent is not None
+                and self._still_newest(call)
             ):
                 envelope = call.intent["detail"]["envelope"][channel]
                 self.covers[channel] = self._cover(call, call.intent, _range(envelope))
@@ -799,7 +806,7 @@ class _Checker:
             self.find("G1", f"{channel} turned on in {label}")
             return
         call.on_sent.add(channel)
-        if call.made is not None and call.made < self.stops:
+        if not self._still_newest(call):
             self.find("G1", f"{channel} turned on in a call made before a stop")
         if call.intent is None:
             self.find("G1", f"{channel} turned on before {call.label}'s intent")
