@@ -425,7 +425,7 @@ def test_check_mode(tmp_path, daemons):
     ],
 )
 def test_check_mode_bad_config_exits_2(tmp_path, capsys, contents, named):
-    """Review Focus 4: a malformed bench file fails --check, naming the file and
+    """A malformed bench file fails --check, naming the file and
     then the line or the field."""
     if contents is None:
         path = write_bench(tmp_path, driver="nosuch")
@@ -563,9 +563,21 @@ def test_check_lists_quantities_without_limits(tmp_path, capsys):
     assert len(capsys.readouterr().out.splitlines()) == 1
 
 
+@pytest.fixture
+def never_serves(monkeypatch) -> None:
+    """A start that should have been refused ends at once with exit 0, rather than
+    serving for ever."""
+
+    async def served(*args) -> int:
+        return daemon.EXIT_OK
+
+    monkeypatch.setattr(daemon, "_service", served)
+
+
 @pytest.mark.parametrize("mode", [["--check"], ["--simulate"]])
+@pytest.mark.usefixtures("never_serves")
 def test_missing_config_exits_2(tmp_path, capsys, short_socket_path, mode):
-    """Review Focus 4: a missing bench file is a ConfigError, "can't read it"; the
+    """A missing bench file is a ConfigError, "can't read it"; the
     daemon never falls back to the example, and binds nothing."""
     missing = tmp_path / "nowhere" / "bench.toml"
     args = [*mode, "--config", str(missing), "--socket", str(short_socket_path)]
@@ -576,11 +588,18 @@ def test_missing_config_exits_2(tmp_path, capsys, short_socket_path, mode):
     assert not short_socket_path.exists()
 
 
-def test_the_default_config_is_in_the_home_folder(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    assert daemon.main(["--check"]) == 2
+@pytest.mark.parametrize("mode", ["--check", "--simulate"])
+@pytest.mark.usefixtures("never_serves")
+def test_the_default_config_is_in_the_home_folder(
+    tmp_path, monkeypatch, capsys, short_socket_path, mode
+):
+    """It is never the shipped example instead, and the folder isn't made."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    assert daemon.main([mode, "--socket", str(short_socket_path)]) == 2
     err = capsys.readouterr().err
-    assert f"{tmp_path / '.config' / 'beamfind' / 'bench.toml'}: can't read it" in err
+    assert f"{home / '.config' / 'beamfind' / 'bench.toml'}: can't read it" in err
+    assert not home.exists() and not short_socket_path.exists()
 
 
 def test_bad_options_exit_2(tmp_path, capsys):
@@ -628,6 +647,7 @@ def test_a_drop_in_driver_is_loaded(tmp_path, capsys):
     assert "mcp__beamfind__supply_status" in allow
 
 
+@pytest.mark.usefixtures("never_serves")
 def test_a_broken_drop_in_driver_fails_start_up(tmp_path, capsys, short_socket_path):
     config = write_bench(tmp_path)
     broken = drop_in(config, "broken.py", "raise RuntimeError('broken on purpose')\n")
@@ -701,6 +721,7 @@ def test_adoption_takes_fd_3_and_cleans_the_environment(short_socket_path):
         ("{pid}", " 1", "LISTEN_FDS"),
     ],
 )
+@pytest.mark.usefixtures("never_serves")
 def test_activation_variables_are_checked(
     tmp_path, monkeypatch, capsys, short_socket_path, pid, fds, named
 ):
@@ -802,15 +823,19 @@ async def test_standalone_socket_is_0600(tmp_path, daemons, short_socket_path):
 async def test_standalone_socket_from_the_bench_file(
     tmp_path, daemons, short_socket_path
 ):
-    config = write_bench(tmp_path, socket_path=short_socket_path)
+    path = short_socket_path.parent / "run" / "mcp.sock"  # its folder is made
+    config = write_bench(tmp_path, socket_path=path)
     process = daemons("--simulate", "--config", str(config))
-    await ready(short_socket_path, process, idle=False)
-    assert (await control(short_socket_path, "version"))["version"] == __version__
+    await ready(path, process, idle=False)
+    assert stat.S_IMODE(path.lstat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert (await control(path, "version"))["version"] == __version__
     process.signal(signal.SIGTERM)
     assert await process.exited() == 0, process.stderr()
-    assert not short_socket_path.exists()
+    assert not path.exists()
 
 
+@pytest.mark.usefixtures("never_serves")
 def test_no_socket_named_anywhere_exits_2(tmp_path, capsys):
     config = write_bench(tmp_path)
     assert daemon.main(["--simulate", "--config", str(config)]) == 2
@@ -1063,6 +1088,8 @@ async def test_sigterm_with_a_stuck_sequence_exits_1_and_journals_unknown(
     assert outcome["status"] == "unknown"
     assert outcome["detail"] == {"reason": STOPPED_DURING_CALL}
     err = process.stderr()
+    # The daemon's own line claims nothing of the journal. The worker's reason does.
+    assert "stopped with work unfinished: supply: supply_output_on (" in err
     assert "journaled as unknown" in err
     assert intent["op_id"] in err
 
