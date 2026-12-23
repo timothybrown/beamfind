@@ -1,4 +1,3 @@
-4
 """Stateful scope tests through MCP, on the example bench."""
 
 import itertools
@@ -59,7 +58,6 @@ from beamfind.generator.live import approval_notes
 from beamfind.generator.timer import TIMER_LABEL, Wakeup
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter import mismatch as jack_record
-from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
@@ -321,8 +319,8 @@ def resets_count(command):
     return any(value == 0 for _, value in stopped._counts + running._counts)
 
 
-# Hypothesis checks the precondition before it draws the arguments. Separate
-# settings by whether their writes schedule a reset in the simulator.
+# Settings are drawn by two rules, so that they come up twice as often: those whose
+# writes schedule a reset of the count in the simulator, and the rest.
 CONFIGURATIONS = [
     ({"run": False}, "ACQuire:STATE STOP"),
     ({"run": True}, RUN),
@@ -1053,36 +1051,14 @@ class ScopeBench(RuleBasedStateMachine):
     def scope_status(self):
         self._call("scope_status")
 
-    def _can_reset_count(self):
-        if self.driver.stopped_single_wall is None:
-            return True
-        now = self.clock.monotonic()
-        # The first completion may still read as zero. Once a positive count
-        # is visible, further increments in continuous mode needn't delay a
-        # change. A remote stop itself always gets its full settle interval.
-        pending = self.sim.numacq == 0 and any(n for _, n in self.sim._counts)
-        for event in reversed(self.sim.log):
-            if now - event.t >= COUNT_SETTLE_S:
-                break
-            if event.kind == "stop" and event.detail["origin"] == "remote":
-                return False
-            if pending and event.kind == "acquisition" and event.detail["complete"]:
-                return False
-        return True
-
-    def _can_start_run(self):
-        return not resets_count(RUN) or self._can_reset_count()
-
     @rule(settings=st.sampled_from(PRESERVE))
     def configure_without_reset(self, settings):
         self._call("scope_configure", **settings)
 
-    @precondition(_can_reset_count)
     @rule(settings=st.sampled_from(RESET))
     def scope_configure(self, settings):
         self._call("scope_configure", **settings)
 
-    @precondition(_can_start_run)
     @rule(scale=st.sampled_from([0.001, 0.04, 0.1]))
     def roll_mode(self, scale):
         self._call(
@@ -1092,7 +1068,6 @@ class ScopeBench(RuleBasedStateMachine):
             run=True,
         )
 
-    @precondition(_can_start_run)
     @rule(channels=CHANNELS, timeout=TIMEOUT, policy=POLICY)
     def scope_capture(self, channels, timeout, policy):
         self._call(
@@ -1112,7 +1087,6 @@ class ScopeBench(RuleBasedStateMachine):
             self.sim.turn(f"SELect:{off[1] if off else 'D8'}", "ON")
             self._call("scope_capture", **read)
 
-    @precondition(_can_start_run)
     @rule(channels=CHANNELS, fetch=st.sampled_from([None, None, "error", "force"]))
     def scope_arm(self, channels, fetch=None):
         result = self._call("scope_arm", channels=channels)
@@ -1170,9 +1144,6 @@ class ScopeBench(RuleBasedStateMachine):
             max_points=20,
         )
 
-    @precondition(
-        lambda self: not any(map(resets_count, DIRECT)) or self._can_reset_count()
-    )
     @rule(command=st.sampled_from(DIRECT))
     def command_set(self, command):
         self._call("command_set", instrument="scope", command=command)
@@ -1958,48 +1929,13 @@ def test_settle_waits_for_a_poll_due_during_generator_io(machine, monkeypatch):
     assert arm.watch.done_wall is not None
 
 
-def replay_while_settling(machine, name, *args):
-    """Keep the exact directed sequence even inside the excluded second."""
-    if name == "scope_configure":
-        assert args[0] not in PRESERVE
-    assert not eligible(machine, name), name
-    getattr(machine, name)(*args)
-    machine.safety()
-
-
-def test_count_reset_window_only_while_a_stop_stands(machine):
-    def check(allowed):
-        for name in (
-            "scope_configure",
-            "roll_mode",
-            "scope_capture",
-            "scope_arm",
-            "command_set",
-        ):
-            assert eligible(machine, name) == allowed, name
-
-    draw(machine, "roll_mode", 0.001)
-    draw(machine, "scope_screenshot")
-    draw(machine, "scope_configure", {"run": False})
-    assert machine.driver.stopped_single_wall is None
-    check(True)
-    draw(machine, "scope_capture", ["CH4"], 0, "error")
-    assert machine.driver.stopped_single_wall is not None
-    check(False)
-    assert eligible(machine, "configure_without_reset")
-    assert eligible(machine, "scope_setup_restore")
-    assert eligible(machine, "on_screen")
-    draw(machine, "advance", 1)
-    check(True)
-
-
 @pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
 def test_continuous_run_after_interrupting_a_panel_single(machine):
     draw(machine, "single_after_done")
     assert machine.sim.running
     draw(machine, "scope_configure", {"run": False})
     assert machine.driver.stopped_single_wall is not None
-    replay_while_settling(machine, "roll_mode", 0.001)
+    draw(machine, "roll_mode", 0.001)
     draw(machine, "scope_screenshot")
     draw(machine, "scope_configure", {"run": False})
     assert sum(a.complete for a in machine.sim.acquisitions) == 3
