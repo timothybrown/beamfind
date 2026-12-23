@@ -20,7 +20,9 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   before a stop goes no further (``InstrumentWorker._overtaken``): it is refused
   before its preparation, at its commit, and right before each write but clean-up, a
   framing and a write that only takes energy away (``ctx.taking_energy_away``). Never
-  a stop, a read or a limits lower.
+  a stop, a read or a limits lower. The service timer's stop moves no count, so calls
+  that wait behind it still run. Only the running call gives way to it, at its next
+  write.
 - **An approved call begins soon or not at all.** Somebody who said Yes and saw
   nothing happen may be at the wiring by now. So a call approved in Claude Code's
   prompt or by an arming grant is refused, with nothing of it sent, if it hasn't begun
@@ -488,7 +490,8 @@ class _Item:
     startup: bool = False
     # The clean stop's hand-back: it runs whoever holds the unit.
     final: bool = False
-    # Whether a stop accepted since this call was made refuses it.
+    # Whether a stop accepted since this call was made refuses it, and its writes give
+    # way to any turn-off that waits behind it.
     stale_after_stop: bool = False
     # A background item's schedule; None for every other item. A background item is
     # the worker's own: it never opens, identifies, runs on_connect or reopens.
@@ -739,7 +742,7 @@ class SequenceContext:
         """Whether a turn-off (bench_safe, or this unit's output-off tool) is queued
         behind this sequence: work that is only optional stops at its next safe
         boundary, so the turn-off isn't kept waiting for it. Memory only."""
-        return self._worker._turn_off_waiting()
+        return bool(self._worker._turn_off_waiting())
 
     @property
     def bench_frozen(self) -> bool:
@@ -1236,9 +1239,10 @@ class SequenceContext:
         self._check_age(text, entry_id, args)
 
     def _check_age(self, text: str, entry_id: str, args: Mapping | None) -> None:
-        """Right before a write: refuse one of a call that a stop has overtaken, but not
-        clean-up, recovery, the worker's own set-up, what frames the sequence, or a
-        write that takes energy away (``taking_energy_away``)."""
+        """Right before a write: refuse one of a call that a stop has overtaken, or that
+        a turn-off waits behind, such as the service timer's, which makes no call stale.
+        Never clean-up, recovery, the worker's own set-up, what frames the sequence, or
+        a write that takes energy away (``taking_energy_away``)."""
         exempt = (
             self._cleaning
             or self._recovering
@@ -1246,9 +1250,17 @@ class SequenceContext:
             or self._framing
             or (entry_id in self._taking_away and args and not any(args.values()))
         )
-        if not exempt and self._worker._overtaken(self._item):
-            earlier = ". What this call sent before that stands" if self._wrote else ""
-            raise Refused(f"{STOP_RAN}, so {text} wasn't sent{earlier}")
+        if exempt or not self._item.stale_after_stop:
+            return
+        if self._worker._overtaken(self._item):
+            why, then = STOP_RAN, ""
+        elif waiting := self._worker._turn_off_waiting():
+            why = f"a turn-off was waiting ({waiting})"
+            then = "; try again once it has finished"
+        else:
+            return
+        earlier = ". What this call sent before that stands" if self._wrote else ""
+        raise Refused(f"{why}, so {text} wasn't sent{then}{earlier}")
 
     def _check_identity_kept(self, form: Form) -> None:
         """An approved call (route prompt or arming) whose identity was lost during
@@ -3747,11 +3759,12 @@ class InstrumentWorker:
                 "%s: the audit log couldn't record a notice: %s", self.unit.name, e
             )
 
-    def _turn_off_waiting(self) -> bool:
-        """Whether a turn-off is queued behind the running item: bench_safe's
-        item, or a unit's output-off tool (a SAFE item, not the startup's)."""
+    def _turn_off_waiting(self) -> str | None:
+        """The label of a turn-off queued behind the running item, or None: bench_safe's,
+        a unit's own, the service timer's or the clean stop's (a SAFE item, not the
+        startup's)."""
         with self._lock:
-            return any(i.turn_off for i in self._pending)
+            return next((i.label for i in self._pending if i.turn_off), None)
 
     def _fault(
         self,

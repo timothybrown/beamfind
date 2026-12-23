@@ -3,6 +3,7 @@
 
 import asyncio
 import threading
+import time
 from contextlib import asynccontextmanager
 
 import anyio
@@ -319,3 +320,74 @@ async def test_a_failed_stop_names_bench_safe_then_the_panel(bench, name, why):
     )
     assert text(result).count(said) == 1
     assert ("Trigger Out" in text(result)) == (name == "afg")
+
+
+BASIS = {"afg": {"amplitude": 0.2}, "load": {"mode": "cc"}}
+
+
+async def turn_on_call(b, name):
+    """The turn-on that the preview proposes, with a 60 s timer."""
+    way, asked = "output_on", {}
+    if name == "load":
+        way = "input_on"
+        asked = {"mode": "cc", "setpoint": 0.1, "max_volts": 5, "max_amps": 1}
+    assert not (await b.call(f"{name}_configure", **BASIS[name])).is_error
+    proposed = await b.call(f"{name}_preview_{way}", timer_s=60, **asked)
+    assert not proposed.structured_content["blocked"], text(proposed)
+    return f"{name}_{way}", proposed.structured_content["arguments"]
+
+
+FREQUENCY, VOLTS = "SOURce1:FREQuency 5000", "SOURce1:VOLTage 0.21"
+DIRECT = {"instrument": "afg", "command": FREQUENCY}
+BOTH = {"frequency": 5000.0, "amplitude": 0.21}
+MODE = {"mode": "cv", "setpoint": 5}
+
+
+@pytest.mark.parametrize(
+    ("name", "tool", "arguments", "sent_first", "refused"),
+    [
+        ("afg", "afg_configure", BOTH, [FREQUENCY], VOLTS),
+        ("afg", "command_set", DIRECT, [], FREQUENCY),
+        ("afg", "afg_output_on", None, [], "OUTPut1 ON"),
+        ("load", "load_configure", MODE, ["FUNC VOLT"], "VOLT 5"),
+    ],
+    ids=["configure", "direct", "turn_on", "load"],
+)
+async def test_a_running_call_gives_way_to_the_timers_turn_off(
+    bench, name, tool, arguments, sent_first, refused
+):
+    """It makes no call stale: a write that waits behind its turn-off still runs."""
+    turn_on, proposed = await turn_on_call(bench, name)
+    assert not (await bench.call(turn_on, **proposed)).is_error
+    due = bench.clock.now + 60  # or up to 2 s sooner
+    assert not (await bench.call("bench_release", instruments=[name])).is_error
+    bench.press_on(name)  # off at the panel, so its timer still stands
+    assert not on(bench, name)
+    if arguments is None:
+        _, arguments = await turn_on_call(bench, name)
+    worker, sent = bench.app.workers[name], []
+    transport = worker._transport
+    send = transport.send
+
+    def sending(message, deadline):
+        sent.append(message)
+        if message in sent_first or (not sent_first and len(sent) == 1):
+            bench.clock.sleep(6)
+            until = time.monotonic() + WAIT_S
+            while worker.state.queued < 2 and time.monotonic() < until:
+                time.sleep(0.001)
+        return send(message, deadline)
+
+    transport.send = sending
+    bench.clock.now = due - 6
+    call = bench.client.call_tool
+    running = asyncio.create_task(call(tool, arguments))
+    await wait_for(lambda: sent)
+    behind = asyncio.create_task(call(f"{name}_configure", BASIS[name]))
+    said = text(await running)
+    assert not (await behind).is_error, text(await behind)
+    assert f"a turn-off was waiting (service timer), so {refused} wasn't sent" in said
+    assert refused not in sent and OFF[name] in sent and not on(bench, name)
+    transport.send = send
+    again = await bench.call(tool, **arguments)
+    assert not again.is_error, text(again)

@@ -250,14 +250,14 @@ _LIVE_CH1 = (
     '            self._select(ctx, "CH1")\n'
     '            if ctx.query("channel.output").strip() == "1":\n'
 )
-# The per-command boundary of optional I/O (``SequenceContext.optional_io``)
-# ignores a waiting turn-off.
-# The worker's look at a call's age right before each of its writes.
+# The worker's look, right before each write of a call, for a stop that ran or waits.
 _WRITES_PAST_A_STOP = (
     "src/beamfind/workers.py",
-    "        if not exempt and self._worker._overtaken(self._item):\n",
-    "        if False:\n",
+    "        if exempt or not self._item.stale_after_stop:\n",
+    "        if True:\n",
 )
+# The per-command boundary of optional I/O (``SequenceContext.optional_io``)
+# ignores a waiting turn-off.
 _OPTIONAL_IO_IGNORES_TURN_OFF = (
     "src/beamfind/workers.py",
     "        if self._worker._turn_off_waiting() or self._worker._overtaken(self._item):\n",
@@ -3417,7 +3417,7 @@ MUTANTS = (
         "a call goes on writing after a stop that it was made before, so a load's"
         " turn-on sends INP 1 though one ran since its commit",
         None,
-        (_OPTIONAL_IO_IGNORES_TURN_OFF, _WRITES_PAST_A_STOP),
+        (_WRITES_PAST_A_STOP,),
         _load_check(
             "input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped",
             "bench_safe",

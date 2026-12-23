@@ -548,7 +548,7 @@ async def a_readback_that_differs_stops_before_inp_1(
 @cases(
     bench_safe={
         "happens": lambda r: r.worker.begin_safe(),
-        "says": "A turn-off was waiting. No settings were sent.",
+        "says": "wasn't sent. No settings were sent.",
     },
     timer_loop={
         "happens": lambda r: r.driver.timer.stopped(),
@@ -565,8 +565,8 @@ async def a_readback_that_differs_stops_before_inp_1(
         "timer_s": 10,
     },
     waiting_turn_off={
-        "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: True),
-        "says": "A turn-off was waiting. No settings were sent.",
+        "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: "a test"),
+        "says": "A turn-off was waiting (a test), so ",
     },
     between_levels={
         "happens": lambda r: setattr(

@@ -1634,11 +1634,6 @@ class LoadDriver(LoadHooks, Driver):
             if self._checked == "on":
                 return self._change_live(ctx, args, arming)
             self._require_off(self._checked)
-            if ctx.turn_off_waiting:
-                raise ToolError(
-                    "A turn-off is waiting. No settings were sent.",
-                    next_step=AFTER_STOP,
-                )
             mode = args.mode or self.read_mode(ctx)
             if mode is None:
                 raise ToolError(
@@ -1660,11 +1655,6 @@ class LoadDriver(LoadHooks, Driver):
                 self._write_mode(ctx, mode)
             readback = None
             if setting is not None:
-                if ctx.turn_off_waiting:
-                    raise ToolError(
-                        f"A turn-off is waiting. The mode reads {mode}. No setting was sent.",
-                        next_step=f"{check} and {AFTER_STOP}",
-                    )
                 readback = self._write_setpoint(ctx, mode, *setting)
             if self._on_for is not None and self._on_for == ctx.authority.session:
                 ctx.note(
@@ -1815,8 +1805,8 @@ class LoadDriver(LoadHooks, Driver):
 
     def _why_not_now(self, plan: TimerPlan) -> str:
         """The checks right before the turn-on, empty if it may go: the paced writes
-        since the commit take a while. ``optional_io`` adds one more check, for a
-        turn-off that is waiting, and the worker refuses each write once a stop ran."""
+        since the commit take a while. The worker's own check before each write refuses
+        it for a stop that ran or one that waits."""
         if plan.deadline is not None and self._sent_by() >= plan.deadline:
             return "the timer's deadline passed"
         if self.timer.is_stopped():
@@ -1827,24 +1817,20 @@ class LoadDriver(LoadHooks, Driver):
         self, ctx: SequenceContext, on: TurnOn
     ) -> Levels | FailedRaise:
         """After the commit: the mode first, since a load can drop a setpoint for
-        another mode, then the setpoint, the trip levels and the turn-on. A waiting
-        turn-off goes before each of them. Return the levels as read back, or the
-        failure if the turn-on never went out."""
+        another mode, then the setpoint, the trip levels and the turn-on. Return the
+        levels as read back, or the failure if the turn-on never went out."""
         sending = False
         next_step = f"{self.unit.name}_preview_input_on proposes a new call"
         try:
-            with ctx.optional_io([]):
-                self._write_mode(ctx, on.mode)
-                self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
-                levels = self._write_levels(ctx, on.levels)
-                why = self._why_not_now(on.plan)
-                if not why:
-                    sending = True
-                    self._send_on(ctx)
-                    return levels
+            self._write_mode(ctx, on.mode)
+            self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
+            levels = self._write_levels(ctx, on.levels)
+            why = self._why_not_now(on.plan)
+            if not why:
+                sending = True
+                self._send_on(ctx)
+                return levels
         # Each of these was raised before the command it stopped went out.
-        except TurnOffFirst:
-            why = "a turn-off was waiting"
         except ToolError as error:
             why, next_step = error.what, error.next_step or next_step
         except (Refused, DeadlineExceeded) as error:

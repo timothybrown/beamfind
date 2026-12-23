@@ -17,7 +17,7 @@ from beamfind.generator import timer as generator_timer
 from beamfind.instruments.base import ToolError
 from beamfind.service_timer import TIMER_LABEL, TimerBook
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import Authority, Health
+from beamfind.workers import Authority, Health, Refused
 from tests.generator.test_timer import turn_on as start_timer
 from tests.instruments.test_owon_oel import ADAPTER
 from tests.load.conformance import Rig, Tap
@@ -83,8 +83,7 @@ class Bench(Rig):
         return op_id
 
     async def input_on_in_flight(self, before_the_timer, timer_s=600):
-        """A turn-on that a stop overtakes between its commit and its timer, and that
-        doesn't give way to it, as the class's own does."""
+        """A turn-on that a stop overtakes between its commit and its timer."""
         driver, book = self.driver, self.book
 
         def sequence(ctx):
@@ -494,9 +493,10 @@ async def test_a_clean_stop_catches_an_input_on_that_was_in_flight(bench):
         finally:
             resume.set()
         assert await stopping is True, r.app.unfinished
-        with pytest.raises(AssertionError):  # by now the input is off again
+        with pytest.raises(Refused, match=r"turn-off was waiting \(service stop\)"):
             await call
-        assert r.sent == [ON, ASK, ASK, OFF, ASK, MEASURE, ASK, LOCAL]
+        # Its outcome is unknown, so its timer stands, and the stop turns it off.
+        assert r.sent == [ASK, OFF, ASK, MEASURE, LOCAL]
         assert not r.sim.input_on and r.pending is None and len(r.ended) == 1
 
 
