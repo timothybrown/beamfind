@@ -340,6 +340,13 @@ GAPS = {
         ["can't reset its USB link", chain("", MINE)],
         ["Reboot", "--cable"],
     ),
+    "a reset file's group joined later": (
+        lambda m: (
+            *(m.join("dialout"), m.join("testgear", service=False)),
+            m.scope(group="dialout"),
+        ),
+        *(1, ["can't reset", "in the group testgear", "Reboot"], ["sudo"]),
+    ),
     "a desktop login": (  # the second cable's port is open to everyone
         lambda m: (
             *(m.login.update(("usbtmc0", "ttyUSB0")), m.supply(mode=0o660)),

@@ -422,8 +422,11 @@ def _instrument(app: App, node: ScannedNode, drivers: dict[str, type[Driver]]) -
         assert app.scan_root is not None
         device = app.scan_root / "bus" / "usb" / "devices" / node.usb_path
         reset = device / "authorized"
-        found["can_reset"] = os.access(reset, os.W_OK)
-        found["reset_joined"] = _joined(reset)
+        found["reset"] = {
+            "can_write": os.access(reset, os.W_OK),
+            "group": _node_access(reset)[0],
+            "joined": _joined(reset),
+        }
     return found
 
 
@@ -695,8 +698,8 @@ def _instrument_lines(report: Report, answer: dict) -> list[str]:
                 report.fix(gap)
             else:
                 gaps.append(gap)
-        elif found.get("can_reset", True):
-            reset = " It can reset its USB link too." if "can_reset" in found else ""
+        elif "reset" not in found or found["reset"]["can_write"]:
+            reset = " It can reset its USB link too." if "reset" in found else ""
             report.ok(
                 f"USB: the service can open {what}{_through(found)}.{reset} Nothing was"
                 " sent to it."
@@ -706,8 +709,8 @@ def _instrument_lines(report: Report, answer: dict) -> list[str]:
                 f"USB: the service can open {what}, but it can't reset its USB link,"
                 " which it does if the scope stops answering."
             )
-            if found["reset_joined"]:
-                report.fix(f"{gap} {_joined_text(found)}")
+            if found["reset"]["joined"]:
+                report.fix(f"{gap} {_joined_text(found['reset'])}")
             else:
                 gaps.append(gap)
     return gaps
