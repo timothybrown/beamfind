@@ -1,0 +1,49 @@
+name: Bench sheet result
+description: Send the result of a bench sheet, whether everything matched or not.
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        This issue is public. Remove all serial numbers, the instrument's and the USB one, and any personal details.
+        If an output turned on or changed without your approval, or was shown as off while it was on, don't post it here.
+        Report it privately using the [security policy](https://github.com/timothybrown/beamfind/blob/main/SECURITY.md).
+  - type: dropdown
+    id: sheet
+    attributes:
+      label: Which sheet?
+      options:
+        - Supply
+        - Scope
+        - Meter
+        - Generator
+        - Load
+    validations:
+      required: true
+  - type: input
+    id: identity
+    attributes:
+      label: Model and firmware
+      description: As Beamfind's status shows them. Leave out the serial number.
+    validations:
+      required: true
+  - type: input
+    id: parts
+    attributes:
+      label: Which parts did you do?
+      description: For example, 1 to 3. If you stopped early, give the step.
+    validations:
+      required: true
+  - type: textarea
+    id: mismatch
+    attributes:
+      label: What didn't match?
+      description: Give each step's number, what you expected and what happened. If everything matched, enter "None".
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: The filled-in result
+      description: Paste the form that Claude filled in from bench-sheets/result.md. Check again that every serial number is blanked.
+    validations:
+      required: true
