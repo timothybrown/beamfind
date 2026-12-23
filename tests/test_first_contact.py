@@ -473,6 +473,11 @@ def another_query(catalog, idn):
     idn["query"]["wire"] = "*OPT?"
 
 
+def needs_a_value(catalog, idn):
+    idn.update(header="X<x>?", pattern="X<x>", infixes={"x": [1, 3]})
+    idn["query"]["wire"] = "X{x}?"
+
+
 def unverified(catalog, idn):
     catalog["queries_require_verification"] = False
     del idn["query"]["verified_on_bench"]
@@ -513,6 +518,7 @@ REFUSED = {
     "another clear": Refusal("meter", "frame its lines", alter=clears_another_way),
     "another query": Refusal("supply", r"\*OPT\?", catalog=another_query),
     "not verified": Refusal("supply", "hasn't verified", catalog=unverified),
+    "needs a value": Refusal("supply", "infix x", catalog=needs_a_value),
     "no such entry": Refusal(
         "supply",
         "common.idn",

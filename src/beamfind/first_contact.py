@@ -129,7 +129,7 @@ def _question(
     try:
         form = catalog.entry(entry_id).query
         text = "" if form is None else render(form, {})
-    except (KeyError, ValueError, CommandRefused) as error:
+    except (KeyError, TypeError, ValueError, CommandRefused) as error:
         raise ToolError(f"Setup can't send {entry_id}: {_describe(error)}") from error
     identity = entry_id == IDN_ENTRY
     if form is None or form.effect > most or (identity and text != "*IDN?"):
