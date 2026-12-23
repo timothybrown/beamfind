@@ -297,6 +297,9 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         assert (call["sends"], call["note"]) == (
             (CTRL_C, RAISES) if meter else (ONCE_MORE, LOWERS)
         )
+        # A long prompt opens at its end, so these are what the user sees first.
+        assert [*call["cable"]][-1] == "name"
+        assert [*IdentifyPortArgs.model_fields][-3:] == ["baud", "driver", "port"]
         asked = await ask(client, "1-3", driver, **line)
         assert asked["outcome"] == outcome
         opened = "open, raised" if meter else "open, low"

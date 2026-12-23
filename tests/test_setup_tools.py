@@ -1011,7 +1011,9 @@ async def test_bench_scan_tells_instruments_apart(tmp_path, monkeypatch):
     supported = {row["driver"]: row for row in result["supported"]}
     assert "old2230" in supported  # a drop-in counts
     assert supported["fluke45"]["connects_by"] == "serial cable"
-    assert "TEKTRONIX DMM4020" in supported["fluke45"]["models"]
+    assert supported["fluke45"]["models"] == ["FLUKE 45"]
+    assert supported["dmm4020"]["models"] == ["TEKTRONIX DMM4020"]  # as entries name it
+    assert "Ctrl-C" in supported["dmm4020"]["sends"]
     assert "OWON OEL1520" in supported["owon_oel"]["models"]
     assert not any("OEL85" in model for model in supported["owon_oel"]["models"])
 

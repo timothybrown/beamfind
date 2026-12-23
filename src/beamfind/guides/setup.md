@@ -5,7 +5,7 @@ Lead the user through this in order, in plain words. Ask only what Beamfind can'
 - **Never treat the chat as approval.** Claude Code asks the user about each marked
   tool. First say what the call does. Have the user read every value, and scroll up if
   the prompt says there are more lines. Never answer it yourself.
-- Never edit `bench.toml` by hand, or restart Beamfind in any way but step 8's.
+- Never edit `bench.toml` by hand, or restart Beamfind in any way but steps 6 and 8's.
 - Don't guess a missing detail. If a call is refused, follow the refusal's next step.
 
 ## Add the instruments
@@ -98,6 +98,10 @@ prompt. Their names start with the instrument's.
   DMM4020 or 8808A, some 10 A changes can open or close a circuit, and changing mA
   ranges can break it briefly.
 
+**11. Finish with a fresh start.** Before the first real work, have the user type
+`/clear`, or start a new session, in every session that was open. Only then does Claude
+get Beamfind's notes on the new instruments. Reconnect brings just their tools.
+
 ## Supply
 
 - Give `volts` and `amps` for every channel and for both combined outputs, `V1+V2` and
@@ -165,9 +169,8 @@ Each call needs another approval. **Never try a list of speeds.**
 
 ## Meter
 
-- Its `driver` is `dmm4020`, `fluke8808a` or `fluke45`, by its model, though `supported`
-  lists all three under `fluke45`. One that answers `FLUKE, 45` in emulation mode is
-  `fluke45`.
+- Its `driver` is the one that `supported` lists its model under: `dmm4020`,
+  `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
 - Its cable must have a single port and a unique USB serial number.
 - Have the user read `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` from
   its RS-232 menu. Match them exactly. Flow control must be `none`. Have them turn off

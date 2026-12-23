@@ -18,6 +18,7 @@ import pytest
 
 from beamfind import daemon
 from beamfind.app import App
+from beamfind.bridge import is_turn_off
 from beamfind.config import load_bench
 from beamfind.registry import REQUIRES_USER_INTERACTION
 
@@ -423,6 +424,24 @@ def test_example_permissions_match_the_unmarked_list(bench_config, capsys):
     assert example.read_bytes() == captured.out.encode("utf-8")
 
 
+def test_the_bridge_passes_on_late_only_what_turns_off(bench_config, tmp_path):
+    """The bridge goes by a tool's name alone. With every kind of instrument on the
+    bench, the names it passes on however late are ``bench_safe`` and the off tool of
+    each instrument with outputs, and no tool that needs approval is among them."""
+    app = daemon.build_app(bench_config, drivers_dir=tmp_path, simulate=True)
+    late = [spec for spec in app.registry.specs() if is_turn_off(spec.name)]
+    assert {spec.name for spec in late} == {
+        "bench_safe",
+        *(
+            f"{unit}_{driver.turn_off_suffix}"
+            for unit, driver in app.drivers.items()
+            if driver.output_bearing
+        ),
+    }
+    assert len(late) == 4  # bench_safe, and the supply's, generator's and load's
+    assert not any(spec.marked for spec in late)
+
+
 def test_unit_files_pair():
     socket = configparser.ConfigParser(interpolation=None)
     service = configparser.ConfigParser(interpolation=None)
@@ -489,7 +508,7 @@ def test_install_writes_a_starter_bench_file(sandbox, bench_config, monkeypatch)
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
     starter = sandbox.bench.read_text()
-    assert "ask Claude" in starter and "deploy/bench.example.toml" in starter
+    assert "/mcp__beamfind__setup" in starter and "deploy/bench.example.toml" in starter
     assert tomllib.loads(starter) == {"units": {}}
     assert daemon.main(["--check", "--config", str(sandbox.bench)]) == 0
     assert sandbox.systemctl_calls() == [RELOAD, ENABLE]
