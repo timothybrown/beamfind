@@ -19,8 +19,6 @@ import pytest
 from beamfind import daemon
 from beamfind.app import App
 from beamfind.config import load_bench
-from beamfind.instruments.keithley2230 import Keithley2230
-from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.registry import REQUIRES_USER_INTERACTION
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
@@ -167,61 +165,6 @@ sys.exit(code)
 def write_executable(path, script):
     path.write_text(script, encoding="utf-8")
     path.chmod(0o755)
-
-
-def test_the_udev_rule_covers_both_product_ids():
-    rules = (DEPLOY / "udev/70-beamfind.rules").read_text(encoding="utf-8")
-    lines = rules.splitlines()
-    rule_2230 = next(
-        line
-        for line in lines
-        if not line.lstrip().startswith("#")
-        and f'ATTRS{{idVendor}}=="{Keithley2230.vid}"' in line
-        and 'ATTRS{idProduct}=="2230"' in line
-    )
-    for pid in Keithley2230.pids():
-        expected = rule_2230.replace(
-            'ATTRS{idProduct}=="2230"', f'ATTRS{{idProduct}}=="{pid}"'
-        )
-        assert expected in lines, (
-            f"Missing matching udev rule for {Keithley2230.vid}:{pid}"
-        )
-
-
-# The MSO/DPO2000 and 2000B family's USB product IDs (vendor 0699), as the
-# driver's table lists them (from the programmer manual's Table 1-2, p. 1-4).
-SCOPE_PIDS = TekMSO2000Family.pids()
-
-
-def test_udev_rule_covers_every_scope_pid():
-    """Each scope's usbtmc node goes to the bench group, and so does write access to
-    its USB device's ``authorized`` file, so the service can re-authorize a hung
-    scope; each exactly once, and nothing of the kind for any other device."""
-    lines = [
-        line
-        for line in (DEPLOY / "udev/70-beamfind.rules")
-        .read_text(encoding="utf-8")
-        .splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    ]
-    assert len(SCOPE_PIDS) == len(set(SCOPE_PIDS)) == 18
-    assert TekMSO2000Family.vid == "0699"
-    for pid in SCOPE_PIDS:
-        node = (
-            'ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*",'
-            f' ATTRS{{idVendor}}=="0699", ATTRS{{idProduct}}=="{pid}",'
-            ' GROUP="testgear", MODE="0660"'
-        )
-        authorized = (
-            'ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device",'
-            f' ATTR{{idVendor}}=="0699", ATTR{{idProduct}}=="{pid}",'
-            ' RUN+="/bin/chgrp testgear /sys%p/authorized",'
-            ' RUN+="/bin/chmod g+w /sys%p/authorized"'
-        )
-        assert lines.count(node) == 1, f"the usbmisc line for 0699:{pid}"
-        assert lines.count(authorized) == 1, f"the authorized line for 0699:{pid}"
-    reauthorizing = [line for line in lines if "authorized" in line]
-    assert len(reauthorizing) == len(SCOPE_PIDS)  # no other device's
 
 
 @pytest.fixture

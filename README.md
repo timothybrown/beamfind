@@ -83,23 +83,19 @@ You need Linux with systemd, and the code: the demo's first two lines above. Bef
 
 **Connecting a meter instead?** Check its leads first. Never connect both current jacks, and never put a current input across a source. Resistance, continuity and diode tests pass current without your approval: isolate and discharge the circuit before them. Some changes into or out of current measurement need no approval either, and can close or open the circuit.
 
-**1. Give your account access.** From the `beamfind` folder, these lines create the group `testgear`, add you to it, let it use the supply over USB, and keep your services running when you log out:
-
-```sh
-sudo groupadd --system testgear
-sudo usermod -aG testgear "$USER"
-sudo install -m 0644 deploy/udev/70-beamfind.rules /etc/udev/rules.d/
-sudo loginctl enable-linger "$USER"
-```
-
-**Reboot.** With the supply on, `ls -l /dev/usbtmc*` should show the group `testgear`.
-
-**2. Install the service,** from the `beamfind` folder. On a new install, `status` lists no instruments, only `arming grants: none`.
+**1. Install the service,** from the `beamfind` folder:
 
 ```sh
 sh deploy/install.sh
-~/.local/bin/beamfind status
 ```
+
+**2. Give your account access.** With the supply switched on, run:
+
+```sh
+~/.local/bin/beamfind doctor
+```
+
+It asks the service whether it can open the supply, and sends the supply nothing. Paste the lines it gives for each `fix`. The ones that start with `sudo` ask for your password: they install a rule that lets your account open Beamfind's instruments. Then run `doctor` again. It worked if nothing says `fix`, and one line says that the service can open the supply.
 
 **3. Connect Claude Code,** for all your projects. `/mcp` should show `beamfind` as connected.
 

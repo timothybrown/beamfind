@@ -11,12 +11,12 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 - For an OWON load, the kernel's `ch341` module, which gives the load's own USB port a `/dev/ttyUSBn` node.
 - [uv](https://docs.astral.sh/uv/) on `PATH`. The deploy builds each release on a uv-managed Python 3.14 and downloads it the first time; it never uses the distribution's Python, so a system upgrade can't break an installed release.
 - git, a POSIX shell, GNU coreutils (`mv -T`, `realpath -m`), and `flock` from util-linux.
-- `sudo`, once, for the udev rule, the group and lingering. The install script itself uses no `sudo`.
+- `sudo`, once, for the udev rule. The install script itself uses no `sudo`.
 - Optional: read access to the kernel log (`journalctl -k`), so USB faults are reported with the kernel's lines about the device. Depending on the distribution that comes with `wheel`, `adm` or `systemd-journal`.
 
 **What differs between distributions:**
-- **Groups.** The USBTMC group, `testgear`, is Beamfind's own. The serial port group is usually `uucp` on Arch and `dialout` on Debian, Ubuntu and Fedora.
-- **Lingering** (`loginctl enable-linger`), so the service runs while nobody is logged in. Some distributions need `sudo` for it.
+- **The serial port group** is usually `uucp` on Arch and `dialout` on Debian, Ubuntu and Fedora.
+- **Lingering** (`loginctl enable-linger`), so the service runs while nobody is logged in. It needs no `sudo` on Debian 13 and Ubuntu 26.04. If yours refuses it, use `sudo loginctl enable-linger "$USER"`.
 
 **Where Claude Code runs:** Claude Code 2.1.246 or newer (tested with 2.1.346), on the lab machine itself or on another computer. We don't know how older versions behave with Beamfind's approval prompts. From another computer it also needs OpenSSH with key-based login to the lab machine; `BatchMode=yes` means ssh never stops to ask for a password.
 
@@ -31,28 +31,9 @@ git clone https://github.com/timothybrown/beamfind.git
 cd beamfind
 ```
 
-## 2. Prepare the machine (once, with sudo)
+## 2. Install
 
-```sh
-sudo groupadd --system testgear
-sudo usermod -aG testgear "$USER"
-sudo install -m 0644 deploy/udev/70-beamfind.rules /etc/udev/rules.d/
-sudo loginctl enable-linger "$USER"
-```
-
-The rule gives the `/dev/usbtmcN` nodes for the 2220, 2230, Tektronix scopes and AFG2021 generator to group `testgear`, mode 0660. For the Tektronix MSO/DPO2000 scope family it also lets `testgear` write each scope's USB `authorized` file in sysfs. That permission takes effect when a scope is plugged in or the machine boots.
-
-A USBTMC clear hung a busy MSO2024B on the bench, so Beamfind never sends a clear to this family. If a query goes unanswered, Beamfind quarantines the scope and tries once to re-authorize it by writing 0, then 1 after a pause, to `authorized`. The kernel resets the USB link without a power cycle. If recovery fails, power-cycle the scope when prompted. That loses the acquisition.
-
-For a meter, check the group on the cable's node with `ls -l /dev/ttyUSB0` (substitute the actual `ttyUSB` or `ttyACM` node). The service account needs read and write access. If it's your login, use `sudo usermod -aG uucp "$USER"` on Arch or `sudo usermod -aG dialout "$USER"` on Debian, Ubuntu or Fedora, following the actual group. The `testgear` rule doesn't grant serial access.
-
-A load's own USB port gets a `/dev/ttyUSBn` node too, and the service needs the same read and write access to it. Another program, such as `brltty`, must not be using that node.
-
-Then **reboot.** The service runs under your systemd user manager, which picks up a new group only when it restarts: a reboot, or with lingering off, a full logout. The reboot also applies the udev rule. Until then the service can't open the instrument, and says so.
-
-## 3. Install
-
-After the reboot, go back to the `beamfind` folder.
+From the `beamfind` folder:
 
 ```sh
 sh deploy/install.sh
@@ -66,6 +47,48 @@ sh deploy/install.sh
 - checks the file with `beamfindd --check` and enables `beamfind.socket` only if the check passes.
 
 It writes only under your home directory and in the clone, and needs no `sudo`. The commands it installs are in `~/.local/bin`; if that folder isn't on your `PATH` yet, add it, or open a new login shell.
+
+## 3. Give your account access
+
+Plug your instruments in and switch them on. Then:
+
+```sh
+~/.local/bin/beamfind doctor
+```
+
+It asks the running service what it can open, sends the instruments nothing and changes nothing. Each line says `ok` or `fix`, and a `fix` says what to do. Paste its lines as they are, then run `doctor` again. It exits 0 when nothing is left to fix.
+
+**The lines with `sudo` install a udev rule** that `beamfind udev-rule` writes. Beamfind never runs `sudo` itself. The rule makes your account the owner of:
+
+- the `/dev/usbtmcN` node of every USB instrument that a loaded driver knows, your own drivers in `~/.config/beamfind/instruments/` included;
+- the USB `authorized` file of each Tektronix MSO/DPO2000 and 2000B scope, which Beamfind uses to [reset the scope's USB link](#resetting-a-scopes-usb-link);
+- each serial cable you name.
+
+It works at once, also for an instrument that's plugged in already. You don't need a new group, a new login or a reboot. To read the rule first, run `beamfind udev-rule`.
+
+**A meter or an OWON load** has a serial port, `/dev/ttyUSBn` or `/dev/ttyACMn`. Beamfind can't tell what's on a cable, so the rule covers one only if you name it with `--cable`. `doctor` shows the line for each cable the service can't open. The rule finds the cable by its USB IDs and its USB serial number, so it still works if the port's number changes. A cable without a serial number is found by the USB port it's in, so keep it there. Another program, such as `brltty`, must not be using a load's port.
+
+A later `beamfind udev-rule` keeps the cables in the rule you've installed. The file says how to drop one.
+
+### Several accounts on one computer
+
+The rule gives the instruments to one account. A second account's would take them away from the first, so `beamfind udev-rule` refuses. `doctor` then gives the lines that share the instruments through a group instead. They're these, less any you don't need:
+
+```sh
+sudo groupadd --system testgear
+sudo usermod -aG testgear "$USER"
+~/.local/bin/beamfind udev-rule --group testgear --out ~/.local/share/beamfind/70-beamfind.rules \
+  && sudo install -m 0644 ~/.local/share/beamfind/70-beamfind.rules /etc/udev/rules.d/ \
+  && sudo udevadm control --reload && sudo udevadm trigger --settle
+```
+
+Each account needs the `usermod` line, then a **reboot**: the service gets a new group only when your systemd user manager starts again. A serial cable keeps the distribution's group, so add each account to that one too, such as `sudo usermod -aG dialout "$USER"`. The accounts' services don't know about each other, and a lease in one doesn't hold in the other. So never use one instrument from two accounts at once.
+
+**If you installed Beamfind with the group `testgear` before,** nothing needs to change. `doctor` says so. The two rules also work together.
+
+### Resetting a scope's USB link
+
+A USBTMC clear hung a busy MSO2024B on the bench, so Beamfind never sends a clear to this family. If a query goes unanswered, Beamfind quarantines the scope and tries once to re-authorize it by writing 0, then 1 after a pause, to `authorized`. The kernel resets the USB link without a power cycle. If recovery fails, power-cycle the scope when prompted. That loses the acquisition.
 
 ## 4. Connect Claude Code
 
@@ -112,11 +135,11 @@ claude mcp add-json --scope user beamfind '{"type": "stdio", "command": "ssh", "
 
 Run `/mcp__beamfind__setup` in Claude Code or ask Claude to set up the bench. Have the instruments in front of you. Claude checks the bench file and lists connected USB instruments without sending them commands. Confirm each model and its channels. Give Claude each instrument's own serial from its label or menus, even if it looks like the USB serial. See [supported instruments](../INSTRUMENTS.md) if a model is missing.
 
-For a **Tektronix AFG2021**, give Claude the generator's serial and trace both CH1 and Trigger Out. Check the [load and peak limits](bench-file.md#generator-wiring-and-limits) before approving them. Make sure [user lingering](#2-prepare-the-machine-once-with-sudo) is enabled for the service account so the generator timer keeps running after logout.
+For a **Tektronix AFG2021**, give Claude the generator's serial and trace both CH1 and Trigger Out. Check the [load and peak limits](bench-file.md#generator-wiring-and-limits) before approving them. Make sure [`doctor`](#3-give-your-account-access) says that the service keeps running after you log out so that the generator's timer does too.
 
-For a meter, trace the cable yourself. `bench_scan` lists cables under `serial_ports` without opening them. `can_open` reports read and write access, for USB instruments too. A null value means the node couldn't be inspected. Check [serial permissions](#2-prepare-the-machine-once-with-sudo), then scan again. Have the meter's RS-232 menu and [wiring details](meter.md#using-the-meter) handy.
+For a meter, trace the cable yourself. `bench_scan` lists cables under `serial_ports` without opening them. `can_open` reports read and write access, for USB instruments too. A null value means the node couldn't be inspected. If it's false, run [`beamfind doctor`](#3-give-your-account-access), then scan again. Have the meter's RS-232 menu and [wiring details](meter.md#using-the-meter) handy.
 
-For an **OWON OEL load**, read the model on its front panel first. Beamfind supports only the [nine OEL15, OEL30 and OEL60 models listed](../INSTRUMENTS.md#owon-oel-owon_oel-driver). An OEL85 isn't supported yet, so don't add one. Connect a USB-C data cable from the load's front port to the USB port it will stay in. The rear port isn't supported. Give Claude the load's own serial number, and check the [three bench limits](bench-file.md#load-limits-and-usb-port) against the source. Make sure [user lingering](#2-prepare-the-machine-once-with-sudo) is enabled, so the load's timer keeps running after you log out.
+For an **OWON OEL load**, read the model on its front panel first. Beamfind supports only the [nine OEL15, OEL30 and OEL60 models listed](../INSTRUMENTS.md#owon-oel-owon_oel-driver). An OEL85 isn't supported yet, so don't add one. Connect a USB-C data cable from the load's front port to the USB port it will stay in. The rear port isn't supported. Give Claude the load's own serial number, and check the [three bench limits](bench-file.md#load-limits-and-usb-port) against the source. Make sure [`doctor`](#3-give-your-account-access) says that the service keeps running after you log out, so that the load's timer does too.
 
 Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
@@ -160,9 +183,7 @@ Beamfind notices that an instrument has gone, or is back, only when it next talk
 
 **With a load on the bench,** the idle check reads its input if nobody holds it. `beamfind status --idle` and `bench_restart` do the same. That [interrupts its panel](load.md#the-loads-panel) for under a second. If the load blocks the restart, [follow the line for its state](load.md#if-the-load-doesnt-answer-or-blocks-a-restart).
 
-If your installed udev rule lacks the `05e6:2220` line, the AFG2021 line (`0699:0349`), the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
-
-Reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger` to update the device nodes, then replug the scope. A plain trigger sends a `change` event. The scope's `authorized` permissions need an `add` event.
+**If an update or a new driver adds an instrument,** your installed udev rule may not cover it yet. `sh deploy/install.sh` leaves that rule alone. After the restart, plug the instrument in and run `~/.local/bin/beamfind doctor`, which gives the lines for a new rule if you need one.
 
 ### If nothing answers after an update
 
@@ -193,6 +214,7 @@ If it still doesn't answer, `journalctl --user -u beamfind.service` says why.
 | `~/.config/beamfind/instruments/` | Drop-in drivers, if any |
 | `~/.local/state/beamfind/` | The journal, audit log, leases, limits record, meter mismatch records and bench-file history |
 | `$XDG_RUNTIME_DIR/beamfind/mcp.sock` | The socket |
+| `/etc/udev/rules.d/70-beamfind-<account>.rules` | The udev rule for your account, or `70-beamfind.rules` for a group. You install it with `sudo`. `beamfind udev-rule` writes it first, beside `current` |
 
 ## How it works
 
@@ -240,6 +262,8 @@ flowchart LR
   - `beamfind safe [--json]` runs `bench_safe`, skipping the meter. It exits 0 only when Beamfind confirms that every switchable output is off. **Success does not mean electrical isolation.** The summary lists the generator's Trigger Out, which keeps pulsing unless the generator is in DC mode.
   - `beamfind log [-n N] [--json]`: the newest audit records.
   - `beamfind restart [--force]`: promote a pending release, or restart the current one, only when the bench is idle.
+  - `beamfind doctor`: whether the service can open what's plugged in, and what to paste if it can't. It exits 0 only if nothing is left to fix.
+  - `beamfind udev-rule [--out FILE] [--cable PORT ...] [--group NAME]`: the udev rule that gives your account, or a group, the instruments. It installs nothing.
 
 ## Limitations
 
