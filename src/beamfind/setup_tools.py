@@ -861,12 +861,13 @@ class IdentifyResult(ToolResult):
 
 
 def _ask(
-    app: App, session: str, usb_path: str, devnum: int, notes: list[str]
+    app: App, session: str, named: DeviceToAsk | UsbDevice, notes: list[str]
 ) -> tuple[UsbDevice, FirstContact, float | None]:
-    """Ask the one device numbered ``devnum`` at ``usb_path`` who it is. This is the only
-    caller of ``first_contact``, so every rule on what setup may send is here. One that
-    has said so since it was plugged in is sent nothing: its answer comes from the record,
-    with the time it gave it.
+    """Ask the one device ``named`` who it is: the one with its USB path and devnum, or,
+    for an addition, the very device that it found. This is the only caller of
+    ``first_contact``, so every rule on what setup may send is here. One that has said so
+    since it was plugged in is sent nothing: its answer comes from the record, with the
+    time it gave it.
 
     NothingSent, with why, unless a loaded driver claims it and it's neither in the bench
     file, nor a worker's, nor one that isn't asked again. ``notes`` gets what couldn't be
@@ -878,18 +879,19 @@ def _ask(
         raise NothingSent(
             "Beamfind is running a simulation, so there's no real USB instrument to ask."
         )
-    _may_be_asked(app, _find_again(root, usb_path, devnum)[0])
+    usb_path, devnum = named.usb_path, named.devnum
+    _may_be_asked(app, _find_again(root, named)[0])
     with app.device_locks.held(usb_path, devnum):
         if app.draining:
             raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
-        device, node = _find_again(root, usb_path, devnum)
+        device, node = _find_again(root, named)
         drivers = _may_be_asked(app, device)
         if (before := _said_before(app, device, drivers)) is not None:
             return device, *before
         record = app.setup_record
         # On record first, so that it stands whatever happens once a byte is out.
         try:
-            before = record.begin(device, partial(_find_again, root, usb_path, devnum))
+            before = record.begin(device, partial(_find_again, root, named))
         except RecordUnreadable as e:
             raise _unreadable(record.path, e) from e
         except OSError as e:
@@ -985,12 +987,17 @@ def _unreadable(path: Path, error: RecordUnreadable) -> NothingSent:
     )
 
 
-def _find_again(root: Path, usb_path: str, devnum: int) -> tuple[UsbDevice, DeviceNode]:
-    """The device the call names, as sysfs has it now, and its node."""
+def _find_again(
+    root: Path, named: DeviceToAsk | UsbDevice
+) -> tuple[UsbDevice, DeviceNode]:
+    """The device ``named`` means (``_ask``), as sysfs has it now, and its node."""
+    path, devnum = named.usb_path, named.devnum
     try:
-        device = SysfsUsb(root).device_at(usb_path)
+        device = SysfsUsb(root).device_at(path)
         if device is None or device.devnum != devnum:
-            raise DeviceGone(f"USB path {usb_path} no longer has device {devnum}")
+            raise DeviceGone(f"USB path {path} no longer has device {devnum}")
+        if isinstance(named, UsbDevice) and device != named:
+            raise DeviceGone(f"USB path {path} has another instrument now")
         return device, usbtmc_on(device, sysfs_root=root)
     except (DeviceGone, DiscoveryError, OSError, ValueError) as e:
         raise NothingSent(
@@ -1059,7 +1066,7 @@ def _entry_for(app: App, config: BenchConfig, device: UsbDevice) -> str | None:
 def _identify_one(
     app: App,
     session: str,
-    named: DeviceToAsk,
+    named: DeviceToAsk | UsbDevice,
     taken: set[str],
     unrecorded: list[str] | None = None,
 ) -> AskedDevice:
@@ -1074,7 +1081,7 @@ def _identify_one(
         product=_product(app, named),
     )
     try:
-        device, found, at = _ask(app, session, named.usb_path, named.devnum, notes)
+        device, found, at = _ask(app, session, named, notes)
     except AnswerRefused as e:
         if e.error_left:
             notes.append(
@@ -1139,7 +1146,7 @@ def _identify_one(
     )
 
 
-def _product(app: App, named: DeviceToAsk) -> str | None:
+def _product(app: App, named: DeviceToAsk | UsbDevice) -> str | None:
     """The USB product name of the device the call means, if it's still there."""
     if app.scan_root is None:
         return None
@@ -1773,9 +1780,8 @@ def _ask_to_add(
     notes for the result, and those of them that a refusal needs too: the errors that
     asking took out, and what couldn't be recorded. ToolError if it can't be asked or
     gave no usable answer."""
-    named = DeviceToAsk(usb_path=device.usb_path, devnum=device.devnum)
     unrecorded: list[str] = []
-    asked = _identify_one(app, session, named, set(), unrecorded)
+    asked = _identify_one(app, session, device, set(), unrecorded)
     if asked.outcome != "identified":
         raise ToolError(f"{UNCHANGED} {asked.line()}")
     taken_out = [*filter(None, [asked.taken_out()])]

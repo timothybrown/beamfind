@@ -651,10 +651,11 @@ async def test_an_add_that_isnt_what_the_instrument_says_is_refused(
         assert new.received == [b"*IDN?\n"]
 
 
-async def test_an_add_asks_an_instrument_plugged_in_since(tmp_path, bus):
-    """Another one is in its place, with its USB serial. Another call can change limits
-    while the add waits for its answer. Errors that the question took out of an AFG's
-    list are given, also when the add is refused."""
+async def test_an_add_asks_an_instrument_plugged_in_since(tmp_path, bus, monkeypatch):
+    """Another one is in its place, with its USB serial. One of another kind that comes
+    as the add is about to ask gets nothing, though it has the same number. Another call
+    can change limits while the add waits for its answer. Errors that the question took
+    out of an AFG's list are given, also when the add is refused."""
     path = example_path(tmp_path)
     ids = {**AFG, "serial": "A1"}
     bus.plug(0, "2-1", SimTekAFG(serial="C000001"), **ids)
@@ -674,10 +675,22 @@ async def test_an_add_asks_an_instrument_plugged_in_since(tmp_path, bus):
         return await client.call_tool("bench_file_edit", call)
 
     lowered = []
+    supplied, ask = supply(), setup_tools._ask_to_add
+
+    def swapped(*args):
+        bus.replug(0, "2-1", supplied, devnum=94, serial="A1")
+        return ask(*args)
+
     async with served(path) as (app, client):
         app.scan_root = bus.root
         await settle(app)
         await identify(client, "2-1")
+        bus.replug(0, "2-1", SimTekAFG(), devnum=94, **ids)
+        with monkeypatch.context() as as_it_asks:
+            as_it_asks.setattr(setup_tools, "_ask_to_add", swapped)
+            refused = await add(client, "C000001")
+        assert refused.is_error and "another instrument now" in text(refused)
+        assert supplied.received == []
         for devnum, serial in ((95, "C000001"), (96, "C000002")):
             other = SimTekAFG(serial="C000002")
             other.handle(b"NONSENSE\n")
