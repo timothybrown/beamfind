@@ -40,6 +40,8 @@ SERIAL_FIELDS = (
     "stop_bits",
     "flow_control",
 )
+# Those that must match the instrument's own.
+LINE_FIELDS = SERIAL_FIELDS[2:]
 # The fields that are None unless the unit's driver uses them. None is never written
 # into a unit's table, nor shown as a value.
 OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack", "usb_port")

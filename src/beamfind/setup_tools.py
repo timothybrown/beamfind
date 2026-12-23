@@ -31,7 +31,8 @@
   in is asked once, through ``_ask``. That happens between two runs of the edit's steps,
   with neither the writer nor the setup tools' thread held, and the second run checks
   everything again. One that isn't asked again can't be added, since its worker would
-  ask it.
+  ask it. A serial instrument's addition, or its move to another port, never opens the
+  port (``_check_port``), and isn't checked until ``PORT_RECORDS``.
 - **A removal of a unit with outputs** runs as an item on its worker, which reads
   every output off first (``Driver.outputs_not_off``), before anything touches the
   disk, so a stalled disk never holds back a turn-off queued behind it on that
@@ -99,6 +100,7 @@ from beamfind.benchfile import (
     unit_tables,
 )
 from beamfind.config import (
+    LINE_FIELDS,
     OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
@@ -151,6 +153,7 @@ from beamfind.transports.discovery import (
     SysfsUsb,
     UsbDevice,
     _usb_device_above,
+    find_serial,
     find_usbtmc,
     list_usbtmc,
     serial_matches,
@@ -1616,6 +1619,10 @@ def _no_absent(fields: dict[str, Any], what: str) -> None:
 
 
 UNCHANGED = "The bench file is unchanged."
+# Whether a serial instrument's addition or move needs what its port said on record. The
+# call that makes such records, bench_identify_port, turns this on: before it exists,
+# nothing could be added.
+PORT_RECORDS = False
 
 
 def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]:
@@ -1629,8 +1636,12 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
     a note says, unless it's one that isn't asked again."""
     root = app.scan_root
     cls, entry = type(driver), driver.unit
-    if root is None or cls.transport_kind == "serial":
-        return []  # a simulation, or a port that an addition never opens
+    if root is None:  # a simulation
+        return []
+    if cls.transport_kind == "serial":
+        if PORT_RECORDS and declared_sequence(cls) is not None:
+            _check_port(app, driver, root)
+        return []
 
     def finds(device: UsbDevice | None) -> bool:
         """Whether the entry's connection would find ``device``. With no USB IDs to go
@@ -1690,6 +1701,37 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
         return device
     _check_reply(driver, said.reply, device.usb_path)
     return []
+
+
+def _check_port(app: App, driver: Driver, root: Path) -> None:
+    """Refuse a serial instrument's entry unless what's on its port, asked through its
+    driver with its line settings since the cable was plugged in, is what the entry says.
+    It opens nothing: an addition's prompt doesn't show what opening the port does."""
+    cls, entry = type(driver), driver.unit
+    try:
+        node = find_serial(
+            entry.usb_vid,
+            entry.usb_pid,
+            entry.usb_serial or None,
+            usb_port=entry.usb_port,
+            sysfs_root=root,
+        )
+        cable = None if node is None else SysfsUsb(root).device_at(node.usb_path)
+    except (DiscoveryError, OSError, ValueError) as e:
+        raise ToolError(f"{UNCHANGED} Beamfind can't find its cable: {e}") from e
+    if cable is None:
+        raise ToolError(f"{UNCHANGED} Its USB-serial cable isn't plugged in.")
+    said = _answer_on_record(app, cable)
+    line = {name: getattr(entry, name) for name in LINE_FIELDS}
+    if said is None or said.driver != cls.model or said.line != line:
+        raise ToolError(
+            f"{UNCHANGED} Nothing has said who it is on the cable at USB path"
+            f" {cable.usb_path} since it was plugged in, through the {cls.model} driver"
+            " with these line settings.",
+            next_step="call bench_identify_port with the same port, driver and line"
+            " settings, then try again",
+        )
+    _check_reply(driver, said.reply, cable.usb_path)
 
 
 def _loaded_for(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
@@ -1948,6 +1990,9 @@ def _write(
         if isinstance(checked, UsbDevice):
             return checked
         notes = checked
+    elif plan.action == "change" and "usb_port" in plan.after and PORT_RECORDS:
+        driver = _driver_class(app, new.driver)(new, sleep=app.sleep)
+        _check_against_instrument(app, driver)
     elif plan.action == "remove" and old is not None and old.limits:
         # An earlier edit may have added or replaced this instrument since startup.
         driver = app.drivers.get(unit)

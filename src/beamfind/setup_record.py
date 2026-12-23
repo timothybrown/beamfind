@@ -78,7 +78,9 @@ class _Strict(BaseModel):
 class Asked(_Strict):
     """What came of asking ``device`` while the computer was on its ``boot``. ``driver``,
     ``reply`` and ``at`` are a found one's: the driver that knows it, its ``*IDN?`` reply
-    as it was read and when that was, in seconds since the epoch. ``maker``, ``model`` and ``firmware`` are what one said that Beamfind
+    as it was read and when that was, in seconds since the epoch. ``line`` has the line
+    settings (``LINE_FIELDS``) that a serial port was asked with; its ``device`` is the
+    cable. ``maker``, ``model`` and ``firmware`` are what one said that Beamfind
     can't use, without its serial."""
 
     device: UsbDevice
@@ -87,6 +89,7 @@ class Asked(_Strict):
     driver: str | None = None
     reply: str | None = None
     at: float | None = None
+    line: dict[str, str | int] | None = None
     maker: str | None = None
     model: str | None = None
     firmware: str | None = None
