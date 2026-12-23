@@ -1805,10 +1805,11 @@ MUTANTS = (
         (
             (
                 "tests/instruments/test_supply_cap_notices.py"
-                "::test_a_raise_does_not_move_a_cap_once_its_channel_is_live[2230]"
+                "::test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off"
+                "[2230-live-down]"
             ),
         ),
-        'assert sim.channels["CH1"].vlimit == 6',
+        "assert (cap.vlimit, cap.vlimit_on) == (found, True)",
     ),
     Mutant(
         "SUPPLY_CONFIGURE_LIVE",

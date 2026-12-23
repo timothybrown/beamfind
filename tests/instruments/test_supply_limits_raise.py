@@ -264,15 +264,51 @@ async def test_raise_refused_on_live_or_unknown(bench, capped, case):
             assert "the raise was never applied" in json.dumps(op["outcome_detail"])
 
 
-async def test_raise_refused_when_its_cap_cannot_be_read(bench, capped):
+@pytest.mark.parametrize("unread", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+async def test_raise_refused_when_its_cap_cannot_be_read(bench, capped, unread):
     async with bench() as (app, sim, path, client):
         original = path.read_bytes()
-        sim.garble_next("VOLTAGE:LIMIT?")
+        sim.garble_next(unread)
         result = await raise_to(app, client, {capped: {"volts": 5.0}})
         assert result.is_error
         assert f"{capped}'s cap couldn't be read" in text(result), text(result)
         assert UNCHANGED in text(result)
         no_change(app, path, original)
+
+
+@pytest.mark.parametrize(
+    ("read", "then"),
+    [
+        ((3.6, False), (3.6, True)),
+        ((3.6, True), (3.6, False)),
+        ((3.6, True), (3, True)),
+    ],
+    ids=["switched on", "switched off", "lowered"],
+)
+@pytest.mark.parametrize(
+    "change", [{"volts": 5.0}, {"supply_volts_cap": False}], ids=["move", "drop"]
+)
+async def test_raise_refused_when_the_panel_changes_its_cap(
+    bench, capped, change, read, then
+):
+    """The cap changes once the intent is written. It isn't the cap that the raise
+    was checked against, so it stays as the panel set it."""
+    async with bench() as (app, sim, path, client):
+        original = path.read_bytes()
+        sim.panel_set_vlimit(capped, *read)
+        intent = app.journal.intent
+
+        def then_change(*args, **kwargs):
+            op_id = intent(*args, **kwargs)
+            sim.panel_set_vlimit(capped, *then)
+            return op_id
+
+        app.journal.intent = then_change
+        mark = len(sim.sent)
+        result = await raise_to(app, client, {capped: change})
+        assert result.is_error and f"{capped}'s cap read" in text(result), text(result)
+        assert cap_writes(sim, mark) == [] and cap(sim, capped) == then
+        no_change(app, path, original, journaled=True)
 
 
 async def test_raise_switches_a_cap_off(bench, capped):
@@ -560,6 +596,66 @@ async def test_raise_then_restart_is_no_hand_raise(bench, tmp_path):
         assert again.drivers["supply"].ceilings("CH1").volts == 12.0
         status = await client.call_tool("supply_status", {})
         assert not any("by hand" in n for n in status.structured_content["notices"])
+
+
+async def raised_by_hand(bench, path) -> tuple[list[str], dict]:
+    """Start again on the bench file as it is: what both status tools say was raised
+    by hand, and the limits in force."""
+    async with bench(path=path) as (app, _sim, _path, client):
+        report = (await client.call_tool("bench_status", {})).structured_content
+        status = (await client.call_tool("supply_status", {})).structured_content
+        [shown, again] = (
+            [n for n in notices if "by hand" in n]
+            for notices in (report["units"][0]["notices"], status["notices"])
+        )
+        assert shown == again
+        return shown, in_force(app)
+
+
+async def test_stale_editor_save_noticed(bench, capped):
+    """After a lower, the file's old bytes are written back, as an editor saving a
+    stale buffer would."""
+    async with bench() as (_app, _sim, path, client):
+        original = path.read_bytes()
+        limits = {"CH1": {"volts": 5.0}, capped: {"volts": 3.0}}
+        lowered = await client.call_tool(LOWER, {"limits": limits})
+        assert not lowered.is_error, text(lowered)
+        assert path.read_bytes() != original
+    path.write_bytes(original)
+    lines, limits = await raised_by_hand(bench, path)
+    assert lines == [
+        "CH1 volts raised by hand: 5.0 → 5.5",
+        f"{capped} volts raised by hand: 3.0 → 3.6",
+    ]
+    assert (limits["CH1"]["volts"], limits[capped]["volts"]) == (5.5, 3.6)
+
+
+async def test_hand_edits_noticed_at_start(bench, capped):
+    """After a lower, a limit and a managed cap are taken out of the file by hand.
+    Until a restart loads that, the lowered limits stay in force and no limit can be
+    changed."""
+    async with bench() as (app, _sim, path, client):
+        lowered = await client.call_tool(LOWER, {"limits": {"CH1": {"volts": 5.0}}})
+        assert not lowered.is_error, text(lowered)
+        edited = path.read_text()
+        for was, now in (
+            ("CH1 = { volts = 5.0,", 'CH1 = { volts = "none",'),
+            ("supply_volts_cap = true", "supply_volts_cap = false"),
+        ):
+            assert edited.count(was) == 1, (was, edited)
+            edited = edited.replace(was, now)
+        path.write_text(edited)
+        refused = await client.call_tool(LOWER, {"limits": {"CH1": {"amps": 0.4}}})
+        assert refused.is_error and "changed on disk" in text(refused)
+        assert len(app.journal.operations()) == 1
+        assert in_force(app)["CH1"]["volts"] == 5.0
+    lines, limits = await raised_by_hand(bench, path)
+    assert lines == [
+        'CH1 volts raised by hand: 5.0 → "none"',
+        f"{capped} supply_volts_cap raised by hand: true → false",
+    ]
+    assert limits["CH1"]["volts"] == "none"
+    assert limits[capped]["supply_volts_cap"] is False
 
 
 async def test_last_approvals_per_tool(bench):
@@ -1157,7 +1253,9 @@ async def test_a_garbled_cap_read_back_stands_when_a_turn_off_waits(
 # A next step names no target it can't stand behind (fix round 2)
 
 
-def garble_caps_after_the_rename(app, sim, capped, *, read_back: bool):
+def garble_caps_after_the_rename(
+    app, sim, capped, *, read_back: bool, unread="VOLTAGE:LIMIT?"
+):
     """Garble the follow's cap reading once the file is written, and with
     ``read_back`` the read-back's too. Returns a function that undoes it."""
     driver = app.drivers["supply"]
@@ -1165,7 +1263,7 @@ def garble_caps_after_the_rename(app, sim, capped, *, read_back: bool):
 
     def commit_then_garble(*args):
         written = commit(*args)
-        sim.garble_next("VOLTAGE:LIMIT?")
+        sim.garble_next(unread)
         return written
 
     def garble_then_read(ctx, channels):
@@ -1190,14 +1288,20 @@ async def follow_the_step(app, client, capped, to: float) -> None:
     assert not again.is_error, text(again)
 
 
-async def test_a_cap_unread_in_the_follow_gets_the_step_of_its_read_back(bench, capped):
-    """The follow can't read a 2 V cap, kept tighter than the old 3.6 V limit,
-    but the read-back reads it: the step names 2 V, from that reading, not the old
-    limit, and following it moves the cap (Sol's reproduction)."""
+@pytest.mark.parametrize("unread", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
+async def test_a_cap_unread_in_the_follow_gets_the_step_of_its_read_back(
+    bench, capped, unread
+):
+    """The follow can't read a 2 V cap, kept tighter than the old 3.6 V limit, or
+    can't read whether it is on. But the read-back reads it: the step names 2 V, from
+    that reading, not the old limit, and following it moves the cap (Sol's
+    reproduction)."""
     async with bench() as (app, sim, _path, client):
         sim.panel_set_vlimit(capped, 2.0, True)
         sim.panel_set(capped, volts=1.0, amps=0.1)
-        undo = garble_caps_after_the_rename(app, sim, capped, read_back=False)
+        undo = garble_caps_after_the_rename(
+            app, sim, capped, read_back=False, unread=unread
+        )
         try:
             first = await raise_to(app, client, {capped: {"volts": 5.0}})
         finally:
@@ -1270,16 +1374,18 @@ async def test_a_kept_caps_step_lists_none_of_the_calls_checks(bench, capped):
 # round 3)
 
 
-@pytest.mark.parametrize("case", ["kept", "deferred", "stopped", "unread"])
+@pytest.mark.parametrize(
+    "case", ["kept", "deferred", "stopped", "unread", "state unread"]
+)
 @pytest.mark.parametrize("volts", ["none", 5.0])
 async def test_a_raise_that_drops_the_cap_finishes_after_the_rename(
     bench, capped, session, case, volts
 ):
     """A raise that stops managing the cap, to a number or to "none", gets past
     the rename on every path that leaves the cap: one kept tighter, one a
-    waiting turn-off deferred or stopped, one the follow couldn't read. Its
-    result and journal say done, and no notice shows "none" as a voltage
-    (Astra's reproduction, with that last check added)."""
+    waiting turn-off deferred or stopped, one whose value or state the follow
+    couldn't read. Its result and journal say done, and no notice shows "none" as a
+    voltage (Astra's reproduction, with that last check added)."""
     async with bench() as (app, sim, path, client):
         panel_on(sim, "CH1")
 
@@ -1291,8 +1397,11 @@ async def test_a_raise_that_drops_the_cap_finishes_after_the_rename(
         if case == "kept":
             sim.panel_set_vlimit(capped, 2.0, True)
             result = await write()
-        elif case == "unread":
-            undo = garble_caps_after_the_rename(app, sim, capped, read_back=False)
+        elif case.endswith("unread"):
+            query = "VOLTAGE:LIMIT" + (":STATE?" if case == "state unread" else "?")
+            undo = garble_caps_after_the_rename(
+                app, sim, capped, read_back=False, unread=query
+            )
             try:
                 result = await write()
             finally:
@@ -1316,7 +1425,7 @@ async def test_a_raise_that_drops_the_cap_finishes_after_the_rename(
         assert not result.is_error, text(result)
         assert op["status"] == "done", op
         followed = op["outcome_detail"]["followed"][capped]
-        assert followed == ("left" if case == "unread" else case), op
+        assert followed == ("left" if case.endswith("unread") else case), op
         assert "none V" not in text(result), text(result)
 
 

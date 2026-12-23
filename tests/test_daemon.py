@@ -35,10 +35,12 @@ from pathlib import Path
 import anyio
 import pytest
 import test_server as srv
+from conftest import LIMITS_2220, WIRING_2220
 from mcp import Client
+from test_bench_tools import quarantine
 from test_server import RESTARTING, settle, sim_on, text, wait_for
 
-from beamfind import daemon
+from beamfind import __version__, daemon
 from beamfind.app import App
 from beamfind.client import UnixSocketTransport
 from beamfind.config import load_bench
@@ -411,63 +413,47 @@ def test_check_mode(tmp_path, daemons):
     assert not (tmp_path / "unused").exists()
 
 
-BROKEN = "raise RuntimeError('broken on purpose')\n"
-
-
-@pytest.fixture
-def never_serves(monkeypatch) -> None:
-    """A start that should have been refused ends at once with exit 0, rather than
-    serving for ever."""
-
-    async def served(*args) -> int:
-        return daemon.EXIT_OK
-
-    monkeypatch.setattr(daemon, "_service", served)
-
-
 @pytest.mark.parametrize(
-    ("bench", "mode", "named"),
+    ("contents", "named"),
     [
-        ("[units.supply\n", "--check", "line 1"),
+        ("[units.supply\n", "line 1"),  # a syntax error: the file, then the line
         (
-            '[units.supply]\ndriver = "keithley2230"\n',
-            "--check",
-            "units.supply.usb_serial",
+            'state_dir = "{state}"\n[units.supply]\ndriver = "keithley2230"\n',
+            "units.supply.usb_serial",  # a content error: the field's path
         ),
-        ("an unknown driver", "--check", "'nosuch'"),
-        ("no file", "--check", "can't read it"),  # never the shipped example instead
-        ("no file", "--simulate", "can't read it"),
-        ("a broken drop-in", "--check", "broken on purpose"),
-        ("a broken drop-in", "--simulate", "broken on purpose"),
-        ("no socket named", "--simulate", "socket_path"),
+        (None, "'nosuch'"),  # a unit naming a driver there isn't
     ],
 )
-@pytest.mark.usefixtures("never_serves")
-def test_a_service_that_cant_start_says_why(
-    tmp_path, capsys, monkeypatch, short_socket_path, bench, mode, named
-):
-    """Exit 2, naming the file and the fault, before it makes a socket or a state
-    folder. With no --config, the bench file is the one in the home folder."""
-    home = tmp_path / "home"
-    monkeypatch.setenv("HOME", str(home))
-    driver = "nosuch" if bench == "an unknown driver" else None
-    at_fault = config = write_bench(tmp_path, driver=driver)
-    args = [mode, "--config", str(config), "--socket", str(short_socket_path)]
-    if bench.startswith("["):
-        config.write_text(bench)
-    elif bench == "no file":
-        at_fault = home / ".config" / "beamfind" / "bench.toml"
-        args = [mode, "--socket", str(short_socket_path)]
-    elif bench == "a broken drop-in":
-        at_fault = drop_in(config, "broken.py", BROKEN)
-    elif bench == "no socket named":
-        at_fault, args = "--socket", args[:3]
-    assert daemon.main(args) == 2
+def test_check_mode_bad_config_exits_2(tmp_path, capsys, contents, named):
+    """A malformed bench file fails --check, naming the file and
+    then the line or the field."""
+    if contents is None:
+        path = write_bench(tmp_path, driver="nosuch")
+    else:
+        path = tmp_path / "bench.toml"
+        path.write_text(contents.replace("{state}", str(tmp_path / "state")))
+    assert daemon.main(["--check", "--config", str(path)]) == 2
     err = capsys.readouterr().err
-    assert str(at_fault) in err
+    assert str(path) in err
     assert named in err
-    assert not short_socket_path.exists()
-    assert not (tmp_path / "state").exists() and not home.exists()
+    assert not (tmp_path / "state").exists()
+
+
+def test_start_up_errors_keep_their_order_and_context(tmp_path, capsys, monkeypatch):
+    """The bench file is read before the test-only variables are looked at, and a
+    unit the App can't build is a start-up error naming the bench file."""
+    monkeypatch.setenv(daemon.KILL_AFTER_ENV, "OUTPut:STATe")
+    missing = tmp_path / "nowhere" / "bench.toml"
+    assert daemon.main(["--check", "--config", str(missing)]) == 2
+    err = capsys.readouterr().err
+    assert f"{missing}: can't read it" in err
+    assert "is ignored without --simulate" not in err
+
+    path = write_bench(tmp_path, driver="nosuch")
+    assert daemon.main(["--check", "--config", str(path)]) == 2
+    err = capsys.readouterr().err
+    ignored = err.index(f"{daemon.KILL_AFTER_ENV} is ignored without --simulate")
+    assert ignored < err.index(f"can't start with {path}: instrument supply: ")
 
 
 def limits_bench(tmp_path: Path, limits: dict[str, dict | None]) -> Path:
@@ -577,24 +563,101 @@ def test_check_lists_quantities_without_limits(tmp_path, capsys):
     assert len(capsys.readouterr().out.splitlines()) == 1
 
 
-@pytest.mark.parametrize(
-    "option", ["--drain-s=-1", "--drain-s=nan", "--drain-s=inf", "--sim-state=sim"]
-)
-def test_a_bad_option_is_refused(tmp_path, option):
-    """``--sim-state`` without ``--simulate`` would start on the real instruments."""
+@pytest.fixture
+def never_serves(monkeypatch) -> None:
+    """A start that should have been refused ends at once with exit 0, rather than
+    serving for ever."""
+
+    async def served(*args) -> int:
+        return daemon.EXIT_OK
+
+    monkeypatch.setattr(daemon, "_service", served)
+
+
+@pytest.mark.parametrize("mode", [["--check"], ["--simulate"]])
+@pytest.mark.usefixtures("never_serves")
+def test_missing_config_exits_2(tmp_path, capsys, short_socket_path, mode):
+    """A missing bench file is a ConfigError, "can't read it"; the
+    daemon never falls back to the example, and binds nothing."""
+    missing = tmp_path / "nowhere" / "bench.toml"
+    args = [*mode, "--config", str(missing), "--socket", str(short_socket_path)]
+    assert daemon.main(args) == 2
+    err = capsys.readouterr().err
+    assert f"{missing}: can't read it" in err
+    assert "example" not in err
+    assert not short_socket_path.exists()
+
+
+@pytest.mark.parametrize("mode", ["--check", "--simulate"])
+@pytest.mark.usefixtures("never_serves")
+def test_the_default_config_is_in_the_home_folder(
+    tmp_path, monkeypatch, capsys, short_socket_path, mode
+):
+    """It is never the shipped example instead, and the folder isn't made."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    assert daemon.main([mode, "--socket", str(short_socket_path)]) == 2
+    err = capsys.readouterr().err
+    assert f"{home / '.config' / 'beamfind' / 'bench.toml'}: can't read it" in err
+    assert not home.exists() and not short_socket_path.exists()
+
+
+def test_bad_options_exit_2(tmp_path, capsys):
     config = write_bench(tmp_path)
-    with pytest.raises(SystemExit) as exited:
-        daemon.main([option, "--check", "--config", str(config)])
-    assert exited.value.code == 2
+    for args in (
+        ["--sim-state", str(tmp_path / "sim")],  # --sim-state needs --simulate
+        ["--drain-s", "-1"],
+        ["--drain-s", "nan"],
+        ["--drain-s", "inf"],
+    ):
+        with pytest.raises(SystemExit) as exited:
+            daemon.main([*args, "--check", "--config", str(config)])
+        assert exited.value.code == 2
+    assert not (tmp_path / "state").exists()
+
+
+def test_print_permissions_lists_no_marked_tool(tmp_path, capsys):
+    config = write_bench(tmp_path)
+    assert daemon.main(["--print-permissions", "--config", str(config)]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert list(printed) == ["permissions"]
+    assert list(printed["permissions"]) == ["allow"]
+    allow = printed["permissions"]["allow"]
+    specs = App(load_bench(config)).registry.specs()
+    assert allow == [f"mcp__beamfind__{s.name}" for s in specs if not s.marked]
+    marked = {f"mcp__beamfind__{s.name}" for s in specs if s.marked}
+    assert {"mcp__beamfind__supply_output_on", "mcp__beamfind__bench_arm"} <= marked
+    assert not marked & set(allow)
+    assert "mcp__beamfind__*" not in allow
+    assert not (tmp_path / "state").exists()  # it created nothing
 
 
 def test_a_drop_in_driver_is_loaded(tmp_path, capsys):
-    """From the instruments folder beside the bench file, by every offline mode."""
+    """Design 6: drivers dropped into the instruments folder beside the bench file
+    (on the laptop ~/.config/beamfind/instruments/) are loaded."""
     config = write_bench(tmp_path, driver="dropin2230")
+    assert daemon.main(["--check", "--config", str(config)]) == 2
+    assert "'dropin2230'" in capsys.readouterr().err  # not without the file
     drop_in(config, "bench2230.py", DROP_IN)
-    for mode in ("--check", "--print-permissions"):
-        assert daemon.main([mode, "--config", str(config)]) == 0
-    assert '"mcp__beamfind__supply_status"' in capsys.readouterr().out
+    checked = daemon.main(["--check", "--config", str(config)])
+    assert checked == 0, capsys.readouterr().err
+    assert "1 instrument(s) (supply)" in capsys.readouterr().out
+    assert daemon.main(["--print-permissions", "--config", str(config)]) == 0
+    allow = json.loads(capsys.readouterr().out)["permissions"]["allow"]
+    assert "mcp__beamfind__supply_status" in allow
+
+
+@pytest.mark.usefixtures("never_serves")
+def test_a_broken_drop_in_driver_fails_start_up(tmp_path, capsys, short_socket_path):
+    config = write_bench(tmp_path)
+    broken = drop_in(config, "broken.py", "raise RuntimeError('broken on purpose')\n")
+    for mode in (["--check"], ["--simulate", "--socket", str(short_socket_path)]):
+        assert daemon.main([*mode, "--config", str(config)]) == 2
+        err = capsys.readouterr().err
+        assert str(broken) in err
+        assert "broken on purpose" in err
+    assert not short_socket_path.exists()
+    assert not (tmp_path / "state").exists()  # nothing was started
 
 
 # The socket: activated
@@ -625,61 +688,129 @@ async def test_adopts_a_bound_listening_socket(tmp_path, daemons, short_socket_p
         listener.close()
 
 
-def test_only_a_listening_socket_is_adopted(short_socket_path):
-    """The one systemd passes is closed on exec and its variables are cleared. A
-    connected socket in its place is refused."""
+def test_adoption_takes_fd_3_and_cleans_the_environment(short_socket_path):
     listener = listening(short_socket_path)
-    pair = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    activation = {"LISTEN_PID": str(os.getpid()), "LISTEN_FDS": "1"}
     fd = os.dup(listener.fileno())
+    os.set_inheritable(fd, True)
+    environ = {
+        "LISTEN_PID": str(os.getpid()),
+        "LISTEN_FDS": "1",
+        "LISTEN_FDNAMES": "beamfind.socket",
+        "PATH": "/usr/bin",
+    }
+    adopted = daemon.adopt_socket(environ, fd)
     try:
-        with pytest.raises(daemon.StartError, match="isn't listening"):
-            daemon.adopt_socket(dict(activation), pair[0].fileno())
-        os.set_inheritable(fd, True)
-        environ = activation | {"PATH": "/usr/bin"}
-        adopted = daemon.adopt_socket(environ, fd)
         assert adopted.fileno() == fd
-        assert not os.get_inheritable(fd)
+        assert adopted.family == socket.AF_UNIX
+        assert adopted.type == socket.SOCK_STREAM
+        assert not os.get_inheritable(fd)  # close-on-exec
         assert environ == {"PATH": "/usr/bin"}
-        adopted.close()
     finally:
-        for sock in (listener, *pair):
-            sock.close()
+        adopted.close()
+        listener.close()
 
 
 @pytest.mark.parametrize(
     ("pid", "fds", "named"),
     [
         ("1", "1", "LISTEN_PID"),  # another process's
+        ("", "1", "LISTEN_PID"),
         ("{pid}", None, "LISTEN_FDS"),
+        ("{pid}", "0", "LISTEN_FDS"),
         ("{pid}", "2", "LISTEN_FDS"),
+        ("{pid}", " 1", "LISTEN_FDS"),
     ],
 )
 @pytest.mark.usefixtures("never_serves")
-def test_wrong_activation_variables_are_refused(
+def test_activation_variables_are_checked(
     tmp_path, monkeypatch, capsys, short_socket_path, pid, fds, named
 ):
-    """Exit 2, naming the variable, and the daemon binds no socket of its own."""
+    """Checked before fd 3 is looked at: the exit is 2, naming the variable, and the
+    daemon never binds a socket of its own."""
     monkeypatch.setenv("LISTEN_PID", pid.format(pid=os.getpid()))
-    monkeypatch.delenv("LISTEN_FDS", raising=False)
-    if fds is not None:
+    if fds is None:
+        monkeypatch.delenv("LISTEN_FDS", raising=False)
+    else:
         monkeypatch.setenv("LISTEN_FDS", fds)
     config = write_bench(tmp_path)
     args = ["--simulate", "--config", str(config), "--socket", str(short_socket_path)]
     assert daemon.main(args) == 2
     assert named in capsys.readouterr().err
     assert not short_socket_path.exists()
+    assert not (tmp_path / "state").exists()
+
+
+async def test_bad_activation_exits_2_without_binding(
+    tmp_path, daemons, short_socket_path
+):
+    config = write_bench(tmp_path)
+    listener = listening(short_socket_path)
+    own = short_socket_path.with_name("own.sock")
+    try:
+        process = daemons(
+            "--simulate",
+            "--config",
+            str(config),
+            "--socket",
+            str(own),
+            fd=listener.fileno(),
+            activate="LISTEN_PID=$$ LISTEN_FDS=2",
+        )
+        assert await process.exited() == 2
+        assert "LISTEN_FDS" in process.stderr()
+        assert not own.exists()
+        assert can_connect(short_socket_path)  # systemd's socket is untouched
+    finally:
+        listener.close()
+
+
+@pytest.mark.parametrize("kind", ["socketpair", "datagram", "file", "closed"])
+async def test_socketpair_refused_as_activation_socket(
+    tmp_path, daemons, short_socket_path, kind
+):
+    """fd 3 must be a listening AF_UNIX stream socket: a connected socketpair end, a
+    datagram socket, a file or no descriptor at all is refused with exit 2."""
+    config = write_bench(tmp_path)
+    keep: list = []
+    if kind == "socketpair":
+        keep = list(socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM))
+        fd = keep[0].fileno()
+    elif kind == "datagram":
+        keep = [socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)]
+        keep[0].bind(str(short_socket_path.with_name("dgram.sock")))
+        fd = keep[0].fileno()
+    elif kind == "file":
+        keep = [(tmp_path / "not-a-socket").open("w")]
+        fd = keep[0].fileno()
+    else:
+        fd = None
+    try:
+        process = daemons(
+            "--simulate",
+            "--config",
+            str(config),
+            "--socket",
+            str(short_socket_path),
+            fd=fd,
+            activate=ACTIVATED,
+        )
+        assert await process.exited() == 2
+        assert "fd 3" in process.stderr()
+        assert not short_socket_path.exists()
+    finally:
+        for item in keep:
+            item.close()
 
 
 # The socket: standalone
 
 
 async def test_standalone_socket_is_0600(tmp_path, daemons, short_socket_path):
-    """Named in the bench file: its folder is made 0700 and the socket is 0600
-    (bound under umask 0o177), and it is removed when the daemon stops."""
+    """Its folder is made 0700 and the socket is 0600 (bound under umask 0o177);
+    it is removed when the daemon stops."""
     path = short_socket_path.parent / "run" / "mcp.sock"
-    config = write_bench(tmp_path, socket_path=path)
-    process = daemons("--simulate", "--config", str(config))
+    config = write_bench(tmp_path)
+    process = daemons("--simulate", "--config", str(config), "--socket", str(path))
     await ready(path, process, idle=False)
     assert stat.S_ISSOCK(path.lstat().st_mode)
     assert stat.S_IMODE(path.lstat().st_mode) == 0o600
@@ -687,6 +818,31 @@ async def test_standalone_socket_is_0600(tmp_path, daemons, short_socket_path):
     process.signal(signal.SIGTERM)
     assert await process.exited() == 0, process.stderr()
     assert not path.exists()
+
+
+async def test_standalone_socket_from_the_bench_file(
+    tmp_path, daemons, short_socket_path
+):
+    path = short_socket_path.parent / "run" / "mcp.sock"  # its folder is made
+    config = write_bench(tmp_path, socket_path=path)
+    process = daemons("--simulate", "--config", str(config))
+    await ready(path, process, idle=False)
+    assert stat.S_IMODE(path.lstat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert (await control(path, "version"))["version"] == __version__
+    process.signal(signal.SIGTERM)
+    assert await process.exited() == 0, process.stderr()
+    assert not path.exists()
+
+
+@pytest.mark.usefixtures("never_serves")
+def test_no_socket_named_anywhere_exits_2(tmp_path, capsys):
+    config = write_bench(tmp_path)
+    assert daemon.main(["--simulate", "--config", str(config)]) == 2
+    err = capsys.readouterr().err
+    assert "--socket" in err
+    assert "socket_path" in err
+    assert not (tmp_path / "state").exists()
 
 
 def test_a_socket_in_use_fails_start_up(tmp_path, capsys, short_socket_path):
@@ -712,7 +868,7 @@ def test_a_socket_in_use_fails_start_up(tmp_path, capsys, short_socket_path):
 
 
 async def test_the_real_service_requires_boottime_even_without_a_generator(
-    tmp_path, short_socket_path, monkeypatch, caplog
+    tmp_path, short_socket_path, monkeypatch, caplog, clock
 ):
     monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
 
@@ -734,6 +890,22 @@ async def test_the_real_service_requires_boottime_even_without_a_generator(
     assert "CLOCK_BOOTTIME" in caplog.text and "suspend" in caplog.text
     assert not app.workers and not app.config.state_dir.exists()
 
+    # The App's own rule is unchanged: without the daemon's choice, a simulated
+    # App on the system clocks still refuses.
+    state = tmp_path / "without-clock"
+    bare = App(srv.example(state), simulate=True)
+    assert bare.boot is None
+    with pytest.raises(RuntimeError, match="CLOCK_BOOTTIME"):
+        await bare.start()
+    assert not state.exists()
+
+    # The injected test clock still works on hosts without CLOCK_BOOTTIME.
+    fake = file_app(tmp_path, clock)
+    async with serving(fake, short_socket_path) as simulated:
+        await settle(fake)
+        assert fake.boot == clock.monotonic
+    assert simulated.code == daemon.EXIT_OK
+
 
 async def test_a_simulated_daemon_without_boottime_starts_and_arms(
     tmp_path, short_socket_path, monkeypatch
@@ -752,6 +924,22 @@ async def test_a_simulated_daemon_without_boottime_starts_and_arms(
             armed = await c.call_tool("bench_arm", ARM)
             assert not armed.is_error, text(armed)
     assert served.code == daemon.EXIT_OK
+
+
+async def test_a_custom_clock_can_start_without_boot_or_a_generator(
+    tmp_path, clock, monkeypatch
+):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        monotonic=clock.monotonic,
+        boot=None,
+        sleep=clock.sleep,
+        wall=clock.wall,
+    )
+    async with srv.running(app):
+        assert app.boot is None and not app.arming.counts_sleep
 
 
 async def test_a_state_folder_it_cant_use_fails_start_up(
@@ -964,6 +1152,53 @@ async def test_a_call_in_flight_at_the_stop_gets_its_reply(
     assert not results["status"].is_error, text(results["status"])
 
 
+async def test_an_item_that_couldnt_be_checked_isnt_called_journaled(
+    bench_app, short_socket_path, monkeypatch, caplog
+):
+    """worker.stop is False for an item it couldn't check within the drain (its lock
+    held by a commit whose authorize hangs; since F4 the intent's sync doesn't hold
+    it): nothing was journaled for it, so the daemon exits 1 without claiming its
+    outcome is journaled as unknown."""
+    app = bench_app
+    syncing, release = threading.Event(), threading.Event()
+    results = {}
+    caplog.set_level(logging.INFO)
+    try:
+        async with serving(app, short_socket_path, drain_s=0.5) as served:
+            await settle(app)
+            worker = app.workers["supply"]
+            authorize = worker._authorize
+
+            def hung_authorize(*args, **kwargs):
+                syncing.set()
+                release.wait(WAIT_S)
+                return authorize(*args, **kwargs)
+
+            monkeypatch.setattr(worker, "_authorize", hung_authorize)
+            async with client(short_socket_path, "hung") as c:
+                configured = await c.call_tool("supply_configure", CH1)
+                assert not configured.is_error, text(configured)
+
+                async def turn_on() -> None:
+                    results["on"] = await c.call_tool("supply_output_on", ON)
+
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(turn_on)
+                    await wait_for(syncing.is_set)
+                    served.stop.set()
+                    await served.done.wait()
+    finally:
+        release.set()
+        await wait_for(lambda: app.workers["supply"]._exited.is_set())
+    assert served.code == 1
+    assert results["on"].is_error
+    assert "couldn't check" in text(results["on"])
+    assert "couldn't check" in app.unfinished["supply"]
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("couldn't check" in m for m in messages)
+    assert not any("journaled as unknown" in m for m in messages)
+
+
 # Control operations
 
 
@@ -982,6 +1217,24 @@ async def test_drain_if_idle(bench_app, short_socket_path):
         assert not safe.is_error, text(safe)
         assert safe.structured_content["all_off"] is True
     assert served.code == 0
+
+
+async def test_drain_if_idle_with_a_lease_held(bench_app, short_socket_path):
+    app = bench_app
+    async with serving(app, short_socket_path):
+        await settle(app)
+        async with client(short_socket_path, "the bridge") as c:
+            reserved = await c.call_tool("bench_reserve", RESERVE)
+            assert not reserved.is_error, text(reserved)
+            answer = await control(short_socket_path, "drain_if_idle")
+            assert answer["idle"] is False
+            assert any(
+                reason.startswith("supply:") and "the bridge's sweep" in reason
+                for reason in answer["reasons"]
+            ), answer
+            assert not app.draining
+            later = await c.call_tool("supply_status", {})
+            assert not later.is_error, text(later)
 
 
 async def test_an_earlier_instances_incomplete_intent_is_still_idle(
@@ -1014,6 +1267,28 @@ async def test_an_earlier_instances_incomplete_intent_is_still_idle(
         assert incomplete["op_id"] == op_id
         assert incomplete["from_earlier_run"] is True
         assert await control(short_socket_path, "drain_if_idle") == {"idle": True}
+
+
+async def test_an_output_left_on_is_busy(tmp_path, clock, short_socket_path):
+    """An output found on (left by an earlier instance, or the front panel) is the
+    driver's busy reason."""
+    sim = sim_on(clock)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with serving(app, short_socket_path):
+        await settle(app)
+        answer = await control(short_socket_path, "drain_if_idle")
+        assert answer["idle"] is False
+        assert "supply: CH1 on" in answer["reasons"]
+        assert not app.draining
 
 
 async def test_an_earlier_runs_unfinished_turn_on_is_unknown_not_busy(
@@ -1087,6 +1362,15 @@ async def test_undrain_after_drain_if_idle(
         assert not app.draining
 
 
+async def test_undrain_with_nothing_to_undo(bench_app, short_socket_path):
+    app = bench_app
+    async with serving(app, short_socket_path):
+        await settle(app)
+        answer = await control(short_socket_path, "undrain")
+        assert answer["undrained"] is False
+        assert not app.draining
+
+
 async def test_undrain_during_a_sigterm_drain_is_refused(
     bench_app, short_socket_path, monkeypatch, caplog
 ):
@@ -1142,6 +1426,17 @@ async def test_a_drain_if_idle_drain_clears_itself(
             works = await c.call_tool("supply_status", {})
         assert not works.is_error, text(works)
         assert (await control(short_socket_path, "undrain"))["undrained"] is False
+
+
+async def test_idle_op_does_not_drain(bench_app, short_socket_path):
+    app = bench_app
+    async with serving(app, short_socket_path):
+        await settle(app)
+        assert await control(short_socket_path, "idle") == {"idle": True}
+        assert not app.draining
+        async with client(short_socket_path, "after the check") as c:
+            later = await c.call_tool("supply_status", {})
+        assert not later.is_error, text(later)
 
 
 async def test_idle_sees_a_call_before_it_reaches_a_worker(
@@ -1210,6 +1505,19 @@ async def test_idle_sees_a_running_sequence(bench_app, short_socket_path):
     assert not results["status"].is_error
 
 
+async def test_idle_sees_a_grant(bench_app, short_socket_path):
+    app = bench_app
+    async with serving(app, short_socket_path):
+        await settle(app)
+        async with client(short_socket_path, "arming") as c:
+            armed = await c.call_tool("bench_arm", ARM)
+            assert not armed.is_error, text(armed)
+            answer = await control(short_socket_path, "drain_if_idle")
+        assert not app.draining
+    assert answer["idle"] is False
+    assert any("a grant for the tests" in reason for reason in answer["reasons"])
+
+
 async def test_tools_list_answers_while_a_unit_initializes(
     bench_app, short_socket_path
 ):
@@ -1232,6 +1540,56 @@ async def test_tools_list_answers_while_a_unit_initializes(
             assert await control(short_socket_path, "idle") == {"idle": True}
     finally:
         held.set()
+
+
+async def test_only_a_held_panel_preserves_cached_off(tmp_path, clock):
+    """Without a fresh idle read, only a continuous hold protects an off
+    reading. No idle poll runs while the test sets the record."""
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        hand_back_poll_s=None,
+    )
+    async with srv.running(app):
+        await settle(app)
+        state = app.workers["supply"].state
+        unknown = [
+            f"supply: {name} unknown"
+            for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
+        ]
+        assert daemon.busy_reasons(app, []) == unknown
+        app.on_taken_back("supply", "the user pressed Menu (the test)")
+        assert app.leases.taken_back("supply") is not None
+        assert app.leases.snapshot() == []
+        assert daemon.busy_reasons(app, []) == unknown
+        state.remote = "held"  # a takeover stands, whatever the worker last knew
+        assert daemon.busy_reasons(app, []) == unknown
+        assert app.leases.reclaim(["supply"]) == ["supply"]
+        state.remote = "unknown"
+        assert daemon.busy_reasons(app, []) == unknown
+        state.remote = "held"
+        assert daemon.busy_reasons(app, []) == []
+        assert state.health is Health.OK
+        outputs = {name: c["live"] for name, c in state.snapshot["channels"].items()}
+        assert set(outputs.values()) == {"off"}, outputs
+
+
+async def test_a_quarantined_unit_is_busy(bench_app, short_socket_path):
+    app = bench_app
+    async with serving(app, short_socket_path):
+        await settle(app)
+        async with client(short_socket_path, "quarantining") as c:
+            await quarantine(app, c)
+            assert app.workers["supply"].state.health is Health.QUARANTINED
+            answer = await control(short_socket_path, "idle")
+            assert answer["idle"] is False
+            assert answer["reasons"].count("supply: health quarantined") == 1
+            safe = await c.call_tool("bench_safe", {})
+            assert not safe.is_error, text(safe)
 
 
 async def test_a_driver_that_cant_say_is_busy(bench_app, short_socket_path, caplog):
@@ -1299,6 +1657,13 @@ async def test_the_idle_check_never_waits_on_the_leases_lock(
         assert await control(short_socket_path, "idle") == {"idle": True}
 
 
+async def test_version_op(bench_app, short_socket_path):
+    async with serving(bench_app, short_socket_path, release="0123abc"):
+        await settle(bench_app)
+        answer = await control(short_socket_path, "version")
+    assert answer == {"version": __version__, "release": "0123abc"}
+
+
 def test_the_release_is_read_beside_the_catalogs(tmp_path, monkeypatch):
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     assert daemon.__version__ == project["version"]
@@ -1311,7 +1676,7 @@ def test_the_release_is_read_beside_the_catalogs(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "request_body",
-    [{"op": "reboot"}, {"op": "idle", "drain": True}],
+    [{"op": "reboot"}, {"op": 3}, {}, {"op": "idle", "drain": True}, {"opp": "idle"}],
 )
 async def test_unknown_control_requests_are_refused(
     bench_app, short_socket_path, request_body
@@ -1325,10 +1690,54 @@ async def test_unknown_control_requests_are_refused(
         assert not app.draining
 
 
-async def test_a_restart_goes_ahead_without_its_audit_record(
+# Restarting by tool
+
+SUPPLY2 = {
+    "driver": "keithley2230",
+    "usb_serial": "7654321",
+    "instrument_serial": "7654321",
+    "wiring_date": "2026-12-19",
+    "limits": LIMITS_2220,
+    "wiring": WIRING_2220,
+}
+ADD_SUPPLY2 = {"instrument": "supply2", "after": SUPPLY2, "reason": "a second supply"}
+
+
+def audit_events(state_dir: Path, kind: str) -> list[dict]:
+    path = state_dir / AUDIT
+    if not path.exists():
+        return []
+    records = [json.loads(line) for line in path.read_text().splitlines() if line]
+    return [r for r in records if r["type"] == kind]
+
+
+async def test_restart_stops_cleanly(tmp_path, clock, short_socket_path):
+    """Idle, with an edit waiting: bench_restart answers with the edits it loads,
+    drains and stops in one step, the stop finishes with exit 0, and the audit log
+    has one restart event naming the caller and the edits."""
+    app = file_app(tmp_path, clock)
+    async with serving(app, short_socket_path, restartable=True) as served:
+        await settle(app)
+        async with client(short_socket_path, "restarting") as c:
+            added = await c.call_tool("bench_file_edit", ADD_SUPPLY2)
+            assert not added.is_error, text(added)
+            waiting = [f"supply2 added (op {added.structured_content['op_id']})"]
+            assert app.waiting_for_restart == waiting
+            restarted = await c.call_tool("bench_restart", {})
+        assert not restarted.is_error, text(restarted)
+        assert restarted.structured_content["applies"] == waiting
+        assert "/mcp" in restarted.structured_content["next"]
+        assert app.draining and served.stop.is_set()
+        await served.done.wait()
+    assert served.code == daemon.EXIT_OK
+    [event] = audit_events(tmp_path / "state", "restart")
+    assert event["detail"] == {"label": "restarting", "waiting_for_restart": waiting}
+    assert event["session_id"] is not None
+
+
+async def test_restart_audit_failure_still_stops(
     tmp_path, clock, short_socket_path, monkeypatch
 ):
-    """The service is already stopping, so it must not say that it refused."""
     app = file_app(tmp_path, clock)
     async with serving(app, short_socket_path, restartable=True) as served:
         await settle(app)
@@ -1346,3 +1755,4 @@ async def test_a_restart_goes_ahead_without_its_audit_record(
         assert served.stop.is_set() and app.draining
         await served.done.wait()
     assert served.code == daemon.EXIT_OK
+    assert audit_events(tmp_path / "state", "restart") == []

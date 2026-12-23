@@ -667,9 +667,11 @@ def test_mutant_supply_sign_is_caught(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "SUPPLY_SIGN (tests): CAUGHT" in out
     assert "CAUGHT in all 2 groups" in out
-    assert "'assert rig.sim.clear_log == []' failed in" in out
-    assert "[2230-SERIES-nothing relit]" in out
-    assert "[2220 after a hold-NONE, Menu in the check-holder relit]" in out
+    # What failed in each group's own run: its line names the group's tests first.
+    failed = "'assert rig.sim.clear_log == []' failed in "
+    three, two = (line.split(failed)[1] for line in out.splitlines() if failed in line)
+    assert "[2230-SERIES-nothing relit]" in three
+    assert "[2220 after a hold-NONE, Menu in the check-holder relit]" in two
 
 
 def test_mutant_supply_reopen_is_caught(monkeypatch, tmp_path, capsys):

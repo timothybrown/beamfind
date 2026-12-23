@@ -2666,20 +2666,32 @@ async def test_connect_leaves_a_live_channel_cap_alone(make_rig):
     assert status.channels["CH2"].found_on is False
 
 
-async def test_connect_skips_a_cap_it_cannot_read(make_rig):
-    # A cap that can't be read isn't written: writing it could loosen it. It is
-    # skipped with a notice, and on_connect doesn't fail, so nothing that turns
-    # outputs off is refused (ruling R36(a)).
+@pytest.mark.parametrize(
+    ("unread", "found"),
+    [
+        ("VOLTAGE:LIMIT?", (30, False)),
+        ("VOLTAGE:LIMIT:STATE?", (30, False)),
+        ("VOLTAGE:LIMIT:STATE?", (4, True)),  # tighter than the 12 V limit
+    ],
+)
+async def test_connect_skips_a_cap_it_cannot_read(make_rig, unread, found):
+    # A cap whose value or state can't be read isn't written: writing it could
+    # loosen it. It is skipped with a notice, and on_connect doesn't fail, so nothing
+    # that turns outputs off is refused (ruling R36(a)).
     rig = make_rig()
-    rig.sim.garble_next("VOLTAGE:LIMIT?")  # CH1's, during on_connect's stock
+    rig.sim.panel_set_vlimit("CH1", *found)
+    rig.sim.garble_next(unread)  # CH1's, during on_connect's stock
     await rig.initialize()
-    assert rig.sim.channels["CH1"].vlimit_on is False
+    ch1 = rig.sim.channels["CH1"]
+    assert (ch1.vlimit, ch1.vlimit_on) == found
     assert rig.sim.channels["CH2"].vlimit_on is True
     assert rig.sim.remote is False
     skipped = (
         "CH1's cap couldn't be read, so it wasn't written: writing it could loosen it"
     )
-    assert skipped in rig.state.notices
+    # Start-up reads every channel again at its end, and then knows a tighter one.
+    kept = "CH1 cap 4.0 V on the 2230 is tighter than the bench file's 12.0 V; kept"
+    assert (kept if found == (4, True) else skipped) in rig.state.notices
     assert not any("on_connect hasn't completed" in n for n in rig.state.notices)
     await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     assert rig.sim.channels["CH2"].volts == 2.0
