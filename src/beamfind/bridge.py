@@ -147,10 +147,7 @@ NOT_SENT = (
     " answers; a marked tool asks the user by itself."
 )
 STILL_OFF = " bench_safe and the off tools are still passed on."
-OFF_NOT_SENT = (
-    f"{GONE}, so this turn-off was NOT sent: stop it at the panel, or run beamfind safe"
-    " on the lab machine"
-)
+OFF_NOT_SENT = f"{GONE}, so this turn-off was NOT sent: stop it at the panel"
 INTERNAL_ERROR = -32603
 INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
 

@@ -43,7 +43,7 @@ So **the human approval prompt is the trust boundary.** Check the wiring yoursel
 - **Approval never comes from the chat.** Typing "yes" in the conversation approves nothing, and Claude is told not to ask you to.
 - **Until Claude Code shows the call's result, treat the output as about to come on.** A Yes can wait before it runs, though not for long:
   - If Beamfind's service is away, a call that has waited 15 seconds is answered as not sent and never runs. One you approved is also refused if its instrument then keeps it waiting for another 15.
-  - `bench_safe` and the off tools have neither limit. While the service is away, a stop also drops the calls waiting before it.
+  - `bench_safe` and the off tools have neither limit. They wait for the service, so if no result comes, stop at the panel. While the service is away, a stop also drops the calls waiting before it.
   - If the network to the lab machine is away, a Yes can still arrive up to about 45 seconds late. It waits in ssh, where Beamfind can't see it.
 - **Read the tool name and arguments in the prompt.** For a supply, check the channels, volts, amps and timer. For a generator, check the waveform, voltage range, load, timer and Trigger Out wiring. For a raise, compare the old and new limits, including the generator load or any supply cap. Inputs refuse unknown keys, so what you see is what the server acts on.
 - **For a load,** check the mode, `setpoint`, `max_volts`, `max_amps` and timer, and read every line of `notes`. They say what the session may change later without asking you.
