@@ -2989,6 +2989,11 @@ def test_7_a_live_lowers_cap_needs_its_own_notice(case, when):
     step = _live_lower(*names)
     if when != "the lower":
         first = [LIVE_NOTICE, *(standing(name) for name in names)]
+        if when == "the panel moved it":  # the other notice that was enough once
+            first = [
+                f"{LIVE_NOTICE.replace('CH1', name)}. The target for {name} is 5 V"
+                for name in names
+            ]
         assert check_limits(step, end={"notices": first}) == []
     if when == "the panel moved it":
         step.set("panel", "CH1", "vlimit", 11)
