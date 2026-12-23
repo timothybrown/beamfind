@@ -412,6 +412,8 @@ def access(app: App) -> dict:
         "module": _module(root),
         "groups": sorted(_group_name(gid) for gid in _own_groups()),
         "not_set_up": found_not_set_up(app),
+        # An instrument that's added but waits for a restart counts.
+        "set_up": bool(app.config.units or app.waiting_for_restart),
     }
 
 
@@ -564,7 +566,19 @@ def _pasted(commands: Iterable[str], before: str, after: str, indent: str) -> li
 
 def command() -> str:
     """The command's full path, since its folder may not be on PATH."""
-    return shlex.quote(str(Path.home() / ".local" / "bin" / "beamfind"))
+    return _own("beamfind")
+
+
+def _own(name: str) -> str:
+    return shlex.quote(str(Path.home() / ".local" / "bin" / name))
+
+
+def _claude() -> str | None:
+    """Claude Code's command, if it's on this computer. Its own installer puts it in a
+    folder that may not be on PATH."""
+    if shutil.which("claude"):
+        return "claude"
+    return shutil.which(Path.home() / ".local" / "bin" / "claude")
 
 
 def host_lines(report: Report, runs: bool) -> None:
@@ -580,9 +594,7 @@ def host_lines(report: Report, runs: bool) -> None:
             f"{starts} stops when you log out. This line keeps it running:",
             "loginctl enable-linger",
         )
-    # Its own installer puts it in a folder that may not be on PATH.
-    own = Path.home() / ".local" / "bin" / "claude"
-    claude = shutil.which("claude") or shutil.which(own)
+    claude = _claude()
     if claude is None:
         report.ok(
             "Claude Code isn't on this computer. That's fine if you use it from another"
@@ -648,6 +660,31 @@ def access_lines(report: Report, answer: dict, share: Path) -> None:
     )
     if answer["not_set_up"]:
         report.note(answer["not_set_up"])
+    if not report.fixes and not answer["set_up"]:
+        _connect_lines(report)
+
+
+def _connect_lines(report: Report) -> None:
+    """How to connect Claude Code, for a bench file with no instrument yet."""
+    claude = _claude()
+    add = "mcp add --scope user beamfind --"
+    where = "Connect Claude Code from the computer it's on."
+    if claude is not None:
+        claude = shlex.quote(claude)
+        report.note(
+            "Connect Claude Code on this computer:",
+            f"{claude} {add} {_own('beamfind-bridge')}",
+        )
+        where = "Or connect it from another computer."
+    report.note(
+        f"{where} Run both lines there. The first tests the connection. Instead of"
+        " lab-host, use the name that computer knows this one by, or an alias from its"
+        " ~/.ssh/config.",
+        "ssh -o BatchMode=yes lab-host .local/bin/beamfind status",
+        f"claude {add} ssh -T -o BatchMode=yes -o ServerAliveInterval=15 lab-host"
+        " .local/bin/beamfind-bridge",
+    )
+    report.note(f"Then start {claude or 'claude'} and say: set up my bench")
 
 
 _REPLUG = "Unplug its USB cable and plug it in again."

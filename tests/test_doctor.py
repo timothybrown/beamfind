@@ -63,6 +63,7 @@ class Machine(FakeTtys):
         self.says = {"loginctl": "yes", "claude": "2.1.346 (Claude Code)"}
         self.systemctl = {"is-enabled": "enabled", "is-active": "active"}
         self.answer = None  # the service's, or what cli.control raises
+        self.empty = False  # no instrument in the bench file
         monkeypatch.setenv("HOME", str(self.home))
         monkeypatch.setattr(doctor, "SYSFS", self.root)
         monkeypatch.setattr(doctor, "RULES_DIR", self.rules)
@@ -317,6 +318,12 @@ def chain(form, file):
 
 MINE = "70-beamfind-you.rules"
 JOIN = "sudo usermod -aG"
+ADD = "claude mcp add --scope user beamfind --"
+AWAY = ["lab-host, use the name", "ssh -o BatchMode=yes lab-host .local/bin/beamfind s"]
+OVER_SSH = (
+    "ssh -T -o BatchMode=yes -o ServerAliveInterval=15 lab-host"
+    " .local/bin/beamfind-bridge"
+)
 GAPS = {
     # what is so, the exit code, what doctor says and what it doesn't
     "testgear": (
@@ -328,7 +335,21 @@ GAPS = {
             "Claude Code 2.1.346",
             "isn't listed is switched off",
         ],
+        ["udev-rule", "mcp add"],
+    ),
+    "an empty bench file": (
+        lambda m: (setattr(m, "empty", True), m.supply(mode=0o666)),
+        0,
+        [f"{ADD} BRIDGE Or connect", *AWAY, f"{ADD} {OVER_SSH} Then start claude and"],
         ["udev-rule"],
+    ),
+    "an empty bench file, and Claude Code elsewhere": (
+        lambda m: (setattr(m, "empty", True), m.says.update(claude=None)),
+        *(0, ["from the computer it's on", *AWAY, f"{ADD} {OVER_SSH}"], ["BRIDGE"]),
+    ),
+    "an empty bench file, and something to fix": (
+        lambda m: (setattr(m, "empty", True), m.supply()),
+        *(1, [chain("", MINE)], ["mcp add"]),
     ),
     "a cable for the bench": (
         lambda m: (m.supply(), m.scope(), m.cable()),
@@ -455,6 +476,8 @@ def test_each_gap_gives_its_fix(machine, app, capsys, monkeypatch, case):
     """An ordinary install with ``testgear`` has none."""
     so, wanted, says, not_said = GAPS[case]
     so(machine)
+    if machine.empty:
+        app.config = app.config.model_copy(update={"units": {}})
 
     def control(path, op, timeout):
         if machine.answer is not None:
@@ -466,6 +489,7 @@ def test_each_gap_gives_its_fix(machine, app, capsys, monkeypatch, case):
     assert not error
     names = {
         machine.home / ".local/bin/beamfind": "BIN",
+        machine.home / ".local/bin/beamfind-bridge": "BRIDGE",
         machine.share / MINE: f"SHARE/{MINE}",
         machine.share / "70-beamfind.rules": "SHARE/70-beamfind.rules",
         machine.rules: "RULES",
