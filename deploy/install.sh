@@ -91,7 +91,12 @@ uv_dir_shell=$(printf '%s\n' "$uv_dir" | sed "s/'/'\\\\''/g")
 chmod 0755 "$hook.new"
 mv -T "$hook.new" "$hook"
 
-systemctl --user daemon-reload
+if ! systemctl --user daemon-reload; then
+    # As after su or sudo, which don't start the account's own systemd.
+    printf '%s\n' "This shell can't reach your account's services (above). Log in as the account" \
+        "Beamfind will run as, not through su or sudo, then run: $again" >&2
+    exit 1
+fi
 if [ ! -e "$bench" ] && [ ! -L "$bench" ]; then
     (
         umask 077
