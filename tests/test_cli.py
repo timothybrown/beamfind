@@ -530,19 +530,24 @@ def test_a_service_that_may_run_is_asked_even_when_not_enabled(
     laptop, fake, capsys, active
 ):
     """Not enabled isn't "nothing runs": a socket or service started by hand, or
-    stopping, or one systemctl can't report on, is asked as usual."""
+    stopping, or one systemctl can't report on, is asked as usual. An idle answer
+    names each instrument that can't be reached."""
     laptop.release("r1")
     laptop.link("current", "r1")
     laptop.configure(is_enabled="disabled", active=active, active_fails=active is None)
+    fake.unreached = [UNREACHED]
+    code, out, _ = run(capsys, "status", "--idle", "--socket", str(fake.path))
+    assert code == 0 and UNREACHED in out
     fake.reasons = ["supply: CH1 on"]
     code, out, _ = run(capsys, "status", "--idle", "--socket", str(fake.path))
     assert code == 3
     assert "supply: CH1 on" in out
-    assert fake.requests == [{"op": "idle"}]
-    assert laptop.calls() == [
+    assert fake.requests == [{"op": "idle"}] * 2
+    asked = [
         ["is-enabled", "beamfind.socket"],
         ["is-active", "beamfind.socket", "beamfind.service"],
     ]
+    assert laptop.calls() == asked * 2
 
 
 def test_idle_uses_the_non_draining_op(laptop, fake, capsys):
@@ -568,7 +573,8 @@ def test_idle_uses_the_non_draining_op(laptop, fake, capsys):
 
 
 @pytest.mark.parametrize(
-    "failure", ["no socket", "never answers", "refuses", "systemctl can't tell"]
+    "failure",
+    ["no socket", "never answers", "refuses", "unknown op", "systemctl can't tell"],
 )
 def test_failed_service_is_not_idle(
     laptop, short_socket_path, capsys, monkeypatch, failure
@@ -585,8 +591,10 @@ def test_failed_service_is_not_idle(
         service = FakeService(short_socket_path, laptop)
         if failure == "never answers":
             service.silent = {"idle"}
-        else:
+        elif failure == "refuses":
             service.errors = {"idle"}
+        else:
+            service._answer = lambda request: {"error": "unknown op"}
     try:
         start = time.monotonic()
         code, out, err = run(
@@ -651,7 +659,7 @@ async def test_status_prints_bench_status(bench_app, short_socket_path, capsys):
 
 
 def test_status_says_a_live_channel_has_no_timer():
-    """Fix round 1 (the owner's "none"): bench_status's no_timer, plainly."""
+    """bench_status's no_timer, plainly."""
     unit = {
         "name": "supply",
         "driver": "keithley2230",
@@ -825,9 +833,12 @@ async def test_log_prints_the_audit_log(bench_app, short_socket_path, capsys):
             capsys, "log", "-n", "4", "--json", "--socket", path
         )
         assert code == 0, err
+        assert await control(short_socket_path, "drain_if_idle") == {"idle": True}
+        refused, _, says = await run_async(capsys, "log", "--socket", path)
     records = json.loads(out)["records"]
     assert len(records) == 4
     assert all(record["unit"] == "supply" for record in records)
+    assert (refused, RESTARTING in says) == (4, True)  # shown as it is
 
 
 async def test_sessions_are_labelled_cli_say_goodbye_and_never_show_the_token(
@@ -1927,10 +1938,15 @@ def test_restart_gives_up_on_the_deploy_lock(laptop, fake, capsys, monkeypatch):
 # Both as processes
 
 
-async def test_against_a_real_daemon(tmp_path, daemons, short_socket_path, laptop):
+async def test_against_a_real_daemon(
+    tmp_path, daemons, short_socket_path, laptop, monkeypatch
+):
     """beamfindd --simulate and the CLI as processes: status, status --idle, safe
-    and log all answer; each session is "cli" and says goodbye."""
+    and log all answer; each session is "cli" and says goodbye. The CLI is told no
+    socket: it uses the one systemd makes."""
     config = write_bench(tmp_path)
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short_socket_path.parent))
+    path = short_socket_path.parent / "beamfind" / "mcp.sock"
     process = daemons(
         "--simulate",
         "--sim-state",
@@ -1938,15 +1954,15 @@ async def test_against_a_real_daemon(tmp_path, daemons, short_socket_path, lapto
         "--config",
         str(config),
         "--socket",
-        str(short_socket_path),
+        str(path),
     )
-    await ready(short_socket_path, process)
+    await ready(path, process)
     laptop.release("r1")
     laptop.link("current", "r1")
 
     def beamfind(args: list[str]) -> subprocess.CompletedProcess:
         return subprocess.run(
-            [*CLI, *args, "--socket", str(short_socket_path)],
+            [*CLI, *args],
             check=False,
             capture_output=True,
             text=True,
@@ -1958,6 +1974,8 @@ async def test_against_a_real_daemon(tmp_path, daemons, short_socket_path, lapto
         done = await anyio.to_thread.run_sync(beamfind, args)
         assert done.returncode == 0, (args, done.stdout, done.stderr)
         assert "Traceback" not in done.stdout + done.stderr
+    done = await anyio.to_thread.run_sync(beamfind, ["safe", "--json"])
+    assert json.loads(done.stdout)["all_off"] is True  # and nothing else is printed
     log = process.stderr()
-    assert log.count("'cli', peer uid") == 3  # status --idle opens no session
-    assert log.count("said goodbye") == 3
+    assert log.count("'cli', peer uid") == 4  # status --idle opens no session
+    assert log.count("said goodbye") == 4
