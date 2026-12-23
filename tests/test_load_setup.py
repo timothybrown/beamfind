@@ -79,7 +79,7 @@ async def test_scan_edit_and_reload_add_a_load_found_by_port(tmp_path, monkeypat
 @pytest.mark.anyio
 async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
     """And so does a move to another port: through this driver and these line settings,
-    since the cable was plugged in. A later try that got no answer takes it away. Neither
+    since the cable was plugged in. A later try that failed takes it away. Neither
     edit opens the port."""
     cables = Cables(tmp_path, monkeypatch)
     for name, port in (("ttyUSB0", "1-2"), ("ttyUSB1", "1-3")):
@@ -123,11 +123,15 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
             assert result.is_error and why in text(result), other
             # The one step that puts it right, unless nothing can.
             assert (call in text(result)) is ("model" not in other), other
-        said()
-        lose_reply(cables.behind[f"{cables.dev}/ttyUSB0"])
-        assert (await ask(client, "1-2", "owon_oel"))["outcome"] == "no_answer"
-        result = await client.call_tool("bench_file_edit", add)
-        assert result.is_error and "gave no answer when it was last" in text(result)
+        sim = cables.behind[f"{cables.dev}/ttyUSB0"]
+        for model, outcome in (("OEL9999", "not_usable"), ("OEL1520", "no_answer")):
+            said()
+            sim.model = model
+            if outcome == "no_answer":
+                lose_reply(sim)
+            assert (await ask(client, "1-2", "owon_oel"))["outcome"] == outcome
+            result = await client.call_tool("bench_file_edit", add)
+            assert result.is_error and "no answer that Beamfind can use" in text(result)
         assert path.read_bytes() == original
         assert (await ask(client, "1-2", "owon_oel"))["outcome"] == "identified"
         opened = len(cables.log)

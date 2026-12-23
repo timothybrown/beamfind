@@ -1163,7 +1163,9 @@ class _OnPort:
             )
         words = _port_words(cls)
         if words is None:
-            raise NothingSent(not_alike([cls]))
+            raise NothingSent(
+                f"{not_alike([cls])} bench_file_edit adds it without that check."
+            )
         problem = flow_problem(cls, args.flow_control) or cls.line_problem(self.fields)
         if problem is not None:
             raise NothingSent(f"{problem[:1].upper()}{problem[1:].rstrip('.')}.")
@@ -2206,7 +2208,8 @@ def _check_port(app: App, driver: Driver, root: Path) -> None:
             f"{UNCHANGED} Beamfind adds a serial instrument, or moves it to another port,"
             " only once it has said who it is. Nothing has on the cable at USB path"
             f" {cable.usb_path} since it was plugged in, through the {entry.driver} driver"
-            " with these line settings, or it gave no answer when it was last asked.",
+            " with these line settings, or its last try gave no answer that Beamfind can"
+            " use.",
             next_step=f"{restart}have the user switch the instrument on, then call {ask},"
             " and try again",
         )

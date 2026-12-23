@@ -202,7 +202,7 @@ REFUSED = {
     "port": ("1-3", "dmm4020", {"port": "/dev/ttyUSB1"}, "not /dev/ttyUSB1"),
     "USB driver": ("1-3", "keithley2230", {}, "not through a serial port"),
     "no such driver": ("1-3", "nosuch", {}, "hasn't loaded a driver 'nosuch'"),
-    "no sequence": ("1-3", "serialmeter", {}, "declares no identity sequence"),
+    "no sequence": ("1-3", "serialmeter", {}, "sequence. bench_file_edit adds it"),
     "flow control": ("1-3", "dmm4020", {"flow_control": "rtscts"}, "not 'rtscts'"),
     # Its real reason, though the words are wrong too.
     "baud": ("1-4", "owon_oel", {"baud": 9600, "note": "x"}, "Correct baud"),
