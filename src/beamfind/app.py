@@ -1292,8 +1292,8 @@ class App:
     ) -> AbstractContextManager[None]:
         """What a worker holds as it opens the device on ``usb_path``: the lock setup
         holds while it asks that same device who it is, never another's. Setup asks no
-        device that the bench file or a worker has, so a turn-off has nothing to wait for
-        here. A device that can't be read is opened without the lock."""
+        device that the bench file or a worker has, nor takes its lock, so a turn-off has
+        nothing to wait for here. A device that can't be read is opened without it."""
         device = None
         if usb is not None and usb_path is not None:
             try:

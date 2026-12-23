@@ -599,12 +599,15 @@ def _ask(
 
     NothingSent, with why, unless a loaded driver claims it and it's neither in the bench
     file, nor a worker's, nor one that isn't asked again. ``notes`` gets what couldn't be
-    recorded. Everything is checked and sent under the device's lock."""
+    recorded. Everything is checked and sent under the device's lock, and again once its
+    port is open. The first check is before the lock, so setup never takes the lock of an
+    instrument that has an entry or a worker."""
     root = app.scan_root
     if root is None:
         raise NothingSent(
             "Beamfind is running a simulation, so there's no real USB instrument to ask."
         )
+    _may_be_asked(app, _find_again(root, usb_path, devnum)[0])
     with app.device_locks.held(usb_path, devnum):
         if app.draining:
             raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
@@ -630,6 +633,7 @@ def _ask(
         def still_the_one() -> None:
             if usbtmc_on(device, sysfs_root=root) != node:
                 raise DeviceGone(f"{node.path} is no longer the device at {usb_path}")
+            _may_be_asked(app, device)  # an edit may have added it meanwhile
 
         def open_transport() -> Transport:
             return drivers[0].transport_to(node, None, still_the_one)
@@ -688,13 +692,22 @@ def _keep(app: App, device: UsbDevice, entry: Asked | None, notes: list[str]) ->
 def _may_be_asked(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
     """The drivers that claim ``device``, or NothingSent with why it isn't asked. That
     they all ask alike is ``first_contact``'s to check."""
-    unit = _entry_for(app, device)
-    if unit is None:
-        unit = app.device_locks.opened_by(device.usb_path, device.devnum)
-    if unit is not None:
-        filed = unit in app.file_config.units
-        still = "in the bench file" if filed else "until Beamfind restarts"
-        raise NothingSent(f"It's {unit} {still}.")
+    if app.frozen_reason is not None:
+        raise NothingSent(
+            "A change to the bench file didn't finish, so Beamfind can't tell what's in"
+            " it. Have the user run `beamfind restart`, then ask again."
+        )
+    if unit := _entry_for(app, app.file_config, device):
+        raise NothingSent(
+            f"It has the USB IDs and serial of `{unit}`, which is in the bench file."
+        )
+    if unit := _entry_for(app, app.config, device):
+        raise NothingSent(
+            f"It was `{unit}`, which was removed from the bench file. Beamfind holds it"
+            " until it restarts: call bench_restart, then ask again."
+        )
+    if unit := app.device_locks.opened_by(device.usb_path, device.devnum):
+        raise NothingSent(f"Beamfind connects to it as `{unit}`.")
     drivers = tuple(
         dict.fromkeys(_claimed_by(app, device.vid, device.pid).values())
     )  # once each: a driver can go by several names
@@ -705,22 +718,21 @@ def _may_be_asked(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
     return drivers
 
 
-def _entry_for(app: App, device: UsbDevice) -> str | None:
-    """The unit whose entry finds ``device`` by its USB IDs and serial, in the bench file
-    as loaded, whose workers run until the restart, or as it's filed now."""
+def _entry_for(app: App, config: BenchConfig, device: UsbDevice) -> str | None:
+    """The unit whose entry in ``config`` finds ``device`` by its USB IDs and serial:
+    the bench file as it's filed now, or as loaded, whose workers run until a restart."""
     claimed = _claimed_by(app, device.vid, device.pid)
-    for config in (app.config, app.file_config):
-        for name, entry in config.units.items():
-            if entry.usb_vid is not None:  # a serial instrument's, on a cable
-                continue
-            # A driver that lists no IDs, or isn't loaded since its entry was filed after
-            # the start, could be for any. Then the serial alone decides.
-            cls = app.driver_classes.get(entry.driver)
-            lists_ids = cls is not None and cls.vid is not None
-            if lists_ids and entry.driver not in claimed:
-                continue
-            if serial_matches(device.serial or None, entry.usb_serial):
-                return name
+    for name, entry in config.units.items():
+        if entry.usb_vid is not None:  # a serial instrument's, on a cable
+            continue
+        # A driver that lists no IDs, or isn't loaded since its entry was filed after
+        # the start, could be for any. Then the serial alone decides.
+        cls = app.driver_classes.get(entry.driver)
+        lists_ids = cls is not None and cls.vid is not None
+        if lists_ids and entry.driver not in claimed:
+            continue
+        if serial_matches(device.serial or None, entry.usb_serial):
+            return name
     return None
 
 

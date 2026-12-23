@@ -9,6 +9,7 @@ import errno
 import json
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 import anyio
@@ -149,7 +150,7 @@ async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus
         assert {other["outcome"] for other in others} == {"not_asked"}
         for other, why in zip(
             others,
-            ("supply in the", "supply2 in the", "ffff:2230", "tek_mso2000 and mine"),
+            ("of `supply`,", "of `supply2`,", "ffff:2230", "tek_mso2000 and mine"),
             strict=True,
         ):
             assert why in other["reason"]
@@ -171,10 +172,13 @@ async def test_identify_never_asks_a_workers_device(tmp_path, bus):
         await settle(app)
         before = await table(client, "supply")
         edited(await edit(client, "supply", before=before))
-        answers = await identify(client, "2-1", SIM_USB_PATH)
+        # While the worker opens it, nobody waits for that.
+        with app.device_locks.held(SIM_USB_PATH, FIRST_DEVNUM):
+            asking = identify(client, "2-1", SIM_USB_PATH)
+            answers = await asyncio.wait_for(asking, WAIT_S)
         assert [answer["outcome"] for answer in answers] == ["not_asked"] * 2
-        assert "supply until Beamfind restarts" in answers[0]["reason"]
-        assert "scope" in answers[1]["reason"]
+        assert "was `supply`, which was removed" in answers[0]["reason"]
+        assert "`scope`" in answers[1]["reason"]
         assert removed.received == opened.received == []
 
 
@@ -225,11 +229,18 @@ async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus, monkeypa
 
 @pytest.mark.parametrize(
     ("when", "port"),
-    [("since the scan", "2-1"), ("as it opens", "2-2"), ("in use", "2-1")],
+    [
+        ("since the scan", "2-1"),
+        ("as it opens", "2-2"),
+        ("in use", "2-1"),
+        ("added", "2-1"),
+        ("frozen", "2-1"),
+    ],
 )
 async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
-    """Its node goes to the next instrument plugged in, on that port or another. When
-    nothing was sent, for that reason or another, it may be asked at once."""
+    """Its node goes to the next instrument plugged in, on that port or another. Nor
+    does ours, once another session has added it to the bench file, or a change to that
+    file may have. When nothing was sent, whoever may be asked is asked at once."""
     ours = bus.plug(0, "2-1", supply(), serial="A1", devnum=5)
     other = supply(serial="7000002")
 
@@ -237,6 +248,12 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
         bus.as_it_opens = lambda: None
         if when == "in use":
             raise TransportError("/dev/usbtmc0 is in use by another process")
+        if when == "added":
+            entry = {**SUPPLY2, "usb_serial": "A1"}
+            adding = partial(edit, client, "supply2", after=entry)
+            return edited(anyio.from_thread.run(adding))
+        if when == "frozen":
+            return app._freeze(OSError("the folder didn't sync"))
         bus.remove(0, "2-1")
         bus.plug(0, port, other, serial="A2", devnum=6)
 
@@ -252,7 +269,10 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
         assert result["devices"][0]["outcome"] == "not_asked"
         assert ours.received == other.received == []
         [answer] = await identify(client, port)
-        assert answer["serial"] == ("7000001" if when == "in use" else "7000002")
+        if when in ("added", "frozen"):
+            assert answer["outcome"] == "not_asked" and ours.received == []
+        else:
+            assert answer["serial"] == ("7000001" if when == "in use" else "7000002")
 
 
 async def test_an_older_call_leaves_a_newer_instruments_record(tmp_path, bus):
