@@ -24,7 +24,8 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import closing
 from itertools import islice
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -465,8 +466,8 @@ class Journal:
     def _unended(self, unit: str, marker: bytes, start: str, end: str) -> dict | None:
         """``unit``'s newest ``start`` record, unless an ``end`` for the unit comes
         after it. Every line of either kind contains ``marker``."""
-        with self._lock:
-            for record in self._audit_from_end(marker):
+        with self._lock, closing(self._audit_from_end(marker)) as records:
+            for record in records:
                 if record["unit"] == unit and record["type"] in (start, end):
                     return record if record["type"] == start else None
         return None
@@ -479,18 +480,19 @@ class Journal:
         """
         if limit < 1:
             raise ValueError(f"recent_audit: limit must be at least 1, not {limit}")
-        with self._lock:
-            records = list(islice(self._audit_from_end(), limit))
+        with self._lock, closing(self._audit_from_end()) as newest_first:
+            records = list(islice(newest_first, limit))
         records.reverse()
         return records
 
     # The helpers below are called with the lock held.
 
-    def _audit_from_end(self, marker: bytes = b"") -> Iterator[dict]:
+    def _audit_from_end(self, marker: bytes = b"") -> Generator[dict]:
         """The audit log's records, newest first, reading back only as far as the
         caller goes and parsing only the lines that contain ``marker``. A bad line
         among those is skipped and reported. A missing log has none; one that
-        can't be read raises JournalError."""
+        can't be read raises JournalError. Close it before the lock goes: the
+        file is open until then."""
         try:
             with self._audit.open("rb") as f:
                 for offset, line in _lines_from_end(f):
