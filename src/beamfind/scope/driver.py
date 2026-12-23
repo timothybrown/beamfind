@@ -1668,13 +1668,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         channels, turning them on as needed. Name D0 to D15 for digital lines, or
         "digital" for every line that is on. Wait up to timeout_s (default 10 s)
         after the pre-trigger fill. With no trigger, fail unless if_no_trigger
-        is force. Use timeout_s=0 with force to sample now. Returns summaries
-        and previews. Use capture_window for samples. Digital lines are saved
-        together in digital.bin, one little-endian 16-bit word per sample with Dn
-        as bit n, and their changes in digital-changes.csv. The bits of lines not
-        asked for mean nothing. The result gives both paths on the machine
-        running Beamfind. With record="on_screen", read already enabled channels
-        or lines on a stopped scope."""
+        is force. Use timeout_s=0 with force to sample now. Returns summaries.
+        For the shape of the signal, use capture_window, or capture_info with
+        preview=true. Digital lines are saved together in digital.bin, one
+        little-endian 16-bit word per sample with Dn as bit n, and their changes
+        in digital-changes.csv. The bits of lines not asked for mean nothing.
+        The result gives both paths on the machine running Beamfind. With
+        record="on_screen", read already enabled channels or lines on a stopped
+        scope."""
         unit = self.unit.name
         on_screen = args.record == "on_screen"
         if on_screen and (args.timeout_s is not None or args.if_no_trigger is not None):
@@ -1811,8 +1812,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         turn-offs included, the trigger must have come after the first of it,
         or the fetch is refused. The record is then still on the scope: use
         <instrument>_capture with record="on_screen". A note names what was sent last before the trigger,
-        and anything too close to it to tell. Returns summaries and previews, as
-        <instrument>_capture does."""
+        and anything too close to it to tell. Returns summaries, as
+        <instrument>_capture does. For the shape of the signal, use
+        capture_window, or capture_info with preview=true."""
         unit = self.unit.name
         # The timeout counts from here, before the prune and the queue.
         arrived = call.app.monotonic()

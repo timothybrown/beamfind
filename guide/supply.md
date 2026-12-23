@@ -37,7 +37,7 @@ This table lists the 29 tools you have with the supply alone. The example bench 
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
 | `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
-| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each analog channel, and its digital lines' statistics, first 16 changes and file paths |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics for each analog channel (with `preview=true`, the signal's outline too), and its digital lines' statistics, first 16 changes and file paths |
 | `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows, or the changes on digital lines |
 | `command_search` | PASSIVE | Find a command in the instrument's catalog and index |
 | `command_query` | PASSIVE | Send a verified query |
@@ -70,7 +70,7 @@ With the [allow rules](install.md#6-choose-which-unmarked-tools-to-allow) instal
 
 Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps, CH1's enable and its armed timer. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
 
-**When you've finished,** have Claude turn every output off with `supply_output_off()` and verify that each reads off, then call `bench_release(instruments=["supply"])`.
+**When you've finished,** have Claude turn every output off with `supply_output_off()` and verify that each reads off, then call `bench_release(instruments=["supply"])`. The result also says if [voltage is left](safety.md#turning-off-is-never-blocked) on an output that's off.
 
 - **Every enabled channel goes live together.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
 - **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
@@ -82,13 +82,13 @@ Each turn-on sets a timer of 1 to 60,000 s for each channel it turns on. **The s
 
 ## Series and parallel
 
-Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. On the bench-tested 2230, a remote mode change reset the pair on entry and both members on exit to 1 V and 0.1 A, before any settings requested in the same call. Beamfind refuses a mode change if that reset would be above the limits set for the destination; raise them with `supply_limits_raise`, then try again. You can still turn the outputs off. For supplies that may sum or copy settings, Beamfind also lowers and verifies any setpoints that could exceed the new limits. Check the resulting setpoints, enables and caps in `supply_status`.
+Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. CH1 and CH2 must also each measure under 0.1 V, entering a mode or leaving one. The change connects the two outputs to each other inside the supply, so a battery or a charged capacitor on one could drive the other even with every switch off. If one has voltage on it or can't be measured, Beamfind refuses and says which. CH3 only has to read off. On the bench-tested 2230, a remote mode change reset the pair on entry and both members on exit to 1 V and 0.1 A, before any settings requested in the same call. Beamfind refuses a mode change if that reset would be above the limits set for the destination; raise them with `supply_limits_raise`, then try again. You can still turn the outputs off. For supplies that may sum or copy settings, Beamfind also lowers and verifies any setpoints that could exceed the new limits. Check the resulting setpoints, enables and caps in `supply_status`.
 
 Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. In `supply_status`, CH1 shows the combined output's limits and CH2 keeps its own. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
 
-Before changing a combined setpoint, `supply_configure` must verify both members off. It checks the master, CH1's state and both voltage readings, then confirms the mode again. An unreadable or changed mode leaves CH2 unknown. The same checks apply to status and idle readings.
+Before changing a combined setpoint, `supply_configure` must verify both members off. It checks the master and CH1's state, then confirms the mode again. CH2 has no state of its own while paired. If the mode has changed or can't be read again, both are unknown. The same checks apply to status and idle readings. While paired, either member reads off only when the master does.
 
-CH1's timer controls the pair. If the carrier reads off but the pair remains unknown, `supply_set_live` keeps the verified timer's `due_by`. With the timer disabled, `bench_status` lists both CH1 and the live combined output under `no_timer`. After a turn-off, even one naming only CH3, `supply_output_off` reports any change in combine mode.
+CH1's timer controls the pair. If the pair reads unknown after a live change, `supply_set_live` keeps the verified timer's `due_by`. With the timer disabled, `bench_status` lists both CH1 and the live combined output under `no_timer`. After a turn-off, even one naming only CH3, `supply_output_off` reports any change in combine mode.
 
 The combined rows start at zero in the example file. Beamfind enforces their limits in software. An active cap on CH1 can restrict the pair further. Check the preview for a missing cap. When you leave the mode, Beamfind tries to restore each managed member cap. If a cap remains unconfirmed, turning the pair on is blocked until Beamfind verifies the cap in independent mode.
 

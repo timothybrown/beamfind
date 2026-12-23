@@ -1146,6 +1146,25 @@ async def test_lost_readback_after_on_recovers_without_replay(make_rig):
     assert rig.busy() == ["CH1 on", *base.PAIR_REASONS]
 
 
+@pytest.mark.usefixtures("set_live_enabled")
+async def test_voltage_left_on_an_off_output_is_said_and_stops_nothing(make_rig):
+    """CH2 reads off by its switches, so CH1's turn-on and live change go ahead.
+    Each result says what is left on CH2, and nothing of CH1, which is on."""
+    rig = await ready(make_rig)
+    rig.sim.leave_voltage("CH1", 3.7)
+    rig.sim.leave_voltage("CH2", 0.75)
+    on = await call(rig, "output_on", on_args(CH1_5V))
+    assert on.live == {"CH1": "on", "CH2": "off", "CH3": "off"}
+    change = await call(rig, "set_live", live_args(volts=1.5, timer_s=600))
+    assert change.after.live == "on"
+    line = (
+        "CH2 is off, but 0.75 V is still on its terminals: it may still be"
+        " discharging, or something else may be driving it."
+    )
+    for result in (on, change):
+        assert [note for note in result.notes if " is off" in note] == [line]
+
+
 async def test_outcome_failed_when_the_master_stays_off(make_rig):
     rig = await ready(make_rig)
     rig.sim.ignore_next("OUTPUT ON")

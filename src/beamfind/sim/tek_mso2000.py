@@ -657,7 +657,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " On 2026-12-13 13:06Z the new data began with -128. On 2026-12-19"
         " the previous trace survived byte for byte. Default to that harder"
         " case because the data looks valid. keep_ready_record=False selects"
-        " the placeholder (No recording), as cancelled arms gave on 2026-12-22."
+        " the placeholder (No recording), as cancelled arms gave on 2026-12-22,"
+        " and on 2026-12-23 after 10 s and 40 s, each after a good record."
         " Not yet settled on the bench. Repeat with the same prior trace at"
         " different times in READY to isolate the cause."
     ),
@@ -775,8 +776,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " before the trigger. With a limit longer than the pattern ever lasted, it"
         " never fired. LESSThan fires there too, if it was shorter: a pattern of"
         " 0.51 ms fired 16 ns after its end with 0.7 ms, and not with 0.3 ms. A"
-        " limit left behind doesn't stop a state trigger."
-        " Settled on the bench (2026-12-22)."
+        " limit left behind doesn't stop a state trigger. On a GPIB bus two state"
+        " triggers fired at the first clock edge that matched, 8 ns before the"
+        " trigger with 8 ns samples."
+        " Settled on the bench (2026-12-22 and 2026-12-23)."
     ),
     (
         "Logic triggering: never infer a match. Suppress roll and Auto."

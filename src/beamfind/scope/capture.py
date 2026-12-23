@@ -20,10 +20,8 @@ from beamfind.scope.configure import PODS, Number
 from beamfind.scope.summary import (
     ChannelSummary,
     DigitalSummary,
-    Preview,
     channel_summary,
     digital_summary,
-    preview,
 )
 from beamfind.scope.types import (
     AcquisitionSettings,
@@ -92,8 +90,9 @@ PANEL_NOTE = (
     "the same as this trigger."
 )
 REUSED_NOTE = (
-    "Beamfind didn't take this acquisition, so how it was triggered (a real "
-    "trigger, Auto or a force) is unknown. The stored settings were read now "
+    "This recording was already on the scope when it was read, so how it was "
+    "triggered (a real trigger, Auto or a force) is unknown. The stored settings "
+    "were read now "
     "and may differ from the record's; the record's own scaling describes it "
     "as acquired."
 )
@@ -193,7 +192,6 @@ class CaptureOut(ToolResult):
     waited_s: float
     channels_turned_on: list[str]
     summaries: dict[str, ChannelSummary]
-    previews: dict[str, Preview]
     digital: DigitalCapture | None = Field(
         None, exclude_if=lambda digital: digital is None
     )
@@ -1701,7 +1699,6 @@ def _publish(
         )
     ctx.check_cancelled()
     summaries = {ch: channel_summary(wf) for ch, wf in waves.channels.items()}
-    previews = {ch: preview(wf) for ch, wf in waves.channels.items()}
     notes = [] if label == "forced" else [PANEL_NOTE]
     if label == "reused":
         notes.insert(0, REUSED_NOTE)
@@ -1740,7 +1737,6 @@ def _publish(
         waited_s=waited,
         channels_turned_on=turn_on,
         summaries=summaries,
-        previews=previews,
         digital=waves.digital and _digital_capture(store, record, waves.digital),
         settings=settings,
         bracket=bracket,

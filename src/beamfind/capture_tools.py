@@ -7,7 +7,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from fractions import Fraction
-from typing import Literal
+from functools import partial
+from typing import Annotated, Literal
 
 import anyio.to_thread
 from pydantic import MISSING, BaseModel, Field, FiniteFloat
@@ -27,7 +28,6 @@ from beamfind.scope.captures import (
 from beamfind.scope.summary import (
     ChannelSummary,
     DigitalSummary,
-    Preview,
     channel_summary,
     digital_summary,
     preview,
@@ -53,9 +53,11 @@ class ListArgs(ToolInput):
 
 class InfoArgs(ToolInput):
     capture_id: str
+    preview: bool = Field(default=False, strict=True)
 
 
-class WindowArgs(InfoArgs):
+class WindowArgs(ToolInput):
+    capture_id: str
     channel: str
     start_s: FiniteFloat
     stop_s: FiniteFloat
@@ -87,10 +89,19 @@ class CaptureListResult(ToolResult):
         return "\n".join(lines)
 
 
+class ChannelPreview(BaseModel):
+    """The lowest and highest volts in each of up to 100 equal parts of the record."""
+
+    min: list[float | None]
+    max: list[float | None]
+
+
 @dataclass(frozen=True)
 class CaptureChannelInfo(CaptureChannel):
     summary: ChannelSummary
-    preview: Preview
+    preview: Annotated[
+        ChannelPreview | None, Field(exclude_if=lambda preview: preview is None)
+    ] = None
 
 
 @dataclass(frozen=True)
@@ -218,7 +229,17 @@ def _entry(record: CaptureRecord) -> CaptureEntry:
     )
 
 
-def _info(store: CaptureStore, capture_id: str) -> CaptureInfoResult:
+def _channel_preview(wf: Waveform) -> ChannelPreview:
+    extrema = preview(wf)
+    return ChannelPreview(
+        min=[_round_volts(value) for value in extrema.min],
+        max=[_round_volts(value) for value in extrema.max],
+    )
+
+
+def _info(
+    store: CaptureStore, capture_id: str, *, preview: bool = False
+) -> CaptureInfoResult:
     with store.reader(capture_id) as record:
         channels = {}
         digital = None
@@ -234,7 +255,9 @@ def _info(store: CaptureStore, capture_id: str) -> CaptureInfoResult:
                 continue
             wf = _load_waveform(store, record, name)
             channels[name] = CaptureChannelInfo(
-                **asdict(channel), summary=channel_summary(wf), preview=preview(wf)
+                **asdict(channel),
+                summary=channel_summary(wf),
+                preview=_channel_preview(wf) if preview else None,
             )
     return CaptureInfoResult(
         **(asdict(record) | {"channels": channels, "digital": digital})
@@ -426,7 +449,8 @@ async def _capture_list(call: CallContext, args: ListArgs) -> CaptureListResult:
 async def _capture_info(call: CallContext, args: InfoArgs) -> CaptureInfoResult:
     try:
         return await anyio.to_thread.run_sync(
-            _info, _store(call), args.capture_id, limiter=call.app.capture_read_limiter
+            partial(_info, _store(call), args.capture_id, preview=args.preview),
+            limiter=call.app.capture_read_limiter,
         )
     except CaptureRefused as error:
         raise Refused(str(error)) from error
@@ -475,8 +499,10 @@ def capture_tool_specs() -> list[ToolSpec]:
                 "capture_info",
                 "Inspect a saved scope capture",
                 (
-                    "Show a saved scope capture's metadata, voltage statistics and a 100-bucket"
-                    " preview per analog channel. Preview indices count from zero in the full record."
+                    "Show a saved scope capture's metadata and each analog channel's voltage"
+                    " statistics. For the shape of the signal, preview=true adds the lowest"
+                    " and highest volts in each of up to 100 equal parts of the record, null"
+                    " where a part has no valid reading."
                     " For digital records, show the requested lines' statistics, the first 16"
                     " changes and file paths on the machine running Beamfind."
                 ),

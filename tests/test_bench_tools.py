@@ -363,6 +363,7 @@ async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
         if start == "held":
             await configure_ch1(c)
         await settle(app)
+        sim.leave_voltage("CH2", 3.7)
         if start == "stays on":
             panel_on(sim, "CH1")
             sim.ignore_next("OUTPUT OFF")
@@ -380,6 +381,8 @@ async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
     assert safe.structured_content["all_off"] is known
     lost = "read off, then stopped answering before the check finished"
     assert any(lost in note for note in report["notes"]) is not known
+    # What is left on an output that's off isn't said of one now unknown.
+    assert any("CH2 is off, but 3.7 V" in note for note in report["notes"]) is known
     old = [n for n in outputs if "stopped answering" in report["details"][n]]
     assert old == ([] if known else list(outputs))
 
@@ -1815,6 +1818,44 @@ async def test_status_of_a_unit_whose_generation_wont_settle_is_unknown(app):
     assert set(result.outputs.values()) == {"unknown"}
     assert result.found_on == [] and result.no_timer == []
     assert any("reconnect" in notice for notice in result.notices), result.notices
+
+
+@pytest.mark.parametrize("end", ["a later reading", "a new connection", "a takeover"])
+async def test_bench_status_says_what_voltage_is_left_until_its_reading_ends(
+    app, session, end
+):
+    """bench_safe says it beside all_off, and bench_status with the time of that
+    reading, for as long as the reading stands."""
+    sim = app.sims["supply"]
+    async with Client(server=build_server(app), mode="legacy") as c:
+        await configure_ch1(c)  # held, so a press of Menu is a takeover
+        sim.leave_voltage("CH2", 0.75)
+        safe = await c.call_tool("bench_safe")
+        [line] = [n for n in safe_report(safe)["notes"] if n.startswith("CH2 is off")]
+        assert line.startswith("CH2 is off, but 0.75 V is still on its terminals")
+        assert safe.structured_content["all_off"] is True and line in text(safe)
+        status = await c.call_tool("bench_status")
+        unit = unit_status(status)
+        read = time.localtime(unit["observed_at"])
+        when = time.strftime("%Y-%m-%d %H:%M:%S", read)
+        assert unit["voltages"] == {"CH2": f"{line} Read at {when}."}
+        assert unit["voltages"]["CH2"] in text(status)
+        if end == "a takeover":
+            sim.press_menu()
+        elif end == "a new connection":
+            sim.gone = True
+            sim.gone = False
+        else:
+            sim.leave_voltage("CH2", 0)
+        # The first two are met by a call that measures nothing.
+        await c.call_tool(
+            "supply_status" if end == "a later reading" else "supply_configure",
+            {} if end == "a later reading" else CONFIGURE_CH1,
+        )
+        ended = unit_status(await c.call_tool("bench_status"))
+    assert "voltages" not in ended
+    if end == "a takeover":
+        assert ended["outputs"] == ALL_UNKNOWN
 
 
 async def test_bench_status_shows_each_units_notices(app, session):
