@@ -770,7 +770,6 @@ async def test_unread_restore_evidence_cannot_clear_channel_refusal(bench, unrea
 
 async def test_partial_average_after_cancelled_sample_arm_is_refused(bench):
     async with bench() as r:
-        r.sim.trigger_mode = "NORM"  # so putting it back doesn't zero the count
         await arm(r)
         await tool(r, "scope_configure", run=False)
         r.clock.sleep(2)
@@ -848,15 +847,25 @@ async def test_confirmed_trigger_put_back_zeroes_the_count_after_an_average_time
             assert (await screen(r))["warnings"] == []
 
 
-@pytest.mark.parametrize("put_back", ["unconfirmed", "no_change"])
+@pytest.mark.parametrize("put_back", ["unconfirmed", "no_change", "cancel"])
 async def test_put_back_that_changes_nothing_known_establishes_nothing(bench, put_back):
     async with bench() as r:
+        if put_back == "cancel":
+            r.sim.trigger_mode = "NORM"
+            await arm(r)
+            r.worker.cancel_background("arm-watch:scope")
         r.average()
         if put_back == "no_change":
             r.quiet()
             r.sim.trigger_mode = "NORM"
             await r.call(timeout_s=0, refusal="no trigger")
             assert f"{MODE} AUTO" not in r.sent
+        elif put_back == "cancel":
+            # The panel has made the arm's Sample Single an Average.
+            r.sim.trigger_source = "LINE"
+            partial(r, 2)
+            r.tap.drop = lambda command: command == f"{MODE} NORMAL"
+            await tool(r, "scope_configure", run=False)
         else:
             r.quiet()
             r.reply(f"{MODE}?", b"NORMAL", when=lambda: f"{MODE} AUTO" in r.sent)
@@ -866,8 +875,12 @@ async def test_put_back_that_changes_nothing_known_establishes_nothing(bench, pu
         assert not r.sim.running and not r.sim.record.complete
         warning = stop_warning(r)
         r.clock.sleep(2)
-        # Two of four: a count the interrupted Average could have left.
-        assert completed_single(r, mode="AVErage", averages=2) == 2
+        # Two of four: a count the interrupted Average could have left, or did.
+        if put_back == "cancel":
+            r.sim.turn("ACQuire:NUMAVg", "2")
+            assert not r.sim.record.complete and r.sim.numacq == 2
+        else:
+            assert completed_single(r, mode="AVErage", averages=2) == 2
         for _ in range(2):
             assert warning in (await screen(r))["warnings"]
 

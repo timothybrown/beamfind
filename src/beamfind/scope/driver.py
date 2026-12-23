@@ -465,10 +465,11 @@ def unchanged(ctx: SequenceContext) -> str:
 # the count back to the kept one, but never goes before that cause does.
 #
 # The count kept (bench facts from SIM_ASSUMPTIONS, settled):
-# - a running Single stopped: 0 if Beamfind armed it in Sample and saw its reset, since
-#   only a whole record would count. If the panel has made it an Average since, what
-#   it counted is below its target. Otherwise unknown: an Average's last count can
-#   still be on its way, and a Single from the panel can be an Average.
+# - a running Single stopped: 0 if a capture in Sample had just read 0 after its reset,
+#   since only a whole record would count. Otherwise unknown: an Average's last count
+#   can still be on its way, and the panel can have started an Average, even in place
+#   of a pending arm's Single.
+# - the lease-end clean-up's STOP of an arm's Single, which reads nothing: 0.
 # - the trigger mode put back from Normal on a stopped scope, or a RUN, each
 #   confirmed: 0. Either zeroes the count within the settle time.
 # - a restore: the count read after it, once settled, else unknown. The restore keeps
@@ -1631,13 +1632,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         STOP. ``count``: see ``_record_stop``."""
         before = self._send_stop(ctx)
         running = self.running(ctx)
-        arm = self._pending_arm
-        if (
-            self._arm_permit == "cancel"
-            and arm is not None
-            and arm.generation == ctx.unit.generation
-        ):
-            count = 0  # scope_arm saw its Sample Single's reset
         self._record_stop(before, running, count=count)
         return before.running, running
 
