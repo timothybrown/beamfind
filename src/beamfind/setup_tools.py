@@ -13,7 +13,8 @@
   who they are, and changes nothing else. ``_ask`` is the only caller of
   ``first_contact``: it decides whether a device may be asked, holds the device's lock
   (``DeviceLocks``), finds its node again, and keeps the record of what was asked
-  (``SetupRecord``), under which one that gave no full answer isn't asked again.
+  (``SetupRecord``), under which one that gave no full answer isn't asked again, and one
+  that did is answered for from the record until it's plugged in again.
 - **bench_file_read** (PASSIVE) shows the unit tables Beamfind last loaded or wrote.
 - **bench_file_edit** (ENERGIZE, marked: the user approves each call in Claude
   Code's prompt, and an arming grant never covers it) adds, changes or removes one
@@ -52,6 +53,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
@@ -114,6 +116,7 @@ from beamfind.first_contact import (
     NothingSent,
     asks_alike,
     first_contact,
+    known_from,
     not_alike,
 )
 from beamfind.instruments._supply_limits import SupplyLimitsTools
@@ -326,7 +329,7 @@ def _claimed_by(app: App, vid: str, pid: str) -> dict[str, type[Driver]]:
 def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
     drivers = _claimed_by(app, node.vid, node.pid)
     _, can_open = _node_access(DEV_ROOT / Path(node.node).name)
-    problem = said = None
+    problem = said = before = None
     device = _usb_device(node)
     if device is None:
         problem = "Beamfind couldn't read its USB details. Call bench_scan again."
@@ -334,15 +337,20 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
         try:
             asked_through = _may_be_asked(app, device)
             said = _not_asked_again(app, device)
+            before = _said_before(app, device, asked_through)
             if not asks_alike(asked_through):
                 problem = not_alike(asked_through)
         except NothingSent as e:
             problem = e.what
     if said is not None:
         problem = _BEFORE[said.outcome]
-    about = [problem or "bench_identify can ask it who it is."]
+    if before is not None:
+        when = f"It said who it is {_when(app, before[1])}."
+        about = [f"{when} bench_identify gives that again and sends it nothing."]
+    else:
+        about = [problem or "bench_identify can ask it who it is."]
     if drivers and can_open is False:
-        about = [problem, NO_ACCESS] if problem else [NO_ACCESS]
+        about = [*about, NO_ACCESS] if problem or before else [NO_ACCESS]
     elif drivers and can_open is None:
         about.append(_no_access(Path(node.node), None))
     scanned = partial(
@@ -824,9 +832,11 @@ class IdentifyResult(ToolResult):
 
 def _ask(
     app: App, session: str, usb_path: str, devnum: int, notes: list[str]
-) -> tuple[UsbDevice, FirstContact]:
+) -> tuple[UsbDevice, FirstContact, float | None]:
     """Ask the one device numbered ``devnum`` at ``usb_path`` who it is. This is the only
-    caller of ``first_contact``, so every rule on what setup may send is here.
+    caller of ``first_contact``, so every rule on what setup may send is here. One that
+    has said so since it was plugged in is sent nothing: its answer comes from the record,
+    with the time it gave it.
 
     NothingSent, with why, unless a loaded driver claims it and it's neither in the bench
     file, nor a worker's, nor one that isn't asked again. ``notes`` gets what couldn't be
@@ -844,6 +854,8 @@ def _ask(
             raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
         device, node = _find_again(root, usb_path, devnum)
         drivers = _may_be_asked(app, device)
+        if (before := _said_before(app, device, drivers)) is not None:
+            return device, *before
         record = app.setup_record
         # On record first, so that it stands whatever happens once a byte is out.
         try:
@@ -888,8 +900,36 @@ def _ask(
             _keep(app, device, record.entry(device, "not_usable", **said), notes)
             raise
         found_as = {"driver": found.driver.model, "reply": found.reply}
-        _keep(app, device, record.entry(device, "found", **found_as), notes)
-        return device, found
+        entry = record.entry(device, "found", **found_as, at=app.wall())
+        _keep(app, device, entry, notes)
+        return device, found, None
+
+
+def _said_before(
+    app: App, device: UsbDevice, drivers: tuple[type[Driver], ...]
+) -> tuple[FirstContact, float] | None:
+    """What ``device`` said since it was plugged in, as ``drivers`` read it now, and when.
+    NothingSent, with why, if the record can't be read."""
+    said = _answer_on_record(app, device)
+    found = None if said is None else known_from(drivers, said.reply)
+    return None if found is None else (found, said.at)
+
+
+def _answer_on_record(app: App, device: UsbDevice) -> Asked | None:
+    record = app.setup_record
+    try:
+        return record.answer(device)
+    except RecordUnreadable as e:
+        raise _unreadable(record.path, e) from e
+
+
+def _when(app: App, at: float) -> str:
+    """The lab machine's time of day, with the date unless it's today's."""
+    then, now = time.localtime(at), time.localtime(app.wall())
+    clock = time.strftime("%H:%M", then)
+    if then[:3] == now[:3]:
+        return f"at {clock}"
+    return f"on {time.strftime('%Y-%m-%d', then)} at {clock}"
 
 
 def _not_asked_again(app: App, device: UsbDevice) -> Asked | None:
@@ -1001,7 +1041,7 @@ def _identify_one(
         product=_product(app, named),
     )
     try:
-        device, found = _ask(app, session, named.usb_path, named.devnum, notes)
+        device, found, at = _ask(app, session, named.usb_path, named.devnum, notes)
     except AnswerRefused as e:
         if e.error_left:
             notes.append(
@@ -1034,6 +1074,8 @@ def _identify_one(
     identity, driver = found.identity, found.driver
     untested = driver.untested(identity)
     notes = [*notes, *identity.notes, *([] if untested is None else [untested])]
+    if at is not None:
+        notes.insert(0, f"It answered this {_when(app, at)}. Nothing was sent now.")
     if found.unread is not None:
         notes.append(
             f"Beamfind couldn't read the list to its end ({found.unread.rstrip('.')}), so"
@@ -2216,7 +2258,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " errors that were there. An instrument that doesn't answer in full, or"
                 " whose answer Beamfind can't use, isn't asked again until its USB cable is"
                 " unplugged and plugged in again. This never asks an instrument in the bench"
-                " file, one that no driver lists or anything on a serial cable."
+                " file, one that no driver lists or anything on a serial cable. One that has"
+                " answered since it was plugged in isn't asked twice: the result gives its"
+                " earlier answer and when that was."
             ),
             input_model=IdentifyArgs,
             output_model=IdentifyResult,

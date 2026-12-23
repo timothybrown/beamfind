@@ -93,6 +93,11 @@ class Bus(FakeSysfs):
         self.behind[Path(f"/dev/usbtmc{minor}")] = sim
         return sim
 
+    def replug(self, minor, usb_path, sim, **ids):
+        """Whatever is there is unplugged, and ``sim`` plugged in."""
+        self.remove(minor, usb_path)
+        return self.plug(minor, usb_path, sim, **ids)
+
 
 @pytest.fixture
 def bus(tmp_path, monkeypatch):
@@ -342,7 +347,8 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     tmp_path, bus, monkeypatch
 ):
     """Also after a restart or a crash, and one whose answer can't be used, until it's
-    plugged in again or the computer restarts. It loses the record of who it was."""
+    plugged in again or the computer restarts. It loses the record of who it was, which
+    until then answers for it."""
     path = example_path(tmp_path)
     ids = {**SCOPE, "serial": "A1"}
     scope = bus.plug(0, "2-1", says("TEKTRONIX", "MSO2024B", "C1", "FV:v1.56"), **ids)
@@ -351,12 +357,15 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     boot = tmp_path / "boot"
     boot.write_text("this start of the computer")
     monkeypatch.setattr(setup_record, "BOOT_ID", boot)
+    seen = []  # the scan's note on the scope, before each call
 
     async def ask(*expected):
         async with served(path) as (app, client):  # a restart each time
             app.scan_root = bus.root
             assert app.setup_record.path == record
             await settle(app)
+            scanned = edited(await client.call_tool("bench_scan"))["devices"]
+            seen.append(scanned[0]["note"])
             answers = await identify(client, "2-1", "2-2")
         assert tuple(answer["outcome"] for answer in answers) == expected
         return answers
@@ -364,9 +373,14 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     _, refused = await ask("identified", "not_usable")
     assert (refused["model"], refused["firmware"]) == ("2231A-30-3", "1.15-1.03")
     assert refused["serial"] is None and "C1" in record.read_text()
+    again, _ = await ask("identified", "not_asked")
+    assert again["serial"] == "C1" and scope.received == [b"*IDN?\n"]
+    assert re.search(r"this at \d\d:\d\d. Nothing was sent now", again["notes"][0])
+    assert "can ask it" in seen[0] and "sends it nothing" in seen[1]
+    boot.write_text("the next start of the computer")  # with the devnums as before
     asking = []
     scope.handle = lambda _: asking.append(record.read_text())  # and no reply
-    await ask("no_answer", "not_asked")
+    await ask("no_answer", "not_usable")
     kept = json.loads(record.read_text())["devices"]
     assert (kept["2-1"]["outcome"], kept["2-1"]["reply"]) == ("unanswered", None)
     said = kept["2-2"]
@@ -375,16 +389,17 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     boot.rename(tmp_path / "unread")  # which isn't another start
     await ask("not_asked", "not_asked")
     (tmp_path / "unread").rename(boot)
-    record.write_text(asking[0])  # what a crash during the question leaves
+    # What a crash during the question leaves.
+    kept["2-1"] = json.loads(asking[0])["devices"]["2-1"]
+    record.write_text(json.dumps({"version": 1, "devices": kept}))
     crashed, _ = await ask("not_asked", "not_asked")
     assert "stopped while it was asking" in crashed["reason"]
-    bus.remove(1, "2-2")
-    bus.plug(1, "2-2", unknown, serial="A2", devnum=99)
+    bus.replug(1, "2-2", unknown, serial="A2", devnum=99)
     await ask("not_asked", "not_usable")
     scope.stalled = False
     boot.write_text("another start of the computer")
     await ask("no_answer", "not_usable")
-    assert len(asking) == 2 and unknown.received == [b"*IDN?\n"] * 3
+    assert len(asking) == 2 and unknown.received == [b"*IDN?\n"] * 4
 
 
 @pytest.mark.parametrize(
@@ -407,6 +422,7 @@ async def test_nothing_is_asked_without_a_record(fault, tmp_path, bus, monkeypat
         app.scan_root = bus.root
         await settle(app)
         await identify(client, "2-1")
+        bus.replug(0, "2-1", new, serial="A1", devnum=99)
         record = app.setup_record.path
         before = record.read_text()
         if fault in ("full disk", "folder not synced"):

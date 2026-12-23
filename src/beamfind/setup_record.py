@@ -10,7 +10,8 @@ is about that device only while its IDs, serial and devnum are all the same: plu
 again, it's a new device, and so it is once the computer has restarted, since the kernel
 counts devices from the start again. The entry says ``asking`` from before the first byte
 until it's known what came of it, whatever happens meanwhile, a crash included. Any entry
-but ``found`` means that the device isn't asked again.
+but ``found`` means that the device isn't asked again. A ``found`` one stands in for
+asking: it's what that device said, and when (``answer``).
 """
 
 import logging
@@ -18,7 +19,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -75,9 +76,9 @@ class _Strict(BaseModel):
 
 
 class Asked(_Strict):
-    """What came of asking ``device`` while the computer was on its ``boot``. ``driver``
-    and ``reply`` are a found one's: the driver that knows it and its ``*IDN?`` reply as
-    it was read. ``maker``, ``model`` and ``firmware`` are what one said that Beamfind
+    """What came of asking ``device`` while the computer was on its ``boot``. ``driver``,
+    ``reply`` and ``at`` are a found one's: the driver that knows it, its ``*IDN?`` reply
+    as it was read and when that was, in seconds since the epoch. ``maker``, ``model`` and ``firmware`` are what one said that Beamfind
     can't use, without its serial."""
 
     device: UsbDevice
@@ -85,14 +86,15 @@ class Asked(_Strict):
     outcome: Literal["asking", "unanswered", "not_usable", "found"]
     driver: str | None = None
     reply: str | None = None
+    at: float | None = None
     maker: str | None = None
     model: str | None = None
     firmware: str | None = None
 
     @model_validator(mode="after")
     def _found_is_whole(self) -> Self:
-        if self.outcome == "found" and None in (self.driver, self.reply):
-            raise ValueError("a found instrument has its driver and its reply")
+        if self.outcome == "found" and None in (self.driver, self.reply, self.at):
+            raise ValueError("a found instrument has its driver, reply and time")
         return self
 
 
@@ -113,7 +115,7 @@ class SetupRecord:
         except OSError:  # not Linux: a replug is known by its devnum alone
             self._boot = ""
 
-    def entry(self, device: UsbDevice, outcome: str, **more: str | None) -> Asked:
+    def entry(self, device: UsbDevice, outcome: str, **more: Any) -> Asked:
         return Asked(device=device, boot=self._boot, outcome=outcome, **more)
 
     def bars(self, entry: Asked | None, device: UsbDevice) -> bool:
@@ -127,6 +129,15 @@ class SetupRecord:
         """The entry at ``device``'s USB path, which may be about another device
         (``bars``). It takes no lock, since the file is only ever replaced whole."""
         return self._read().get(device.usb_path)
+
+    def answer(self, device: UsbDevice) -> Asked | None:
+        """What ``device`` itself said since it was plugged in, or None. Unlike ``bars``,
+        in doubt it's None: a start of the computer that isn't known to be the same one
+        counts as another."""
+        entry = self.read(device)
+        if entry is None or (entry.outcome, entry.device) != ("found", device):
+            return None
+        return entry if entry.boot == self._boot else None
 
     def begin(
         self, device: UsbDevice, still_there: Callable[[], object]

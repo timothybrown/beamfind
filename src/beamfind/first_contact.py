@@ -112,6 +112,17 @@ def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
     return ways[0][0] is not None and all(way == ways[0] for way in ways)
 
 
+def known_from(drivers: Sequence[type[Driver]], reply: str) -> FirstContact | None:
+    """What ``first_contact`` would find for ``drivers`` in a ``reply`` it read before,
+    with nothing sent; None if they don't ask alike or none takes the reply now."""
+    if not asks_alike(drivers):
+        return None
+    try:
+        return FirstContact(*_known_to(drivers, reply), reply)
+    except AnswerRefused:
+        return None
+
+
 def first_contact(
     drivers: Sequence[type[Driver]],
     open_transport: Callable[[], Transport],
