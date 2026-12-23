@@ -20,7 +20,7 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 
 **Where Claude Code runs:** Claude Code 2.1.246 or newer (tested with 2.1.346), on the lab machine itself or on another computer. We don't know how older versions behave with Beamfind's approval prompts. From another computer it also needs OpenSSH with key-based login to the lab machine; `BatchMode=yes` means ssh never stops to ask for a password.
 
-The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions, but Arch is the only one tried so far.
+The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions. It has been installed on Arch, Ubuntu 26.04 and Debian 13, but only the one on Arch has had instruments connected.
 
 ## 1. Clone
 
