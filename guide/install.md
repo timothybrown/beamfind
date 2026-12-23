@@ -120,7 +120,7 @@ For an **OWON OEL load**, read the model on its front panel first. Beamfind supp
 
 Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
-When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. Run `/mcp` in each Claude Code session to refresh its tool list. Ask Claude to show the instrument's status and offer the permission settings for its unmarked tools.
+When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. In each Claude Code session, type `/mcp`, pick `beamfind` and choose **Reconnect**, since the tool list stays the old one until then. Ask Claude to show the instrument's status and offer the permission settings for its unmarked tools.
 
 To set up by hand instead, start from the small example for each instrument you have: [supply](../deploy/examples/supply.toml), [scope](../deploy/examples/scope.toml), [meter](../deploy/examples/meter.toml), [generator](../deploy/examples/generator.toml) or [load](../deploy/examples/load.toml). Copy them into one bench file using the [hand-edit steps](bench-file.md#editing-the-file-by-hand). Replace the serials and wiring, and choose safe limits for every supply and generator channel and for a load. For a 2220 remove CH3 from both tables.
 
@@ -163,6 +163,18 @@ Beamfind notices that an instrument has gone, or is back, only when it next talk
 If your installed udev rule lacks the `05e6:2220` line, the AFG2021 line (`0699:0349`), the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
 
 Reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger` to update the device nodes, then replug the scope. A plain trigger sends a `change` event. The scope's `authorized` permissions need an `add` event.
+
+### If nothing answers after an update
+
+A new version that keeps crashing as it starts can use up the number of starts systemd allows, and then the old version can't start either. `beamfind status` says it can't reach the service. Check at the instruments what's on, since Beamfind can't turn anything off meanwhile. Then, on the lab machine:
+
+```sh
+systemctl --user reset-failed beamfind.socket beamfind.service
+systemctl --user start beamfind.socket
+beamfind status
+```
+
+If it still doesn't answer, `journalctl --user -u beamfind.service` says why.
 
 ### Forcing a restart
 
