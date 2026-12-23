@@ -14,10 +14,10 @@ The transport reads each reply until EOM, polls the status byte for MAV first wh
 the instrument supports it, and treats any I/O that fails partway as ambiguous.
 
 For an instrument a class control request could hang (the scope: a clear sent while
-the MSO2024B was busy hung its USB link until a power cycle), ``NoClassRequests``
-wraps the transport its worker uses, so no clear or status-byte read reaches it. It
-takes only a UsbtmcTransport over a kernel port this package knows, the real node's
-or the simulator's, since only their paths to the device it can bar.
+the MSO2024B was busy hung its USB link until a power cycle), the App bars the
+transport its worker uses (``bar_class_requests``), so no clear or status-byte read
+reaches it. Barred, a transport opens only a kernel port this package knows, the real
+node's or the simulator's, since only their paths to the device it can bar.
 """
 
 import ctypes
@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from enum import StrEnum, auto
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, NoReturn, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -263,8 +263,8 @@ class ClassRequestRefused(TransportError):
 
 
 class ForeignTransport(TransportError):
-    """A transport or kernel port that ``NoClassRequests`` refuses, before anything
-    is sent through it, because it can't bar its class control requests."""
+    """A transport or kernel port refused before anything is sent through it, because
+    its class control requests can't be barred (``bar_class_requests``)."""
 
 
 class StbMode(StrEnum):
@@ -310,20 +310,29 @@ class UsbtmcTransport(Transport):
         self._command = ""  # the last command sent, named in errors
         self._why = ""  # why it is poisoned
         self._barred: str | None = None  # why class requests are refused, if they are
+        self._on_foreign: Callable[[ForeignTransport], None] | None = None
 
-    def bar_class_requests(self, why: str) -> None:
+    def bar_class_requests(
+        self,
+        why: str,
+        on_foreign: Callable[[ForeignTransport], None] | None = None,
+    ) -> None:
         """From now on, send no class control request, for ``why``: clear and
         read_stb raise ClassRequestRefused before they reach the port, and receive
         reads each reply at once, never polling the status byte (``stb_mode``
-        becomes NONE). It can't be undone."""
+        becomes NONE). It can't be undone. ``on_foreign`` is told of a port that
+        ``open`` refuses."""
+        if not why:
+            raise ValueError("say why class requests are barred: it can't be undone")
+        self._on_foreign = on_foreign
         self._barred = why
         self.stb_mode = StbMode.NONE
 
     def open(self) -> None:
         """Open a new port. Barred, it takes only a port whose every path to the
         device this module knows (``_bars_port``): any other is closed without
-        anything sent through it, and ForeignTransport raised. Its own close is
-        driver code, so it may do I/O of its own."""
+        anything sent through it, and ForeignTransport raised, once ``on_foreign``
+        has been told. The port's own close is driver code, so it may do I/O."""
         self._attach_port()
         self.poisoned = False
         self._why = ""
@@ -344,6 +353,8 @@ class UsbtmcTransport(Transport):
                 port.close()
             except Exception as e:  # noqa: BLE001 - the refusal is what matters
                 refusal.add_note(f"closing the port failed too: {e!r}")
+            if self._on_foreign is not None:
+                self._on_foreign(refusal)
             raise refusal
         self._port = port
 
@@ -432,7 +443,9 @@ class UsbtmcTransport(Transport):
 
     def _refuse_class_request(self, request: str) -> None:
         if self._barred is not None:
-            raise ClassRequestRefused(_refused(self._barred, request))
+            raise ClassRequestRefused(
+                f"{self._barred}, so the {request} was refused; nothing was sent"
+            )
 
     def _require_open(self) -> KernelPort:
         if self._port is None:
@@ -497,10 +510,6 @@ class UsbtmcTransport(Transport):
         return bool(port.transfer_attributes() & EOM)
 
 
-def _refused(why: str, request: str) -> str:
-    return f"{why}, so the {request} was refused; nothing was sent"
-
-
 def _bars_port(port: KernelPort) -> bool:
     """Whether a barred transport can keep every class request off ``port``: only
     the real node's port and the simulator's, whose every path to the device this
@@ -509,95 +518,6 @@ def _bars_port(port: KernelPort) -> bool:
 
     kind = type(port)  # compared by identity: a class may compare equal to anything
     return kind is FdKernelPort or kind is SimKernelPort
-
-
-class NoClassRequests:
-    """The transport a unit's worker uses when no USBTMC class control request may
-    reach the device (the App's for a scope unit), around the transport the unit's
-    opener returns, a driver's own ``open_transport``'s included.
-
-    ``clear`` and ``read_stb`` raise ClassRequestRefused and send nothing, whoever
-    asks: a hook holds this transport as ``ctx.transport``. The transport inside is
-    barred as well (``bar_class_requests``), so it never polls the status byte for
-    a reply, refuses a class request at its own port, and opens only a kernel port
-    whose every path to the device this package knows (``_bars_port``). So inside
-    goes only a UsbtmcTransport itself, never a subclass: any other transport could
-    send a class request from its own open or receive, so it is refused here, before
-    it opens. Either refusal raises ForeignTransport, and ``refused``, when given,
-    is told of it first. Everything else passes through.
-
-    Driver code is trusted. The guard bounds the framework's own paths to the
-    device, what the worker, the App and the hooks ask of the transport; it doesn't
-    police a family's own code. A family that opened the node itself, or whose
-    refused port does I/O as it is built or closed, could send what it liked.
-    """
-
-    def __init__(
-        self,
-        inner: Transport,
-        why: str,
-        *,
-        refused: Callable[[ForeignTransport], None] | None = None,
-    ) -> None:
-        self._refused = refused
-        if type(inner) is not UsbtmcTransport:
-            self._refuse(
-                ForeignTransport(
-                    f"{why}, but its transport ({type(inner).__qualname__}) isn't a"
-                    " UsbtmcTransport, so its class requests can't be barred; nothing"
-                    " was opened"
-                )
-            )
-        inner.bar_class_requests(why)
-        self._inner = inner
-        self._why = why
-
-    @property
-    def usb_path(self) -> str | None:
-        return self._inner.usb_path
-
-    @property
-    def node(self) -> str | None:
-        return self._inner.node
-
-    @property
-    def poisoned(self) -> bool:
-        return self._inner.poisoned
-
-    def __getattr__(self, name: str):
-        # Only for what isn't defined here, such as a UsbtmcTransport's device.
-        if name == "_inner":
-            raise AttributeError(name)
-        return getattr(self._inner, name)
-
-    def open(self) -> None:
-        try:
-            self._inner.open()
-        except ForeignTransport as e:
-            self._refuse(e)
-
-    def close(self) -> None:
-        self._inner.close()
-
-    def send(self, command: str, deadline: float) -> None:
-        self._inner.send(command, deadline)
-
-    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
-        return self._inner.receive(contract, deadline)
-
-    def read_stb(self, deadline: float) -> int:
-        raise ClassRequestRefused(_refused(self._why, "status-byte read"))
-
-    def clear(self, deadline: float) -> None:
-        raise ClassRequestRefused(_refused(self._why, "clear"))
-
-    def poison(self, reason: str) -> None:
-        self._inner.poison(reason)
-
-    def _refuse(self, error: ForeignTransport) -> NoReturn:
-        if self._refused is not None:
-            self._refused(error)
-        raise error
 
 
 def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:

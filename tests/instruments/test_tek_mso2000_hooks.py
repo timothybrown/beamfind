@@ -295,7 +295,7 @@ def driver(unit_config) -> TekMSO2000Family:
             taken_back=lambda unit: False,
             setup_kept=lambda unit: 0,
             mark_setup_kept=lambda unit, epoch, setup_id: None,
-            stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+            stimulus_snapshot=lambda session, unit, since_wall: ([], []),
             schedule_background=lambda *args, **kwargs: None,
         )
     )
@@ -773,9 +773,9 @@ async def test_waveform_read_is_marked_busy(tmp_path):
         r.journal.busy = marked
         raw = await r.call("waveform_read", "CH1", width=2)
     [seconds] = held
-    # Long enough for the record at the bench's own pace: about 0.6 s to the first
-    # byte, then 505 kB/s at width 2 (bench 2026-12-13).
-    assert seconds >= 0.6 + len(raw.codes) / 505e3
+    # Twice as long as the record took on the bench: about 0.6 s to the first byte,
+    # then 505 kB/s at width 2 (bench 2026-12-13).
+    assert seconds >= 2 * (0.6 + len(raw.codes) / 505e3)
 
 
 @pytest.mark.parametrize(

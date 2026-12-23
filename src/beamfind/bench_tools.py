@@ -82,6 +82,7 @@ from pydantic import (
     field_validator,
 )
 
+from beamfind.approval_text import checked_text_problem
 from beamfind.arming import (
     MAX_MINUTES,
     MIN_MINUTES,
@@ -94,7 +95,6 @@ from beamfind.arming import (
 )
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
-from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,

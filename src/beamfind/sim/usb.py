@@ -19,12 +19,12 @@ What it models, and how:
   its connections (``connection``), and the seam compares that count with the one
   it last accounted for each time it is asked.
 - **Re-authorizing** (``reauthorize``) checks that the device is still the one the
-  worker found, pauses ``REAUTHORIZE_PAUSE_S`` on the worker's sleep, checks again,
-  and then calls the simulated device's own ``reauthorize`` with the identity it
-  checked: a new connection, on the same USB path and devnum, as the kernel keeps
-  them. A device that changed meanwhile is refused, and nothing is re-authorized.
-  The device's usbtmc node is gone during the pause and for ``NODE_SETTLE_S``
-  after it, on the seam's ``clock``.
+  worker found, pauses ``REAUTHORIZE_PAUSE_S`` on the worker's sleep, and then calls
+  the simulated device's own ``reauthorize`` with the identity it checked: a new
+  connection, on the same USB path and devnum, as the kernel keeps them. A device
+  plugged in again meanwhile has its new link already, and one that's gone raises,
+  as ``SysfsUsb`` does. The device's usbtmc node is gone during the pause and for
+  ``NODE_SETTLE_S`` after it, on the seam's ``clock``.
 - **Authorizing** again at start-up (``authorize``) checks the same identity and
   does nothing more: the simulated device is never left deauthorized. The worker
   doesn't call it: it says it is simulated (``simulated``), so a re-authorization
@@ -165,10 +165,10 @@ class SimUsb:
             return True
 
     def reauthorize(self, device: UsbDevice, *, sleep: Callable[[float], None]) -> None:
-        """Re-authorize ``device``: check it, pause, check it again, then reset its
-        link through the simulated device's ``reauthorize``, keeping its devnum.
-        DiscoveryError, with nothing re-authorized, if it isn't ``device`` before
-        or after the pause, or the simulated device can't be re-authorized."""
+        """Re-authorize ``device``: check it, pause, then reset its link through the
+        simulated device's ``reauthorize``, keeping its devnum. DiscoveryError, with
+        nothing re-authorized, if it isn't ``device`` before the pause or is gone
+        after it, or the simulated device can't be re-authorized."""
         reset = getattr(self.device, "reauthorize", None)
         if reset is None:
             raise DiscoveryError(
@@ -185,20 +185,16 @@ class SimUsb:
             self._node_back_at = math.inf  # deauthorized: no node until after the 1
         try:
             sleep(REAUTHORIZE_PAUSE_S)
-            with self._lock:
-                now = self._current()
-                if now != device:
-                    raise DiscoveryError(
-                        f"{device.usb_path} changed during the pause:"
-                        f" {_why(device, now)}; it wasn't re-authorized"
-                    )
-                reset(asdict(device))
-                self._seen = self.device.connection  # the seam's own: devnum stays
-                self._node_back_at = self._clock() + NODE_SETTLE_S
-        except BaseException:
+        finally:
             with self._lock:
                 self._node_back_at = None
-            raise
+                now = self._current()
+                if now == device:
+                    reset(asdict(device))
+                    self._seen = self.device.connection  # its own: devnum stays
+                    self._node_back_at = self._clock() + NODE_SETTLE_S
+        if now is None:
+            raise DiscoveryError(f"{device.usb_path} is gone, so 1 wasn't written")
 
     def authorize(self, device: UsbDevice) -> None:
         """Finish a re-authorization an earlier run left half done: the identity

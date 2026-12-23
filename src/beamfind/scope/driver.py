@@ -27,19 +27,18 @@ implements the hooks.
 - **Never clear.** A USBTMC clear sent while the MSO2024B was busy hung its USB link
   until a power cycle (bench), so the class refuses a family whose capabilities say
   a clear is safe while busy, and one that would poll the status byte (READ_STB is
-  a class control request too). Whatever a hook asks, the App wraps the transport
-  a scope unit's worker uses so that neither request reaches the device
-  (``NoClassRequests``); a family's own ``open_transport`` must return a
+  a class control request too). Whatever a hook asks, the App bars the transport
+  a scope unit's worker uses, so that neither request reaches the device
+  (``bar_class_requests``); a family's own ``open_transport`` must return a
   UsbtmcTransport over the real node's port, or the unit fails closed. A scope has
-  no outputs, so its quarantine ends by re-enumeration (the worker's quarantine
-  incident).
+  no outputs, so its quarantine ends by re-enumeration (a quarantine incident,
+  ``beamfind.scope.incident``).
 - **Services.** The App attaches the driver's ``DriverServices`` once as it starts
   (``attach``); until then ``services`` refuses, so nothing reaches the leases, the
   stimulus stamps or the background schedule without them. A scope whose attach
   failed takes no call but bench_safe's (``App.unattached``).
 - **Rules.** ``check_class`` holds the class's rules. ``ScopeDriver`` is an
-  equipment class, so ``check_driver`` runs them after a family's own; and since a
-  check that changes a class is refused, no layer can undo what they accepted.
+  equipment class, so ``check_driver`` runs them after a family's own.
 - **Sequences.** Every scope tool runs its sequence through ``sequence_call``
   (``in_sequence`` on the worker's thread), reading and writing alike: it starts
   with ``HEADer OFF`` (Design 9), inside ``ctx.framing()`` so it is no write and
@@ -87,7 +86,6 @@ implements the hooks.
 """
 
 import dataclasses
-import inspect
 import itertools
 import logging
 import math
@@ -95,11 +93,10 @@ import re
 import threading
 import time
 from abc import ABCMeta, abstractmethod
-from annotationlib import Format
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from types import FunctionType, MappingProxyType
+from types import MappingProxyType
 from typing import ClassVar, Literal, get_args
 
 import anyio
@@ -117,7 +114,10 @@ from beamfind.instruments.base import (
     ToolError,
     ToolInput,
     ToolResult,
+    check_hooks,
+    check_kept,
     equipment_class,
+    inherits,
     tool,
 )
 from beamfind.journal import public_id
@@ -497,42 +497,6 @@ _NEEDED: dict[str, str] = {
     "setup_send": "",
     "screen_image": "",
 }
-# Each hook, with the parameters after self its signature must take: positional,
-# then keyword.
-_SCOPE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "read_errors": (("ctx",), ()),
-    "panel_lock_state": (("ctx",), ()),
-    "panel_release": (("ctx",), ()),
-    "channel_get": (("ctx", "ch"), ()),
-    "channel_set": (("ctx", "ch", "change"), ()),
-    "scale_for_offset": (("rendered",), ()),
-    "probe_ratio_settable": (("ctx", "ch"), ()),
-    "require_probe_ratio": (("ctx", "ch"), ()),
-    "level_channel": (("ctx",), ()),
-    "timebase_get": (("ctx",), ()),
-    "timebase_set": (("ctx", "change"), ()),
-    "trigger_get": (("ctx",), ()),
-    "trigger_set": (("ctx", "change"), ()),
-    "trigger_state": (("ctx",), ()),
-    "force_trigger": (("ctx",), ()),
-    "acquisition_get": (("ctx",), ()),
-    "acquisition_set": (("ctx", "change"), ()),
-    "run": (("ctx",), ()),
-    "stop": (("ctx",), ()),
-    "arm_single": (("ctx",), ()),
-    "running": (("ctx",), ()),
-    "stop_after": (("ctx",), ()),
-    "acquisition_counter": (("ctx",), ()),
-    "record_triggered": (("ctx",), ()),
-    "channel_on": (("ctx", "ch"), ()),
-    "waveform_read": (("ctx", "ch"), ("width",)),
-    "to_waveform": (("raw",), ()),
-    "setup_text": (("ctx",), ()),
-    "learn_check": (("text",), ()),
-    "setup_send": (("ctx", "body"), ()),
-    "screen_image": (("ctx",), ()),
-    "outputs_inventory": ((), ()),
-}
 # The class's own methods: its policy, which a family doesn't override.
 _CLASS_LAYER = (
     "attach",
@@ -639,11 +603,12 @@ def unchanged(ctx: SequenceContext) -> str:
 #   settle interval.
 # - A restore. Establishes: the count kept (no change to either watch); a
 #   zero still to come may be cancelled, so a pending zero is dropped
-#   (the stricter guess). The restore watch, from the count read after it if
-#   that read began a settle interval after the write, else from the first
-#   settled read: channels it turned on (or may have) and, if it found the
-#   scope running or couldn't read its run state, every channel and digital
-#   line. A Single it stopped is a stop record as above.
+#   (the stricter guess). An offset sent again after it may zero the count, so
+#   the count is read again once settled. The restore watch, from the count read
+#   after the last write if that read began a settle interval after it, else
+#   from the first settled read: channels it turned on (or may have) and, if it
+#   found the scope running or couldn't read its run state, every channel and
+#   digital line. A Single it stopped is a stop record as above.
 # - A digital line turned on, by a restore or anything else. Establishes nothing:
 #   every acquisition records all sixteen, on or off (bench, 2026-12-22).
 # - A reconnect. The same maker, model and serial can still have the stopped
@@ -785,8 +750,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """The class's rules for a family (``Driver.check_class``): no outputs;
         capabilities given; never a clear, nor a status-byte poll; a done check a
         stop at the panel can't pass for; no counter reset without a counter; a hook
-        behind each flag that says so; scope rows; every required hook, each a plain
-        sync method with its signature; and the class's own methods left alone."""
+        behind each flag that says so; scope rows; each hook as the class declares
+        it; and the class's own methods left alone."""
         name = cls.__qualname__
         if cls.output_bearing is not False:
             raise TypeError(
@@ -824,7 +789,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         for hook, why in _NEEDED.items():
             flag, present = _OPTIONAL[hook]
-            if present(capabilities) and _is_default(cls, hook):
+            if present(capabilities) and inherits(cls, ScopeDriver, hook):
                 raise TypeError(
                     f"{name}'s capabilities say it has {hook} ({flag}),"
                     f" so it must implement it: the class's own only raises"
@@ -835,17 +800,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise TypeError(
                 f"{name}.models must hold ScopeModelRow rows, not {rows[0]!r}"
             )
-        if inspect.isabstract(cls):
-            missing = ", ".join(sorted(cls.__abstractmethods__))
-            raise TypeError(f"{name} must implement the scope hooks {missing}")
-        for method in _CLASS_LAYER:
-            if inspect.getattr_static(cls, method) is not vars(ScopeDriver)[method]:
-                raise TypeError(
-                    f"{name} overrides {method}, the scope class's own policy, which"
-                    " a family doesn't change"
-                )
-        for hook, (positional, keywords) in _SCOPE_HOOKS.items():
-            _check_hook(cls, name, hook, positional, keywords)
+        check_kept(
+            cls,
+            ScopeDriver,
+            _CLASS_LAYER,
+            "the scope class's own policy, which a family doesn't change",
+        )
+        check_hooks(cls, ScopeDriver, _SCOPE_HOOKS)
 
     # The class's own methods
 
@@ -2310,7 +2271,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         call returns with the scope waiting for its trigger. Refused if the
         source is already triggering. READY must hold for half a second, so a
         source triggering more than about twice a second is refused. Take the
-        record with <instrument>_fetch. Until then, you can take screenshots with
+        record with <instrument>_fetch. You can turn the source of the
+        transient off again first. Until then, you can take screenshots with
         <instrument>_screenshot or cancel the arm with <instrument>_configure
         and {"run": false} alone. Other writes are refused. The arm lasts only as
         long as the session's lease on the scope."""
@@ -2481,9 +2443,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         (default 10 s) from this call for its trigger. With no trigger,
         fail unless if_no_trigger is force. If the stimulus call is still
         running or the fetch needs over 120 s, Beamfind refuses the fetch
-        before any I/O and keeps the arm pending. Otherwise, the fetch stops
-        the scope, restores its trigger mode and ends the arm even on failure.
-        Returns summaries and previews, as <instrument>_capture does."""
+        before any I/O and keeps the arm pending. If the lab machine's disk
+        has no room for the recording, the fetch leaves the scope waiting and
+        the arm pending too. Otherwise, it stops the scope, restores its
+        trigger mode and ends the arm even on failure. If this session sent other
+        instruments anything since the arm, turn-offs included, the trigger must
+        have come after the first of it, or the fetch is refused. The record is
+        then still on the scope: use <instrument>_capture with
+        record="on_screen". A note names what was sent last before the trigger,
+        and anything too close to it to tell. Returns summaries and previews, as
+        <instrument>_capture does."""
         unit = self.unit.name
         # The timeout counts from here, before the prune and the queue.
         arrived = call.app.monotonic()
@@ -2491,8 +2460,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
         session = call.authority.session
-        # The session's last stimulus elsewhere since the arm (Task 23).
-        stimulus: list[tuple[str, float, str] | None] = []
+        # What the session sent elsewhere since the arm (Task 23).
+        stimuli: list[tuple[str, float, str]] = []
 
         def check_arm(ctx: SequenceContext) -> None:
             arm = self._pending_arm
@@ -2504,7 +2473,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 )
             # First, from one look: a call of the session's still running on
             # another unit may have sent its stimulus, unstamped yet.
-            running, last = self.services.stimulus_snapshot(
+            running, sent = self.services.stimulus_snapshot(
                 arm.session_key, unit, arm.armed_wall
             )
             if running:
@@ -2513,7 +2482,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     " The arm is still pending",
                     unit=unit,
                 )
-            stimulus.append(last)
+            stimuli.extend(sent)
             plan = dataclasses.replace(arm.plan, timeout_s=args.timeout_s)
             try:
                 seconds = plan.check_fetch(unit)
@@ -2535,6 +2504,27 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # writes are this call's new lease's first, so the setup is kept
             # before them as for any other (Design 8).
             lost = self._arm_lost(ctx, arm)
+            stage = None
+            if lost is None:
+                # Before anything changes the scope: the trigger may come only once.
+                plan = arm.plan
+                lines = plan.line_points
+                try:
+                    plan.check_space(
+                        store, len(plan.asked.channels), digital_points=lines
+                    )
+                    stage = store.stage()
+                except (OSError, StoreRefused) as error:
+                    raise ToolError(
+                        f"the lab machine's disk can't take the recording ({error})."
+                        " The arm is still pending and the scope wasn't stopped: it"
+                        " still waits for its trigger, or holds the record",
+                        unit=unit,
+                        next_step=f"call bench_reserve for {unit} now, since the arm ends"
+                        f" with your lease. Free some space there and call {unit}_fetch"
+                        f" again, or end the arm with {unit}_configure and"
+                        ' {"run": false} alone',
+                    ) from error
             try:
                 return fetch_new(
                     self,
@@ -2542,13 +2532,19 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     arm,
                     args,
                     store,
+                    stage,
                     refusal=lost,
                     arrived=arrived,
-                    stimulus=stimulus[-1],
+                    stimuli=stimuli,
                 )
             except (OSError, StoreRefused) as error:
                 raise ToolError(
-                    f"capture store failure ({error})", unit=unit
+                    f"capture store failure ({error}); the scope was stopped and the"
+                    " arm ended",
+                    unit=unit,
+                    next_step="the record may still be on the scope: free some space on"
+                    f" the lab machine, then use {unit}_capture with"
+                    ' record="on_screen"',
                 ) from error
             finally:
                 self.end_arm(lost or "fetched")
@@ -2559,7 +2555,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                         " Normal trigger mode."
                     )
 
-        await self._prune(call, store)
+        try:
+            await self._prune(call, store)
+        except ToolError as error:
+            log.warning("%s: %s", unit, error)  # the check in take decides
         return await self.sequence_call(
             call,
             take,
@@ -2729,9 +2728,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         on the same model and firmware. Beamfind saves the current setup
         with the reason "asked for" and returns that record as replaced.
         Restoring the setup puts back earlier settings as far as the
-        scope allows. Channel offsets can be clipped. Notes warn when saved
-        values differ from the readings after restore. Every header is checked
-        before anything is sent. The setup requests a stop, an unlocked panel
+        scope allows. The scope can clip a channel's offset as it loads the
+        setup. If it reads stopped and time allows, Beamfind then sends that
+        offset once more, and a note says so. Notes warn when saved values
+        still differ from the last readings. Every header is checked before
+        anything is sent. The setup requests a stop, an unlocked panel
         and aliases off. Check running after the restore. The scope may still
         be running or its state may be unknown. On the bench, a scope already
         stopped kept the record on screen when the restore sent its run state
@@ -2826,6 +2827,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ),
             )
 
+    def _resend_offsets(
+        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
+    ) -> list[str]:
+        """Send once more each saved offset that read back different, now that the
+        channel's gain and scale are in place, and name the channels sent. One not
+        read, or that a check refuses, is left as it is."""
+        return []
+
     def _restore_warnings(
         self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
     ) -> list[str]:
@@ -2863,9 +2872,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._prepare_write(ctx, text)
         undo = (
             f"Setup {record.id} may have been sent, and {unit}'s settings weren't"
-            f" read back after it (not read). Setup {replaced.id} holds what it"
-            " replaced. Replaying it puts the earlier settings back as far as the"
-            " scope allows. Channel offsets can be clipped."
+            " read back after it (not read), so a channel offset the scope clipped may"
+            f" still be wrong. Setup {replaced.id} holds what it replaced. Replaying"
+            " it puts the earlier settings back as far as the scope allows."
         )
         at_stop = _StopObservation()
         # A restore can cancel a zero still to come (the evidence table).
@@ -2877,7 +2886,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # (the bench's restore silence is far longer than that).
             settled = ctx.clock() >= at_stop.at + COUNT_SETTLE_S
             after = self._status(ctx, restoring=True)
+            resent = []
+            # A run could start over at the write, so only on a stopped scope.
+            left = ctx.remaining_s()
+            if after.running is False and left >= COUNT_SETTLE_S + STATUS_SEQUENCE_S:
+                resent = self._resend_offsets(ctx, check, after)
+            if resent:
+                # The write may zero the count or leave it. Read it settled, so
+                # the watches below start from whichever it did.
+                self.sleep(COUNT_SETTLE_S)
+                settled = True
+                after = self._status(ctx, restoring=True)
             warnings = self._restore_warnings(ctx, check, after)
+            if resent:
+                warnings.insert(
+                    0,
+                    f"The saved offset of {', '.join(resent)} was sent again after the"
+                    " setup, with the gain and scale in place. The record on screen"
+                    " stays, but the acquisition count may read 0 after it.",
+                )
             count = after.acquisition.numacq if settled else None
             self._record_stop(ctx, at_stop, after.running, count=count)
         except BaseException as e:
@@ -2942,6 +2969,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 unit=self.unit.name,
                 next_step="take a new capture",
             )
+
+
+# The hooks a family gives or may override, each declared in the class.
+_SCOPE_HOOKS = frozenset(
+    {
+        *ScopeDriver.__abstractmethods__,
+        *_OPTIONAL,
+        "level_channel",
+        "require_probe_ratio",
+        "scale_for_offset",
+    }
+)
 
 
 def _record_note(
@@ -3183,39 +3222,3 @@ class SetupRestoreOut(ToolResult):
     changed: list[SettingChange]
     running: bool | None
     trigger_state: TriggerState
-
-
-def _is_default(cls: type, hook: str) -> bool:
-    return inspect.getattr_static(cls, hook) is vars(ScopeDriver)[hook]
-
-
-def _check_hook(
-    cls: type,
-    name: str,
-    hook: str,
-    positional: tuple[str, ...],
-    keywords: tuple[str, ...],
-) -> None:
-    """A scope hook is a plain, sync method that takes ``positional`` after self,
-    then ``keywords``."""
-    value = inspect.getattr_static(cls, hook)
-    where = f"{name}.{hook}"
-    if not isinstance(value, FunctionType):
-        raise TypeError(f"{where} must be a plain method, not {value!r}")
-    if (
-        inspect.iscoroutinefunction(value)
-        or inspect.isasyncgenfunction(value)
-        or inspect.isgeneratorfunction(value)
-    ):
-        raise TypeError(
-            f"{where} runs on the worker's thread and returns a plain value: it"
-            " can't be async or a generator"
-        )
-    signature = inspect.signature(value, annotation_format=Format.FORWARDREF)
-    try:
-        signature.bind(None, *[None] * len(positional), **dict.fromkeys(keywords))
-    except TypeError:
-        shape = ", ".join(
-            ("self", *positional, *(["*"] if keywords else []), *keywords)
-        )
-        raise TypeError(f"{where} must take ({shape}), not {signature}") from None

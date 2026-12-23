@@ -189,9 +189,9 @@ async def call_as(info, client, name, arguments, results, key) -> None:
     results[key] = await client.call_tool(name, arguments)
 
 
-def sim_on(clock: FakeClock) -> Sim2230:
+def sim_on(clock: FakeClock, **options) -> Sim2230:
     """The example supply's simulator, with the bench's 10 Ω load on CH1, on ``clock``."""
-    return Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic)
+    return Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, **options)
 
 
 # Fixtures
@@ -2626,20 +2626,17 @@ class AllowingInput(ToolInput):
         (AllowingInput, "AllowingInput"),
     ],
 )
-def test_registry_refuses_a_builtin_input_that_accepts_unknown_keys(loose, named):
+def test_a_builtin_input_that_accepts_unknown_keys_is_refused(loose, named):
     """Review round 1: a built-in tool's input refuses unknown keys, nested models
     included, as a driver's must (Design 9.2): the arguments the user approves are
     the ones the server acts on. Here an ENERGIZE bench_arm."""
-    spec = dataclasses.replace(
-        spec_named("bench_arm"),
-        input_model=loose,
-        effect=Effect.ENERGIZE,
-        read_only=False,
-    )
-    registry = Registry()
-    with pytest.raises(ConfigError, match=named):
-        registry.add(spec)
-    assert registry.get("bench_arm") is None
+    with pytest.raises(TypeError, match=named):
+        dataclasses.replace(
+            spec_named("bench_arm"),
+            input_model=loose,
+            effect=Effect.ENERGIZE,
+            read_only=False,
+        )
 
 
 def test_registry_lists_tools_sorted_with_their_marks():

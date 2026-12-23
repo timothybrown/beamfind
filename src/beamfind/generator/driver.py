@@ -1,6 +1,5 @@
 """Generator policies and sequences. Families translate settings and replies."""
 
-import inspect
 import json
 import math
 import time
@@ -13,6 +12,7 @@ from typing import ClassVar, NoReturn
 
 import anyio.to_thread
 
+from beamfind.approval_text import checked_text_problem
 from beamfind.arming import LevelRange, outside_limits
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
@@ -26,7 +26,6 @@ from beamfind.generator.levels import (
     Setting,
     Settings,
     SignedLimits,
-    checked_text_problem,
     contains,
     format_change,
     format_range,
@@ -87,7 +86,11 @@ from beamfind.instruments.base import (
     OutputState,
     SafeReport,
     ToolError,
+    check_hooks,
+    check_kept,
     equipment_class,
+    inherits,
+    own_methods,
     tool,
     tool_effects,
 )
@@ -168,32 +171,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if not all(isinstance(row, GeneratorModelRow) for row in cls.models):
             raise TypeError("models must contain GeneratorModelRow entries")
         for name in ("check_parsed", "check_wire", "live_predicates", "check_limits"):
-            if inspect.getattr_static(cls, name) is vars(Driver)[name]:
+            if inherits(cls, Driver, name):
                 raise TypeError(f"the family must implement {name} for direct commands")
         hooks = WaveformHooks if issubclass(cls, WaveformHooks) else GeneratorHooks
-        for name in hooks.__abstractmethods__:
-            method = inspect.getattr_static(cls, name)
-            if (
-                not inspect.isfunction(method)
-                or getattr(method, "__isabstractmethod__", False)
-                or inspect.iscoroutinefunction(method)
-                or inspect.isgeneratorfunction(method)
-                or inspect.isasyncgenfunction(method)
-            ):
-                raise TypeError(
-                    f"{cls.__name__} must implement {name} as a synchronous method"
-                )
-            count = len(inspect.signature(getattr(hooks, name)).parameters)
-            try:
-                inspect.signature(method).bind(*([None] * count))
-            except TypeError as e:
-                raise TypeError(f"{cls.__name__}.{name} has the wrong signature") from e
-        for name, method in vars(GeneratorDriver).items():
-            if (
-                inspect.isfunction(method)
-                and inspect.getattr_static(cls, name) is not method
-            ):
-                raise TypeError(f"{name} belongs to the generator class")
+        check_hooks(cls, hooks, hooks.__abstractmethods__)
+        check_kept(
+            cls,
+            GeneratorDriver,
+            own_methods(GeneratorDriver),
+            "which belongs to the generator class: a family doesn't change it",
+        )
         if tool_effects(cls) != tool_effects(GeneratorDriver):
             raise TypeError("the generator class declares all generator tools")
 

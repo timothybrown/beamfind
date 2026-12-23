@@ -1,7 +1,7 @@
 """One stopped record, new or on screen. All poll times use the worker clock."""
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Literal, get_args
@@ -2057,17 +2057,18 @@ def fetch_new(
     arm: PendingArm,
     args: FetchIn,
     store: CaptureStore,
+    stage: CaptureStaging | None,
     *,
     refusal: str | None = None,
     arrived: float | None = None,
-    stimulus: tuple[str, float, str] | None = None,
+    stimuli: list[tuple[str, float, str]],
 ) -> CaptureOut:
     """Take the pending arm's record: the capture's steps 5 to 11, the timeout
     counted from the call's arrival at the driver (``arrived``, on the worker
     clock; this sequence's start without it). Whatever the outcome, the scope
     is stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
-    only that. The record's label is the watch's ``verdict`` against
-    ``stimulus``, the session's last write elsewhere since the arm."""
+    only that, and has no ``stage``. The record's label is the watch's
+    ``verdict`` against ``stimuli``, what the session sent elsewhere since the arm."""
     unit = ctx.unit.name
     started, began = ctx.clock(), driver.services.wall()
     if arrived is None:
@@ -2107,7 +2108,7 @@ def fetch_new(
         elif seq.triggered_at is not None and watch.first_triggered_wall is None:
             watch.first_triggered_wall = seq.trigger_wall
 
-    with store.stage() as stage:
+    with stage or nullcontext():
         before_stop = None
         seq = None
         try:
@@ -2143,9 +2144,14 @@ def fetch_new(
                 seq._previous = arm.ready.timeline[-1][3]
             latest = arrived + plan.timeout_s
             _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
-            judged = verdict(arm, stimulus, seq.forced, began)
+            judged = verdict(arm, stimuli, seq.forced, began)
             if judged.refusal is not None:
-                raise ToolError(judged.refusal, unit=unit)
+                raise ToolError(
+                    judged.refusal,
+                    unit=unit,
+                    next_step="the record should still be on the scope: to see it, use"
+                    f' {unit}_capture with record="on_screen"',
+                )
             waited = ctx.clock() - started
             driver.completed_acquisition()
             taken = driver.services.wall()
@@ -2178,6 +2184,6 @@ def fetch_new(
             waited=waited,
             turn_on=[],
             settings=settings,
-            stimulus=stimulus,
+            stimulus=judged.stimulus,
             note=judged.note,
         )

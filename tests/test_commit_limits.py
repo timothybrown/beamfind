@@ -1104,10 +1104,8 @@ def test_armable_follows_the_effect_unless_an_energizing_tool_opts_out():
 
 
 def test_armable_declarations_are_checked():
-    with pytest.raises(TypeError, match="armable"):
-        tool(name="x", title="X", effect=Effect.ENERGIZE, armable="no")
-
     for effect, armable in (
+        (Effect.ENERGIZE, "no"),
         (Effect.ENERGIZE, True),
         (Effect.CONFIGURE, False),
         (Effect.PASSIVE, False),

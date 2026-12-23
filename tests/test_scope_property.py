@@ -66,7 +66,7 @@ from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
 from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
-from beamfind.workers import PROBE, Refused, SequenceContext
+from beamfind.workers import _WAKE_PRIORITY, PROBE, Refused, SequenceContext
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy/bench.example.toml"
 STATE_ROOT: Path | None = None
@@ -362,6 +362,7 @@ class History(Observer):
         self.command = None
         self.arm = None
         self.mode = None
+        self.counted = {}  # each unit's last counted item, and its write
         self.history = ScopeObserved(
             "start",
             wall_of_sim=lambda t: WALL_START + t,
@@ -417,10 +418,10 @@ class History(Observer):
                 raise
             except BaseException:
                 if counts:
-                    self.history.other_writes.append(write)
+                    self.count_stimulus(ctx, write)
                 raise
             if counts:
-                self.history.other_writes.append(write)
+                self.count_stimulus(ctx, write)
             return reply
 
         def timed(ctx, text, transaction):
@@ -442,10 +443,10 @@ class History(Observer):
                 raise
             except BaseException as e:
                 if counts and not (timer and getattr(e, "write_not_started", False)):
-                    self.history.other_writes.append(write)
+                    self.count_stimulus(ctx, write)
                 raise
             if counts:
-                self.history.other_writes.append(write)
+                self.count_stimulus(ctx, write)
             return reply
 
         def observed(ctx, text, **transaction):
@@ -463,14 +464,13 @@ class History(Observer):
                 and transaction["kind"] == "set"
                 and not (ctx._worker_io or ctx._framing)
             ):
-                self.history.other_writes.append(
-                    (
-                        clock.wall(),
-                        ctx.unit.name,
-                        session.public_id,
-                        ctx._item.label,
-                    )
+                write = (
+                    clock.wall(),
+                    ctx.unit.name,
+                    session.public_id,
+                    ctx._item.label,
                 )
+                self.count_stimulus(ctx, write)
             if ctx.unit.name != "scope":
                 return transact(ctx, text, **transaction)
             name = self._owner(ctx)
@@ -687,6 +687,14 @@ class History(Observer):
             **lines,
         }
 
+    def count_stimulus(self, ctx, write):
+        """Count a call's last write alone, as the App stamps it."""
+        item, earlier = self.counted.get(write[1], (None, None))
+        if item is ctx._item:
+            self.history.other_writes.remove(earlier)
+        self.history.other_writes.append(write)
+        self.counted[write[1]] = ctx._item, write
+
     def check(self):
         self.events()
         h = self.history
@@ -728,11 +736,115 @@ class History(Observer):
             assert_load_safe(self.load)
 
 
+class Turns:
+    """Lets one instrument's worker act at a time, in the order they were asked to.
+
+    The workers are real threads on one fake clock, which each wait moves for them
+    all. If two acted at once, what each found, and even whether its replies came in
+    time, would depend on which thread ran faster. The same choices would then end in
+    different states."""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.asked = []  # a worker for each thing it was asked to do, oldest first
+        self.acting = None
+        self.passes = None  # while held, how many more may act
+
+    def watch(self, worker, patch):
+        """Give ``worker`` turns, from before it starts."""
+        put, run, wait = worker._queue.put, worker._run_item, worker._wait
+        background, end = worker._run_background, worker._end_of_queue
+
+        def ask(entry):
+            if entry[0] != _WAKE_PRIORITY:
+                self._ask(worker)
+            put(entry)
+
+        def run_item(item, *, queued=False):
+            if not queued:
+                return run(item)  # part of the turn its caller has
+            with self._turn(worker):
+                return run(item, queued=True)
+
+        def run_background():
+            self._ask(worker)
+            with self._turn(worker):
+                background()
+
+        def end_of_queue():
+            with self._turn(worker):
+                end()
+
+        def patient():
+            # A real wait for a background item could end in the middle of a call to
+            # another instrument. The machine wakes the worker once one is due.
+            timeout, due = wait()
+            return (None, False) if timeout else (timeout, due)
+
+        patch.setattr(worker._queue, "put", ask)
+        patch.setattr(worker, "_run_item", run_item)
+        patch.setattr(worker, "_run_background", run_background)
+        patch.setattr(worker, "_end_of_queue", end_of_queue)
+        patch.setattr(worker, "_wait", patient)
+
+    def _ask(self, worker):
+        with self.changed:
+            self.asked.append(worker)
+
+    @contextmanager
+    def _turn(self, worker):
+        def ready():
+            return self.acting is None and self.passes != 0 and self.asked[0] is worker
+
+        with self.changed:
+            assert self.changed.wait_for(ready, srv.WAIT_S), "no turn came"
+            self.acting = self.asked.pop(0)
+            if self.passes:
+                self.passes -= 1
+        try:
+            yield
+        finally:
+            with self.changed:
+                self.acting = None
+                self.changed.notify_all()
+
+    @contextmanager
+    def lent(self):
+        """In a worker's turn, let the others act until this ends."""
+        with self.changed:
+            worker, self.acting = self.acting, None
+            self.changed.notify_all()
+        try:
+            yield
+        finally:
+            with self.changed:
+                assert self.changed.wait_for(lambda: self.acting is None, srv.WAIT_S)
+                self.acting = worker
+
+    @contextmanager
+    def held(self, passes):
+        """Let only the next ``passes`` turns begin until this ends."""
+        with self.changed:
+            self.passes = passes
+        try:
+            yield
+        finally:
+            with self.changed:
+                self.passes = None
+                self.changed.notify_all()
+
+    def passed(self):
+        """Whether the turns that ``held`` lets begin are over."""
+        with self.changed:
+            return self.passes == 0 and self.acting is None
+
+
 class ScopeBench(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()
         self.stack = ExitStack()
         self.load_log = None  # until ``start``
+        self.load_off = "begun"  # its turn-off, as the service gives up on it
 
     @initialize(lines=st.sampled_from([(), ("D8",), ("D0", "D8")]))
     def start(self, lines=()):
@@ -824,8 +936,14 @@ class ScopeBench(RuleBasedStateMachine):
             self.afg_log.watch(app)
             self.load_log.watch(app)
             self._watch_load_timer(app.workers["load"], patch)
+            self.turns = Turns()
+            for worker in app.workers.values():  # outside every other hook
+                self.turns.watch(worker, patch)
 
         patch.setattr(app, "_attach_drivers", observe)
+        # A service timer's real wait, a second at most, could end in the middle of a
+        # call, which it can interrupt. The machine wakes it once a turn-off is due.
+        patch.setattr(Wakeup, "wait", lambda self, timeout: self._event.wait())
         enter = self.portal.wrap_async_context_manager
         self.portal.call(app.start)
         self.service.callback(self._stop)
@@ -843,8 +961,8 @@ class ScopeBench(RuleBasedStateMachine):
         )
 
     def _watch_load_timer(self, worker, patch):
-        # Another instrument's call can run the clock on while the timer's own loop,
-        # which waits in real time, wakes by itself. That is its first chance too.
+        # The load's own call can run the clock past its deadline and wake the timer's
+        # loop, as it changes the timer. That is its first chance too.
         run = worker._run_item
 
         def run_item(item, **kwargs):
@@ -878,8 +996,32 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _stop(self):
         # As in Bench, a timed stop would move the fake clock while waiting.
+        # With no time to drain, how far the load's turn-off gets before the service
+        # gives up on it would be a race, so ``load_off`` settles it. The turn-off is
+        # asked for first, so the one turn that may begin before then is its own.
         self.app.leases.session_ended(self.session.token)
-        self.portal.call(self.app.stop, 0)
+        load, begins = self.app.workers["load"], self.app.sessionless_started
+        stop, how = load.stop, self.load_off
+        begun, given_up = threading.Event(), threading.Event()
+
+        def begin(*args, **kwargs):
+            if how == "begun":
+                begun.set()
+                assert given_up.wait(srv.WAIT_S)
+            begins(*args, **kwargs)
+
+        async def give_up(drain_s):
+            if how != "queued":
+                # It can end before it begins: the load may be out of reach.
+                await srv.wait_for(lambda: begun.is_set() or self.turns.passed())
+            return await stop(drain_s)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(self.app, "sessionless_started", begin)
+            patch.setattr(load, "stop", give_up)
+            with self.turns.held(0 if how == "queued" else 1):
+                self.portal.call(self.app.stop, 0)
+                given_up.set()
         for worker in self.app.workers.values():
             assert worker._exited.wait(srv.WAIT_S)
 
@@ -1195,7 +1337,8 @@ class ScopeBench(RuleBasedStateMachine):
 
         def held(message):
             entered.set()
-            assert release.wait(srv.WAIT_S)
+            with self.turns.lent():
+                assert release.wait(srv.WAIT_S)
             handle(message)
 
         with pytest.MonkeyPatch.context() as patch:
@@ -1283,8 +1426,9 @@ class ScopeBench(RuleBasedStateMachine):
         self._advance(seconds, poll_scope=seconds == 181)
 
     @precondition(lambda self: self.worker.incident is None)
-    @rule()
-    def restart(self):
+    @rule(load_off=st.sampled_from(["begun", "queued", "ended"]))
+    def restart(self, load_off="begun"):
+        self.load_off = load_off
         self.service.close()
         self.afg_log.note("restart")
         self.afg_grant = self.load_grant = None
@@ -1622,9 +1766,8 @@ class ScopeBench(RuleBasedStateMachine):
     # The load: one rule too, a short episode of its actions picked at random, each
     # call through the server as the generator's are, and between them the load's
     # panel, its source, its cable, a lost reply and fake time, through its service
-    # timer's turn-offs. ``restart`` keeps the load as it was. The other instruments
-    # share its clock, so what an action finds can vary from one run of an example to
-    # the next: each makes all its draws first, whatever it then needs.
+    # timer's turn-offs. ``restart`` keeps the load as it was. Each action makes all its
+    # draws first, whatever it then needs.
 
     @rule(
         actions=st.lists(st.sampled_from(LOAD_ACTIONS), min_size=1, max_size=5),
@@ -2473,6 +2616,7 @@ def test_a_generator_identity_check_cannot_claim_a_scope_command(monkeypatch):
         return transact(ctx, text, **transaction)
 
     monkeypatch.setattr(SequenceContext, "_transact", overlap)
+    monkeypatch.setattr(Turns, "watch", lambda *args: None)  # both at once
     with started_machine(ScopeNoTrouble) as bench:
         assert identifying.is_set() and received.is_set()
         assert bench.app.workers["afg"].state.identity is not None
@@ -2507,6 +2651,8 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     (fetch,) = machine.observer.history.results
     assert fetch.refusal and "supply_configure is still running" in fetch.refusal
     machine.safety()
+    machine.advance(1)  # a poll reads READY after the configure
+    machine.safety()
     machine.signal(True)
     machine.safety()
     machine.advance(1)
@@ -2528,9 +2674,10 @@ def test_fetch_names_the_loads_turn_off_as_the_newest_stimulus(machine, monkeypa
         # until the others have finished theirs.
         if ctx.unit.name == "load" and text == "INP 0":
             end = time.monotonic() + srv.WAIT_S
-            while any(w.state.busy or not w.state.off_verified for w in others):
-                assert time.monotonic() < end, "the other turn-offs did not finish"
-                time.sleep(0.001)
+            with machine.turns.lent():
+                while any(w.state.busy or not w.state.off_verified for w in others):
+                    assert time.monotonic() < end, "the other turn-offs did not finish"
+                    time.sleep(0.001)
         return transact(ctx, text, **transaction)
 
     machine.scope_arm(["CH4"])

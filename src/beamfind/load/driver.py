@@ -1,7 +1,6 @@
 """The load class: its tools, its limits, remote control and everything that turns
 its input off. Families translate commands and replies (``hooks``)."""
 
-import inspect
 import json
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -13,12 +12,14 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn
 
+from pydantic import BaseModel
+
+from beamfind.approval_text import checked_text_problem
 from beamfind.arming import LevelRange
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.cover import Cover, CoverBook
 from beamfind.effects import Effect
-from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -26,7 +27,10 @@ from beamfind.instruments.base import (
     OutputState,
     SafeReport,
     ToolError,
+    check_hooks,
+    check_kept,
     equipment_class,
+    own_methods,
     tool,
     tool_effects,
 )
@@ -155,6 +159,9 @@ OFF_READ_S = 0.2
 # How often it looks for a waiting turn-off between those reads, so that none waits
 # longer for the wait than for a read (2026-12-22).
 STOP_LOOK_S = 0.05
+# Longer than a command waits after its last check, for the link's gap after a reply
+# (20 ms on the one family so far). What a deadline still allows is judged as of then.
+SEND_WAIT_S = 0.05
 # How the notice goes on when a turn-off reached the load but wasn't confirmed.
 AFTER_TURN_OFF = " after a turn-off."
 
@@ -266,29 +273,13 @@ class LoadDriver(LoadHooks, Driver):
                 " cc_margin_steps to 1 or more, since a load may trip at its current"
                 " level"
             )
-        for name in LoadHooks.__abstractmethods__:
-            method = inspect.getattr_static(cls, name)
-            if (
-                not inspect.isfunction(method)
-                or getattr(method, "__isabstractmethod__", False)
-                or inspect.iscoroutinefunction(method)
-                or inspect.isgeneratorfunction(method)
-                or inspect.isasyncgenfunction(method)
-            ):
-                raise TypeError(
-                    f"{cls.__name__} must implement {name} as a synchronous method"
-                )
-            count = len(inspect.signature(getattr(LoadHooks, name)).parameters)
-            try:
-                inspect.signature(method).bind(*([None] * count))
-            except TypeError as e:
-                raise TypeError(f"{cls.__name__}.{name} has the wrong signature") from e
-        for name, method in vars(LoadDriver).items():
-            if (
-                inspect.isfunction(method)
-                and inspect.getattr_static(cls, name) is not method
-            ):
-                raise TypeError(f"{name} belongs to the load class")
+        check_hooks(cls, LoadHooks, LoadHooks.__abstractmethods__)
+        check_kept(
+            cls,
+            LoadDriver,
+            own_methods(LoadDriver),
+            "which belongs to the load class: a family doesn't change it",
+        )
         if tool_effects(cls) != tool_effects(LoadDriver):
             raise TypeError("the load class declares all load tools")
 
@@ -493,8 +484,12 @@ class LoadDriver(LoadHooks, Driver):
             INPUT,
             arming,
             name=self.unit.name,
-            clock=None if self.timer is None else self.timer.clock,
+            clock=None if self.timer is None else self._sent_by,
         )
+
+    def _sent_by(self) -> float:
+        """When a command begun now has surely gone out, on the timer's clock."""
+        return self.timer.clock() + SEND_WAIT_S
 
     def _forget_levels(self, ctx: SequenceContext) -> None:
         self._last_levels = {}
@@ -1186,6 +1181,11 @@ class LoadDriver(LoadHooks, Driver):
 
     def _past_everything(self) -> str:
         return f"{PAST_EVERYTHING} If it can't confirm off: {self.panel_stop()}"
+
+    def stops_on_safe_route(self, args: BaseModel, *, draining: bool) -> bool:
+        # While the service drains, only the safe route reaches a worker. At any other
+        # time this is an ordinary call, which another session's lease refuses.
+        return draining and isinstance(args, InputOffArgs)
 
     @tool(
         name="input_off",
@@ -1881,7 +1881,7 @@ class LoadDriver(LoadHooks, Driver):
         """The checks right before the turn-on, empty if it may go: the paced writes
         since the commit take a while. ``optional_io`` adds one more check, for a
         turn-off that is waiting."""
-        if self.timer.expired(plan):
+        if plan.deadline is not None and self._sent_by() >= plan.deadline:
             return "the timer's deadline passed"
         if self.timer.is_stopped():
             return "the service timer stopped"

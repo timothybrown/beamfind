@@ -21,24 +21,19 @@ file while it runs.
   ``BenchFileRefused``, with nothing written.
 - **commit** runs under the file lock: one lock, never held while waiting for a
   worker, so the lock order is a unit's worker, then this lock. In order:
-  1. The file is read through one descriptor: the path must still resolve to the
-     same file, with the candidate's ``sha256_before``. fstat's identity of it
-     (device, inode, size, both times and mode) is kept.
+  1. The file is read: the path must still resolve to the same file, with the
+     candidate's ``sha256_before``.
   2. Those bytes are copied to ``bench-history/<time>-<op ID>.toml`` in the state
      directory: mode 0600, a copy, never a rename, since the state directory may be
-     on another filesystem. The copy and each folder made for it are synced in
-     their parents, the history folder's entry on every commit.
+     on another filesystem. The copy is synced, with its folder and that folder's
+     own entry.
   3. The new text is written to a temporary file beside the target, given the
      target's mode (after the write, which can clear the set-user-ID bit), and
      synced.
-  4. The final check reads the file again, as in step 1, and its identity must not
-     have changed: a hand edit, or a change of permissions, while the new file was
-     written is refused.
-  5. Immediately before the rename, the path is resolved again and the target's
-     identity compared with the final check's, and last that of the file a stat
-     through the path itself finds, so a link pointed elsewhere after the resolve
-     is refused too. Then ``os.replace``.
-  6. The caller's ``replaced`` is told the rename landed. The folder is synced, then
+  4. The file is read again and checked as in step 1, so a hand edit, or a link
+     pointed elsewhere, while the new file was written is refused. Then
+     ``os.replace``.
+  5. The caller's ``replaced`` is told the rename landed. The folder is synced, then
      ``on_rename`` and ``publish`` are called, and the new hash is recorded.
 
   A bench file that is a symbolic link stays one: its target is replaced. A failure
@@ -49,22 +44,16 @@ file while it runs.
   the caller freeze for those too.
 
   **What's left:** ``os.replace`` is unconditional, so a hand edit saved in the
-  instant between step 5's last stat and the rename is still overwritten, and no
-  copy of it is kept. Only an editor that took the file lock could close that
+  instant between step 4's read and the rename is still overwritten, and no copy
+  of it is kept. A change of the file's permissions while the new file is written
+  is lost too. Only an editor that took the file lock could close that
   window.
-- **Test hooks.** ``kill_before_rename`` and ``kill_after_rename`` send this process
-  SIGKILL just before the rename (after the final check) and just after it returns,
-  for the end-to-end crash tests. The service sets them only in simulate mode, from
-  the variables named by ``KILL_BEFORE_RENAME_ENV`` and ``KILL_AFTER_RENAME_ENV``;
-  this module never reads the environment.
 """
 
 import difflib
 import hashlib
-import logging
 import os
 import re
-import signal
 import stat
 import tempfile
 import threading
@@ -81,23 +70,15 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import Comment, InlineTable, Table, Whitespace
 
 from beamfind.config import OPTIONAL_FIELDS, BenchConfig, ConfigError, UnitConfig
-
-log = logging.getLogger(__name__)
+from beamfind.stores import make_directories, sync_directory
 
 HISTORY_FOLDER = "bench-history"
 HISTORY_MODE = 0o600
-# Any folder the writer makes for the history, the state directory included (the
-# App makes it with this mode too).
-FOLDER_MODE = 0o700
-# The test-only variables the service reads, in simulate mode only, to set the hooks.
-KILL_BEFORE_RENAME_ENV = "BEAMFIND_TEST_KILL_BEFORE_RENAME"
-KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
 # An operation ID is part of a history file's name: letters, digits and dashes (the
 # journal's are UUIDs), so it can't name another folder or add a colon.
 OP_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 RESTART = "check it with beamfindd --check, then load it with beamfind restart"
 NO_BENCH_FILE = "this service has no bench file to write"
-READ_CHUNK = 1 << 16
 
 
 class BenchFileChanged(Exception):
@@ -157,16 +138,12 @@ class Written:
 
 @dataclass(frozen=True)
 class _Seen:
-    """The bench file as one read saw it: the file the path led to, its bytes, and
-    fstat's identity of it on the same descriptor (``_identity``)."""
+    """The bench file as one read saw it: the file the path led to, its bytes and
+    its permissions."""
 
     target: Path
     data: bytes
-    identity: tuple[int, ...]
-
-    @property
-    def mode(self) -> int:
-        return stat.S_IMODE(self.identity[-1])
+    mode: int
 
 
 class BenchFile:
@@ -180,16 +157,12 @@ class BenchFile:
         check: Callable[[Path], BenchConfig],
         wall: Callable[[], float],
         on_rename: Callable[[str], None] = lambda op_id: None,
-        kill_before_rename: bool = False,
-        kill_after_rename: bool = False,
     ) -> None:
         self.path = Path(path)
         self.state_dir = Path(state_dir)
         self._check = check
         self._wall = wall
         self._on_rename = on_rename
-        self._kill_before_rename = kill_before_rename
-        self._kill_after_rename = kill_after_rename
         self._lock = threading.Lock()
         # What the service loaded or last wrote: the file the path resolved to, and
         # the hash of its bytes. None until loaded.
@@ -301,21 +274,16 @@ class BenchFile:
                 f"{op_id!r} isn't an operation ID: use letters, digits and dashes"
             )
         with self._lock:
-            first = self._still(candidate)
-            history = self._keep(first.data, op_id)
+            seen = self._still(candidate)
+            history = self._keep(seen.data, op_id)
             try:
                 new = _write_beside(
-                    first.target, candidate.text, mode=first.mode, sync=True
+                    seen.target, candidate.text, mode=seen.mode, sync=True
                 )
                 try:
-                    final = self._still(candidate)
-                    if final.identity != first.identity:
-                        raise BenchFileChanged(self._while_writing())
-                    if self._kill_before_rename:
-                        _kill()
-                    self._unmoved(final)
+                    self._still(candidate)
                     candidate.check_cancelled()
-                    os.replace(new, final.target)
+                    os.replace(new, seen.target)
                 except BaseException:
                     new.unlink(missing_ok=True)
                     raise
@@ -323,12 +291,9 @@ class BenchFile:
                 history.unlink(missing_ok=True)
                 raise
             replaced()
-            step = "the test hook after the rename"
+            step = "syncing its folder"
             try:
-                if self._kill_after_rename:
-                    _kill()
-                step = "syncing its folder"
-                _sync_folder(final.target.parent)
+                sync_directory(seen.target.parent)
                 step = "reporting the rename"
                 self._on_rename(op_id)
                 step = "publishing the new configuration"
@@ -382,34 +347,11 @@ class BenchFile:
             )
         return seen
 
-    def _unmoved(self, seen: _Seen) -> None:
-        """Refuse unless the path still resolves to the file ``seen`` read, with
-        the identity it had then. The last look is one stat through the path
-        itself, so a link pointed elsewhere after the resolve is caught too."""
-        target = self._resolved()
-        try:
-            info = os.stat(target, follow_symlinks=False)
-            through_path = os.stat(self.path)
-        except FileNotFoundError as e:
-            raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
-        if (
-            target != seen.target
-            or _identity(info) != seen.identity
-            or _identity(through_path) != seen.identity
-        ):
-            raise BenchFileChanged(self._while_writing())
-
     def _resolved(self) -> Path:
         try:
             return self.path.resolve(strict=True)
         except FileNotFoundError as e:
             raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
-
-    def _while_writing(self) -> str:
-        return (
-            f"{self.path} changed on disk while this change was being written, so"
-            " nothing was written: make the change again"
-        )
 
     def _untouched_kept(self, original: str, round_trip: str, edited: str) -> str:
         """``edited``, with every line the edit didn't change as ``original`` has
@@ -459,9 +401,9 @@ class BenchFile:
 
     def _keep(self, data: bytes, op_id: str) -> Path:
         """``data`` copied to the history folder, named by time and ``op_id``, and
-        synced, as is the history folder's entry and each folder made for it."""
+        synced, as is the history folder's entry."""
         folder = self.state_dir / HISTORY_FOLDER
-        _make_folder(folder)
+        make_directories(folder)
         stamp = datetime.fromtimestamp(self._wall(), UTC).strftime("%Y%m%dT%H%M%SZ")
         path = folder / f"{stamp}-{op_id}.toml"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, HISTORY_MODE)
@@ -472,7 +414,8 @@ class BenchFile:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            _sync_folder(folder)
+            sync_directory(folder)
+            sync_directory(self.state_dir)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -769,30 +712,10 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _identity(info: os.stat_result) -> tuple[int, ...]:
-    """What says a file is the same one, unchanged: its device and inode, size, last
-    change times and mode (the last, so ``_Seen.mode`` can read it)."""
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-        info.st_mode,
-    )
-
-
 def _read(target: Path) -> _Seen:
-    """``target``'s bytes and identity, through one descriptor."""
-    fd = os.open(target, os.O_RDONLY | os.O_CLOEXEC)
-    try:
-        info = os.fstat(fd)
-        chunks = []
-        while chunk := os.read(fd, READ_CHUNK):
-            chunks.append(chunk)
-    finally:
-        os.close(fd)
-    return _Seen(target, b"".join(chunks), _identity(info))
+    with open(target, "rb") as file:
+        mode = stat.S_IMODE(os.fstat(file.fileno()).st_mode)
+        return _Seen(target, file.read(), mode)
 
 
 def _write_beside(
@@ -824,62 +747,3 @@ def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
         view = view[os.write(fd, view) :]
-
-
-def _make_folder(folder: Path, *, sync_ancestors: bool = False) -> None:
-    """``folder`` and any missing parents, each one's entry synced in its parent,
-    so it outlives a power cut. ``folder``'s entry is synced every time, made now
-    or not: a try that made it may have failed before syncing it, and the next try
-    finds it there. At service startup, ``sync_ancestors`` syncs the entire path
-    from the root, including existing entries a previous start could not sync.
-    Those older ancestors are synced only where they can be: one that can't be
-    opened, such as a folder Beamfind didn't make that it may search but not read,
-    is skipped; a failed fsync of one that opened still raises. ``folder``'s entry and each entry made now are synced or raise."""
-    missing = []
-    above = folder
-    while not above.is_dir():
-        missing.append(above)
-        above = above.parent
-    for new in reversed(missing):
-        try:
-            new.mkdir(mode=FOLDER_MODE)
-        except FileExistsError:
-            if not new.is_dir():
-                raise
-        if not sync_ancestors and new != folder:
-            _sync_folder(new.parent)
-    if not sync_ancestors:
-        _sync_folder(folder.parent)
-        return
-    required = {folder.parent, *(new.parent for new in missing)}
-    for parent in reversed(folder.parents):
-        if parent in required:
-            _sync_folder(parent)
-            continue
-        try:
-            _sync_folder(parent)
-        except _UnopenableFolder as e:
-            log.debug("skipped syncing %s, which can't be opened: %s", parent, e)
-
-
-class _UnopenableFolder(PermissionError):
-    """A folder that couldn't be opened to sync it: still a PermissionError, so it
-    fails a sync that must happen, but told apart from a failed fsync."""
-
-
-def _sync_folder(folder: Path) -> None:
-    try:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-    except PermissionError as e:
-        raise _UnopenableFolder(e.errno, e.strerror, e.filename) from e
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _kill() -> None:
-    os.kill(os.getpid(), signal.SIGKILL)
-    # On macOS kill can return before the process dies.
-    while True:
-        signal.pause()

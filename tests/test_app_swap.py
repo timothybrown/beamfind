@@ -1,10 +1,9 @@
 """Bench-file publication, frozen workers and the recorded limits at start-up."""
 
 import asyncio
-import errno
 import hashlib
 import json
-import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -35,8 +34,6 @@ pytestmark = pytest.mark.anyio
 session = commands.session
 fake_app = commands.fake_app
 EXAMPLE = Path(__file__).parent / "fixtures" / "bench.toml"
-# Permissions don't stop root reading a folder.
-NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
 RESTART = "a bench-file change couldn't be completed in memory: run beamfind restart"
 
 
@@ -44,9 +41,9 @@ def write_bench(tmp_path, body=None):
     return write_test_bench(tmp_path, EXAMPLE.read_text() if body is None else body)
 
 
-def from_file(path, *, second_serial=None, **options):
+def from_file(path, *, second_serial=None, model="2230-30-1", **options):
     clock = FakeClock()
-    sims = {"supply": sim_on(clock)}
+    sims = {"supply": sim_on(clock, model=model)}
     if second_serial is not None:
         sims["second"] = Sim2230(clock=clock.monotonic, serial=second_serial)
     return daemon.build_app(
@@ -359,8 +356,15 @@ async def test_swap_refuses_a_new_channel_set(tmp_path, unit_config, invalid):
         assert app.limits_revision == {"supply": 0}
 
 
-async def test_frozen_refuses_all_but_turning_off(tmp_path, session, set_live_enabled):
-    app = from_file(write_bench(tmp_path))
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+async def test_frozen_refuses_all_but_turning_off(
+    tmp_path, session, set_live_enabled, layout
+):
+    body = EXAMPLE.read_text()
+    if layout == "2220":
+        lines = body.splitlines()
+        body = "\n".join(line for line in lines if not line.startswith("CH3"))
+    app = from_file(write_bench(tmp_path, body), model=f"{layout}-30-1")
     sim = app.sims["supply"]
     blocked = {
         "supply_configure": {"channels": {"CH1": {"volts": 1.0}}},
@@ -489,14 +493,14 @@ async def test_frozen_connect_installs_only_candidate_caps(
             if failure == "folder sync":
                 from beamfind import benchfile
 
-                sync = benchfile._sync_folder
+                sync = benchfile.sync_directory
 
                 def sync_folder(folder):
                     if folder == path.parent:
                         fail()
                     sync(folder)
 
-                patch.setattr(benchfile, "_sync_folder", sync_folder)
+                patch.setattr(benchfile, "sync_directory", sync_folder)
             with pytest.raises(RenamedButUnfinished):
                 app.commit_bench("supply", candidate, "frozen")
         assert app.frozen_reason
@@ -626,16 +630,25 @@ async def test_frozen_status_reads_old_layout_after_rename_failure(
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "expected"),
+    ("old", "new", "cap3", "expected"),
     [
-        (policy(5), policy(12), ("volts", "5", "12")),
-        (policy(5, cap=False), policy("none", cap=False), ("volts", "5", "none")),
-        (policy(5), policy(5, cap=False), ("supply_volts_cap", "true", "false")),
-        (policy(15), policy(12), ()),
+        (policy(5), policy(12), True, ["CH1 volts 5 12"]),
+        (policy(5, cap=False), policy("none", cap=False), True, ["CH1 volts 5 none"]),
+        (policy(5), policy(5, cap=False), True, ["CH1 supply_volts_cap true false"]),
+        (
+            policy(5),
+            policy(12),
+            False,
+            ["CH1 volts 5 12", "CH3 supply_volts_cap true false"],
+        ),
+        (policy(15), policy(12), True, []),
     ],
 )
-async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
+async def test_hand_raised_limit_noticed(tmp_path, session, old, new, cap3, expected):
     body = EXAMPLE.read_text()
+    if not cap3:
+        ch3 = "CH3 = { volts = 0.0, amps = 0.1, supply_volts_cap = "
+        body = body.replace(f"{ch3}true", f"{ch3}false")
     ch1 = "CH1 = { volts = 12.0, amps = 1.0, supply_volts_cap = true }"
     volts = json.dumps(new["volts"])
     cap = json.dumps(new["supply_volts_cap"])
@@ -651,15 +664,14 @@ async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
         for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
     }
     recorded["CH1"] = old
+    recorded["CH3"]["supply_volts_cap"] = True
     record(limits_record(tmp_path), {"supply": recorded})
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
         notices = app.hand_raised.get("supply", [])
-        if expected:
-            [line] = notices
-            assert all(part in line for part in ("CH1", "raised by hand", *expected))
-        else:
-            assert not notices
+        assert len(notices) == len(expected), notices
+        for line, parts in zip(notices, expected, strict=True):
+            assert all(part in line for part in ("raised by hand", *parts.split()))
         status = await client.call_tool("supply_status", {})
         bench = await client.call_tool("bench_status", {})
         assert not status.is_error and not bench.is_error
@@ -752,6 +764,7 @@ async def test_first_start_records_the_file(tmp_path):
                 for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
             },
         }
+    assert stat.S_IMODE(limits_path.parent.stat().st_mode) == 0o700
 
 
 async def test_start_up_hash_is_of_the_parsed_bytes(tmp_path, monkeypatch):
@@ -796,106 +809,6 @@ def test_builder_checks_candidates_with_the_services_drivers_dir(tmp_path):
     app = from_file(path)
     candidate = edit_for(app, {"CH1": {"volts": 5.0}})
     assert candidate.config.units["supply"].driver == "dropin2230"
-
-
-def test_builder_enables_rename_kill_hooks_only_in_simulate_mode(tmp_path, monkeypatch):
-    from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV
-
-    monkeypatch.setenv(KILL_BEFORE_RENAME_ENV, "1")
-    monkeypatch.setenv(KILL_AFTER_RENAME_ENV, "1")
-    path = write_bench(tmp_path)
-    normal = daemon.build_app(path, drivers_dir=path.parent / daemon.DRIVERS_FOLDER)
-    assert not normal.bench_file._kill_before_rename
-    assert not normal.bench_file._kill_after_rename
-    simulated = from_file(path)
-    assert simulated.bench_file._kill_before_rename
-    assert simulated.bench_file._kill_after_rename
-
-
-async def test_start_up_syncs_parent_of_state_directory(
-    tmp_path, unit_config, monkeypatch
-):
-    from beamfind import benchfile
-
-    synced = []
-    config = BenchConfig(units={"supply": unit_config()}, state_dir=tmp_path / "state")
-    sync_folder = benchfile._sync_folder
-
-    def sync(path):
-        if path == tmp_path:
-            assert config.state_dir.is_dir()
-        synced.append(path)
-        sync_folder(path)
-
-    monkeypatch.setattr(benchfile, "_sync_folder", sync)
-    async with running(App(config, simulate=True, boot=time.monotonic)):
-        assert tmp_path in synced
-
-
-async def test_start_up_syncs_all_new_state_directory_entries(tmp_path, monkeypatch):
-    from beamfind import benchfile
-
-    path = write_bench(tmp_path)
-    parent = tmp_path / "new-parent"
-    child = parent / "new-child"
-    nested = child / "state"
-    path.write_text(
-        path.read_text().replace(
-            json.dumps(str(tmp_path / "state")), json.dumps(str(nested)), 1
-        )
-    )
-    app = from_file(path)
-    calls = []
-    sync = benchfile._sync_folder
-
-    def observe_sync(folder):
-        calls.append(folder)
-        sync(folder)
-
-    monkeypatch.setattr(benchfile, "_sync_folder", observe_sync)
-    async with running(app):
-        # Each new directory entry is synced from the existing parent downward.
-        first_new_entry = calls.index(tmp_path)
-        assert calls[first_new_entry : first_new_entry + 3] == [tmp_path, parent, child]
-        assert nested.is_dir()
-
-
-async def test_startup_retry_syncs_ancestor_left_by_failed_start(tmp_path, monkeypatch):
-    from beamfind import benchfile
-
-    path = write_bench(tmp_path)
-    parent = tmp_path / "new-parent"
-    nested = parent / "state"
-    path.write_text(
-        path.read_text().replace(
-            json.dumps(str(tmp_path / "state")), json.dumps(str(nested)), 1
-        )
-    )
-    sync_folder = benchfile._sync_folder
-
-    def fail_first_parent_sync(folder):
-        if folder == tmp_path:
-            assert parent.is_dir()
-            raise OSError(errno.EIO, "injected ancestor fsync failure")
-        sync_folder(folder)
-
-    monkeypatch.setattr(benchfile, "_sync_folder", fail_first_parent_sync)
-    failed_app = from_file(path)
-    with pytest.raises(OSError, match="injected ancestor fsync failure"):
-        await failed_app.start()
-    assert failed_app.journal is None and not failed_app.workers
-
-    retry_syncs = []
-
-    def observe_retry_sync(folder):
-        sync_folder(folder)
-        retry_syncs.append(folder)
-
-    monkeypatch.setattr(benchfile, "_sync_folder", observe_retry_sync)
-    async with running(from_file(path)):
-        expected = list(reversed(nested.parents))
-        assert retry_syncs[: len(expected)] == expected, retry_syncs
-        assert (nested / "limits-written.json").is_file()
 
 
 @pytest.mark.parametrize("malformed", ["{ This is not JSON", '{"supply": {"CH1": 7}}'])
@@ -1008,65 +921,6 @@ async def test_unfinished_rename_freezes_when_running_driver_validation_raises(
             for sent in sim.sent[mark:]
             if sent.text.startswith("VOLTAGE:LIMIT") and "?" not in sent.text
         ]
-
-
-@NOT_ROOT
-async def test_startup_through_search_only_ancestor(tmp_path, caplog):
-    """Sol's second re-review: an ancestor Beamfind didn't make, which it may
-    search but not read, is skipped when start-up syncs the ancestors, and the
-    skip is logged at debug level."""
-    ancestor = tmp_path / "search-only"
-    parent = ancestor / "writable"
-    parent.mkdir(parents=True)
-    state = parent / "state"
-    path = write_bench(tmp_path)
-    path.write_text(
-        path.read_text().replace(
-            json.dumps(str(tmp_path / "state")), json.dumps(str(state)), 1
-        )
-    )
-    app = from_file(path)
-    ancestor.chmod(0o111)
-    try:
-        with caplog.at_level("DEBUG", logger="beamfind.benchfile"):
-            async with running(app):
-                assert (state / "limits-written.json").is_file()
-        skipped = [
-            r
-            for r in caplog.records
-            if r.name == "beamfind.benchfile" and str(ancestor) in r.getMessage()
-        ]
-        assert [r.levelname for r in skipped] == ["DEBUG"], skipped
-    finally:
-        ancestor.chmod(0o700)
-
-
-@NOT_ROOT
-@pytest.mark.parametrize("unreadable", ["parent", "new parent"])
-async def test_startup_fails_loudly_when_a_required_entry_cant_be_synced(
-    tmp_path, unreadable
-):
-    """The state directory's own entry, and each entry start-up makes, are synced
-    or start-up fails: only older ancestors are best-effort."""
-    parent = tmp_path / "parent"
-    parent.mkdir()
-    state = parent / "state" if unreadable == "parent" else parent / "new" / "state"
-    if unreadable == "parent":
-        state.mkdir(mode=0o700)
-    path = write_bench(tmp_path)
-    path.write_text(
-        path.read_text().replace(
-            json.dumps(str(tmp_path / "state")), json.dumps(str(state)), 1
-        )
-    )
-    app = from_file(path)
-    parent.chmod(0o300)
-    try:
-        with pytest.raises(PermissionError):
-            await app.start()
-        assert app.journal is None and not app.workers
-    finally:
-        parent.chmod(0o700)
 
 
 class UnformattableFailure(Exception):
@@ -1194,35 +1048,6 @@ async def test_failed_publication_with_broken_str_keeps_running_cap_targets(
             f"failed publication retried validation {attempts} times and"
             f" reconnected with cap {vlimit} V"
         )
-
-
-async def test_startup_propagates_fsync_permission_error_after_successful_ancestor_open(
-    tmp_path, monkeypatch
-):
-    """Sol's third re-review: only an ancestor that can't be opened is skipped; a
-    PermissionError from fsync on a folder that opened still fails start-up."""
-    ancestor = tmp_path / "ancestor"
-    state = ancestor / "writable" / "state"
-    state.parent.mkdir(parents=True)
-    path = write_bench(tmp_path)
-    path.write_text(
-        path.read_text().replace(
-            json.dumps(str(tmp_path / "state")), json.dumps(str(state)), 1
-        )
-    )
-    fsync = os.fsync
-    inode = ancestor.stat().st_ino
-
-    def fail_ancestor_fsync(fd):
-        if os.fstat(fd).st_ino == inode:
-            raise PermissionError(errno.EPERM, "fsync blocked after open succeeded")
-        return fsync(fd)
-
-    monkeypatch.setattr(os, "fsync", fail_ancestor_fsync)
-    app = from_file(path)
-    with pytest.raises(PermissionError, match="fsync blocked after open succeeded"):
-        await app.start()
-    assert app.journal is None and not app.workers
 
 
 def two_units(tmp_path, *, supply_ch1=12.0):

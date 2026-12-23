@@ -249,9 +249,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " and endpoints with nonzero offset, then try writes beyond both bands."
     ),
     (
-        "Saved channels: on 2026-12-19 restoring CH1 at gain 0.5 and 1 V/div"
-        " brought 20 V back as 2 V. Apply OFFS at the reset 100 mV/div input"
-        " limit of 1 V, then POS, probe gain (doubling tip offset) and scale."
+        "Saved channels: SET? gives PRO:GAIN before OFFS, then POS and SCA"
+        " (2026-12-12 and 2026-12-13). Restores at 1 V/div brought 20 V back as"
+        " 2 V on CH1 at gain 0.5 (2026-12-19) and 1.5 V as 1 V on CH2"
+        " (2026-12-22). Apply OFFS at the saved gain and the reset scale's input"
+        " limit of 1 V. An offset written again on the stopped scope after a"
+        " restore kept the record and zeroed the count (2026-12-22, one try)."
         " Keep extra saved digits and avoid truncating scales twice. A later"
         " reset or failed unit cancels a pending RUN. Not yet settled on the"
         " bench. Restore fine settings with and without *RST, then interrupt"
@@ -2566,11 +2569,11 @@ class SimMSO2000(SimDevice):
             units += [f"{n} {int(s.on)}" for n, s in self.lines.items()]
             units.append(f"CONTRO {self.control}")
         for node, value in (
+            ("PRO:GAIN", lambda s: saved(s.gain)),
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
             ("OFFS", lambda s: saved(s.offset)),
             ("POS", lambda s: nr3(s.position)),
-            ("PRO:GAIN", lambda s: saved(s.gain)),
             ("SCA", lambda s: saved(s.scale)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]

@@ -488,7 +488,10 @@ async def test_raise_wiring_names_only_the_units_channels(bench, layout):
         no_change(app, path, original)
 
 
-async def test_raise_order(bench, capped):
+@pytest.mark.parametrize(
+    "change", [{"volts": 5.0}, {"supply_volts_cap": False}], ids=["move", "drop"]
+)
+async def test_raise_order(bench, capped, change):
     seq = count()
     async with bench(seq=seq) as (app, sim, _path, client):
         events = []
@@ -506,11 +509,13 @@ async def test_raise_order(bench, capped):
         app.journal.intent = journaled
         app.bench_file._on_rename = renamed
         mark = len(sim.sent)
-        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        result = await raise_to(app, client, {capped: change})
+        assert events, text(result)
+        writes, journal_at = cap_writes(sim, mark), events[0][1]
+        assert [s.text for s in writes if s.seq < journal_at] == []
         assert not result.is_error, text(result)
         assert [kind for kind, _ in events] == ["intent", "rename"]
-        [(_, journal_at), (_, rename_at)] = events
-        writes = cap_writes(sim, mark)
+        rename_at = events[1][1]
         assert writes and all(s.channel == capped for s in writes)
         assert journal_at < rename_at < min(s.seq for s in writes)
 
@@ -1043,15 +1048,20 @@ STOPPED_AS = {
 
 
 @pytest.mark.parametrize("stop_tool", ["bench_safe", "supply_output_off"])
-@pytest.mark.parametrize("stop", ["reading", *CAP_STOPS])
+@pytest.mark.parametrize("stop", ["reading", "last-check", *CAP_STOPS])
 async def test_a_waiting_turn_off_stops_a_raise_at_its_next_command(
-    bench, capped, session, stop_tool, stop
+    bench, capped, layout, session, stop_tool, stop
 ):
     """A turn-off queued at any point of the raise's cap work once the file is
     written goes before the next command: no more cap or setpoint command is sent
     before OUTPUT OFF, and the result and the journal say what the cap was left
     as, with a next step that doesn't assume a reading it lacks."""
-    entry = ("measure.voltage?", 1) if stop == "reading" else CAP_STOPS[stop]
+    before_the_value = {
+        "reading": ("measure.voltage?", 1),
+        # Every channel's output is read, then the capped one's again.
+        "last-check": ("channel.output?", 4 if layout == "2230" else 3),
+    }
+    entry = (before_the_value | CAP_STOPS)[stop]
     async with bench() as (app, sim, _path, client):
         panel_on(sim, "CH1")
         raised, stopped, mark = await stop_after_command(
@@ -1080,7 +1090,7 @@ async def test_a_waiting_turn_off_stops_a_raise_at_its_next_command(
         target = f". The target for {capped} is 5 V"
         standing = app.workers["supply"].state.notices
         assert sum(n.endswith(target) for n in standing) == int(pending), standing
-        if stop == "reading":
+        if stop in before_the_value:
             assert (followed, cap(sim, capped)) == ("deferred", (3.6, True))
             assert f"{capped}'s cap wasn't moved" in notices, notices
             return
@@ -1097,6 +1107,9 @@ async def test_a_waiting_turn_off_stops_a_raise_at_its_next_command(
             assert "supply_status reads it" in notice, notice
             assert not re.search(r"lower its limit to [\d.]+ V", notice), notice
             assert app.drivers["supply"]._conditions[f"cap-skipped:{capped}"] == notice
+            sim.panel_set_vlimit(capped, 5.5, True)  # on, but above the limit
+            status = (await client.call_tool("supply_status", {})).structured_content
+            assert sum(n.endswith(target) for n in status["notices"]) == 1, status
 
 
 async def test_a_garbled_cap_read_back_stands_when_a_turn_off_waits(

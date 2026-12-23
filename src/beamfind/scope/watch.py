@@ -16,6 +16,7 @@ can call it from ``on_drop`` ahead of its next item.
 import math
 import re
 import time
+from bisect import insort
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
 # queries well inside its deadline (28 ms median per pair on the bench).
 WATCH_INTERVAL_S = 0.25
 WATCH_DEADLINE_S = 2.0
+# How many of the stimuli sent since its arm an arm keeps: the first and the newest.
+STIMULI_KEPT = 16
 STARTED_ACQUIRING = (
     "the scope started acquiring again after the arm's record completed: a Single"
     " or Run at the panel"
@@ -107,7 +110,8 @@ class PendingArm:
     returned; ``generation`` the connection it ran on, and ``lease_epoch`` the
     unit's lease number as the arm was published, its claim given up and its
     automatic lease set; ``plan`` the record as read at the arm, for the fetch
-    (``capture._Plan``)."""
+    (``capture._Plan``); ``stimuli`` what the session, or a timer, sent other units
+    since the arm, oldest first, kept by the App under its own lock (``keep``)."""
 
     session_key: str
     session_public_id: str
@@ -121,6 +125,17 @@ class PendingArm:
     run_at: float
     plan: _Plan
     watch: WatchRecord
+    stimuli: list[tuple[float, int, str, str]] = field(default_factory=list)
+
+    def keep(self, stimulus: tuple[float, int, str, str]) -> None:
+        """Keep a stimulus, (wall, recorded, unit, label), unless it came before the
+        arm. Past ``STIMULI_KEPT``, the oldest but the first goes: the first decides
+        whether the record is refused, and the newest are what the note names."""
+        insort(self.stimuli, stimulus)
+        while self.stimuli and self.stimuli[0][0] < self.armed_wall:
+            del self.stimuli[0]
+        if len(self.stimuli) > STIMULI_KEPT:
+            del self.stimuli[1]
 
 
 class ArmView(BaseModel):
@@ -310,11 +325,13 @@ def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> No
 
 @dataclass(frozen=True)
 class Verdict:
-    """The fetch's label for its record, or its refusal, and a note to add."""
+    """The fetch's label for its record, or its refusal, a note to add, and the
+    stimulus to publish: the last one surely before the trigger, if that is known."""
 
     label: Literal["triggered", "forced"] | None
     refusal: str | None
     note: str | None
+    stimulus: tuple[str, float, str] | None = None
 
 
 # A service timer can turn an output, or a load's input, off while the fetch waits,
@@ -327,25 +344,26 @@ LATER = (
 
 def verdict(
     arm: PendingArm,
-    stimulus: tuple[str, float, str] | None,
+    stimuli: list[tuple[str, float, str]],
     forced: bool,
     began: float,
 ) -> Verdict:
-    """The fetched record's label from the watch's bracket and the session's
-    last stimulus elsewhere from the arm to the fetch's start (``stimulus_snapshot``'s
-    ``last``, one look before the wait, so a timer's later turn-off isn't in it):
-    forced whenever Beamfind forced it; refused when the bracket ends before
-    the stimulus; triggered otherwise, with a note giving the times. The note with no
-    stimulus, and the one that puts the trigger after it, add ``LATER`` if the trigger
-    may have come after ``began``, the fetch's start."""
+    """The fetched record's label from the watch's bracket and the session's stimuli
+    elsewhere from the arm to the fetch's start (``stimulus_snapshot``'s, one look
+    before the wait, so a timer's later turn-off isn't in it): forced whenever
+    Beamfind forced it; refused when the bracket ends before every stimulus;
+    triggered otherwise. The note gives the times: the last stimulus before the
+    bracket, those inside it, which may have come before the trigger or after it, and
+    whether others followed. If the trigger may have come after ``began``, the
+    fetch's start, it adds ``LATER``, and no stimulus is called the last before it."""
     bracket = arm.watch.bracket
     later = f" {LATER}" if bracket is None or bracket[1] > began else ""
     if forced:
         note = None
         if bracket is not None:
             note = f"The watch saw READY until {_hms(bracket[0])}."
-        return Verdict("forced", None, note)
-    if stimulus is None:
+        return Verdict("forced", None, note, stimuli[-1] if stimuli else None)
+    if not stimuli:
         return Verdict(
             "triggered",
             None,
@@ -353,7 +371,7 @@ def verdict(
             " session wrote to no other instrument between the arm and the start of"
             f" this fetch. A call made in parallel and not yet admitted isn't counted.{later}",
         )
-    _, at, label = stimulus
+    _, at, label = stimuli[0]
     if bracket is None:
         return Verdict(
             None,
@@ -370,19 +388,39 @@ def verdict(
             " doesn't show it; the scope is stopped; arm again",
             None,
         )
-    if lower >= at:
-        return Verdict(
-            "triggered",
-            None,
-            f"The trigger came between {_hms(lower)} and {_hms(upper)}, after"
-            f" {label} at {_hms(at)}.{later}",
+    before = [s for s in stimuli if s[1] <= lower]
+    inside = [s for s in stimuli if lower < s[1] <= upper]
+    followed = stimuli[len(before) + len(inside) :]
+    # A full list may lack some between its first and its second.
+    gap = len(stimuli) >= STIMULI_KEPT and len(before) < 2
+    note = f"The trigger came between {_hms(lower)} and {_hms(upper)}"
+    if before:
+        note += f", after {_named(before[-1])}"
+        if not (inside or gap or later):
+            note += ", the last that this session or a Beamfind timer sent before it"
+    note += "."
+    if inside:
+        note += (
+            " What falls inside that window may have come before the trigger or after"
+            f" it: {', '.join(map(_named, inside))}."
         )
-    return Verdict(
-        "triggered",
-        None,
-        f"the trigger came between {_hms(lower)} and {_hms(upper)}, and the"
-        f" stimulus at {_hms(at)} falls inside that window",
-    )
+    if gap:
+        note += (
+            f" Others between {_named(stimuli[0])} and {_named(stimuli[1])} may be"
+            " missing: Beamfind keeps the first stimulus since the arm and the newest"
+            f" {STIMULI_KEPT - 1}."
+        )
+    if len(followed) == 1:
+        note += f" {_named(followed[0])} followed the trigger."
+    elif followed:
+        note += f" Others followed the trigger, the last {_named(followed[-1])}."
+    known = before[-1] if before and not (gap or later) else None
+    return Verdict("triggered", None, note + later, known)
+
+
+def _named(stimulus: tuple[str, float, str]) -> str:
+    _, at, label = stimulus
+    return f"{label} at {_hms(at)}"
 
 
 def _hms(wall: float) -> str:

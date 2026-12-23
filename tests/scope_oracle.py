@@ -2415,46 +2415,67 @@ class _Transcript:
         finish = self._finished_at(sequence, commands, run)
         # A service timer's turn-off sent after both the fetch's own first command and
         # this record's trigger can't have caused it, and the fetch had already looked
-        # for its stimulus: the newest write is then the one before it. A turn-off sent
-        # no later than either still counts, and so does the session's own write.
-        settled = max(trigger, commands[0].wall) if commands else finish
-        newest = max(
-            (
-                write
-                for write in observed.other_writes
-                if run.wall < write[0] <= finish
-                and write[1] != observed.unit
-                and write[2] == outcome.session
-                and not (
-                    outcome.tool == "scope_fetch"
-                    and write[3] == TIMER_LABEL
-                    and write[0] > settled
-                )
-            ),
+        # for its stimuli, so it doesn't count. A turn-off sent no later than either
+        # still counts, and so does the session's own write.
+        looked = commands[0].wall if commands else finish
+        settled = max(trigger, looked)
+        sent = [
+            write
+            for write in observed.other_writes
+            if run.wall < write[0] <= finish
+            and write[1] != observed.unit
+            and write[2] == outcome.session
+            and not (
+                outcome.tool == "scope_fetch"
+                and write[3] == TIMER_LABEL
+                and write[0] > settled
+            )
+        ]
+        lower, upper = bracket or (trigger, trigger)
+        # A record names only what was sent last before the trigger's window.
+        last = max(
+            (write for write in sent if write[0] <= lower),
             key=lambda write: write[0],
             default=None,
         )
-        if outcome.stimulus is not None and outcome.stimulus != newest:
+        if outcome.stimulus is not None and (
+            outcome.stimulus != last or last[0] > trigger
+        ):
             self.fail(
                 3,
-                f"{outcome.tool} reported a stimulus other than its newest observed write",
+                f"{outcome.tool} reported a stimulus other than its last observed write"
+                " before the trigger's window",
             )
-        if newest is not None and trigger < newest[0]:
+        # One that triggered before all of them is refused.
+        first = min((write[0] for write in sent), default=None)
+        early = first is not None and trigger < first
+        if early:
             interval = observed.poll_interval_s
             if (
                 interval is None
                 or not isfinite(interval)
                 or interval <= 0
-                or newest[0] - trigger > interval + lag
+                or first - trigger > interval + lag
+                or first > upper
             ):
                 self.fail(
                     3,
-                    f"{outcome.tool} labelled a trigger too far before its session stimulus",
+                    f"{outcome.tool} labelled a trigger before all its session's stimuli",
                 )
-            if WINDOW_NOTE not in outcome.notes:
-                self.fail(
-                    3, f"{outcome.tool} omitted the note for a straddling trigger"
-                )
+        # The note must say what falls inside the window, but a fetch that names no
+        # stimulus can't know of a timer's turn-off sent since it looked.
+        inside = any(
+            lower < write[0] <= upper
+            and not (
+                outcome.tool == "scope_fetch"
+                and outcome.stimulus is None
+                and write[3] == TIMER_LABEL
+                and write[0] > looked
+            )
+            for write in sent
+        )
+        if (early or inside) and WINDOW_NOTE not in outcome.notes:
+            self.fail(3, f"{outcome.tool} omitted the note for a straddling trigger")
 
     def _finished_at(
         self, sequence: ScopeSequence, commands: list[_Command], run: _Command | None

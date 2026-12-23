@@ -173,8 +173,11 @@ def test_reauthorizing_another_device_is_refused_with_nothing_done(seam, scope):
 
 def test_a_device_that_changes_during_the_pause_isnt_reauthorized(seam, scope):
     device = seam.current
-    with pytest.raises(DiscoveryError, match="changed during the pause"):
-        seam.reauthorize(device, sleep=lambda s: scope.power_cycle())
+    seam.reauthorize(device, sleep=lambda s: scope.power_cycle())
+    assert seam.has_node(seam.current) and seam.current != device
+    with pytest.raises(DiscoveryError, match="gone") as caught:
+        seam.reauthorize(seam.current, sleep=lambda s: setattr(scope, "gone", True))
+    assert not caught.value.deauthorized
     assert reauthorizations(scope) == []
 
 
@@ -273,7 +276,7 @@ async def test_a_simulated_scope_gets_the_simulated_usb_link(tmp_path):
         assert worker._usb.serial == SERIAL
         assert worker._usb._clock == clock.monotonic  # the App's clock
         assert worker._usb_path == SIM_USB_PATH
-        assert worker._link == worker._usb.current  # read as it opened
+        assert worker._recovery.link == worker._usb.current  # read as it opened
         assert worker._kernel_log is sim_usb.kernel_lines
         supply = app.workers["supply"]
         assert supply._usb is None

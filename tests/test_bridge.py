@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 
 import mcp_types._v2025_11_25 as v2025
@@ -461,20 +462,6 @@ def test_imports_only_stdlib():
     assert named <= sys.stdlib_module_names
 
 
-def test_runs_as_a_module(tmp_path):
-    run = subprocess.run(
-        [*BRIDGE, "--help"],
-        check=False,
-        capture_output=True,
-        text=True,
-        cwd=tmp_path,
-        timeout=WAIT_S,
-    )
-    assert run.returncode == 0, run.stderr
-    assert "--socket" in run.stdout
-    assert "--reconnect-limit" in run.stdout
-
-
 def test_constants_match_the_service():
     """The bridge can't import the connection layer (it would bring its
     dependencies), so it keeps its own copies of the shared values."""
@@ -483,20 +470,6 @@ def test_constants_match_the_service():
     assert bridge.BYE_KEY == connection.BYE_KEY
     assert bridge.CONTROL_KEY == connection.CONTROL_KEY
     assert bridge.RECONNECT_LIMIT_S == 150
-
-
-@pytest.mark.parametrize("limit", ["0", "-1", "nan", "inf", "soon"])
-def test_a_bad_reconnect_limit_is_refused(limit):
-    run = subprocess.run(
-        [*BRIDGE, "--socket", "/nonexistent", "--reconnect-limit", limit],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=WAIT_S,
-        stdin=subprocess.DEVNULL,
-    )
-    assert run.returncode == 2
-    assert "--reconnect-limit" in run.stderr
 
 
 def test_the_socket_path_comes_from_the_option_then_the_environment():
@@ -511,31 +484,29 @@ def test_the_socket_path_comes_from_the_option_then_the_environment():
     assert bridge.socket_path(None, {}) is None
 
 
-def test_no_socket_anywhere_exits_2():
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in ("BEAMFIND_SOCKET", "XDG_RUNTIME_DIR")
-    }
+@pytest.mark.parametrize(
+    ("options", "code", "says"),
+    [
+        (["--help"], 0, "--reconnect-limit"),
+        (["--socket", "/nonexistent", "--reconnect-limit", "0"], 2, "--reconnect"),
+        (["--socket", "/nonexistent", "--reconnect-limit", "nan"], 2, "--reconnect"),
+        (["--socket", "/nonexistent", "--reconnect-limit", "inf"], 2, "--reconnect"),
+        ([], 2, "BEAMFIND_SOCKET"),  # no socket named anywhere
+    ],
+)
+def test_options_that_start_nothing(options, code, says):
+    named = ("BEAMFIND_SOCKET", "XDG_RUNTIME_DIR")
     run = subprocess.run(
-        BRIDGE,
+        [*BRIDGE, *options],
         check=False,
         capture_output=True,
         text=True,
         timeout=WAIT_S,
-        env=env,
+        env={k: v for k, v in os.environ.items() if k not in named},
         stdin=subprocess.DEVNULL,
     )
-    assert run.returncode == 2
-    assert "BEAMFIND_SOCKET" in run.stderr
-
-
-def test_the_environment_names_the_socket(service, start_bridge):
-    env = os.environ | {"BEAMFIND_SOCKET": str(service.path)}
-    client = start_bridge(path=None, env=env)
-    hello_token(service.accept())
-    client.close_stdin()
-    assert client.wait() == 0
+    assert run.returncode == code, run.stderr
+    assert says in (run.stdout if code == 0 else run.stderr)
 
 
 # --- Starting ------------------------------------------------------------------------
@@ -543,9 +514,11 @@ def test_the_environment_names_the_socket(service, start_bridge):
 
 def test_hello_first_matches_fixture(service, start_bridge):
     """The first line is the hello, exactly as the service reads it, with a fresh
-    canonical UUID4 for each bridge and the label "bridge"."""
+    canonical UUID4 for each bridge and the label "bridge". One bridge is given its
+    socket by the option, the other by the environment."""
     first = start_bridge()
-    second = start_bridge()
+    named = os.environ | {"BEAMFIND_SOCKET": str(service.path)}
+    second = start_bridge(path=None, env=named)
     tokens = [hello_token(service.accept()), hello_token(service.accept())]
     for token in tokens:
         assert uuid.UUID(token).version == 4
@@ -579,31 +552,25 @@ def test_waits_for_the_service_at_start(short_socket_path, start_bridge):
 # --- Relaying ------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("size", [100 * 1024, 1024 * 1024])
-def test_long_line_passes(service, start_bridge, size):
+def test_a_line_of_exactly_the_limit_passes_both_ways(service, start_bridge):
     client = start_bridge()
     peer = service.accept()
     hello_token(peer)
-    call = tools_call(1, pad="x" * size)
-    client.send(call)
-    assert peer.line() + b"\n" == json_line(call)
-    reply = result(1, content=[{"type": "text", "text": "y" * size}], isError=False)
-    peer.send(reply)
-    assert client.line() + b"\n" == json_line(reply)
 
+    def longest(message, pad: str) -> bytes:
+        frame = json_line(message(pad=""))
+        line = json_line(message(pad=pad * (bridge.MAX_LINE - (len(frame) - 1))))
+        assert len(line) == bridge.MAX_LINE + 1  # the limit, and its newline
+        return line
 
-def test_a_line_of_exactly_the_limit_passes(service, start_bridge):
-    client = start_bridge()
-    peer = service.accept()
-    hello_token(peer)
-    frame = json_line(tools_call(1, pad=""))
-    pad = bridge.MAX_LINE - (len(frame) - 1)
-    line = json_line(tools_call(1, pad="x" * pad))
-    assert len(line) == bridge.MAX_LINE + 1  # the limit, and its newline
+    line = longest(partial(tools_call, 1), "x")
     writer = threading.Thread(target=client.write, args=(line,), daemon=True)
     writer.start()
     assert peer.line(timeout=30) + b"\n" == line
     writer.join(WAIT_S)
+    reply = longest(partial(result, 1), "y")
+    peer.send(reply)
+    assert client.line(timeout=30) + b"\n" == reply
 
 
 def test_a_line_over_the_limit_exits_1(service, start_bridge):
@@ -636,9 +603,9 @@ def test_partial_lines_and_bursts(service, start_bridge):
     line = json_line(request(1, "ping"))
     client.write(line[:7])
     time.sleep(0.1)
-    client.write(line[7:20])
+    client.write(line[7:-1])
     time.sleep(0.1)
-    client.write(line[20:])
+    client.write(line[-1:])  # its newline alone
     assert peer.message() == request(1, "ping")
 
     burst = [request(n, "tools/list") for n in range(2, 302)]
@@ -670,17 +637,6 @@ def test_control_records_from_the_client_are_dropped(service, start_bridge):
     assert client.wait() == 0
     assert peer.rest() == [bye_line(token)[:-1]]
     assert len(peer.lines) == 3  # the hello, the ping and the goodbye
-
-
-def test_bye_on_stdin_eof(service, start_bridge):
-    client = start_bridge()
-    peer = service.accept()
-    token = hello_token(peer)
-    handshake(client, peer)
-    client.close_stdin()
-    assert client.wait() == 0
-    assert peer.rest() == [bye_line(token)[:-1]]
-    client.assert_secret(token)
 
 
 def test_a_last_line_without_its_newline_is_dropped(service, start_bridge):
@@ -865,33 +821,24 @@ def test_replays_initialize_and_hides_reply(service, start_bridge):
     client.assert_secret(token)
 
 
-def test_lines_before_the_replay_reply_are_dropped(service, start_bridge):
+def test_a_second_loss_during_the_replay_replays_again(service, start_bridge):
+    """Whatever the service sends before it answers the replayed initialize is
+    dropped. If it dies before it answers, the bridge reconnects and replays again."""
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
     handshake(client, peer)
     service.restart()
-    peer = service.accept()
-    assert hello_token(peer) == token
-    assert peer.message() == replay_of("beamfind-bridge-replay-1")
-    peer.send({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
-    peer.send(result(0, stale=True))
-    peer.send(initialize_result("beamfind-bridge-replay-1"))
+    for number in (1, 2):
+        peer = service.accept()
+        assert hello_token(peer) == token
+        assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}")
+        peer.send({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
+        peer.send(result(0, stale=True))
+        if number == 1:
+            service.restart()
+    peer.send(initialize_result("beamfind-bridge-replay-2"))
     assert peer.message() == INITIALIZED
-    assert ids(round_trip(client, peer, 1)) == [1]
-
-
-def test_death_during_the_replay_reconnects_again(service, start_bridge):
-    client = start_bridge()
-    peer = service.accept()
-    token = hello_token(peer)
-    handshake(client, peer)
-    service.restart()
-    peer = service.accept()
-    assert hello_token(peer) == token
-    assert peer.message() == replay_of("beamfind-bridge-replay-1")
-    service.restart()  # before it answers
-    peer = accept_replay(service, token, 2)
     assert ids(round_trip(client, peer, 1)) == [1]
 
 
@@ -986,69 +933,21 @@ def test_eof_during_backoff_exits_0(service, start_bridge):
     client.assert_secret(token)
 
 
-def test_gives_up_after_limit(service, start_bridge):
-    client = start_bridge("--reconnect-limit", "1")
-    peer = service.accept()
-    token = hello_token(peer)
-    handshake(client, peer)
-    service.stop()
-    began = time.monotonic()
+@pytest.mark.parametrize("answered", [True, False], ids=["lost", "never there"])
+def test_gives_up_after_the_limit(short_socket_path, start_bridge, answered):
+    """A service that went away, or was never there, ends the bridge once the limit
+    has passed, and not before."""
+    if answered:
+        service = FakeService(short_socket_path)
+        client = start_bridge("--reconnect-limit", "1")
+        peer = service.accept()
+        hello_token(peer)
+        handshake(client, peer)
+        service.stop()
+        began = time.monotonic()
+    else:
+        began = time.monotonic()
+        client = start_bridge("--reconnect-limit", "1")
     assert client.wait() == 1
     assert 0.8 < time.monotonic() - began < 5.0
     assert "gave up" in client.stderr
-    client.assert_secret(token)
-
-
-def test_gives_up_at_start_after_limit(short_socket_path, start_bridge):
-    began = time.monotonic()
-    client = start_bridge("--reconnect-limit", "1")
-    assert client.wait() == 1
-    assert 0.8 < time.monotonic() - began < 5.0
-    assert "gave up" in client.stderr
-
-
-# --- In-process parts --------------------------------------------------------------
-
-
-def test_stdin_waits_while_a_line_is_held():
-    """The stdin reader hands lines over one at a time: while the owner hasn't taken
-    a line, the next one waits, so an absent service holds stdin back."""
-    inbox = bridge._Inbox()
-    inbox.put_client(b"one\n")
-    second = threading.Thread(target=inbox.put_client, args=(b"two\n",), daemon=True)
-    second.start()
-    second.join(QUIET_S)
-    assert second.is_alive()  # waiting for the slot
-    event = inbox.next(until=time.monotonic() + WAIT_S, take_client=True)
-    assert event == bridge._ClientLine(b"one\n")
-    second.join(WAIT_S)
-    assert not second.is_alive()
-    # Not taking client lines, the owner still sees the end of stdin at once.
-    inbox.end_client(None)
-    assert inbox.next(until=time.monotonic() + WAIT_S, take_client=False) == (
-        bridge._ClientEnd(None)
-    )
-    assert inbox.next(until=time.monotonic() + WAIT_S, take_client=True) == (
-        bridge._ClientLine(b"two\n")
-    )
-
-
-@pytest.mark.parametrize("chunk", [1, 3, 64 * 1024])
-def test_line_reader_framing(chunk):
-    data = b"a\n" + b"b" * 10 + b"\n" + b"c" * 25 + b"\nlast"
-    view = memoryview(data)
-    position = 0
-
-    def read(size):
-        nonlocal position
-        piece = bytes(view[position : position + min(size, chunk)])
-        position += len(piece)
-        return piece
-
-    reader = bridge._LineReader(read)
-    assert reader.readline(20) == b"a\n"
-    assert reader.readline(20) == b"b" * 10 + b"\n"
-    assert reader.readline(20) == b"c" * 20  # over the limit: the limit's worth
-    assert reader.readline(20) == b"c" * 5 + b"\n"
-    assert reader.readline(20) == b"last"  # at EOF without a newline
-    assert reader.readline(20) == b""

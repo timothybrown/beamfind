@@ -77,6 +77,8 @@ run the check before each restart.
 ### The checks at the bench
 
 A person does these checks at the instrument, asking Claude for each call and answering every prompt.
+The [bench sheets](bench-sheets/README.md) go through most of them step by step, though not check 3, for the
+families we support. For another family, check a sheet's values against the instrument first.
 
 **If a check fails, or an output's state is unknown, treat the output as on.** Stop it at the panel,
 isolate it from its circuit and see that it's off. Only then look for the cause. Don't go on to the
@@ -182,7 +184,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
   The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`. Every meter
   family must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
-  `configure_in` and `current_path_in`. `MeterDriver.check_class` refuses a family without one.
+  `configure_in` and `current_path_in`, as `MeterDriver` declares them. `check_driver` refuses a
+  family without one.
 
 ### Files for a private driver
 
@@ -527,7 +530,8 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   `quarantine_exit="safe"`.
 - Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
   uses it to name the tool in a refusal. The server recognizes those two names alone as an
-  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`.
+  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`. The driver's
+  `stops_on_safe_route` says which of its calls go past a lease or a restart, as `bench_safe` does.
 - Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it
   can't reach the instrument.
 
@@ -539,9 +543,10 @@ entering or leaving current except where the [10 A rules](guide/meter.md#using-t
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
 clear hung a busy scope on the bench. The scope class requires `clear_safe_when_busy=False` and
-`stb_mode=StbMode.NONE`. `src/beamfind/app.py` wraps the transport in `NoClassRequests` to block
+`stb_mode=StbMode.NONE`. `src/beamfind/app.py` calls the transport's `bar_class_requests` to block
 USBTMC clears and status-byte reads. Tek uses `quarantine_exit="reenumeration"` and
-`reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine.
+`reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine
+(`src/beamfind/scope/incident.py`).
 
 ## 4. Classify each tool and command form
 
@@ -727,8 +732,8 @@ hardware or use real bench state.
   and recovery. Extend the relevant tests to exercise the new family.
 - `tools/safety_mutants.py` breaks one guard at a time in temporary copies. A test must catch each
   mutant with an assertion. A crash or import error does not count. The `MUTANTS` list is
-  **append-only**. Add a mutant for a new guard and a deterministic test if random steps rarely
-  reach it. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
+  **append-only**. Add a mutant for a new guard, judged by a test that reaches it every
+  time. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
 
 Budget 100 to 190 test functions for a new family's own tests.
 
@@ -758,13 +763,14 @@ run all four checks in [CLAUDE.md](CLAUDE.md) and read the results.
 
 Call `check_driver` on the family class in tests. The loader checks every driver before use and
 `Driver.__init__` checks again. See `src/beamfind/instruments/base.py` for the checks on
-attributes, rows, hook signatures, tools and their models. Leave `tool_specs` and `write_sequence`
-to the base.
+attributes, rows, hook signatures, tools and their models. Each hook must be callable as `Driver`
+or its equipment class declares it, so read its signature there. For a generator or a load, that's
+its `hooks.py`. If a mixin supplies hooks, list it before the equipment class. Leave `tool_specs`
+and `write_sequence` to the base.
 
 For family rules, define `check_class(cls)` as a `@classmethod`. Raise `TypeError` naming the
 problem. Each layer's check runs, families first, then the framework and equipment classes. A
-family cannot skip scope checks. Only inspect the class. The framework rejects and undoes attempts
-to rebind, add or delete class attributes.
+family cannot skip scope checks. Only inspect the class in `check_class`; don't change it.
 
 Test invalid classes too. See `tests/instruments/test_base.py` and
 `tests/scope/test_driver_layer.py`. To check a test configuration, run
@@ -836,9 +842,9 @@ For changes through the running service, use `BenchFile` in `src/beamfind/benchf
    `app.commit_bench(unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id)`, so a
    cancelled call stops just before replacement. The writer rechecks the resolved path and contents.
    It saves the old bytes under `bench-history/<time>-<operation ID>.toml` in the state directory,
-   syncs the new file beside the target and checks file identity again before replacement.
-   A symlink stays in place. Keep these checks even though an editor can still save between
-   the last check and replacement.
+   syncs the new file beside the target and checks the path and contents again before
+   replacement. A symlink stays in place. Keep these checks even though an editor can still save
+   between the last check and replacement.
 3. Let `App.swap_unit` publish changes in replacement order. Preserve `Driver.replace_unit`'s
    identity, channel and validation checks. A failure during commit after replacement freezes
    normal writes across the service until restart. Keep reads, turn-offs and panel hand-backs
