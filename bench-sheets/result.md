@@ -6,6 +6,7 @@
 - Put the person's own words under "What you saw". Don't tidy them up.
 - For each step that didn't match, paste Beamfind's exact message.
 - **Leave out every serial number.** `bench_scan`, `bench_file_read`, `bench_log`, and the status of a meter, generator or load all contain them. Write `[blanked]` in place of one. Then search the finished form for each serial you've seen.
+- **Don't look up the three lines marked "optional" yourself,** with a shell or any other way. No Beamfind tool gives them. Ask the person, and leave out what they'd rather not look up.
 - Leave out names, machine names, folder paths and wiring notes.
 
 **For the person:** read it through before you post it. The [README](README.md#send-the-result) says where it goes.
@@ -26,9 +27,9 @@
 - **Model, as Beamfind reads it:**
 - **Firmware, as Beamfind reads it:**
 - **Did Beamfind say this model or firmware is untested?** <yes / no>
-- **Beamfind version:** <on the lab machine: cat ~/.local/share/beamfind/current/RELEASE>
-- **Claude Code version:** <claude --version>
-- **Lab machine's Linux:**
+- **Beamfind version (optional):** <in a shell on the lab machine: cat ~/.local/share/beamfind/current/RELEASE>
+- **Claude Code version (optional):** <in a shell where Claude Code runs: claude --version>
+- **Lab machine's Linux (optional):** <in a shell on the lab machine: grep PRETTY_NAME /etc/os-release>
 - **What was connected:** <"nothing", or a short description>
 
 ### Steps

@@ -33,6 +33,13 @@ body:
       description: For example, 1 to 3. If you stopped early, give the step.
     validations:
       required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Beamfind version and Linux (optional)
+      description: >-
+        In a shell on the lab machine, `cat ~/.local/share/beamfind/current/RELEASE` gives the version
+        and `grep PRETTY_NAME /etc/os-release` gives the Linux.
   - type: textarea
     id: mismatch
     attributes:
