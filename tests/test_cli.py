@@ -940,16 +940,21 @@ def test_restart_without_an_answer_exits_4(laptop, fake, capsys, monkeypatch):
     assert fake.ops() == ["drain_if_idle"]  # no answer, no --force: no undrain
 
 
+@pytest.mark.parametrize("reset_fails", [False, True])
 def test_restart_rolls_back_when_the_new_release_does_not_answer(
-    laptop, fake, capsys, monkeypatch
+    laptop, fake, capsys, monkeypatch, reset_fails
 ):
     """The new release doesn't report itself within the wait: current goes back,
     with the unit files the new release changed, the service is restarted again,
-    both outcomes are printed, the drain is ended (ruling R51), and the exit is 5."""
+    both outcomes are printed, the drain is ended (ruling R51), and the exit is 5.
+    systemd's count of failed starts is cleared before that, since a new release that
+    kept crashing may have used it up. Failing to clear it stops nothing."""
     monkeypatch.setattr(cli, "ACTIVATE_S", 1.0)
     changed = SERVICE_UNIT + "TimeoutStopSec=90\n"
     promoting(laptop, new_service=changed)
     fake.silent_releases = {"new"}
+    if reset_fails:
+        laptop.configure(exits={"reset-failed": [1]})
     code, text = restart(capsys, fake)
     assert code == 5
     assert laptop.target("current") == "releases/old"
@@ -959,6 +964,7 @@ def test_restart_rolls_back_when_the_new_release_does_not_answer(
         ["daemon-reload"],
         ["restart", "beamfind.service"],
         ["daemon-reload"],
+        ["reset-failed", "beamfind.service", "beamfind.socket"],
         ["restart", "beamfind.service"],
     ]
     assert laptop.running() == "old"

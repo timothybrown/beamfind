@@ -47,8 +47,9 @@
      promotion left part way back in line (ruling R53).
   5. ``systemctl --user restart beamfind.service``, then it waits up to
      ``ACTIVATE_S`` for the version operation to report the release. If it doesn't,
-     ``current`` and the unit files go back as they were, the service is restarted
-     again, both outcomes are printed, and the exit is 5.
+     ``current`` and the unit files go back as they were, systemd's count of failed
+     starts is cleared (a new release that kept crashing may have used it up), the
+     service is restarted again, both outcomes are printed, and the exit is 5.
 
   From the moment drain_if_idle is sent, any failure or interruption asks the
   service to ``undrain``, so it doesn't refuse every call but bench_safe until the
@@ -64,6 +65,12 @@
   restart or roll-back left part way says where things stand: what ``current``
   points at, whose unit files are installed, how the service was last restarted,
   and the next step, ``beamfind restart``. Each step is printed as it's done.
+
+  Why this order: the service judges and stops taking calls in one step, before
+  anything on disk changes, so nothing but a turn-off can begin between its "idle" and
+  the restart, while that process lives and its hold (``DRAIN_HOLD_S``) lasts. It
+  isn't asked again before the restart. No answer to that request can mean a busy
+  service as well as a dead one, so without ``--force`` nothing is changed.
 
   Once a restart or promotion has worked (exit 0), a ``pending`` that names the
   current release is removed: nothing in it is left to promote. A failed one leaves
@@ -1580,6 +1587,9 @@ class _Promotion:
         if not restart:
             return
         assert old is not None
+        # The new release may have crashed until systemd stopped starting the service.
+        with suppress(SystemctlFailed):
+            systemctl("reset-failed", SERVICE, SOCKET_UNIT)
         _note(f"restarting {SERVICE} again, on {old.link}")
         outcome = self._restart_on(old)
         if outcome is None:
