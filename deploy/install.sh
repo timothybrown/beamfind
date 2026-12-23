@@ -44,12 +44,13 @@ mkdir -p "$base"
 exec 9>>"$base/deploy.lock"
 flock -x 9
 release=$(build_release HEAD)
+update=
 
 if links_to "$current" "$release"; then
     say_already_current "$release"
 elif [ -e "$current" ] || [ -L "$current" ]; then
     switch_link "$base/pending" "$release"
-    printf '%s\n' 'run `beamfind restart` to promote it'
+    update=yes
 else
     switch_link "$current" "$release"
     units="$HOME/.config/systemd/user"
@@ -108,4 +109,18 @@ if "$current/.venv/bin/beamfindd" --check --config "$bench"; then
 else
     printf '%s failed its check (above), so beamfind.socket was not enabled. Fix it, then run: %s\n' "$bench" "$again" >&2
     exit 1
+fi
+# Let go of the deploy lock. What runs from here on doesn't get its descriptor either.
+exec 9>&-
+
+command=$(pasted "$bin/beamfind")
+if [ -n "$update" ]; then
+    # The commands still run the older release, which may not have the check.
+    printf '%s\n' '' 'The new release is ready, but the older one still runs.' \
+        'Turn every output off, then switch to the new one:' '' "  $command restart" '' \
+        'When that has worked, check it:' '' "  $command doctor"
+else
+    printf '\n%s\n\n' 'Beamfind is installed.'
+    # What it finds to fix isn't a failed install, and it says what to do.
+    "$bin/beamfind" doctor || :
 fi
