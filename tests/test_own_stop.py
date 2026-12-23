@@ -391,3 +391,31 @@ async def test_a_running_call_gives_way_to_the_timers_turn_off(
     transport.send = send
     again = await bench.call(tool, **arguments)
     assert not again.is_error, text(again)
+
+
+@pytest.mark.parametrize(
+    ("last", "said"),
+    [
+        ("SYSTEM:REMOTE", None),
+        ("CURRENT 0.3", "Sent before that: VOLTAGE 4, CURRENT 0.3"),
+        ("CURRENT 0.05", "Sent before that: 5 settings"),
+    ],
+)
+async def test_a_call_that_a_stop_cuts_short_says_what_it_had_sent(bench, last, said):
+    worker = bench.app.workers["supply"]
+    transport = worker._transport
+    send = transport.send
+
+    def sending(message, deadline):
+        if message == last:
+            worker.begin_safe()
+        return send(message, deadline)
+
+    transport.send = sending
+    settings = {
+        "CH1": {"volts": 4.0, "amps": 0.3, "enabled": True},
+        "CH2": {"volts": 3.0, "amps": 0.05, "enabled": True},
+    }
+    refused = text(await bench.call("supply_configure", channels=settings))
+    assert "a stop ran after this call was made, so " in refused
+    assert (said in refused.splitlines()) if said else ("Sent before" not in refused)

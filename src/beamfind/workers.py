@@ -605,7 +605,10 @@ class SequenceContext:
         self._change_id: str | None = None
         self._outcome: tuple[Status, dict] = ("done", {})
         self._wrote = False  # whether any set form may have reached the instrument
-        self._sent_writes: list[str] | None = None
+        self._writes: list[str] = []  # the caller's writes that went out, in order
+        self._reporting = False  # inside report_writes_on_error()
+        # The refusal of a write for a stop that ran or waits (``_check_age``).
+        self._gave_way: Refused | None = None
         # On the worker's wall clock: when the last counted write's send began, the
         # call's stimulus (``finished``), None until one counts; and when the send of
         # the command now being sent began.
@@ -1242,7 +1245,8 @@ class SequenceContext:
         """Right before a write: refuse one of a call that a stop has overtaken, or that
         a turn-off waits behind, such as the service timer's, which makes no call stale.
         Never clean-up, recovery, the worker's own set-up, what frames the sequence, or
-        a write that takes energy away (``taking_energy_away``)."""
+        a write that takes energy away (``taking_energy_away``). A note says what the
+        call had already sent."""
         exempt = (
             self._cleaning
             or self._recovering
@@ -1259,8 +1263,11 @@ class SequenceContext:
             then = "; try again once it has finished"
         else:
             return
-        earlier = ". What this call sent before that stands" if self._wrote else ""
-        raise Refused(f"{why}, so {text} wasn't sent{then}{earlier}")
+        refusal = self._gave_way = Refused(f"{why}, so {text} wasn't sent{then}")
+        if sent := self._writes:
+            what = ", ".join(sent) if len(sent) <= 4 else f"{len(sent)} settings"
+            refusal.add_note(f"Sent before that: {what}")
+        raise refusal
 
     def _check_identity_kept(self, form: Form) -> None:
         """An approved call (route prompt or arming) whose identity was lost during
@@ -1345,19 +1352,18 @@ class SequenceContext:
     def report_writes_on_error(self) -> Iterator[None]:
         """On failure name the caller's settings sent in this block. Opt in only
         for short, public commands. A returned send doesn't establish acceptance."""
-        if self._sent_writes is not None:
+        if self._reporting:
             raise RuntimeError("write reporting is already active")
-        self._sent_writes = []
+        self._reporting, start = True, len(self._writes)
         try:
             yield
         except Exception as error:
-            if self._sent_writes:
-                error.add_note(
-                    "Settings sent before the failure: " + ", ".join(self._sent_writes)
-                )
+            sent = self._writes[start:]
+            if sent and error is not self._gave_way:  # which says so itself
+                error.add_note("Settings sent before the failure: " + ", ".join(sent))
             raise
         finally:
-            self._sent_writes = None
+            self._reporting = False
 
     @property
     def cleaning(self) -> bool:
@@ -1678,7 +1684,7 @@ class SequenceContext:
             self._sends_returned += 1
         except DeadlineExceeded as error:
             self._in_flight = None
-            if self._sent_writes is None:
+            if not self._reporting:
                 raise
             raise DeadlineExceeded(
                 f"deadline passed before sending {text!r}"
@@ -1725,11 +1731,10 @@ class SequenceContext:
         if kind == "set" and not (self._worker_io or self._framing):
             self._wrote = True
             self._write_wall = self._send_wall
-            if self._sent_writes is not None:
-                if uncertain:
-                    self.note(f"Delivery uncertain: {text}")
-                else:
-                    self._sent_writes.append(text)
+            if not uncertain:
+                self._writes.append(text)
+            elif self._reporting:
+                self.note(f"Delivery uncertain: {text}")
 
     def _note_fault(self, error: BaseException) -> None:
         """Remember the first lost device and the first ambiguous I/O, and whether
