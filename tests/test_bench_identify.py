@@ -5,17 +5,21 @@ reached through the family's real transport. The simulated port stands in for th
 """
 
 import asyncio
+import errno
 import json
 import threading
 import time
 from pathlib import Path
 
+import anyio
 import pytest
 
+from beamfind import setup_record
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.sim.usb import FIRST_DEVNUM, SIM_USB_PATH
+from beamfind.stores import PublishUncertain
 from beamfind.transports import discovery, tek_afg
 from beamfind.transports.base import TransportError
 from tests.conftest import FakeSysfs, ScriptedDevice
@@ -251,63 +255,112 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
         assert answer["serial"] == ("7000001" if when == "in use" else "7000002")
 
 
-async def test_an_instrument_that_gave_no_full_answer_is_left_alone(tmp_path, bus):
-    """Also after a restart, and one whose answer can't be used. It loses the record of
-    who it was. Nothing is asked while the record can't be read."""
+async def test_an_older_call_leaves_a_newer_instruments_record(tmp_path, bus):
+    """As the node opens, another instrument like ours is on its port, and has been
+    asked and stayed silent. It gets no second question, now or later."""
+    ours = bus.plug(0, "2-1", supply(), serial="A1", devnum=5)
+    silent = says()
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        answers = []
+
+        def meanwhile():
+            bus.as_it_opens = lambda: None
+            bus.remove(0, "2-1")
+            bus.plug(0, "2-1", silent, serial="A1", devnum=6)
+            answers.extend(anyio.from_thread.run(identify, client, "2-1"))
+
+        bus.as_it_opens = meanwhile
+        answers.extend(await identify(client, "2-1"))
+        answers.extend(await identify(client, "2-1"))
+        outcomes = [answer["outcome"] for answer in answers]
+        assert outcomes == ["no_answer", "not_asked", "not_asked"]
+        assert (ours.received, silent.received) == ([], [b"*IDN?\n"])
+
+
+async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
+    tmp_path, bus, monkeypatch
+):
+    """Also after a restart or a crash, and one whose answer can't be used, until it's
+    plugged in again or the computer restarts. It loses the record of who it was."""
     path = example_path(tmp_path)
     ids = {**SCOPE, "serial": "A1"}
     scope = bus.plug(0, "2-1", says("TEKTRONIX", "MSO2024B", "C1", "FV:v1.56"), **ids)
     unknown = bus.plug(1, "2-2", supply("2231A-30-3"), serial="A2")
-    outcomes = []
+    record = tmp_path / "state" / setup_record.RECORD_FILE
 
-    async def ask(client, *usb_paths):
-        answers = await identify(client, *usb_paths)
-        outcomes.append([answer["outcome"] for answer in answers])
+    async def ask(*expected):
+        async with served(path) as (app, client):  # a restart each time
+            app.scan_root = bus.root
+            assert app.setup_record.path == record
+            await settle(app)
+            answers = await identify(client, "2-1", "2-2")
+        assert tuple(answer["outcome"] for answer in answers) == expected
         return answers
 
-    async with served(path) as (app, client):
+    _, refused = await ask("identified", "not_usable")
+    assert (refused["model"], refused["firmware"]) == ("2231A-30-3", "1.15-1.03")
+    assert refused["serial"] is None and "C1" in record.read_text()
+    asking = []
+    scope.handle = lambda _: asking.append(record.read_text())  # and no reply
+    await ask("no_answer", "not_asked")
+    kept = json.loads(record.read_text())["devices"]
+    assert (kept["2-1"]["outcome"], kept["2-1"]["reply"]) == ("unanswered", None)
+    said = kept["2-2"]
+    assert (said["model"], said["firmware"]) == ("2231A-30-3", "1.15-1.03")
+    assert "7000001" not in str(kept)
+    await ask("not_asked", "not_asked")
+    record.write_text(asking[0])  # what a crash during the question leaves
+    crashed, _ = await ask("not_asked", "not_asked")
+    assert "stopped while it was asking" in crashed["reason"]
+    bus.remove(1, "2-2")
+    bus.plug(1, "2-2", unknown, serial="A2", devnum=99)
+    await ask("not_asked", "not_usable")
+    scope.stalled = False
+    (tmp_path / "boot").write_text("another start of the computer")
+    monkeypatch.setattr(setup_record, "BOOT_ID", tmp_path / "boot")
+    await ask("no_answer", "not_usable")
+    assert len(asking) == 2 and unknown.received == [b"*IDN?\n"] * 3
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["full disk", "folder not synced", "cut short", "version", "devices", "reply"],
+)
+async def test_nothing_is_asked_without_a_record(fault, tmp_path, bus, monkeypatch):
+    """A record that can't be written, or one that can't be read or lacks a part, says
+    nothing of who mustn't be asked. Nothing is left in it that says one was."""
+    new = bus.plug(0, "2-1", supply(), serial="A1")
+    write = setup_record.write_json_atomic
+
+    def failing(path, value):
+        if fault == "full disk":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        write(path, value)
+        raise PublishUncertain(path.name)
+
+    async with served(example_path(tmp_path)) as (app, client):
         app.scan_root = bus.root
         await settle(app)
+        await identify(client, "2-1")
         record = app.setup_record.path
-
-        def recorded(*_):
-            seen.append(json.loads(record.read_text())["devices"]["2-1"])
-
-        seen = []
-        await ask(client, "2-1")
-        recorded()
-        scope.handle = recorded  # and no reply from now on
-        _, refused = await ask(client, "2-1", "2-2")
-        await ask(client, "2-1", "2-2")
-        # On record before the first byte, in place of who it was.
-        assert [entry["outcome"] for entry in seen] == ["found", "unanswered"]
-        assert "C1" in seen[0]["reply"] and seen[1]["reply"] is None
-        assert (refused["model"], refused["firmware"]) == ("2231A-30-3", "1.15-1.03")
-        assert refused["serial"] is None and "7000001" not in str(refused)
-    async with served(path) as (app, client):
-        app.scan_root = bus.root
-        await settle(app)
-        await ask(client, "2-1", "2-2")
-        bus.remove(1, "2-2")
-        bus.plug(1, "2-2", unknown, serial="A2", devnum=99)
-        await ask(client, "2-2")
-        kept, _ = record.read_text(), record.write_text("{")
-        bus.remove(1, "2-2")
-        bus.plug(1, "2-2", supply(), serial="A2", devnum=100)
-        [answer] = await ask(client, "2-2")
-        assert str(record) in answer["reason"]
-        record.write_text(kept)
-        await ask(client, "2-2")
-    assert outcomes == [
-        ["identified"],
-        ["no_answer", "refused"],
-        ["not_asked", "not_asked"],
-        ["not_asked", "not_asked"],
-        ["refused"],
-        ["not_asked"],
-        ["identified"],
-    ]
-    assert len(seen) == 2 and unknown.received == [b"*IDN?\n"] * 2
+        before = record.read_text()
+        if fault in ("full disk", "folder not synced"):
+            monkeypatch.setattr(setup_record, "write_json_atomic", failing)
+        elif fault == "cut short":
+            record.write_text(before[:-9])
+        else:
+            kept = json.loads(before)
+            for table in (kept, kept["devices"]["2-1"]):
+                table.pop(fault, None)
+            record.write_text(json.dumps(kept))
+        [answer] = await identify(client, "2-1")
+        assert answer["outcome"] == "not_asked"
+        assert setup_record.RECORD_FILE in answer["reason"]
+        assert new.received == [b"*IDN?\n"]
+        if fault in ("full disk", "folder not synced"):
+            assert record.read_text() == before
 
 
 @pytest.mark.parametrize("usb_serial", [None, "A1"])

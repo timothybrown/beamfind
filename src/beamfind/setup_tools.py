@@ -124,7 +124,6 @@ from beamfind.leases import LeaseHeld, taken_back_cause
 from beamfind.limits import LimitsError
 from beamfind.scope.driver import ScopeDriver
 from beamfind.setup_record import Asked, RecordUnreadable
-from beamfind.stores import StoreRefused
 from beamfind.transports.base import DeviceGone, Transport
 from beamfind.transports.discovery import (
     DeviceNode,
@@ -496,12 +495,20 @@ ASK_AGAIN_AFTER = (
     "Beamfind won't ask it again until it's plugged in again or switched off and on. If"
     " it has outputs, have the user turn them off at its panel first."
 )
-_NO_ANSWER_BEFORE = f"It didn't give a full answer when it was asked. {ASK_AGAIN_AFTER}"
-_REFUSED_BEFORE = (
-    "It answered before, and Beamfind can't use the answer. Each new question can leave"
-    " another error in an instrument, so Beamfind asks again only once it's plugged in"
-    " again or switched off and on."
-)
+# Why one isn't asked again, by the outcome on record. A result that couldn't be written
+# leaves "asking" too, without a stop.
+_BEFORE = {
+    "asking": (
+        "Beamfind stopped while it was asking this one, or couldn't record the result, so"
+        f" it can't tell whether the question finished. {ASK_AGAIN_AFTER}"
+    ),
+    "unanswered": f"It gave no full answer when it was asked. {ASK_AGAIN_AFTER}",
+    "not_usable": (
+        "It answered before, and Beamfind can't use the answer. Each new question can"
+        " leave another error in an instrument, so Beamfind asks again only once it's"
+        " plugged in again or switched off and on."
+    ),
+}
 
 
 class DeviceToAsk(ToolInput):
@@ -534,7 +541,7 @@ class NewEntry(BaseModel):
 class AskedDevice(BaseModel):
     usb_path: str
     devnum: int
-    outcome: Literal["identified", "refused", "no_answer", "not_asked"]
+    outcome: Literal["identified", "not_usable", "no_answer", "not_asked"]
     reason: str | None = Field(
         None, description="Why it wasn't asked, or wasn't identified"
     )
@@ -604,24 +611,21 @@ def _ask(
         device, node = _find_again(root, usb_path, devnum)
         drivers = _may_be_asked(app, device)
         record = app.setup_record
+        # On record first, so that it stands whatever happens once a byte is out.
         try:
-            before = record.about(device)
+            before = record.begin(device)
         except RecordUnreadable as e:
             raise NothingSent(
                 f"Beamfind can't read {record.path}, which says what mustn't be asked"
                 f" again ({e}). Have the user switch off and on every instrument that"
                 " isn't in the bench file yet, then delete that file."
             ) from e
-        if before is not None and before.outcome != "found":
-            unanswered = before.outcome == "unanswered"
-            raise NothingSent(_NO_ANSWER_BEFORE if unanswered else _REFUSED_BEFORE)
-        # Written first, so it stands whatever happens once a byte is out.
-        try:
-            record.replace(usb_path, Asked(device=device, outcome="unanswered"))
-        except (OSError, RecordUnreadable, StoreRefused) as e:
+        except OSError as e:
             raise NothingSent(
                 f"Beamfind couldn't write {record.path}, so it asked nothing: {e}"
             ) from e
+        if record.bars(before, device):
+            raise NothingSent(_BEFORE[before.outcome])
 
         def still_the_one() -> None:
             if usbtmc_on(device, sysfs_root=root) != node:
@@ -642,18 +646,17 @@ def _ask(
         try:
             found = first_contact(drivers, open_transport, audit=audit)
         except NothingSent:
-            _keep(app, usb_path, before, notes)
+            _keep(app, device, before, notes)
             raise
-        except AnswerRefused:
-            _keep(app, usb_path, Asked(device=device, outcome="refused"), notes)
+        except NoFullAnswer:
+            _keep(app, device, record.entry(device, "unanswered"), notes)
             raise
-        entry = Asked(
-            device=device,
-            outcome="found",
-            driver=found.driver.model,
-            reply=found.reply,
-        )
-        _keep(app, usb_path, entry, notes)
+        except AnswerRefused as e:
+            said = {"maker": e.maker, "model": e.model, "firmware": e.firmware}
+            _keep(app, device, record.entry(device, "not_usable", **said), notes)
+            raise
+        found_as = {"driver": found.driver.model, "reply": found.reply}
+        _keep(app, device, record.entry(device, "found", **found_as), notes)
         return device, found
 
 
@@ -670,12 +673,12 @@ def _find_again(root: Path, usb_path: str, devnum: int) -> tuple[UsbDevice, Devi
         ) from e
 
 
-def _keep(app: App, usb_path: str, entry: Asked | None, notes: list[str]) -> None:
-    """Record ``entry`` in place of the ``unanswered`` that asking began with."""
+def _keep(app: App, device: UsbDevice, entry: Asked | None, notes: list[str]) -> None:
+    """Record ``entry`` in place of the ``asking`` that it began with."""
     try:
-        app.setup_record.replace(usb_path, entry)
-    except (OSError, RecordUnreadable, StoreRefused) as e:
-        log.error("couldn't record what came of asking %s: %s", usb_path, e)
+        app.setup_record.settle(device, entry)
+    except (OSError, RecordUnreadable) as e:
+        log.error("couldn't record what came of asking %s: %s", device.usb_path, e)
         notes.append(
             f"Beamfind couldn't write {app.setup_record.path} ({e}), so it counts as not"
             f" answered. {ASK_AGAIN_AFTER}"
@@ -737,7 +740,7 @@ def _identify_one(
             )
         step = "" if e.next_step is None else f" Next step: {e.next_step}."
         return answer(
-            outcome="refused",
+            outcome="not_usable",
             reason=e.what + step,
             maker=e.maker,
             model=e.model,

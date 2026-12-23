@@ -7,23 +7,28 @@ at each replug or power cycle, so nobody ever waits for another device.
 ``SetupRecord`` is ``setup-devices.json`` in the state folder, so it outlasts a restart.
 It has one entry for each USB path, about the device that was asked there last. An entry
 is about that device only while its IDs, serial and devnum are all the same: plugged in
-again, it's a new device. The entry says ``unanswered`` from before the first byte until
-a full answer is in, whatever happens meanwhile, a crash included. That and ``refused``
-mean the device isn't asked again.
+again, it's a new device, and so it is once the computer has restarted, since the kernel
+counts devices from the start again. The entry says ``asking`` from before the first byte
+until it's known what came of it, whatever happens meanwhile, a crash included. Any entry
+but ``found`` means that the device isn't asked again.
 """
 
+import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
-from beamfind.stores import write_json_atomic
+from beamfind.stores import PublishUncertain, write_json_atomic
 from beamfind.transports.discovery import UsbDevice
 
+log = logging.getLogger(__name__)
+
 RECORD_FILE = "setup-devices.json"
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")  # another one after each start
 
 
 class DeviceLocks:
@@ -64,18 +69,30 @@ class _Strict(BaseModel):
 
 
 class Asked(_Strict):
-    """What came of asking ``device``. ``driver`` and ``reply`` are a found one's: the
-    driver that knows it and its ``*IDN?`` reply as it was read."""
+    """What came of asking ``device`` while the computer was on its ``boot``. ``driver``
+    and ``reply`` are a found one's: the driver that knows it and its ``*IDN?`` reply as
+    it was read. ``maker``, ``model`` and ``firmware`` are what one said that Beamfind
+    can't use, without its serial."""
 
     device: UsbDevice
-    outcome: Literal["unanswered", "refused", "found"]
+    boot: str
+    outcome: Literal["asking", "unanswered", "not_usable", "found"]
     driver: str | None = None
     reply: str | None = None
+    maker: str | None = None
+    model: str | None = None
+    firmware: str | None = None
+
+    @model_validator(mode="after")
+    def _found_is_whole(self) -> Self:
+        if self.outcome == "found" and None in (self.driver, self.reply):
+            raise ValueError("a found instrument has its driver and its reply")
+        return self
 
 
 class _File(_Strict):
-    version: Literal[1] = 1
-    devices: dict[str, Asked] = {}  # by USB path
+    version: Literal[1]
+    devices: dict[str, Asked]  # by USB path
 
 
 class SetupRecord:
@@ -85,27 +102,68 @@ class SetupRecord:
     def __init__(self, state_dir: Path) -> None:
         self.path = state_dir / RECORD_FILE
         self._lock = threading.Lock()
-
-    def about(self, device: UsbDevice) -> Asked | None:
-        """The entry about ``device``, or None. RecordUnreadable if that isn't known."""
-        with self._lock:
-            entry = self._read().devices.get(device.usb_path)
-        return entry if entry is not None and entry.device == device else None
-
-    def replace(self, usb_path: str, entry: Asked | None) -> None:
-        """Put ``entry`` in place of the one for ``usb_path``, or drop that. The file is
-        synced before this returns. OSError or RecordUnreadable if it couldn't be."""
-        with self._lock:
-            devices = dict(self._read().devices)
-            devices.pop(usb_path, None)
-            if entry is not None:
-                devices[usb_path] = entry
-            write_json_atomic(self.path, _File(devices=devices).model_dump())
-
-    def _read(self) -> _File:
         try:
-            return _File.model_validate_json(self.path.read_bytes())
+            self._boot = BOOT_ID.read_text().strip()
+        except OSError:  # not Linux: a replug is known by its devnum alone
+            self._boot = ""
+
+    def entry(self, device: UsbDevice, outcome: str, **more: str | None) -> Asked:
+        return Asked(device=device, boot=self._boot, outcome=outcome, **more)
+
+    def bars(self, entry: Asked | None, device: UsbDevice) -> bool:
+        """Whether ``entry`` says that ``device`` isn't asked again."""
+        return (
+            entry is not None
+            and (entry.device, entry.boot) == (device, self._boot)
+            and entry.outcome != "found"
+        )
+
+    def begin(self, device: UsbDevice) -> Asked | None:
+        """Put ``asking`` on record for ``device``, synced, unless the entry there bars
+        it. Returns the entry that was there. If ``asking`` can't be written and synced,
+        what was there is put back, and OSError raised. RecordUnreadable, with nothing
+        written, if the record can't be read."""
+        with self._lock:
+            before = self._read().get(device.usb_path)
+            if self.bars(before, device):
+                return before
+            try:
+                self._write(device, self.entry(device, "asking"))
+            except OSError:
+                self._settle(device, before)
+                raise
+            return before
+
+    def settle(self, device: UsbDevice, entry: Asked | None) -> None:
+        """Put ``entry`` in place of ``device``'s ``asking``, or drop that for None. If
+        another device was asked there since, its entry stays. OSError if it couldn't be
+        written: ``asking`` stands."""
+        with self._lock:
+            self._settle(device, entry)
+
+    def _settle(self, device: UsbDevice, entry: Asked | None) -> None:
+        if self._read().get(device.usb_path) != self.entry(device, "asking"):
+            return
+        try:
+            self._write(device, entry)
+        except PublishUncertain as error:
+            # It's there. What a power cut could bring back is ``asking``, which bars.
+            log.warning("%s: %s", self.path, error)
+
+    def _write(self, device: UsbDevice, entry: Asked | None) -> None:
+        devices = self._read()
+        devices.pop(device.usb_path, None)
+        if entry is not None:
+            devices[device.usb_path] = entry
+        write_json_atomic(self.path, _File(version=1, devices=devices).model_dump())
+
+    def _read(self) -> dict[str, Asked]:
+        try:
+            return _File.model_validate_json(self.path.read_bytes()).devices
         except FileNotFoundError:
-            return _File()
-        except (OSError, ValueError) as error:
-            raise RecordUnreadable(f"{type(error).__name__}: {error}") from error
+            return {}
+        except OSError as error:
+            raise RecordUnreadable(error.strerror or str(error)) from error
+        except ValueError as error:
+            log.error("%s: %s", self.path, error)
+            raise RecordUnreadable("it isn't what Beamfind writes there") from error
