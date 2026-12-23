@@ -573,7 +573,10 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.
 - Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
-  uses it to name the tool in a refusal. The server recognizes those two names alone as an
+  uses it to name the tool in a refusal. It must be `off` or end in `_off`: by that ending the
+  bridge knows a turn-off, which it passes on however late, while any other call that has waited
+  15 seconds for the service is never sent. So a tool that needs approval can't have a name with
+  that ending. The server recognizes those two names alone as an
   instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`. The driver's
   `stops_on_safe_route` says which of its calls go past a lease or a restart, as `bench_safe` does.
 - Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it
