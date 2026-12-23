@@ -11,7 +11,6 @@ from scope.test_watch import poll, triggered
 from scope_oracle import ScopeSequence
 
 from beamfind.effects import Effect
-from beamfind.sim.tek_mso2000 import SCREEN_PNG
 
 pytestmark = pytest.mark.anyio
 bench = test_capture.bench
@@ -47,9 +46,9 @@ async def screenshot(r, *, refusal=None):
         for k in ("taken_wall", "running", "trigger_state", "put_back")
     )
     assert image.type == "image" and image.mime_type == "image/png"
-    assert base64.b64decode(image.data, validate=True) == SCREEN_PNG
+    assert base64.b64decode(image.data, validate=True) == r.sim.last_screen
     data = result.structured_content
-    assert data["bytes"] == len(SCREEN_PNG)
+    assert data["bytes"] == len(r.sim.last_screen)
     return data
 
 

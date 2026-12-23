@@ -71,6 +71,7 @@ from typing import Any, Literal
 import numpy as np
 
 from beamfind.config import UnitConfig
+from beamfind.sim._tek_mso2000_screen import draw
 from beamfind.sim._tek_mso2000_wire import (
     PREAMBLE,
     Call,
@@ -78,7 +79,6 @@ from beamfind.sim._tek_mso2000_wire import (
     Unit,
     nr3,
     parse,
-    png,
     si,
     spellings,
     time_steps,
@@ -160,7 +160,6 @@ PROBE_RATIOS = tuple(
 ) + (10000.0,)
 LINE_HZ = 60.0  # the line trigger's mains (the bench's)
 
-PNG_SIZE = (480, 234)  # the display's resolution (bench 2026-12-13 13:33Z)
 MAX_SAMPLE_RATE = 1e9  # caps the 1.25x record at fast timebases (Record length)
 TIME_SCALE_RANGE = (2e-9, 100.0)  # s/div (p. 2-170)
 VOLTS_RANGE = (2e-3, 5.0)  # V/div at 1x (5 V: bench 2026-12-09; 2 mV: 12:52Z)
@@ -485,8 +484,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " bench (2026-12-09 and 2026-12-13 13:33Z)."
     ),
     (
-        "Screenshot details: the PNG is the sim's own fixed picture, whatever the"
-        " screen shows, and smaller than the scope's 3 to 16 kB. HARDCopy START in"
+        "Screenshot details: the PNG is the sim's own drawing, not the scope's"
+        " layout: a graticule, the channels and lines that are on, as the record on"
+        " screen holds them, and their scales. Nothing else that the scope shows is"
+        " on it. HARDCopy START in"
         " BMP or TIFF isn't modelled: the sim raises SimNotModelled. Not yet settled"
         " on the bench."
     ),
@@ -1172,7 +1173,6 @@ class _Hang(Exception):
         self.cause = cause
 
 
-SCREEN_PNG = png(*PNG_SIZE)
 TIME_STEPS = time_steps(*TIME_SCALE_RANGE)
 
 
@@ -1218,6 +1218,14 @@ def _half_record(tdiv: float, length: int) -> float:
     closer than 1 ns, so a fast record is longer than the screen (bench 2026-12-22,
     at 2 ns/div)."""
     return max(PRE_DIVS * tdiv, length / MAX_SAMPLE_RATE / 2)
+
+
+def _plain(value: float, unit: str) -> str:
+    """A scale as a person writes it, such as 500 mV, in ASCII."""
+    for size, prefix in ((1, ""), (1e-3, "m"), (1e-6, "u")):
+        if value >= size * (1 - 1e-9):
+            return f"{value / size:.4g} {prefix}{unit}"
+    return f"{value / 1e-9:.4g} n{unit}"
 
 
 def _byte(code: int) -> int:
@@ -1428,6 +1436,7 @@ class SimMSO2000(SimDevice):
         self._acquisitions: list[Acquisition] = []
         self._live_from = 0  # records from this index on survived the last power cycle
         self._codes_cache: dict[tuple[int, str], bytes] = {}
+        self.last_screen = b""  # the PNG the last HARDCopy START sent
         self._in_restore = False  # the message being run applies a learn string
         self._held_run = False  # its STATE 1, applied once the rest has
         self._actor = "remote"  # who a setting change comes from: remote or panel
@@ -3317,7 +3326,36 @@ class SimMSO2000(SimDevice):
         call.keyword("START")
         if self.image_format != "PNG":
             raise self._not_modelled(f"HARDCopy START in {self.image_format}")
-        return SCREEN_PNG
+        self.last_screen = self._draw_screen()
+        return self.last_screen
+
+    def _draw_screen(self) -> bytes:
+        """The record on screen, as acquired: ten divisions about its centre."""
+        record, tdiv = self.record, self.time_scale
+        traces: dict[str, tuple[np.ndarray, str]] = {}
+        lines: dict[str, np.ndarray] = {}
+        if record is not None and record.complete:
+            tdiv = record.time_scale
+            half = PRE_DIVS * tdiv
+            for name, state in self.channels.items():
+                if state.on and name in record.channels:
+                    codes = np.frombuffer(self._record_codes(record, name), np.int8)
+                    beyond = 1 - half / _half_record(tdiv, record.length)
+                    cut = round(codes.size * beyond / 2)
+                    scale = _plain(record.settings[name].scale, "V")
+                    traces[name] = codes[cut : codes.size - cut], scale
+            if (digital := record.digital) is not None:
+                words = np.frombuffer(self._record_codes(record, "DIG"), ">u4")
+                start = (record.delay - half - digital.xzero) / digital.dt
+                stop = start + 2 * half / digital.dt
+                shown = words[max(0, round(start)) : max(0, round(stop))]
+                if shown.size:
+                    lines = {
+                        name: (shown >> int(name[1:]) & 1).astype(np.int8)
+                        for name, line in self.lines.items()
+                        if line.on
+                    }
+        return draw(traces, lines, f"{_plain(tdiv, 's')}/div", LEVELS_PER_DIV[1])
 
 
 def simulator(

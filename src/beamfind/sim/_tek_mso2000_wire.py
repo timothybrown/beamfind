@@ -10,8 +10,6 @@ number formats are the scope's own (``nr3``, ``si``), as the bench read them.
 
 import math
 import re
-import struct
-import zlib
 from dataclasses import dataclass
 
 
@@ -432,23 +430,3 @@ def time_steps(low: float, high: float) -> tuple[float, ...]:
             if low <= step <= high:
                 steps.append(step)
     return tuple(steps)
-
-
-def png(width: int, height: int) -> bytes:
-    """A valid 8-bit RGB PNG of the given size: a dark screen with a graticule."""
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(kind + data)
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", crc)
-
-    background, grid = b"\x00\x00\x00", b"\x60\x60\x60"
-    line = grid * width
-    dotted = b"".join(grid if x % 48 == 0 else background for x in range(width))
-    rows = b"".join(b"\x00" + (line if y % 29 == 0 else dotted) for y in range(height))
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(rows, 9))
-        + chunk(b"IEND", b"")
-    )
