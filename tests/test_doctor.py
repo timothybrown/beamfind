@@ -242,8 +242,8 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         ({"account": "a b"}, [], "--group testgear"),
         ({"account": 'a"b'}, [], "--group testgear"),
         ({"account": "-x"}, [], "--group testgear"),
-        ({"uid": 0}, [], "without sudo"),
-        ({"uid": 0}, ["--group", "testgear"], "without sudo"),
+        ({"uid": 0}, [], "Nothing was changed"),
+        ({"uid": 0}, ["--group", "testgear"], "Nothing was changed"),
         ({}, ["--group", "nosuch"], "sudo groupadd --system nosuch"),
         ({}, ["--group", "a b"], "can't go into a udev rule"),
         ({}, ["--group", "testgear", "--cable", "ttyUSB0"], "dialout"),
@@ -256,7 +256,8 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
 def test_a_refusal_or_a_failed_write_leaves_no_rule_to_install(
     machine, capsys, monkeypatch, change, options, says
 ):
-    """Another account's file doesn't stop the group form."""
+    """Another account's file doesn't stop the group form. Run as root, it changes
+    nothing."""
     out = machine.share / "new.rules"
     machine.cable()
     assert run(capsys, "udev-rule", "--out", out)[0] == 0
@@ -275,11 +276,13 @@ def test_a_refusal_or_a_failed_write_leaves_no_rule_to_install(
         monkeypatch.setattr(os, "fsync", full)
     if "theirs" in change:
         out.write_text("my notes")
+    before = out.read_text()
     code, printed, error = run(capsys, "udev-rule", "--out", out, *options)
     assert code != 0 and not printed
     assert says in error
     left = {file.name: file.read_text() for file in machine.share.iterdir()}
-    assert left == ({"new.rules": "my notes"} if "theirs" in change else {})
+    kept = "theirs" in change or machine.uid == 0
+    assert left == ({"new.rules": before} if kept else {})
 
 
 MODPROBE = "sudo modprobe usbtmc"

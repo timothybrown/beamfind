@@ -158,14 +158,15 @@ def write_rule(
     drivers_dir: Path, out: Path | None, cables: Sequence[str], group: str | None
 ) -> None:
     """Print the rule, or write it to ``out``. Refused if it can't, and then nothing at
-    ``out`` is a rule to install: an earlier one is removed before anything else."""
-    if out is not None:
-        _remove_earlier(out)
+    ``out`` is a rule to install: an earlier one is removed first. Only a run as root
+    changes nothing, since ``out`` may then be the installed rule."""
     if 0 in (os.getuid(), os.geteuid()):
         raise Refused(
             "run this as the account Beamfind runs as, without sudo: the rule is for"
-            " that account, and only its installation needs sudo"
+            " that account, and only its installation needs sudo. Nothing was changed"
         )
+    if out is not None:
+        _remove_earlier(out)
     if group is not None:
         text = _group_rule(drivers_dir, cables, group)
     else:
