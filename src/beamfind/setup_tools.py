@@ -68,6 +68,7 @@
   the result's first words say that it's saved, and an error would invite it again.
 """
 
+import asyncio
 import grp
 import json
 import logging
@@ -1349,13 +1350,17 @@ def _ask(
     usb_path, devnum = asking.named.usb_path, asking.named.devnum
     afresh = asking.line is not None
 
-    def not_stopping() -> None:
+    def still_wanted() -> None:
+        try:
+            anyio.from_thread.check_cancelled()
+        except asyncio.CancelledError:  # so that what's on record is settled as ever
+            raise NothingSent("The call was cancelled.") from None
         if app.draining:
             raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
 
     asking.may_be_asked(asking.find()[0])
     with app.device_locks.held(usb_path, devnum):
-        not_stopping()
+        still_wanted()
         device, node = asking.find()
         drivers = asking.may_be_asked(device)
         if not afresh and (before := _said_before(app, device, drivers)) is not None:
@@ -1375,7 +1380,7 @@ def _ask(
             raise NothingSent(_BEFORE[before.outcome])
 
         def still_the_one() -> None:
-            not_stopping()
+            still_wanted()
             if asking.find() != (device, node):
                 raise DeviceGone(f"{node.path} is no longer the device at {usb_path}")
             asking.may_be_asked(device)  # an edit may have added it meanwhile
@@ -1384,10 +1389,6 @@ def _ask(
             transport = drivers[0].transport_to(node, asking.settings, still_the_one)
             still_the_one()  # as late as it can be: opening a port can reset a board
             return transport
-
-        def before_next() -> None:
-            anyio.from_thread.check_cancelled()
-            still_the_one()
 
         keep = partial(_keep, app, device, notes=notes, then=asking.if_unrecorded)
 
@@ -1406,7 +1407,7 @@ def _ask(
                 open_transport,
                 audit=audit,
                 speeds=asking.speeds,
-                before_next=before_next,
+                before_next=still_the_one,
             )
         except NothingSent:
             keep(None if afresh else before)

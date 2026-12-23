@@ -10,6 +10,7 @@ import sys
 import termios
 import time
 import tomllib
+from contextlib import contextmanager
 from functools import partial
 from types import SimpleNamespace
 
@@ -470,6 +471,8 @@ async def test_each_speed_approved_is_tried_once_until_one_answers(
         ("stopping", "Beamfind is restarting"),
         ("in use", "sent to it: the serial port is in use by another program."),
         ("no access", "run `~/.local/bin/beamfind doctor`"),
+        ("cancelled", None),
+        ("cancelled in the queue", None),
     ],
 )
 async def test_the_cable_is_looked_at_again_with_the_port_open(
@@ -497,6 +500,8 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
             app.file_config = app.file_config.model_copy(update={"units": units})
         elif when == "stopping":
             app.draining = True
+        elif when.startswith("cancelled"):
+            cancel_from_inside(scope)
         elif when == "in use":
             raise OSError(errno.EAGAIN, "Could not exclusively lock port")
         else:
@@ -516,11 +521,25 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
                 meanwhile()
 
             app.setup_record.begin = begin_then
+        elif when == "cancelled in the queue":
+            held, opened = app.device_locks.held, []
+
+            @contextmanager
+            def held_then(*args, **more):
+                with held(*args, **more):
+                    meanwhile()
+                    yield
+
+            app.device_locks.held = held_then
         else:
             cables.as_its_opened = meanwhile
-        asked = await ask(client, "1-2", driver)
+        with anyio.CancelScope() as scope:
+            asked = await ask(client, "1-2", driver)
+        await wait_for(lambda: not app.calls["bench_identify_port"])
         app.draining = False
-        assert asked["outcome"] == "not_asked" and why in asked["reason"]
+        if why is not None:
+            assert asked["outcome"] == "not_asked" and why in asked["reason"]
         assert cables.log == opened
-        assert "found" not in app.setup_record.path.read_text()
+        kept = "found" in app.setup_record.path.read_text()
+        assert kept is (when == "cancelled in the queue")
         assert not stopped.pop().is_error
