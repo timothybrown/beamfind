@@ -93,7 +93,7 @@ scope_configure(
 - **If not:** **Note it**. If the scope refuses the probe ratio, leave `probe_ratio` out, call it again and write down what the scope shows for the probe.
 
 **6. Connect the signal.**
-- **Ask:** "Move the probe's tip to PROBE COMP, and leave its ground lead on the ground terminal. What do you see? If the trace isn't all on screen, turn CH1's vertical position knob until it is." Beamfind has no setting for that knob.
+- **Ask:** "Move the probe's tip to PROBE COMP, and leave its ground lead on the ground terminal. What do you see? If the trace isn't all on screen, turn CH1's vertical position knob until it is." Beamfind can move it too, with `position_div` in `scope_configure`.
 - **Then:** `scope_status()`. **Expect:** `running` is true.
 - **If not:** with no square wave, check the probe and its switch before going on.
 

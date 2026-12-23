@@ -17,7 +17,7 @@ from scope.test_on_screen import REUSED, panel_single, screen
 from scope.test_watch import KEY, STOPPED_NOTICE, armed, caught_up, hms, poll
 from scope.test_watch import triggered as seen_triggered
 
-from beamfind.sim.tek_mso2000 import LINE, PRE_DIVS, SCREEN_PNG
+from beamfind.sim.tek_mso2000 import LINE, PRE_DIVS
 from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
@@ -239,8 +239,8 @@ async def test_screenshot_image_content(bench):
         assert image.type == "image" and image.mime_type == "image/png"
         png = base64.b64decode(image.data, validate=True)
         assert png.startswith(PNG_SIGNATURE)
-        assert png == SCREEN_PNG
-        assert result.structured_content["bytes"] == len(SCREEN_PNG)
+        assert png == r.sim._draw_screen()
+        assert result.structured_content["bytes"] == len(png)
 
 
 async def test_capture_tools_over_mcp(bench):

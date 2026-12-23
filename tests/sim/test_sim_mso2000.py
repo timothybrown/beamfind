@@ -26,10 +26,12 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
 import pytest
 from conftest import INTERNAL, FakeClock
 
 from beamfind.sim import tek_mso2000
+from beamfind.sim._tek_mso2000_screen import COLOURS, DIVISION, HIGH, TOP
 from beamfind.sim._tek_mso2000_wire import COMMON, TABLE
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import (
@@ -892,6 +894,30 @@ def test_hardcopy_start_answers_a_bare_png_and_a_newline(scope):
     pixels = zlib.decompress(b"".join(d for k, d in chunks if k == b"IDAT"))
     assert len(pixels) == 234 * (1 + 480 * 3)
     assert scope.events() == ("0", NO_EVENTS)
+
+
+def test_a_screenshot_shows_the_record_of_each_channel_thats_on(scope):
+    """A newcomer's first picture is the demo's: it mustn't show another signal."""
+    for name, position in (("CH1", 2.0), ("CH2", 1.0), ("CH3", 0.0)):
+        state = scope.sim.channels[name]
+        state.on, state.scale, state.offset = True, 0.5, 0.0
+        state.position = position
+        scope.sim.signals[name] = Signal("sine", 0.5, 25.0)  # one division up and down
+    scope.sim.channels["CH4"].on = False
+    scope.sim.acquire()
+    scope.sim.channels["CH2"].position = -2.0  # a stopped trace moves on the screen
+    scope.sim.channels["CH3"].on = False
+    scope.sim.signals["CH1"] = Signal()  # after the record: not in the picture
+    scope.send("HARDCopy START")
+    chunks = png_chunks(scope.read()[:-1])
+    data = zlib.decompress(b"".join(d for k, d in chunks if k == b"IDAT"))
+    rows = np.frombuffer(data, np.uint8).reshape(234, 1 + 480 * 3)[:, 1:]
+    trace = rows.reshape(234, 480, 3)[TOP : TOP + HIGH]  # without the scales below
+    for name, centre in (("CH1", 2), ("CH2", 6)):  # divisions from the top
+        found = np.flatnonzero((trace == COLOURS[name]).all(axis=2).any(axis=1))
+        assert found[0] == pytest.approx((centre - 1) * DIVISION, abs=2)
+        assert found[-1] == pytest.approx((centre + 1) * DIVISION, abs=2)
+    assert not (trace == COLOURS["CH3"]).all(axis=2).any()
 
 
 @pytest.mark.parametrize("query", ["HARDCopy:INKSaver?", "SAVe:IMAGe:FILEFormat?"])
@@ -2282,7 +2308,7 @@ SETTLED_BY = {
     "No recording:": "2026-12-22",
     "No recording, guesses:": None,
     "USB replug:": "2026-12-19",
-    "Records as acquired:": "2026-12-13 13:29Z and 13:41Z",
+    "Records as acquired:": "2026-12-13 13:29Z and 13:41Z, and 2026-12-23",
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",
     "Acquisition timing:": None,
     "Triggering:": None,
