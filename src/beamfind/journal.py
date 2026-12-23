@@ -32,6 +32,8 @@ from beamfind.effects import Effect
 
 INTENTS = "intents.jsonl"
 AUDIT = "audit.jsonl"
+# What setup sent, apart so that no turn-off's audit line waits for one of setup's.
+SETUP_AUDIT = "setup-audit.jsonl"
 # A longer reply is recorded by its length and SHA-256, not its bytes.
 REPLY_INLINE_MAX = 512
 # The routes whose intents record an approval given by the user.
@@ -199,11 +201,12 @@ class JournalError(Exception):
 
 
 class Journal:
-    """The journal and audit log in ``dir``. One lock covers every append and read."""
+    """The journal and audit log in ``dir``. One lock covers every append and read.
+    Setup's own, whose audit log is ``audit``, keeps no intents."""
 
-    def __init__(self, dir: Path):
+    def __init__(self, dir: Path, *, audit: str = AUDIT):
         self._intents = dir / INTENTS
-        self._audit = dir / AUDIT
+        self._audit = dir / audit
         self._kinds = {self._intents: _INTENT_RECORDS, self._audit: _AUDIT_RECORDS}
         self._lock = threading.Lock()
         self._diagnostics: list[str] = []

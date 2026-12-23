@@ -955,7 +955,7 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     unmarked = {name for name, spec in specs.items() if not spec.marked}
     assert "bench_file_read" in unmarked
     assert "bench_restart" in unmarked
-    assert "bench_scan" in unmarked
+    assert {"bench_identify", "bench_scan"} <= unmarked
     assert {n for n in unmarked if n.startswith("meter_")} == {
         "meter_configure",
         "meter_read",
@@ -1219,6 +1219,9 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         )
         results["bench_file_read"] = await c.call_tool("bench_file_read")
         results["bench_scan"] = await c.call_tool("bench_scan")
+        results["bench_identify"] = await c.call_tool(
+            "bench_identify", {"devices": [{"usb_path": "1-1", "devnum": 2}]}
+        )
         # Last of the writes: the limits tools refuse once an edit waits.
         results["bench_file_edit"] = await c.call_tool(
             "bench_file_edit",

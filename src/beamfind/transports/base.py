@@ -5,6 +5,7 @@ exactly that, never reading when no reply is due. After ambiguous I/O a transpor
 sends and receives nothing more until it is cleared or reopened.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum, auto
 from typing import Literal, Protocol
@@ -27,6 +28,10 @@ class ReplyContract:
 
 class TransportError(Exception):
     """The instrument couldn't be reached, or the transport refused the call."""
+
+
+class NoAccess(TransportError):
+    """The service's account may not open the device's node, so nothing was sent."""
 
 
 class DeviceGone(TransportError):
@@ -90,6 +95,31 @@ class ClearAttempt:
 
     text: str
     error: BaseException | None = None
+
+
+class _Port(Protocol):
+    def close(self) -> None: ...
+
+
+def checked_open[P: _Port](
+    open_port: Callable[[], P], check: Callable[[], None] | None
+) -> Callable[[], P]:
+    """``open_port``, with ``check`` run once the port is open and before the transport
+    has it, so before any byte is sent. What ``check`` raises closes the port and fails
+    the open. With None there is no check, as for a connection."""
+    if check is None:
+        return open_port
+
+    def open_checked() -> P:
+        port = open_port()
+        try:
+            check()
+        except BaseException:
+            port.close()
+            raise
+        return port
+
+    return open_checked
 
 
 class Transport(Protocol):

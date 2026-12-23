@@ -11,6 +11,7 @@
       "mcp__beamfind__afg_trigger",
       "mcp__beamfind__bench_armed_call",
       "mcp__beamfind__bench_file_read",
+      "mcp__beamfind__bench_identify",
       "mcp__beamfind__bench_log",
       "mcp__beamfind__bench_release",
       "mcp__beamfind__bench_reserve",

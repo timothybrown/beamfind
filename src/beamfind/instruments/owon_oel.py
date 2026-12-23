@@ -118,6 +118,12 @@ def _measurements(reply: str | None) -> Measurements | None:
     )
 
 
+class OwonModelRow(LoadModelRow):
+    @property
+    def supported(self) -> bool:
+        return self.profile != OEL85
+
+
 def _row(
     model: str,
     volts: float,
@@ -125,10 +131,10 @@ def _row(
     watts: float,
     profile: str = COMPACT,
     checked: str | None = None,
-) -> LoadModelRow:
+) -> OwonModelRow:
     """One model. Only a model that was on the bench has had its name seen."""
     firmware = frozenset() if checked is None else frozenset({checked})
-    return LoadModelRow(
+    return OwonModelRow(
         "OWON",
         model,
         pid=None,
@@ -243,10 +249,13 @@ class OwonOELFamily(LoadDriver):
 
     @classmethod
     def transport_to(
-        cls, node: discovery.DeviceNode, settings: LineSettings | None
+        cls,
+        node: discovery.DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
     ) -> Transport:
         assert settings is not None
-        return OwonOELTransport.for_node(node, settings)
+        return OwonOELTransport.for_node(node, settings, check)
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
         """None for the front port with the verified line settings."""

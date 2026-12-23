@@ -5,6 +5,7 @@ the code at 12ba7679. Each line gives the time, what reached the port and the ti
 in force, so a changed byte, order or wait shows.
 """
 
+import errno
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -14,15 +15,19 @@ import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig, load_bench
-from beamfind.first_contact import first_contact
+from beamfind.first_contact import (
+    AnswerRefused,
+    NoFullAnswer,
+    NothingSent,
+    first_contact,
+)
 from beamfind.instruments import fluke45
-from beamfind.instruments.base import IdentitySequence, ToolError, check_driver
+from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import discovery, owon_oel
-from beamfind.transports.base import AmbiguousIO, TransportError
+from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DeviceNode
-from beamfind.transports.owon_oel import SpoiledReply
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health
@@ -72,6 +77,23 @@ def serial_reads(serial, model="DMM4020"):
     return change
 
 
+def second_error(answer):
+    """An error waits from before, behind the one that every power-up leaves. What's read
+    after it is ``answer``, or no reply."""
+
+    def change(sim):
+        sim.handle(b"NONSENSE\n")
+        read, asked = sim._q_error, []
+
+        def reply(unit):
+            asked.append(unit)
+            return read(unit) if len(asked) <= 2 else answer
+
+        sim._q_error = reply
+
+    return change
+
+
 class Case(NamedTuple):
     unit: str
     change: object  # what is done to the simulated instrument first
@@ -80,6 +102,7 @@ class Case(NamedTuple):
     setup: list[str]  # and setup's, which is all that it sends
     failure: type[Exception] | None = None  # what setup raises
     errors: tuple[str, ...] = ()  # the codes setup found waiting
+    emptied: bool = True  # whether it read the list to its end
 
 
 def error_reads(at, limit, count):
@@ -136,7 +159,7 @@ BEFORE = {
         ["0.00 open", r"0.00 write b'*IDN?\n' 30.00", "2.00 read 257 2.00"],
         ["2.00 close"],
         ["2.00 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     "scope": Case(
         "scope",
@@ -157,7 +180,7 @@ BEFORE = {
             r"4.50 write b'HEADer OFF\n' 30.00",
         ],
         ["2.00 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     "afg": Case(
         "afg",
@@ -201,13 +224,45 @@ BEFORE = {
         [*error_reads(6.36, 23.64, 4), "6.40 close"],
         errors=("-113",),  # and never the resync's own -410
     ),
+    "afg, an unreadable error": Case(
+        "afg",
+        second_error("garbled"),
+        RESYNC,
+        [
+            r"6.36 write b'SYSTem:KLOCk?\n' 23.64",
+            "6.37 read 257 2.00",
+            r"6.37 write b'MEMory:STATe:RECall:AUTo?\n' 23.63",
+            "6.38 read 257 2.00",
+            *error_reads(6.38, 23.62, 3),
+            r"6.41 write b'OUTPut1?\n' 30.00",
+        ],
+        [*error_reads(6.36, 23.64, 3), "6.39 close"],
+        errors=("-113",),
+        emptied=False,
+    ),
+    "afg, silent after an error": Case(
+        "afg",
+        second_error(None),
+        RESYNC,
+        [
+            r"6.36 write b'SYSTem:KLOCk?\n' 23.64",
+            "6.37 read 257 2.00",
+            r"6.37 write b'MEMory:STATe:RECall:AUTo?\n' 23.63",
+            "6.38 read 257 2.00",
+            *error_reads(6.38, 23.62, 3)[:-1],
+            "8.40 read 4097 2.00",
+        ],
+        [*error_reads(6.36, 23.64, 3)[:-1], "8.38 read 4097 2.00", "8.38 close"],
+        NoFullAnswer,
+        errors=("-113",),
+    ),
     "afg, unreadable firmware": Case(
         "afg",
         lambda sim: setattr(sim, "firmware", ""),
         RESYNC,
         ["6.36 close"],
         ["6.36 close"],
-        ToolError,
+        AnswerRefused,
     ),
     "meter": Case(
         "meter",
@@ -227,7 +282,7 @@ BEFORE = {
         [*CTRL_C, "1.00 read 1 0.95"],
         ["1.00 close"],
         ["1.00 close"],
-        TransportError,
+        NoFullAnswer,
     ),
     "meter, no reply": Case(
         "meter",
@@ -247,7 +302,7 @@ BEFORE = {
             "2.10 close",
         ],
         ["2.05 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     # One digit more than its label's can't be told from another meter's serial.
     "meter, a long 8808A serial": Case(
@@ -261,7 +316,7 @@ BEFORE = {
         ],
         [r"0.05 write b'*ESR?\r\n'"],
         ["0.05 close"],
-        ToolError,
+        AnswerRefused,
     ),
     "meter, no serial set": Case(
         "meter",
@@ -274,7 +329,7 @@ BEFORE = {
         ],
         ["0.05 close"],
         ["0.05 close"],
-        ToolError,
+        AnswerRefused,
     ),
     "load": Case(
         "load",
@@ -289,7 +344,7 @@ BEFORE = {
         [*SPOILED[:3], "2.25 read 1 2.00"],
         ["2.25 close"],
         ["2.25 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     "load, spoiled": Case(
         "load",
@@ -304,7 +359,7 @@ BEFORE = {
         [*SPOILED, "0.32 read 53 0.00", "0.37 read 1 0.05"],
         ["0.37 close"],
         ["0.37 close"],
-        SpoiledReply,
+        NoFullAnswer,
     ),
 }
 
@@ -372,9 +427,37 @@ def clears_another_way(link):
     link.settings = replace(link.settings, framing=framing)
 
 
-def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None, alter=None):
+def unwritable(link):
+    """The port fails as the first write's timeout is set, before the write."""
+    open_port = link._open_port
+
+    def opened():
+        port = open_port()
+        port.set_timeout = failing(OSError(errno.EIO, "no timeout was set"))
+        return port
+
+    link._open_port = opened
+
+
+def failing(error):
+    def fail(*_):
+        raise error
+
+    return fail
+
+
+def ask(
+    cls,
+    sim,
+    clock,
+    monkeypatch,
+    audit=lambda *sent: None,
+    alter=None,
+    check=lambda: None,
+):
     """Setup's first contact with ``sim``, through the family's real transport, on a
-    simulated port and clock. ``alter`` changes the transport first."""
+    simulated port and clock. ``alter`` changes the transport first, and ``check`` is
+    whether the open port is the right device's."""
 
     def usb(path):
         assert path == NODE.path
@@ -393,7 +476,7 @@ def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None, alter=None):
         settings = LineSettings(baud, 8, "none", 1, "none", cls.line_framing)
 
     def found():
-        transport = cls.transport_to(NODE, settings)
+        transport = cls.transport_to(NODE, settings, check)
         transport._clock, transport._sleep = clock.monotonic, clock.sleep
         if cls.model == "tek_mso2000":
             polls(transport)  # barred, it polls no status byte
@@ -401,7 +484,10 @@ def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None, alter=None):
             alter(transport)
         return transport
 
-    return first_contact(cls, found, audit=audit, clock=clock.monotonic)
+    return first_contact((cls,), found, audit=audit, clock=clock.monotonic)
+
+
+replaced = failing(DeviceGone("another device has its node now"))
 
 
 @pytest.mark.parametrize("name", BEFORE)
@@ -426,25 +512,43 @@ def test_setup_sends_the_same_and_nothing_else(
     cls, sim = type(app.drivers[case.unit]), app.sims[case.unit]
     if case.change is not None:
         case.change(sim)
-    audited = []
+    audited, errors = [], ()
 
     def audit(*sent):
         audited.append(sent)
 
     if case.failure is not None:
-        with pytest.raises(case.failure):
+        with pytest.raises(case.failure) as failed:
             ask(cls, sim, clock, monkeypatch, audit)
+        if case.failure is AnswerRefused:  # what a request for support may show
+            named = (failed.value.maker, failed.value.model, failed.value.firmware)
+            row = cls.row_for(*named[:2])
+            assert row is not None and sim.serial not in named
+            assert failed.value.error_left is (case.unit == "afg")
+        else:
+            errors = failed.value.errors or ()
     else:
         found = ask(cls, sim, clock, monkeypatch, audit)
-        codes = tuple(error.partition(",")[0] for error in found.errors)
-        assert codes == case.errors
+        assert (found.errors is not None) is (case.unit == "afg")
+        assert (found.unread is None) is case.emptied
+        errors = found.errors or ()
+        # As it was read, for the entry's own check once there is one.
+        checked = app.drivers[case.unit].check_identity(found.reply)
+        assert checked == found.identity
+    # Also what it had taken out of the list when it had to stop.
+    assert tuple(error.partition(",")[0] for error in errors) == case.errors
     assert link == case.asked + case.setup
     # Audited as on a connection: what opening the link sent, and a command or an
     # opening that failed. A ToolError refuses a reply that came.
     assert audited[0][0] == (cls.identity_sequence.opening or "*IDN?")
     _, reply, errors = audited[-1]
-    failed = case.failure not in (None, ToolError)
-    assert (reply is None, bool(errors)) == (failed, failed)
+    unanswered = case.failure is NoFullAnswer
+    assert (reply is None, bool(errors)) == (unanswered, unanswered)
+    # And nothing at all to a device that took its place.
+    link.clear()
+    with pytest.raises(NothingSent, match="another device"):
+        ask(cls, sim, clock, monkeypatch, audit, check=replaced)
+    assert [line.split()[1] for line in link] == ["open", "close"]
 
 
 @pytest.mark.parametrize("unit", EXAMPLE.units)
@@ -466,6 +570,11 @@ async def test_an_instrument_setup_identified_connects_cleanly(
         assert state.identity == found.identity
         # A resync's leftover interruption (-410), had setup left one, would be here.
         assert not [note for note in state.connection_notes if "-410" in note]
+        # Both say when a digit was left out.
+        assert found.identity.notes == (
+            [fluke45.SERIAL_NOTE] if unit == "meter" else []
+        )
+        assert set(found.identity.notes) <= set(state.connection_notes)
 
 
 def another_query(catalog, idn):
@@ -521,6 +630,21 @@ REFUSED = {
     ),
     "status poll": Refusal("supply", "polls the status byte", alter=polls),
     "another clear": Refusal("meter", "frame its lines", alter=clears_another_way),
+    # An error that says nothing was sent is only as good as where it comes from.
+    "not written": Refusal(
+        "supply",
+        "no timeout was set",
+        alter=unwritable,
+        sent=("0.00 open", "0.00 close"),
+    ),
+    "too late to read": Refusal(
+        "supply",
+        "no time to read",
+        alter=lambda link: setattr(
+            link, "receive", failing(DeadlineExceeded("no time to read"))
+        ),
+        sent=("0.00 open", r"0.00 write b'*IDN?\n' 30.00", "0.00 close"),
+    ),
     "another query": Refusal("supply", r"\*OPT\?", catalog=another_query),
     "not verified": Refusal("supply", "hasn't verified", catalog=unverified),
     "needs a value": Refusal("supply", "infix x", catalog=needs_a_value),
@@ -552,6 +676,7 @@ def test_setup_goes_by_what_the_driver_itself_declares(
     check_driver(cls)  # it loads, whatever setup makes of it
     if case.unit == "load":
         spoil(1)(sim)
-    with pytest.raises((ToolError, SpoiledReply), match=case.why):
+    sent = any(" write " in line for line in case.sent)
+    with pytest.raises(NoFullAnswer if sent else NothingSent, match=case.why):
         ask(cls, sim, clock, monkeypatch, alter=case.alter)
     assert link == list(case.sent)

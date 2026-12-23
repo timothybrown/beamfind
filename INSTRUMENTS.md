@@ -159,7 +159,7 @@ The probes add a little more. On the bench, D0 trailed the same signal on a chan
 
 #### Decoding GPIB from a digital record
 
-No GPIB transfer has been decoded this way on the bench yet. The steps rest on captures of other signals.
+One GPIB conversation has been decoded on the bench (2026-12-22): all sixteen lines, triggered by an edge on ATN, with the bytes worked out from `digital-changes.csv`. They were exactly those sent and received. Its lines were wired in another order than below, and these exact steps haven't been run.
 
 **Wire** the probe like this, with its grounds on the bus ground:
 
@@ -268,7 +268,7 @@ These come from an MSO2024B with firmware v1.56: test scripts on 2026-12-21, and
 - **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322). Limits round to the nearest nanosecond: 2.5 ns read back as 3, and 123.4 as 123. `holdoff_s` has 4 ns steps: 25 ns read back as 24, and 125 as 124.
 - **A change of acquisition mode sets the count to 0** within about a second. Read sooner, it still shows the old count. Once, after a change from Sample to Average while running, the count stayed 0 and the trigger READY for over 4 s.
 - **An Average cut short keeps real data in its lines.** One was cut at 4 of 16 and the mode then changed to Sample. The lines on screen were real, and Beamfind warned that the count reads 0. While the mode is still Average, a channel of a cut Average can't be read: the scope offers only `COMPOSITE_YT`, and Beamfind refuses it. After a change to Sample it can't be read either: for one cut at 3 of 16, the scope then offered only `SINGULAR_YT`, and Beamfind refused it.
-- **A Single that ends before one acquisition is complete can leave no recording** (2026-12-22), whether the panel's Run/Stop or a cancelled `scope_arm` ended it. The screen is empty and the count reads 0, but the scope still sends samples: lines all high and 0.4 ns apart, faster than it can sample, or a channel off the scale throughout. Beamfind refuses the lines. For a channel it can't be sure, since a real record at 10 µs/div or faster can look the same, so it refuses and says both. If the lines show that there is a recording, it says so, and to read them without that channel.
+- **A Single that ends before one acquisition is complete can leave no recording** (2026-12-22), whether the panel's Run/Stop or a cancelled `scope_arm` ended it. The screen is empty and the count reads 0, but the scope still sends samples: lines all high and 0.4 ns apart, faster than it can sample, or a channel off the scale throughout. Beamfind refuses the lines. For a channel it can't be sure, since a real record at 10 µs/div or faster can look the same, so it refuses and says both. If the lines show that there is a recording, it says so, and to read them without that channel. A continuous run cut short keeps the older recording.
 - **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Three later captures started at once after all sixteen were turned on went well, so the cause isn't known. A power cycle loses the record on screen.
 
 ## Meters

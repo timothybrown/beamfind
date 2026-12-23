@@ -107,6 +107,7 @@ from beamfind.transports.base import (
     InstrumentRefused,
     Transport,
     TransportError,
+    checked_open,
 )
 from beamfind.transports.serial import (
     LineFraming,
@@ -250,6 +251,10 @@ SERIAL_NOTE = (
 class _ExtendedSerial(Identity):
     """The accepted label serial had trailing characters in the reply."""
 
+    @property
+    def notes(self) -> list[str]:
+        return [SERIAL_NOTE]
+
 
 def stream_line(line: str) -> bool:
     """Whether ``line`` reads as a reading the meter sent on its own (``PRINT``),
@@ -265,10 +270,15 @@ def _identity_line(reply: str) -> str | None:
     return kept[0] if len(kept) == 1 else None
 
 
-def _link_to(node: discovery.DeviceNode, settings: LineSettings) -> SerialTransport:
-    """The cable at ``node``, unopened, with the family's stream test."""
+def _link_to(
+    node: discovery.DeviceNode,
+    settings: LineSettings,
+    check: Callable[[], None] | None = None,
+) -> SerialTransport:
+    """The cable at ``node``, unopened, with the family's stream test. ``check`` runs
+    each time it opens, before anything is sent."""
     return SerialTransport(
-        lambda: open_serial_port(node, settings),
+        checked_open(lambda: open_serial_port(node, settings), check),
         settings,
         clock=time.monotonic,
         sleep=time.sleep,
@@ -383,10 +393,13 @@ class Fluke45Family(MeterDriver):
 
     @classmethod
     def transport_to(
-        cls, node: discovery.DeviceNode, settings: LineSettings | None
+        cls,
+        node: discovery.DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
     ) -> Transport:
         assert settings is not None
-        return _link_to(node, settings)
+        return _link_to(node, settings, check)
 
     # Identity
 
@@ -460,7 +473,7 @@ class Fluke45Family(MeterDriver):
         return _ExtendedSerial(found.row, found.serial, found.firmware)
 
     def connection_notes(self, identity: Identity) -> list[str]:
-        return [SERIAL_NOTE] if isinstance(identity, _ExtendedSerial) else []
+        return identity.notes
 
     @classmethod
     def untested(cls, identity: Identity) -> str | None:

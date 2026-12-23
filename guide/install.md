@@ -20,7 +20,7 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 
 **Where Claude Code runs:** Claude Code 2.1.246 or newer (tested with 2.1.346), on the lab machine itself or on another computer. We don't know how older versions behave with Beamfind's approval prompts. From another computer it also needs OpenSSH with key-based login to the lab machine; `BatchMode=yes` means ssh never stops to ask for a password.
 
-The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions, but Arch is the only one tried so far.
+The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions. It has been installed on Arch, Ubuntu 26.04 and Debian 13, but only the one on Arch has had instruments connected.
 
 ## 1. Clone
 
@@ -114,13 +114,13 @@ Run `/mcp__beamfind__setup` in Claude Code or ask Claude to set up the bench. Ha
 
 For a **Tektronix AFG2021**, give Claude the generator's serial and trace both CH1 and Trigger Out. Check the [load and peak limits](bench-file.md#generator-wiring-and-limits) before approving them. Make sure [user lingering](#2-prepare-the-machine-once-with-sudo) is enabled for the service account so the generator timer keeps running after logout.
 
-For a meter, trace the cable yourself. `bench_scan` lists cables under `serial_ports` without opening them. `can_open` reports read and write access. A null value means the node couldn't be inspected. Check [serial permissions](#2-prepare-the-machine-once-with-sudo), then scan again. Have the meter's RS-232 menu and [wiring details](meter.md#using-the-meter) handy.
+For a meter, trace the cable yourself. `bench_scan` lists cables under `serial_ports` without opening them. `can_open` reports read and write access, for USB instruments too. A null value means the node couldn't be inspected. Check [serial permissions](#2-prepare-the-machine-once-with-sudo), then scan again. Have the meter's RS-232 menu and [wiring details](meter.md#using-the-meter) handy.
 
 For an **OWON OEL load**, read the model on its front panel first. Beamfind supports only the [nine OEL15, OEL30 and OEL60 models listed](../INSTRUMENTS.md#owon-oel-owon_oel-driver). An OEL85 isn't supported yet, so don't add one. Connect a USB-C data cable from the load's front port to the USB port it will stay in. The rear port isn't supported. Give Claude the load's own serial number, and check the [three bench limits](bench-file.md#load-limits-and-usb-port) against the source. Make sure [user lingering](#2-prepare-the-machine-once-with-sudo) is enabled, so the load's timer keeps running after you log out.
 
 Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
-When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. Run `/mcp` in each Claude Code session to refresh its tool list. Ask Claude to show the instrument's status and offer the permission settings for its unmarked tools.
+When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. In each Claude Code session, type `/mcp`, pick `beamfind` and choose **Reconnect**, since the tool list stays the old one until then. Ask Claude to show the instrument's status and offer the permission settings for its unmarked tools.
 
 To set up by hand instead, start from the small example for each instrument you have: [supply](../deploy/examples/supply.toml), [scope](../deploy/examples/scope.toml), [meter](../deploy/examples/meter.toml), [generator](../deploy/examples/generator.toml) or [load](../deploy/examples/load.toml). Copy them into one bench file using the [hand-edit steps](bench-file.md#editing-the-file-by-hand). Replace the serials and wiring, and choose safe limits for every supply and generator channel and for a load. For a 2220 remove CH3 from both tables.
 
@@ -163,6 +163,18 @@ Beamfind notices that an instrument has gone, or is back, only when it next talk
 If your installed udev rule lacks the `05e6:2220` line, the AFG2021 line (`0699:0349`), the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
 
 Reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger` to update the device nodes, then replug the scope. A plain trigger sends a `change` event. The scope's `authorized` permissions need an `add` event.
+
+### If nothing answers after an update
+
+A new version that keeps crashing as it starts can use up the number of starts systemd allows, and then the old version can't start either. `beamfind status` says it can't reach the service. Check at the instruments what's on, since Beamfind can't turn anything off meanwhile. Then, on the lab machine:
+
+```sh
+systemctl --user reset-failed beamfind.socket beamfind.service
+systemctl --user start beamfind.socket
+beamfind status
+```
+
+If it still doesn't answer, `journalctl --user -u beamfind.service` says why.
 
 ### Forcing a restart
 

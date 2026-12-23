@@ -253,6 +253,16 @@ class ModelRow:
     name_seen: bool
     bench_checked: frozenset[str]
 
+    @property
+    def supported(self) -> bool:
+        """Whether Beamfind can use the model. False for one it only recognises, which
+        setup leaves out of its list of supported models."""
+        return True
+
+    def channel_names(self) -> tuple[str, ...]:
+        """The model's channels, which setup offers with it. The base names none."""
+        return ()
+
 
 @dataclass(frozen=True)
 class Identity:
@@ -267,6 +277,11 @@ class Identity:
     def bench_checked(self) -> bool:
         """Whether the driver was checked on a bench with this model and firmware."""
         return self.firmware in self.row.bench_checked
+
+    @property
+    def notes(self) -> list[str]:
+        """What to tell the user about how this identity was read. The base has none."""
+        return []
 
 
 def status_identity(identity: Identity | None) -> tuple[str | None, str | None]:
@@ -285,7 +300,8 @@ class IdentitySequence:
     2. ``*IDN?``, once, and once more only if the reply raised one of ``again_after``,
        which are replies read to their end, so nothing is left unread;
     3. the error list, if ``error_list`` names its catalog entry: ``read_errors``
-       asks until it is empty, and returns what was in it from before.
+       asks until it is empty, and yields each error from before as it takes it out,
+       so none is lost if a later one can't be read (``ErrorsRemain``).
 
     Setup's first contact sends it whole (``first_contact``), to an instrument that
     isn't in the bench file yet. An ordinary connection sends the same through the same
@@ -295,7 +311,12 @@ class IdentitySequence:
     opening: str | None = None
     again_after: tuple[type[ContractViolation], ...] = ()
     error_list: str | None = None
-    read_errors: Callable[[Callable[[], str]], list[str]] | None = None
+    read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
+
+
+class ErrorsRemain(Exception):
+    """An error list couldn't be read to its end, though every question was answered.
+    Its text says why."""
 
 
 def declared_sequence(cls: type[Driver]) -> IdentitySequence | None:
@@ -659,6 +680,7 @@ class Driver:
     - ``serial_preview_settings``: a serial driver with limits supplies values
       for ``config.SERIAL_FIELDS`` that it accepts when previewing limits. These
       settings are never written to the bench file or used to open a port.
+      ``bench_scan`` hints at the family for a cable with their USB IDs.
     - ``line_framing``: a serial family's part of the line settings, which
       ``line_settings_for`` joins to the unit's; None for a USBTMC driver;
     - ``wiring_keys``: the keys every unit's wiring table must have, exactly; None
@@ -807,15 +829,22 @@ class Driver:
         return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
 
     @classmethod
-    def transport_to(cls, node: DeviceNode, settings: LineSettings | None) -> Transport:
+    def transport_to(
+        cls,
+        node: DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
+    ) -> Transport:
         """For setup: the transport ``open_transport`` makes, unopened, to a device
         already found, so one that isn't in the bench file is reached the same way.
-        ``settings`` is a serial line's, and None for USBTMC. A family that declares an
+        ``settings`` is a serial line's, and None for USBTMC. ``check`` raises if the
+        port turns out to be another device's: its ``open`` must run it with the port
+        open and nothing sent (``checked_open``). A family that declares an
         ``identity_sequence`` overrides both or neither. ``open_transport`` never calls
         this one, since a driver that declares none may use its name."""
         if cls.transport_kind == "serial":
             raise NotImplementedError(f"the {cls.model} driver opens its own transport")
-        return usbtmc_transport(node, cls.stb_mode)
+        return usbtmc_transport(node, cls.stb_mode, check)
 
     @classmethod
     def line_settings_for(cls, unit: UnitConfig) -> LineSettings:
@@ -1309,6 +1338,11 @@ class Driver:
         return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
+def not_this_unit(unit: str) -> str:
+    """How the refusal of an identity that isn't ``unit``'s begins."""
+    return f"{unit} isn't the instrument the bench file names"
+
+
 def _identity_in(
     driver: Driver | type[Driver],
     reply: str,
@@ -1347,7 +1381,7 @@ def _identity_in(
         what = (
             f"the {driver.family_label} driver can't use this instrument"
             if unit is None
-            else f"{unit} isn't the instrument the bench file names"
+            else not_this_unit(unit)
         )
         raise ToolError(
             f"{what}: {'; '.join(wrong)}",

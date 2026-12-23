@@ -981,6 +981,7 @@ async def test_bench_scan_tells_instruments_apart(tmp_path, monkeypatch):
     (bus.bus_devices / "3-2.2" / "manufacturer").write_bytes(b"\xff")
     bus.add(2, "3-2.3", vid="ffff", serial=None, product=None)
     bus.add_cable("ttyUSB0", "3-2.4")
+    bus.set_attribute("3-2.4", "product", "FT232R USB UART")
     monkeypatch.setattr(setup_tools, "DEV_ROOT", bus.dev)
 
     result = await scan(path, bus, meter_model="8808A")
@@ -998,6 +999,13 @@ async def test_bench_scan_tells_instruments_apart(tmp_path, monkeypatch):
     [cable] = result["serial_ports"]
     assert cable["unit"] == "meter"
     assert 'use driver = "fluke8808a"' in cable["notes"][0]
+    assert (cable["manufacturer"], cable["product"]) == ("", "FT232R USB UART")
+    supported = {row["driver"]: row for row in result["supported"]}
+    assert "old2230" in supported  # a drop-in counts
+    assert supported["fluke45"]["connects_by"] == "serial cable"
+    assert "TEKTRONIX DMM4020" in supported["fluke45"]["models"]
+    assert "OWON OEL1520" in supported["owon_oel"]["models"]
+    assert not any("OEL85" in model for model in supported["owon_oel"]["models"])
 
 
 @pytest.mark.anyio
@@ -1023,6 +1031,7 @@ async def test_bench_scan_with_only_a_cable_with_no_serial(tmp_path, monkeypatch
     assert (port["usb_path"], port["usb_serial"]) == ("1-6.6", None)
     notes = " ".join(port["notes"])
     assert "`usb_port` with `owon_oel`" in notes and "fluke" not in notes
+    assert "usually" not in notes  # an FTDI cable could go to anything
     assert "can't tell who may open it" in notes  # the port has no node here
     summary = setup_tools.ScanResult.model_validate(result).summary()
     assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port.")

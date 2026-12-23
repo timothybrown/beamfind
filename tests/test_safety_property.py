@@ -892,6 +892,7 @@ WINDOW_TIME = st.sampled_from([-1000.0, -0.25, 0.0, 0.25, 1000.0])
 TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_armed_call": ARMED_CALL,
     "bench_file_read": st.just({}),
+    "bench_identify": st.just({"devices": [{"usb_path": "1-1", "devnum": 2}]}),
     "bench_log": st.builds(lambda n: {"limit": n}, st.integers(0, 501)),
     "bench_release": st.builds(
         lambda units: {"instruments": units},
