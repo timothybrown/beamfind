@@ -724,7 +724,7 @@ def test_two_outstanding_ids_each_resolved_once(service, start_bridge):
     )
     peer = accept_replay(service, token)
     peer.send(result(1, content=[], isError=False))
-    peer.send(result("two", tools=[]))
+    peer.send({"jsonrpc": "2.0", "id": "two", "error": {"code": -32603, "message": ""}})
     assert ids(round_trip(client, peer, 3)) == [3]  # nothing more for 1 or "two"
     assert len(peer.lines) == 4  # hello, replay, initialized, the ping
     client.assert_secret(token)
