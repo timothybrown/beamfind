@@ -164,6 +164,12 @@ hooks and `screen_image`, so a family without one of those has to extend the cla
 Leave the digital hooks raising `Unsupported` for a family with no digital lines.
 `ScopeDriver.check_class` checks the class.
 
+An older driver may still give `ScopeCapabilities` the fields
+`clear_safe_when_busy`, `error_model`, `single_style`, `done_check`, `acq_counter`,
+`counter_resets_on_single`, `force_needs_ready`, `preamble_kind`, `record_length_actual_differs`,
+`max_points_per_read`, `panel_lock`, `supports_setups` or `supports_screenshots`: remove these, since
+nothing reads them, and make sure that the driver has the hooks above.
+
 ### Add the family
 
 Put the built-in module in `src/beamfind/instruments/`. The loader in

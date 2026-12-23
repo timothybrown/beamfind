@@ -95,7 +95,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from types import MappingProxyType
-from typing import ClassVar, Literal, get_args
+from typing import ClassVar, Literal, Self, get_args
 
 import anyio
 from pydantic import BaseModel, Field, PrivateAttr, field_serializer
@@ -324,6 +324,14 @@ class ScopeCapabilities:
     offset_ranges: tuple[tuple[float, float], ...]
     average_counts: tuple[int, ...]
     bw_limits: tuple[str, ...]
+
+    def __new__(cls, *args: object, **fields: object) -> Self:
+        if gone := sorted(fields.keys() - cls.__dataclass_fields__.keys()):
+            raise TypeError(
+                f"ScopeCapabilities has no field {', '.join(gone)}. DRIVERS.md lists the"
+                ' fields that are gone, under "Reuse the equipment class": remove them'
+            )
+        return super().__new__(cls)
 
     def __post_init__(self) -> None:
         for name, choices in _CHOICES.items():

@@ -225,6 +225,14 @@ def test_scope_driver_is_not_loadable_alone(tmp_path):
         check_driver(ScopeDriver)
     with pytest.raises(TypeError):
         ScopeDriver(scope_unit())
+    # One that still sets a field that is gone is sent to the guide that lists them.
+    (tmp_path / "half.py").write_text(
+        "import dataclasses\n"
+        "from beamfind.instruments.tek_mso2000 import TekMSO2000Family\n"
+        "dataclasses.replace(TekMSO2000Family.capabilities, supports_setups=True)\n"
+    )
+    with pytest.raises(ConfigError, match="supports_setups.*DRIVERS.md"):
+        loader.load_drivers(tmp_path)
     # A family that names its model and implements the hooks loads and builds.
     check_driver(MiniScope)
     built = MiniScope(scope_unit())
