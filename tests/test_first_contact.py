@@ -14,15 +14,19 @@ import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig, load_bench
-from beamfind.first_contact import first_contact
+from beamfind.first_contact import (
+    AnswerRefused,
+    NoFullAnswer,
+    NothingSent,
+    first_contact,
+)
 from beamfind.instruments import fluke45
-from beamfind.instruments.base import IdentitySequence, ToolError, check_driver
+from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import discovery, owon_oel
-from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
+from beamfind.transports.base import DeviceGone
 from beamfind.transports.discovery import DeviceNode
-from beamfind.transports.owon_oel import SpoiledReply
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health
@@ -136,7 +140,7 @@ BEFORE = {
         ["0.00 open", r"0.00 write b'*IDN?\n' 30.00", "2.00 read 257 2.00"],
         ["2.00 close"],
         ["2.00 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     "scope": Case(
         "scope",
@@ -157,7 +161,7 @@ BEFORE = {
             r"4.50 write b'HEADer OFF\n' 30.00",
         ],
         ["2.00 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     "afg": Case(
         "afg",
@@ -207,7 +211,7 @@ BEFORE = {
         RESYNC,
         ["6.36 close"],
         ["6.36 close"],
-        ToolError,
+        AnswerRefused,
     ),
     "meter": Case(
         "meter",
@@ -227,7 +231,7 @@ BEFORE = {
         [*CTRL_C, "1.00 read 1 0.95"],
         ["1.00 close"],
         ["1.00 close"],
-        TransportError,
+        NoFullAnswer,
     ),
     "meter, no reply": Case(
         "meter",
@@ -247,7 +251,7 @@ BEFORE = {
             "2.10 close",
         ],
         ["2.05 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     # One digit more than its label's can't be told from another meter's serial.
     "meter, a long 8808A serial": Case(
@@ -261,7 +265,7 @@ BEFORE = {
         ],
         [r"0.05 write b'*ESR?\r\n'"],
         ["0.05 close"],
-        ToolError,
+        AnswerRefused,
     ),
     "meter, no serial set": Case(
         "meter",
@@ -274,7 +278,7 @@ BEFORE = {
         ],
         ["0.05 close"],
         ["0.05 close"],
-        ToolError,
+        AnswerRefused,
     ),
     "load": Case(
         "load",
@@ -289,7 +293,7 @@ BEFORE = {
         [*SPOILED[:3], "2.25 read 1 2.00"],
         ["2.25 close"],
         ["2.25 close"],
-        AmbiguousIO,
+        NoFullAnswer,
     ),
     "load, spoiled": Case(
         "load",
@@ -304,7 +308,7 @@ BEFORE = {
         [*SPOILED, "0.32 read 53 0.00", "0.37 read 1 0.05"],
         ["0.37 close"],
         ["0.37 close"],
-        SpoiledReply,
+        NoFullAnswer,
     ),
 }
 
@@ -410,7 +414,7 @@ def ask(
             alter(transport)
         return transport
 
-    return first_contact(cls, found, audit=audit, clock=clock.monotonic)
+    return first_contact((cls,), found, audit=audit, clock=clock.monotonic)
 
 
 def replaced():
@@ -445,25 +449,32 @@ def test_setup_sends_the_same_and_nothing_else(
         audited.append(sent)
 
     if case.failure is not None:
-        with pytest.raises(case.failure):
+        with pytest.raises(case.failure) as failed:
             ask(cls, sim, clock, monkeypatch, audit)
+        if case.failure is AnswerRefused:  # what a request for support may show
+            named = (failed.value.maker, failed.value.model, failed.value.firmware)
+            row = cls.row_for(*named[:2])
+            assert row is not None and sim.serial not in named
+            assert failed.value.error_left is (case.unit == "afg")
     else:
         found = ask(cls, sim, clock, monkeypatch, audit)
         codes = tuple(error.partition(",")[0] for error in found.errors)
         assert codes == case.errors
+        # As it was read, for the entry's own check once there is one.
+        checked = app.drivers[case.unit].check_identity(found.reply)
+        assert checked == found.identity
     assert link == case.asked + case.setup
     # Audited as on a connection: what opening the link sent, and a command or an
     # opening that failed. A ToolError refuses a reply that came.
     assert audited[0][0] == (cls.identity_sequence.opening or "*IDN?")
     _, reply, errors = audited[-1]
-    failed = case.failure not in (None, ToolError)
-    assert (reply is None, bool(errors)) == (failed, failed)
+    unanswered = case.failure is NoFullAnswer
+    assert (reply is None, bool(errors)) == (unanswered, unanswered)
     # And nothing at all to a device that took its place.
     link.clear()
-    with pytest.raises(DeviceGone, match="another device"):
+    with pytest.raises(NothingSent, match="another device"):
         ask(cls, sim, clock, monkeypatch, audit, check=replaced)
     assert [line.split()[1] for line in link] == ["open", "close"]
-
 
 
 @pytest.mark.parametrize("unit", EXAMPLE.units)
@@ -571,6 +582,7 @@ def test_setup_goes_by_what_the_driver_itself_declares(
     check_driver(cls)  # it loads, whatever setup makes of it
     if case.unit == "load":
         spoil(1)(sim)
-    with pytest.raises((ToolError, SpoiledReply), match=case.why):
+    sent = any(" write " in line for line in case.sent)
+    with pytest.raises(NoFullAnswer if sent else NothingSent, match=case.why):
         ask(cls, sim, clock, monkeypatch, alter=case.alter)
     assert link == list(case.sent)

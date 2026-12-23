@@ -2,17 +2,21 @@
 
 ``first_contact`` opens a link, sends the identity sequence that the family's driver
 declares (``IdentitySequence``) and closes the link again. Nothing else is sent: no
-connection set-up, no recovery and no second try. A failure closes the link and is
-raised as it came. What it sends goes through the code an ordinary connection uses: the
-transport's own ``open``, ``ask_identity`` and the family's read of its error list.
+connection set-up, no recovery and no second try. What it sends goes through the code an
+ordinary connection uses: the transport's own ``open``, ``ask_identity`` and the family's
+read of its error list.
+
+A failure closes the link, and is one of three, since each means something else for the
+next try: ``NothingSent``, ``NoFullAnswer`` and ``AnswerRefused``.
 
 It needs no bench file entry, so it can't tell whose instrument it is, or whether it may
-be asked. The caller decides that, and gives a transport to the one device it means.
+be asked. Its one caller decides that (``setup_tools._ask``), and gives a transport to the
+one device it means, which checks that with the port open (``checked_open``).
 """
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from beamfind.catalog.model import Catalog, load_catalog
@@ -28,6 +32,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.scope.driver import ScopeDriver
 from beamfind.transports.base import (
+    AmbiguousIO,
     ClearAttempt,
     DeadlineExceeded,
     ReplyContract,
@@ -48,47 +53,79 @@ type Audit = Callable[[str, bytes | None, list[str]], None]
 
 @dataclass(frozen=True)
 class FirstContact:
-    """``identity``'s serial is what the entry's ``instrument_serial`` must say.
-    ``errors`` were waiting in the instrument's error list, and reading took them out."""
+    """``driver`` is the one that knows the instrument. ``identity``'s serial is what the
+    entry's ``instrument_serial`` must say, and ``reply`` the ``*IDN?`` reply as it was
+    read, for that entry's own ``check_identity``. ``errors`` were waiting in the
+    instrument's error list, and reading took them out."""
 
+    driver: type[Driver]
     identity: Identity
+    reply: str
     errors: tuple[str, ...] = ()
 
 
+class NothingSent(ToolError):
+    """Nothing went to the instrument, so it's safe to ask it again."""
+
+
+class NoFullAnswer(ToolError):
+    """Something was sent, or may have been, and no full answer came. Asking again could
+    hang the instrument until its link is new: it's plugged in again or switched off and
+    on. A failure that could be either is this one."""
+
+
+class AnswerRefused(ToolError):
+    """It answered in full, and no driver takes the answer. ``maker``, ``model`` and
+    ``firmware`` are as it gave them, or None if the reply doesn't show them. The serial
+    is left out, so they can go in a public request for support. ``error_left`` says that
+    this question left an error in the instrument's error list, since nothing more was
+    sent to read it out."""
+
+    def __init__(self, error: ToolError, reply: str, *, error_left: bool) -> None:
+        super().__init__(error.what, command="*IDN?", next_step=error.next_step)
+        self.error_left = error_left
+        lines = [line.split(",") for line in reply.split("\n")]
+        named = [[field.strip() for field in line] for line in lines if len(line) == 4]
+        fields = named[0] if len(named) == 1 else [None] * 4
+        self.maker, self.model, _, self.firmware = fields
+
+
+def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
+    """Whether setup may ask through any of ``drivers``, as they'd all send the same:
+    each declares the one sequence itself, over the same transport, and all of them or
+    none are scopes, which are barred from class requests."""
+    ways = [
+        (
+            declared_sequence(cls),
+            cls.transport_to.__func__,
+            issubclass(cls, ScopeDriver),
+        )
+        for cls in drivers
+    ]
+    return ways[0][0] is not None and all(way == ways[0] for way in ways)
+
+
 def first_contact(
-    cls: type[Driver],
+    drivers: Sequence[type[Driver]],
     open_transport: Callable[[], Transport],
     *,
     audit: Audit,
     clock: Callable[[], float] = time.monotonic,
 ) -> FirstContact:
     """Ask the instrument at the end of ``open_transport``'s unopened transport who it
-    is, through driver ``cls``. ``clock`` is the transport's. ToolError, with nothing
-    opened, for a driver that declares no sequence of its own, a catalog that can't
-    send it, or a transport that shows it would send something else. A scope's transport
-    is barred from class requests before it opens, as the App bars a scope's in the
-    bench file."""
-    sequence = declared_sequence(cls)
-    if sequence is None:
-        raise ToolError(
-            f"Setup can't ask this instrument who it is: the {cls.model} driver"
-            " declares no identity sequence."
-        )
-    try:
-        catalog = load_catalog(cls.catalog_path())
-    except ConfigError as error:
-        raise ToolError(str(error)) from error
-    identify = _question(catalog, IDN_ENTRY, Effect.PASSIVE)
-    errors = None
-    if sequence.error_list is not None:  # reading it removes what it holds
-        errors = _question(catalog, sequence.error_list, Effect.CONFIGURE)
-    if issubclass(cls, ScopeDriver):
-        open_transport = _without_class_requests(
-            open_transport, cls.family_label, lambda name, error: None
-        )
-    deadline = clock() + PREPARE_S  # for all of it, as a connection has
-    transport = open_transport()
-    _check_link(cls, transport, sequence.opening)
+    is, through ``drivers``: those that claim it, which must ask alike (``asks_alike``).
+    The first that takes the answer is its driver. ``clock`` is the transport's.
+
+    NothingSent, with nothing opened, for drivers that don't ask alike, a catalog that
+    can't send the sequence, or a transport that shows it would send something else. A
+    scope's transport is barred from class requests before it opens, as the App bars a
+    scope's in the bench file."""
+    cls = drivers[0]
+    sent = []
+
+    def record(text: str, reply: bytes | None, errors: list[str]) -> None:
+        sent.append(text)
+        audit(text, reply, errors)
 
     def ask(question: tuple[str, ReplyContract]) -> str:
         text, contract = question
@@ -101,22 +138,73 @@ def first_contact(
         except DeadlineExceeded:  # nothing was sent
             raise
         except BaseException as error:
-            audit(text, None, [_describe(error)])
+            record(text, None, [_describe(error)])
             raise
-        audit(text, reply, [])
+        record(text, reply, [])
         return reply.decode("latin-1")
 
+    transport = None
     try:
-        _open(transport, sequence.opening, audit)
-        # Nothing but *IDN? goes to an instrument this driver doesn't know.
-        identity = cls.found_identity(ask_identity(sequence, lambda: ask(identify)))
+        if not asks_alike(drivers):
+            raise ToolError(_not_alike(drivers))
+        sequence = declared_sequence(cls)
+        try:
+            catalog = load_catalog(cls.catalog_path())
+        except ConfigError as error:
+            raise ToolError(str(error)) from error
+        identify = _question(catalog, IDN_ENTRY, Effect.PASSIVE)
+        errors = None
+        if sequence.error_list is not None:  # reading it removes what it holds
+            errors = _question(catalog, sequence.error_list, Effect.CONFIGURE)
+        if issubclass(cls, ScopeDriver):
+            open_transport = _without_class_requests(
+                open_transport, cls.family_label, lambda name, error: None
+            )
+        deadline = clock() + PREPARE_S  # for all of it, as a connection has
+        transport = open_transport()
+        _check_link(cls, transport, sequence.opening)
+        _open(transport, sequence.opening, record)
+        reply = ask_identity(sequence, lambda: ask(identify))
+        # Nothing but *IDN? goes to an instrument these drivers don't know.
+        driver, identity = _known_to(drivers, reply)
         waiting = [] if errors is None else sequence.read_errors(lambda: ask(errors))
-        return FirstContact(identity, tuple(waiting))
+        return FirstContact(driver, identity, reply, tuple(waiting))
+    except AnswerRefused:
+        raise
+    except Exception as error:
+        kind = NoFullAnswer if sent or isinstance(error, AmbiguousIO) else NothingSent
+        what = error.what if isinstance(error, ToolError) else _describe(error)
+        raise kind(what) from error
     finally:
         try:
-            transport.close()
+            if transport is not None:
+                transport.close()
         except Exception as error:  # noqa: BLE001 - what was found matters more
             log.warning("closing a first contact: %s", _describe(error))
+
+
+def _not_alike(drivers: Sequence[type[Driver]]) -> str:
+    names = " and ".join(cls.model for cls in drivers)
+    if len(drivers) == 1:
+        why = f"the {names} driver declares no identity sequence"
+    else:
+        why = f"{names} all list it, and each must declare the same identity sequence"
+    return f"Setup can't ask this instrument who it is: {why}."
+
+
+def _known_to(
+    drivers: Sequence[type[Driver]], reply: str
+) -> tuple[type[Driver], Identity]:
+    """The first of ``drivers`` that takes ``reply``, and the identity it finds there.
+    AnswerRefused with the first refusal if none does."""
+    refusals = []
+    for cls in drivers:
+        try:
+            return cls, cls.found_identity(reply)
+        except ToolError as error:
+            refusals.append(error)
+    left = declared_sequence(drivers[0]).error_list is not None
+    raise AnswerRefused(refusals[0], reply, error_left=left) from refusals[0]
 
 
 def _question(
