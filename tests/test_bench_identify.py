@@ -18,6 +18,8 @@ import anyio
 import pytest
 
 from beamfind import setup_record, setup_tools
+from beamfind.bench_tools import STATUS_READ_S
+from beamfind.cli import render_status
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
@@ -493,3 +495,47 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
     assert "R0001" not in rigol
     assert scanned["bench_file"].startswith("The bench file lists scope, supply")
     assert [len(sim.received) for sim in sims] == [0, 1, 0, 0, 0, 0]
+
+
+async def test_status_names_what_isnt_set_up_and_never_waits(
+    tmp_path, bus, monkeypatch
+):
+    """From sysfs alone. When that can't be read or doesn't answer, the rest of the
+    status comes as always."""
+    sims = [
+        bus.plug(0, "2-1", supply()),  # the bench file's
+        bus.plug(1, "2-2", supply(), serial="A2"),
+        bus.plug(2, "2-3", supply(), **RIGOL),  # no driver could set it up
+    ]
+    bus.set_attribute("2-2", "manufacturer", "Keithley")
+    release = threading.Event()
+
+    def stuck(*args, **kwargs):
+        release.wait(2 * WAIT_S)
+        return []
+
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        try:
+            for fault, says_so in (
+                (None, "Found, not set up: Keithley 2230-30-1 (USB path 2-2)."),
+                ("unreadable", "couldn't read the USB details of 1 instrument."),
+                ("stuck", "didn't answer within"),
+            ):
+                if fault == "unreadable":
+                    (bus.bus_devices / "2-2" / "idVendor").write_bytes(b"\xff")
+                elif fault == "stuck":
+                    monkeypatch.setattr(setup_tools, "list_usbtmc", stuck)
+                began = time.monotonic()
+                status = edited(await client.call_tool("bench_status"))
+                assert time.monotonic() - began < STATUS_READ_S
+                assert says_so in status["not_set_up"]
+                assert status["not_set_up"] in render_status(status)
+                assert "2-1" not in status["not_set_up"]
+                assert "2-3" not in status["not_set_up"]
+                assert {unit["health"] for unit in status["units"]} == {"ok"}
+                assert not [line for line in status["notices"] if "USB" in line]
+        finally:
+            release.set()
+    assert not any(sim.received for sim in sims)

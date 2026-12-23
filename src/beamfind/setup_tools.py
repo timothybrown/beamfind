@@ -3,7 +3,8 @@
 - **bench_scan** (PASSIVE) lists USBTMC instruments from sysfs alone and matches
   them to loaded drivers and the bench file. For each it says what bench_identify would
   do, by that tool's own checks (``_may_be_asked``, ``_not_asked_again``) and in its
-  words, and gives a request for support for one that Beamfind can't use. It also lists USB-serial cables
+  words, and gives a request for support for one that Beamfind can't use. bench_status
+  names those that could be added (``found_not_set_up``). It also lists USB-serial cables
   (``ttyUSB*``, ``ttyACM*`` with a USB device above them) from sysfs, with each
   node's group and whether the service's user can open it (``os.access``), and
   never opens one: what is at a cable's far end can't be told without sending it
@@ -416,6 +417,41 @@ def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
     return "\n".join(
         [f"Please support this instrument. Send this at {SUPPORT_FORM}", *lines]
     )
+
+
+def found_not_set_up(app: App) -> str | None:
+    """bench_status's line on the instruments plugged in by USB that setup could add:
+    those ``_may_be_asked`` lets through. It reads sysfs and nothing else, so it names
+    one that isn't asked again too."""
+    if app.scan_root is None:
+        return None
+    found = []
+    notes: list[str] = []
+    nodes = list_usbtmc(app.scan_root, notes=notes)
+    unread = sum(note.startswith("Skipped ") for note in notes)
+    for node in nodes:
+        device = _usb_device(node)
+        if device is None:
+            unread += 1
+            continue
+        try:
+            _may_be_asked(app, device)
+        except NothingSent:
+            continue
+        found.append(f"{_usb_name(node)} (USB path {node.usb_path})")
+    parts = []
+    if found:
+        more = [f"{len(found) - 3} more"] if len(found) > 3 else []
+        parts.append(
+            f"Found, not set up: {', '.join([*found[:3], *more])}. To add what's there,"
+            " ask Claude to set up the bench."
+        )
+    if unread:
+        parts.append(
+            f"Beamfind couldn't read the USB details of {unread}"
+            f" instrument{'s' if unread != 1 else ''}."
+        )
+    return " ".join(parts) or None
 
 
 def _supported(app: App) -> list[SupportedModels]:

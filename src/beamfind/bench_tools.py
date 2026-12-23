@@ -148,6 +148,9 @@ log = logging.getLogger(__name__)
 SAFE_S = 30.0
 STATUS_READ_S = 2.0
 STATUS_READS = 3
+# How long bench_status waits for sysfs, which it reads in a few milliseconds. The
+# kernel can hold a read while it resets a USB device.
+FOUND_READ_S = 0.25
 RECENT_OPERATIONS = 10
 # last_approvals' key for an operation journaled before intents recorded the tool.
 TOOL_NOT_RECORDED = "tool not recorded"
@@ -441,6 +444,14 @@ class BenchStatus(ToolResult):
     )
     journal_diagnostics: list[str]
     notices: list[str] = Field(description="The service's own problems")
+    not_set_up: str | None = Field(
+        None,
+        exclude_if=lambda line: line is None,
+        description=(
+            "USB instruments that are plugged in and could be added to the bench file,"
+            " or that Beamfind couldn't look. They were sent nothing"
+        ),
+    )
 
     def summary(self) -> str:
         """Its JSON if that fits; else the compact form, with each unit's notices
@@ -496,6 +507,7 @@ class BenchStatus(ToolResult):
                 for u in self.units
             },
             "notices": len(self.notices),
+            **({"not_set_up": self.not_set_up} if self.not_set_up else {}),
             "more": "the structured result has every field",
         }
         if show_identities:
@@ -709,10 +721,15 @@ class ArmedCallResult(ToolResult):
 # bench_status
 
 
-async def _read[T](fn: Callable[[], T], what: str, problems: list[str]) -> T | None:
-    """``fn()`` in a thread, for at most STATUS_READ_S; on a failure or a timeout,
+async def _read[T](
+    fn: Callable[[], T],
+    what: str,
+    problems: list[str],
+    within_s: float = STATUS_READ_S,
+) -> T | None:
+    """``fn()`` in a thread, for at most ``within_s``; on a failure or a timeout,
     a line in ``problems`` and None."""
-    with anyio.move_on_after(STATUS_READ_S):
+    with anyio.move_on_after(within_s):
         try:
             return await anyio.to_thread.run_sync(fn, abandon_on_cancel=True)
         except (JournalError, OSError) as e:
@@ -722,8 +739,24 @@ async def _read[T](fn: Callable[[], T], what: str, problems: list[str]) -> T | N
             log.exception("bench_status: couldn't read %s", what)
             problems.append(f"couldn't read {what}: {INTERNAL_ERROR}")
             return None
-    problems.append(f"{what} didn't answer within {STATUS_READ_S:g} s")
+    problems.append(f"{what} didn't answer within {within_s:g} s")
     return None
+
+
+async def _not_set_up(app: App) -> str | None:
+    """The line on what's plugged in and not set up, or that it couldn't be read."""
+    from beamfind.setup_tools import found_not_set_up  # it imports this module
+
+    problems: list[str] = []
+    line = await _read(
+        lambda: found_not_set_up(app),
+        "the list of USB instruments",
+        problems,
+        FOUND_READ_S,
+    )
+    if problems:
+        return f"Beamfind can't tell what else is plugged in by USB: {problems[0]}."
+    return line
 
 
 def _copied(snapshot: object) -> dict | None:
@@ -929,6 +962,7 @@ def _panel_outputs(unit: UnitStatus, *, takeover_known: bool) -> None:
 async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     app = call.app
     assert app.leases is not None and app.journal is not None
+    not_set_up = await _not_set_up(app)  # first, so what follows is no older for it
     notices = list(app.notices)
     frozen = app.frozen_notice()
     if frozen is not None:
@@ -1006,6 +1040,7 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         last_approvals=approvals,
         journal_diagnostics=diagnostics,
         notices=notices,
+        not_set_up=not_set_up,
     )
 
 
