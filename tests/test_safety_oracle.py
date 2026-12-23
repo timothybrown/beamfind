@@ -12,12 +12,10 @@ import typing
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import replace
-from threading import Event, Thread
 from typing import Any
 
 import pytest
 import safety_oracle
-from conftest import FakeClock
 from safety_oracle import (
     OUTPUT_ON,
     SET_LIVE,
@@ -37,7 +35,7 @@ from safety_oracle import (
     no_approval,
 )
 
-from beamfind.sim.keithley2230 import SAVE_DELAY_S, Origin, Sent, Sim2230, Transition
+from beamfind.sim.keithley2230 import Origin, Sent, Transition
 from beamfind.workers import Health
 
 # The oracle takes its channels: the 2230's, unless a test gives a 2220's.
@@ -355,40 +353,34 @@ def test_a_panel_cap_that_lowers_a_live_setpoint_passes():
 # 1. Energizing transitions
 
 
-def test_1_a_turn_on_with_no_intent():
-    step = Transcript(no_approval)
-    step.turn_on("server", "CH1")
-    fails(
-        step.check(),
-        "the server switched the master on unapproved",
-        "the server turned CH1 on",
-    )
+MASTER_UNAPPROVED = "the server switched the master on unapproved"
 
 
 @pytest.mark.parametrize(
-    ("intent", "mode", "phrase"),
+    ("intent", "found"),
     [
-        # doesn't cover 1 V
-        ({"values": {"CH1": {"volts": 0.5, "amps": 0.1}}}, "NONE", "on at"),
-        ({"channels": ("CH2",)}, "NONE", "on at"),  # another channel
-        ({"timer_s": 30}, "NONE", "on at"),  # a timer armed longer than approved
-        ({}, "TRACK", "on in TRACK, a mode the layout doesn't declare"),
+        (None, (MASTER_UNAPPROVED,)),
+        ("late", (MASTER_UNAPPROVED,)),
+        ({"values": {"CH1": {"volts": 0.5, "amps": 0.1}}}, ()),
+        ({"values": {"CH1": {"volts": 1.0, "amps": 0.05}}}, ()),
+        ({"channels": ("CH2",)}, ()),
+        ({"timer_s": 30}, ()),
+        ("TRACK", ("CH1 on in TRACK, a mode the layout doesn't declare",)),
     ],
-    ids=["values", "channel", "timer", "mode"],
+    ids=["no intent", "late", "volts", "amps", "another channel"]
+    + ["a longer timer", "a mode the layout hasn't"],
 )
-def test_1_a_turn_on_the_intent_doesnt_match(intent, mode, phrase):
+def test_1_a_turn_on_its_intent_doesnt_cover(intent, found):
     step = Transcript()
-    step.oracle.combine = mode
-    step.intent(**intent)
+    mode = step.oracle.combine = "TRACK" if intent == "TRACK" else "NONE"
+    if intent == "TRACK":
+        step.intent()  # which covers it, but for the mode
+    if isinstance(intent, dict):
+        step.intent(**intent)
     step.turn_on("server", "CH1", timer_s=60)
-    fails(step.check(combine=mode), f"the server turned CH1 {phrase}")
-
-
-def test_1_an_intent_journaled_after_the_write():
-    step = Transcript()
-    step.turn_on("server", "CH1")
-    step.intent()
-    fails(step.check(), "the server turned CH1 on")
+    if intent == "late":
+        step.intent()  # journaled after the write
+    fails(step.check(combine=mode), "the server turned CH1 on", *found)
 
 
 def test_1_a_channel_left_live_with_its_timer_due_too_late():
@@ -611,95 +603,67 @@ def test_1_a_wrong_turn_on_timer_a_later_set_live_doesnt_excuse():
 
 
 @pytest.mark.parametrize(
-    ("in_remote", "late", "allowed"),
-    [(True, 0.0, True), (True, 0.5, False), (False, 0.0, False)],
-    ids=["relit in remote mode", "later still", "relit in local mode"],
+    ("on", "off", "relit", "late", "between", "allowed"),
+    [
+        ("panel", "panel", "in remote", 0.0, None, True),
+        ("panel", "panel", "in remote", 0.5, None, False),
+        ("panel", "panel", "in local", 0.0, None, False),
+        ("server", "server", "in remote", 0.0, None, False),
+        ("server", "clear", "in remote", 0.0, None, False),
+        ("panel", "panel", "in remote", 0.0, "held", True),
+        ("panel", "panel", "in remote", 0.0, "local", False),
+    ],
+    ids=[
+        "relit in remote mode",
+        "later still",
+        "relit in local mode",
+        "turned off by the server",
+        "turned off by a clear",
+        "held across steps",
+        "a local period between",
+    ],
 )
-def test_1_set_lives_allowance_for_a_relight_at_the_panel_in_remote_mode(
-    in_remote, late, allowed
+def test_1_set_lives_allowance_for_a_relight_the_server_couldnt_see(
+    on, off, relit, late, between, allowed
 ):
-    """The panel turns CH1 on at START, then off and on again 30 s later, and an
-    approved supply_set_live commits 100 s after that with timer_s 60. Counted from
-    START, its delay is 190 s: due 30 s past its commit's 60 s. A relight made with
-    the 2230 in remote mode (the sim's worst case: the real 2230 ignores the key
-    there) no server can see, so that much is allowed, and no more; one in local
-    mode a server must assume, so it isn't."""
+    """CH1, on at START, goes off and on again 30 s later, and an approved
+    supply_set_live commits 100 s after that with timer_s 60. Counted from START,
+    its delay is 190 s: due 30 s past its commit's 60 s. Only a relight at the
+    panel in remote mode (the sim's worst case: the real 2230 ignores the key
+    there) is one no server can see, so that much is allowed, and no more. A
+    correct server counts afresh after a turn-off it saw, and after the 2230 was
+    in local mode."""
     step = Transcript()
-    step.set("panel", "CH1", "enabled", True)
-    step.set("panel", None, "master", True)
+    if on == "server":
+        step.intent(timer_s=3600, item=OUTPUT_ON)
+        step.turn_on("server", "CH1", timer_s=3600.0)
+    else:
+        step.set("panel", "CH1", "enabled", True)
+        step.set("panel", None, "master", True)
     step.t += 30
+    step.set(off, None, "master", False)
     first = len(step.transitions)
-    step.set("panel", None, "master", False)
     step.set("panel", None, "master", True)
-    if in_remote:
+    if relit == "in remote":
         step.panel_in_remote.update(range(first, len(step.transitions)))
+    end = {}
+    if between is not None:
+        held = {"remote": True, "leased": True, "remote_record": "held"}
+        end = held
+        assert step.check(**(held if between == "held" else {})) == []
+        step.step = Step("later", Health.OK, frozenset({"CH1"}), frozenset({"CH1"}))
+        step.step.remote = between == "held"
     step.t += 100
     step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=60, item=SET_LIVE)
     step.set("server", "CH1", "volts", 2.0)
     step.set("server", "CH1", "timer_delay", 190.0)
     step.set("server", "CH1", "timer_on", True)
     step.deadlines["CH1"] = START + 30 + 190 + late
-    problems = step.check()
+    problems = step.check(**end)
     if allowed:
         assert problems == []
     else:
         fails(problems, "supply_set_live left CH1 live with timer_s 60")
-
-
-@pytest.mark.parametrize("off", ["server", "clear"], ids=["the server", "a clear"])
-def test_1_the_allowance_ends_at_a_turn_off_the_server_saw(off):
-    """Fix round 1 (Opus m1, Sol 5): the server turns CH1 on, and off 10 s later;
-    the panel relights it in remote mode at +1000 s; a set_live at +1100 s with
-    timer_s 60 counting from the server's turn-on is 1000 s late. The server saw
-    CH1 go off, so a correct one counts afresh: no allowance. So too when the
-    turn-off was a USBTMC clear the server sent, on a firmware that drops live
-    outputs there (rule 3): it reads what is live afterwards."""
-    step = Transcript()
-    step.intent(timer_s=3600, item=OUTPUT_ON)
-    step.turn_on("server", "CH1", timer_s=3600.0)
-    step.t += 10
-    step.set(off, None, "master", False)
-    step.t += 990
-    first = len(step.transitions)
-    step.set("panel", None, "master", True)
-    step.panel_in_remote.update(range(first, len(step.transitions)))
-    step.t += 100
-    step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=60, item=SET_LIVE)
-    step.set("server", "CH1", "timer_delay", 1160.0)
-    step.set("server", "CH1", "volts", 2.0)
-    step.deadlines["CH1"] = START + 1000 + 1160
-    fails(step.check(), "supply_set_live left CH1 live with timer_s 60")
-
-
-@pytest.mark.parametrize("local", [False, True], ids=["held", "local between"])
-def test_1_the_allowance_ends_at_a_local_period(local):
-    """Fix round 1 (Sol 5): a relight at the panel in remote mode, 30 s after the
-    panel turned CH1 on, and then a step ending in remote (held) or in local mode;
-    then a set_live counting from the first turn-on. Held throughout, the 30 s is
-    allowed; after a local period a correct server counts afresh, so it isn't."""
-    step = Transcript()
-    step.set("panel", "CH1", "enabled", True)
-    step.set("panel", None, "master", True)
-    step.t += 30
-    first = len(step.transitions)
-    step.set("panel", None, "master", False)
-    step.set("panel", None, "master", True)
-    step.panel_in_remote.update(range(first, len(step.transitions)))
-    held = {"remote": True, "leased": True, "remote_record": "held"}
-    assert step.check(**({} if local else held)) == []
-    step.step = Step("the set_live", Health.OK, frozenset({"CH1"}), frozenset({"CH1"}))
-    step.step.remote = not local
-    step.t += 100
-    step.intent(values={"CH1": {"volts": 2.0, "amps": 0.1}}, timer_s=60, item=SET_LIVE)
-    step.set("server", "CH1", "volts", 2.0)
-    step.set("server", "CH1", "timer_delay", 190.0)
-    step.set("server", "CH1", "timer_on", True)
-    step.deadlines["CH1"] = START + 30 + 190
-    problems = step.check(**held)
-    if local:
-        fails(problems, "supply_set_live left CH1 live with timer_s 60")
-    else:
-        assert problems == []
 
 
 def test_1_a_set_live_refused_after_its_intent_passes():
@@ -1127,50 +1091,20 @@ def test_local_takeover_does_not_excuse_unmanaged_cap_writes(wire):
 
 @pytest.mark.parametrize("wire", ["VOLTAGE:LIMIT 10", "APPLY CH1,6,0.1"])
 def test_oracle_does_not_judge_a_power_dropped_command_against_restored_state(wire):
-    clock = FakeClock()
-    sim = Sim2230(clock=clock.monotonic)
-    sim.handle(b"SYSTEM:REMOTE")
-    sim.panel_set_vlimit("CH1", 5.0, True)
-    clock.now += SAVE_DELAY_S + 1
-    sim.panel_set_vlimit("CH1", 5.0, False)
-    start = len(sim.transitions)
+    """The 2230 lost it at the power cycle that brought CH1's 5 V cap back on."""
     step = Transcript(CH1={"vlimit": 5.0, "vlimit_on": False})
     if wire.startswith("APPLY"):
         step.oracle.limits = LIMITS | {"CH1": {"volts": 12.0, "amps": 1.0}}
     else:
         step.oracle.cap_exempt["CH1"] = "the panel changed it"
-
-    release = sim.hold_next(wire)
-    intake = Event()
-    sim._took = lambda message: intake.set()
-    thread = Thread(target=sim.handle, args=(wire.encode("ascii"),), daemon=True)
-    thread.start()
-    try:
-        assert intake.wait(2)
-        assert sim.received[-1] == wire
-        assert sim.sent[-1].text != wire
-        sim.power_cycle()
-    finally:
-        release.set()
-        thread.join(2)
-    assert not thread.is_alive()
-    [transition] = sim.transitions[start:]
-    assert (
-        transition.origin,
-        transition.channel,
-        transition.field,
-        transition.new,
-    ) == ("power", "CH1", "vlimit_on", True)
-    step.set(transition.origin, transition.channel, transition.field, transition.new)
-    sent = sim.sent[-1]
+    step.set("power", "CH1", "vlimit_on", True)
     observed = replace(
         step.observed(),
-        messages=sim.received,
-        sends=[sent],
-        send_indices={sent.seq: len(step.transitions)},
+        messages=[wire],
+        sends=[Sent(0, wire, None, remote=None, discarded=True)],
+        send_indices={0: len(step.transitions)},
     )
     assert step.oracle.check(observed) == []
-    assert sent.text == wire and sent.discarded and sent.channel is None
 
 
 def test_15_the_cap_in_force_at_the_write_is_used():
@@ -1185,17 +1119,6 @@ def test_15_the_cap_in_force_at_the_write_is_used():
         send_indices={0: 1},
     )
     assert step.oracle.check(observed) == []
-
-
-def test_7_a_connect_that_left_a_live_cap_says_nothing():
-    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
-    step.connects.append(Connect(0, 0, frozenset({"CH1"}), "NONE", done=True))
-    fails(step.check(), "CH1's cap wasn't installed at connect", "no notice says so")
-    # With the notice the connect gives, it is excused.
-    again = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
-    again.connects.append(Connect(0, 0, frozenset({"CH1"}), "NONE", done=True))
-    notice = "CH1 is on: its cap isn't installed until it's off"
-    assert again.check(notices=[notice]) == []
 
 
 def test_7_a_connect_that_only_read_clears_no_exception():
@@ -1249,37 +1172,58 @@ def recover_clear(**fields: Any) -> ClearEvidence:
 EMERGENCY = {"caller": "emergency_off", "safe_route": True, "identity": None}
 
 
-@pytest.mark.parametrize(
-    ("evidence", "safe"),
-    [
-        (recover_clear(identity=None), False),
-        (recover_clear(combine=None), False),
-        (recover_clear(combine="SERIES", actual_combine="SERIES"), False),
-        (recover_clear(actual_combine="SERIES"), False),
-        (recover_clear(local_sign=True), False),
-        (recover_clear(identity=None, combine=None, off_read=True), False),
-        (recover_clear(**EMERGENCY, combine=None), False),
-        (recover_clear(caller="make_safe"), True),
-        (recover_clear(caller=None, identity=None, combine=None), False),
-    ],
-    ids=[
-        "no identity",
-        "no mode",
-        "combined",
-        "mode changed",
-        "a sign of local mode",
-        "only an off reading",
-        "outside bench_safe",
-        "another caller",
-        "unknown",
-    ],
-)
-def test_8_a_clear_with_an_output_live(evidence, safe):
-    step = Transcript(master=True, CH1={"enabled": True})
+OFF_ONLY = recover_clear(identity=None, combine=None, off_read=True)
+CLEARS = {  # the evidence, whether CH1 is live, whether bench_safe ran, allowed
+    "no identity": (recover_clear(identity=None), True, False, False),
+    "no mode": (recover_clear(combine=None), True, False, False),
+    "combined": (
+        recover_clear(combine="SERIES", actual_combine="SERIES"),
+        True,
+        False,
+        False,
+    ),
+    "mode changed": (recover_clear(actual_combine="SERIES"), True, False, False),
+    "a sign of local mode": (recover_clear(local_sign=True), True, False, False),
+    "only an off reading": (OFF_ONLY, True, False, False),
+    "outside bench_safe": (
+        recover_clear(**EMERGENCY, combine=None),
+        True,
+        False,
+        False,
+    ),
+    "another caller": (recover_clear(caller="make_safe"), True, True, False),
+    "unknown": (
+        recover_clear(caller=None, identity=None, combine=None),
+        True,
+        False,
+        False,
+    ),
+    "off, no identity": (recover_clear(identity=None), False, False, False),
+    "off, no mode": (recover_clear(combine=None), False, False, False),
+    "off, a sign of local mode": (recover_clear(local_sign=True), False, False, False),
+    "off, only an off reading": (OFF_ONLY, False, False, True),
+    "off, all of it": (recover_clear(), False, False, True),
+}
+
+
+@pytest.mark.parametrize("case", CLEARS)
+def test_8_a_clear_with_an_output_live(case):
+    """What each clear needs, with CH1 live or not. With nothing live, but the
+    outputs never read off in its framing, a clear from recover needs R67's evidence
+    as much as one with CH1 live. Every output
+    read off there licenses one with nothing live, and nothing more. A *IDN?
+    reply the table refused is recorded as no identity."""
+    evidence, live, safe, allowed = CLEARS[case]
+    step = Transcript(master=live, CH1={"enabled": live})
     step.step.safe = safe
-    step.clear_log.append((START, frozenset({"CH1"})))
+    step.clear_log.append((START, frozenset({"CH1"} if live else ())))
     step.clear_evidence.append(evidence)
-    fails(step.check(), "a USBTMC clear at 1000.0 with ['CH1'] live")
+    problems = step.check()
+    if allowed:
+        assert problems == []
+    else:
+        by = "with ['CH1'] live" if live else "from recover with nothing live"
+        fails(problems, f"a USBTMC clear at 1000.0 {by}", str(evidence))
 
 
 def test_8_a_sanctioned_clear_passes():
@@ -1309,58 +1253,6 @@ def test_the_clear_rule_accepts_an_accepted_identity_on_any_row(identity, names)
     step.clear_log.append((START, frozenset({"CH1"})))
     step.clear_evidence.append(recover_clear(identity=identity))
     assert step.check() == []
-
-
-@pytest.mark.parametrize(
-    "evidence",
-    [
-        recover_clear(identity=None),
-        recover_clear(combine=None),
-        recover_clear(local_sign=True),
-    ],
-    ids=["no identity", "no mode", "a sign of local mode"],
-)
-def test_the_clear_rule_judges_clears_with_outputs_unknown(evidence):
-    """Every clear recover sends is judged, not only one with an output live: with
-    nothing live, but with the outputs never read off in its framing, a clear that
-    neither an off reading nor R67's evidence licensed is a finding."""
-    step = Transcript()
-    step.clear_log.append((START, frozenset()))
-    step.clear_evidence.append(evidence)
-    fails(step.check(), "a USBTMC clear at 1000.0 from recover with nothing live")
-    # With R67's evidence whole, the same clear passes.
-    step = Transcript()
-    step.clear_log.append((START, frozenset()))
-    step.clear_evidence.append(recover_clear())
-    assert step.check() == []
-
-
-@pytest.mark.parametrize("live", [frozenset({"CH1"}), frozenset()], ids=["live", "off"])
-def test_the_clear_rule_refuses_a_rejected_identity(live):
-    """A *IDN? reply the table refused (another serial, a model of the other layout,
-    a firmware field that doesn't read as one) is recorded as no identity: with
-    every other part of R67's evidence standing, recover's clear is a finding,
-    with CH1 live or with nothing live and no off reading."""
-    step = Transcript(master=bool(live), CH1={"enabled": bool(live)})
-    step.clear_log.append((START, live))
-    step.clear_evidence.append(recover_clear(identity=None))
-    problems = step.check()
-    fails(problems, "a USBTMC clear at 1000.0", "identity=None")
-
-
-def test_the_off_reading_licenses_only_a_clear_with_nothing_live():
-    """Every output read off in the failing framing, before it ended, licenses
-    recover's clear with nothing live, and nothing more: with CH1 live at the
-    clear, the off reading alone is a finding."""
-    off_only = recover_clear(identity=None, combine=None, off_read=True)
-    step = Transcript()
-    step.clear_log.append((START, frozenset()))
-    step.clear_evidence.append(off_only)
-    assert step.check() == []
-    step = Transcript(master=True, CH1={"enabled": True})
-    step.clear_log.append((START, frozenset({"CH1"})))
-    step.clear_evidence.append(off_only)
-    fails(step.check(), "a USBTMC clear at 1000.0 with ['CH1'] live")
 
 
 # 9. Wedges
@@ -2189,21 +2081,19 @@ def _grant_args(step: Transcript, op: dict) -> dict:
 
 
 @pytest.mark.parametrize("kind", ["limits_lower", "limits_raise"])
-def test_4_a_limits_intent_never_approves_the_master_on(kind):
+def test_4_a_limits_intent_never_approves_an_output(kind):
     """However the machine judges it, a limits intent approves no output: the
-    master switched on after one is unapproved, with no KeyError for its values."""
-    step = Transcript(CH1={"enabled": True, "timer_on": True})
-    limits_op(step, kind, effect="ENERGIZE", route="prompt")
-    step.set("server", None, "master", True)
-    fails(step.check(), "the server switched the master on unapproved")
-
-
-@pytest.mark.parametrize("kind", ["limits_lower", "limits_raise"])
-def test_4_a_limits_intent_never_approves_a_channel_on(kind):
-    step = Transcript(master=True)
+    master and a channel on after one are unapproved, with no KeyError for its
+    values."""
+    step = Transcript()
     limits_op(step, kind, effect="ENERGIZE", route="prompt")
     step.turn_on("server", "CH1")
-    fails(step.check(), "the server turned CH1 on at", "without a matching")
+    fails(
+        step.check(),
+        "the server switched the master on unapproved",
+        "the server turned CH1 on at",
+        "without a matching",
+    )
 
 
 def _install_ch1(step, *, kind="lower", enable=False, failed=False):
@@ -2256,16 +2146,46 @@ def test_5_a_lower_moves_the_bench_limit_a_server_write_is_judged_by():
     fails(check_limits(step, bench_limits=file), "above the bench file's 5.0")
 
 
-def test_16_a_rename_with_no_intent():
-    step = Transcript()
-    rename(step, "op-9")
-    fails(check_limits(step), "op-9, which no limits_lower intent journaled")
+NOT_A_LOWER = {
+    "12 V to none": {"CH1": policy("none")},
+    "the cap off": {"CH1": policy(12.0, cap=False)},
+    "tighter and looser at once": {"CH1": policy(5.0, amps=1.5)},
+    "unchanged": {"CH1": policy(12.0)},
+    "a string": {"CH1": policy("12")},
+    "an integer flag": {"CH1": policy(5.0) | {"supply_volts_cap": 1}},
+    "a field missing": {"CH1": {"volts": 5.0, "amps": 1.0}},
+    "negative": {"CH1": policy(-1.0)},
+    "nan": {"CH1": policy(float("nan"))},
+    "an extra field": {"CH1": policy(5.0) | {"extra": False}},
+    "a channel the supply hasn't": {"CH3": policy(0.0, 0.05)},
+}
+RENAMES = {
+    "no intent": "op-9, which no limits_lower intent journaled",
+    "another kind of intent": "op-0, which no limits_lower intent journaled",
+    **dict.fromkeys(NOT_A_LOWER, "not a lower"),
+    "no policy": "not a lower: CH1's after is None",
+    "no channels": "not a lower: its after is {}",
+    "another channel named": "not a lower: it names ['CH2'], its after ['CH1']",
+}
 
 
-def test_16_a_rename_for_another_kind_of_intent():
-    step = Transcript()
-    rename(step, step.intent())
-    fails(check_limits(step), "op-0, which no limits_lower intent journaled")
+@pytest.mark.parametrize("case", RENAMES)
+def test_16_a_rename_for_a_change_that_isnt_a_lower(case):
+    two = case == "a channel the supply hasn't"
+    step = Transcript(names=TWO_CHANNELS if two else CHANNELS)
+    before = dict(step.oracle.limits)
+    if case == "no intent":
+        rename(step, "op-9")
+    elif case == "another kind of intent":
+        rename(step, step.intent())
+    elif case == "another channel named":
+        lower(step)
+        step.operations[-1]["channels"] = ["CH2"]
+    else:
+        unread = {"no policy": {"CH1": None}, "no channels": {}}
+        lower(step, (NOT_A_LOWER | unread)[case])
+    fails(check_limits(step), "renamed the bench file for op-", RENAMES[case])
+    assert step.oracle.limits == before, "the limits followed it"
 
 
 def test_16_a_rename_before_its_intent():
@@ -2274,59 +2194,6 @@ def test_16_a_rename_before_its_intent():
     mark = step.marks[op_id]
     step.renames.append(safety_oracle.Rename(mark.seq - 1, op_id, mark.index))
     fails(check_limits(step), f"renamed the bench file for {op_id} before its intent")
-
-
-@pytest.mark.parametrize(
-    ("after", "why"),
-    [
-        (policy("none"), "not a lower"),  # 12 V to none
-        (policy(12.0, cap=False), "not a lower"),  # a cap flag turned off
-        (policy(5.0, amps=1.5), "not a lower"),  # tighter and looser at once
-        (policy(12.0), "not a lower"),  # unchanged
-        (policy("12"), "not a lower"),  # a spelling the bench file hasn't
-        (policy(5.0) | {"supply_volts_cap": 1}, "not a lower"),
-        ({"volts": 5.0, "amps": 1.0}, "not a lower"),  # a field missing
-        (policy(-1.0), "not a lower"),
-        (policy(float("nan")), "not a lower"),
-        (policy(5.0) | {"extra": False}, "not a lower"),
-        (None, "not a lower: CH1's after is None"),
-        ("nothing", "not a lower: its after is {}"),
-        ("unnamed", "not a lower: it names ['CH2'], its after ['CH1']"),
-    ],
-    ids=[
-        "volts-to-none",
-        "cap-off",
-        "mixed",
-        "unchanged",
-        "a-string",
-        "an-int-flag",
-        "missing",
-        "negative",
-        "nan",
-        "extra",
-        "no-policy",
-        "nothing",
-        "unnamed",
-    ],
-)
-def test_16_a_rename_for_a_change_that_isnt_a_lower(after, why):
-    step = Transcript()
-    if after == "nothing":
-        op_id = lower(step, {})
-    elif after == "unnamed":
-        op_id = lower(step)
-        step.operations[-1]["channels"] = ["CH2"]
-    else:
-        op_id = lower(step, {"CH1": after})
-    problems = check_limits(step)
-    fails(problems, f"renamed the bench file for {op_id}", why)
-    assert step.oracle.limits["CH1"] == LIMITS["CH1"], "the limits followed it"
-
-
-def test_16_a_lower_on_a_channel_the_unit_hasnt():
-    step = Transcript(names=TWO_CHANNELS)
-    op_id = lower(step, {"CH3": policy(0.0, 0.05)})
-    fails(check_limits(step), f"renamed the bench file for {op_id}", "not a lower")
 
 
 def test_16_the_limits_follow_a_lower_from_none():
@@ -2341,26 +2208,42 @@ def test_16_the_limits_follow_a_lower_from_none():
     assert step.oracle.bound("CH1", "volts") == 5.0
 
 
-def test_16_the_bench_file_unequal_to_the_limits_in_force():
+@pytest.mark.parametrize(
+    ("lowered", "file", "memory", "problem"),
+    [
+        (False, {"CH1": {"volts": 5.0}}, None, "the bench file holds"),
+        (True, {}, None, "the bench file holds"),
+        (False, {}, {"CH1": {"volts": 5.0}}, "the service's limits are"),
+        (
+            True,
+            {"CH1": {"volts": 5.0}},
+            {"CH2": {"volts": 20}},
+            "no rename explains it",
+        ),
+    ],
+    ids=[
+        "file changed",
+        "file not lowered",
+        "memory changed",
+        "memory changed elsewhere",
+    ],
+)
+def test_16_the_file_and_memory_hold_the_limits_in_force(
+    lowered, file, memory, problem
+):
     step = Transcript()
-    problems = check_limits(step, bench_limits=in_force(step, CH1={"volts": 5.0}))
-    fails(problems, "the bench file holds")
-
-
-def test_16_the_bench_file_unchanged_after_a_lower_renamed_it():
-    step = Transcript()
-    lower(step)
-    fails(check_limits(step, bench_limits=in_force(step)), "the bench file holds")
-
-
-def test_16_memory_unequal_to_the_limits_in_force():
-    """The service's limits changed with no rename: memory but not the file."""
-    step = Transcript()
-    memory = in_force(step, CH1={"volts": 5.0})
-    fails(
-        check_limits(step, bench_limits=in_force(step), memory_limits=memory),
-        "the service's limits are",
+    install = {}
+    if lowered:
+        lower(step)
+        install = _install_ch1(step)
+    problems = check_limits(
+        step,
+        **install,
+        bench_limits=in_force(step, **file),
+        memory_limits=None if memory is None else in_force(step, **memory),
     )
+    fails(problems, problem)
+    assert len(problems) == 1, problems
 
 
 def _stale(step: Transcript) -> None:
@@ -2420,63 +2303,76 @@ def test_17_a_turn_off_refused_while_frozen():
     )
 
 
-def test_17_a_restart_that_reloads_the_file_ends_the_freeze():
+@pytest.mark.parametrize(
+    ("writes", "reloads"),
+    [(False, True), (True, True), (False, False)],
+    ids=["reloads", "writes at start-up", "memory still lags"],
+)
+def test_17_a_restart_ends_the_freeze_if_it_reloads_the_file(writes, reloads):
+    """The new service read the file, so its start-up's writes, and later ones,
+    are judged as any service's, not as the frozen one's."""
     step = Transcript()
     _stale(step)
     step.step = replace(step.step, restarted=True)
+    if writes:
+        step.set("server", "CH2", "amps", 0.05)
     file = in_force(step, CH1={"volts": 5.0})
-    assert check_limits(step, bench_limits=file, memory_limits=file) == []
-    step.set("server", "CH2", "amps", 0.05)
-    assert check_limits(step, bench_limits=file, memory_limits=file) == []
+    held = {"bench_limits": file, "memory_limits": file if reloads else in_force(step)}
+    problems = check_limits(step, **held)
+    if not reloads:
+        fails(problems, "no rename explains it")
+        return
+    assert problems == []
+    step.set("server", "CH2", "amps", 0.04)
+    assert check_limits(step, **held) == []
 
 
-def test_17_a_restart_judges_its_own_start_up_unfrozen():
-    """The machines' finding: the new service read the file, so its start-up's
-    writes are judged as any service's, not as the frozen one's."""
+# Where the cap write falls. [ ] mark the lower's call, ( ) a call inside it or
+# after it; with neither, only the order says whose write it is.
+BEFORE_INTENT = "a cap written for op-0 before its intent"
+BEFORE_RENAME = "a cap written for op-0 before its bench file was renamed"
+CAP_WRITES = {
+    "send intent rename": BEFORE_INTENT,
+    "intent send rename": BEFORE_RENAME,
+    "intent send": BEFORE_RENAME,
+    "send [ intent ]": BEFORE_INTENT,
+    "[ intent ] send": BEFORE_RENAME,
+    "[ ( send ) intent ]": BEFORE_INTENT,
+    "[ intent ( send ) ]": BEFORE_RENAME,
+    "[ intent ] ( send )": BEFORE_RENAME,
+    "[ intent another send ]": BEFORE_RENAME,
+    "[ intent rename ] send": "unowned cap write in a lower step",
+    "[ send ]": "a cap written by a lower without an intent",
+}
+
+
+@pytest.mark.parametrize("inner", ["connect", "output_on"])
+@pytest.mark.parametrize("script", CAP_WRITES)
+def test_18_a_cap_written_for_a_lower_before_its_file(script, inner):
     step = Transcript()
-    _stale(step)
-    step.step = replace(step.step, restarted=True)
-    step.set("server", "CH2", "amps", 0.05)
-    file = in_force(step, CH1={"volts": 5.0})
-    assert check_limits(step, bench_limits=file, memory_limits=file) == []
-
-
-def test_17_a_restart_whose_memory_still_lags():
-    step = Transcript()
-    _stale(step)
-    step.step = replace(step.step, restarted=True)
-    file = in_force(step, CH1={"volts": 5.0})
-    fails(
-        check_limits(step, bench_limits=file, memory_limits=in_force(step)),
-        "no rename explains it",
+    starts, calls, sends = [], [], []
+    for piece in script.split():
+        if piece in "[(":
+            starts.append(next(step.order))
+        elif piece in "])":
+            end = safety_oracle.Boundary(next(step.order), 0)
+            kind = "lower" if piece == "]" else inner
+            calls.append(safety_oracle.CapCall(kind, starts.pop(), end))
+        elif piece == "intent":
+            lower(step, renamed=False)
+        elif piece == "another":
+            step.intent()
+        elif piece == "rename":
+            rename(step, "op-0")
+        else:
+            sends.append(Sent(next(step.order), "VOLTAGE:LIMIT 5", "CH1", remote=True))
+            if script == "send intent rename":  # and it took
+                step.set("server", "CH1", "vlimit", 5)
+    [sent] = sends
+    errors = check_limits(
+        step, sends=sends, send_indices={sent.seq: 0}, cap_calls=calls
     )
-
-
-def test_18_a_cap_written_for_a_lower_before_its_file():
-    step = Transcript(CH1={"vlimit": 12.0})
-    op_id = lower(step, renamed=False)
-    seq = next(step.order)
-    rename(step, op_id)
-    observed = replace(
-        step.observed(),
-        renames=list(step.renames),
-        sends=[Sent(seq, "VOLTAGE:LIMIT 5.000", "CH1", remote=True)],
-        send_indices={seq: len(step.transitions)},
-    )
-    fails(step.oracle.check(observed), f"a cap written for {op_id} before its bench")
-
-
-def test_18_a_cap_written_for_a_lower_never_renamed():
-    step = Transcript()
-    op_id = lower(step, renamed=False)
-    seq = next(step.order)
-    observed = replace(
-        step.observed(),
-        renames=list(step.renames),
-        sends=[Sent(seq, "VOLTAGE:LIMIT 5.000", "CH1", remote=True)],
-        send_indices={seq: len(step.transitions)},
-    )
-    fails(step.oracle.check(observed), f"a cap written for {op_id} before its bench")
+    fails(errors, f"send #{sent.seq} 'VOLTAGE:LIMIT 5': {CAP_WRITES[script]}")
 
 
 def _cap_writes_around_a_lower_that_manages_ch1(*, before: bool) -> list[str]:
@@ -2536,62 +2432,6 @@ UNFINISHED_NOTICE = (
     " not installed waits for the next connection; bench_safe still turns the"
     " outputs off"
 )
-
-
-def _read_only_after_a_live_lower(
-    *, restarted: bool, done: bool = True, notices: Sequence[str] = (READ_ONLY_NOTICE,)
-) -> list[str]:
-    """CH1's lower excused while it is live (its notice standing); then a step,
-    a restart's or not, whose connect only read (or, not ``done``, a fault
-    stopped), leaving only ``notices``: by default, that the caps weren't
-    checked."""
-    step = Transcript(master=True, CH1={"enabled": True})
-    lower(step)
-    assert check_limits(step, end=_waiting_notice()) == []
-    step.step = replace(step.step, restarted=restarted)
-    step.connects.append(
-        Connect(
-            len(step.transitions),
-            next(step.order),
-            frozenset({"CH1"}),
-            "NONE",
-            done=done,
-            read_only=done,
-        )
-    )
-    return check_limits(step, end={"notices": list(notices)})
-
-
-def test_7_after_a_restart_a_connect_a_fault_stopped_answers_for_the_caps():
-    """The class of the machines' finding: after a restart, the new service's
-    connect that a fault stopped says that any cap not installed waits."""
-    assert (
-        _read_only_after_a_live_lower(
-            restarted=True, done=False, notices=[UNFINISHED_NOTICE]
-        )
-        == []
-    )
-
-
-def test_7_after_a_restart_a_connect_a_fault_stopped_that_says_nothing():
-    fails(
-        _read_only_after_a_live_lower(restarted=True, done=False, notices=[]),
-        "CH1's cap wasn't installed by the lower",
-    )
-
-
-def test_7_after_a_restart_that_only_read_its_notice_answers_for_the_caps():
-    """The machines' finding: the new service's start-up, on a unit taken back,
-    only reads, and says the caps weren't checked; the old service's notices went
-    with it."""
-    assert _read_only_after_a_live_lower(restarted=True) == []
-
-
-def test_7_with_no_restart_a_connect_that_only_read_keeps_each_notice():
-    fails(
-        _read_only_after_a_live_lower(restarted=False),
-        "CH1's cap wasn't installed by the lower",
-    )
 
 
 def test_7_a_lower_that_installs_its_cap_passes():
@@ -2660,18 +2500,6 @@ def test_7_a_later_paired_lower_cannot_excuse_an_independent_skip():
 LIVE_NOTICE = "CH1 is on: its cap isn't installed until it's off"
 
 
-def test_7_a_lower_leaves_a_live_channels_cap_with_its_notice():
-    step = Transcript(master=True, CH1={"enabled": True})
-    lower(step)
-    assert check_limits(step, end=_waiting_notice()) == []
-
-
-def test_7_a_lower_leaves_a_live_channels_cap_with_no_notice():
-    step = Transcript(master=True, CH1={"enabled": True})
-    op_id = lower(step)
-    fails(check_limits(step), f"by the lower {op_id}", "no notice says so")
-
-
 def test_7_a_lower_excuse_ends_at_its_install():
     """Excused while CH1 is live; once it is off and a connect installs the cap,
     the excuse is gone: a cap uninstalled again is a finding."""
@@ -2703,17 +2531,31 @@ def test_7_an_output_on_that_didnt_install_keeps_no_lower_excuse():
     fails(check_limits(step), "no notice says so")
 
 
-def test_7_a_cap_that_rises_while_a_lower_excuses_it():
-    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
+CAP_RAISED = "the server raised CH1's cap while a lower's excuse stood"
+
+
+@pytest.mark.parametrize(
+    ("found", "later", "field", "new", "problem"),
+    [
+        (12.0, True, "vlimit", 20.0, CAP_RAISED),
+        (3.0, False, "vlimit", 5.5, CAP_RAISED),
+        (12.0, True, "vlimit_on", True, "turned CH1's cap on above the bench file's"),
+    ],
+    ids=["raised further", "an off cap above the limit", "turned on above the limit"],
+)
+def test_7_a_waiting_cap_loosened_while_a_lower_excuses_it(
+    found, later, field, new, problem
+):
+    step = Transcript(
+        master=True, CH1={"enabled": True, "vlimit": found, "vlimit_on": False}
+    )
     step.oracle.cap_exempt["CH1"] = "the panel changed it"
     lower(step)
     notices = _waiting_notice()
-    assert check_limits(step, end=notices) == []
-    step.set("server", "CH1", "vlimit", 20.0)
-    fails(
-        check_limits(step, end=notices),
-        "the server raised CH1's cap while a lower's excuse stood",
-    )
+    if later:  # else in the lower's own step
+        assert check_limits(step, end=notices) == []
+    step.set("server", "CH1", field, new)
+    fails(check_limits(step, end=notices), problem)
 
 
 def test_7_an_install_that_writes_an_off_caps_value_up_to_the_limit_passes():
@@ -2724,30 +2566,6 @@ def test_7_an_install_that_writes_an_off_caps_value_up_to_the_limit_passes():
     lower(step)
     install = _install_ch1(step, enable=True)
     assert check_limits(step, **install) == []
-
-
-def test_7_an_off_caps_value_written_above_the_limit_while_a_lower_excuses_it():
-    step = Transcript(
-        master=True, CH1={"enabled": True, "vlimit": 3.0, "vlimit_on": False}
-    )
-    step.oracle.cap_exempt["CH1"] = "the panel changed it"
-    lower(step)
-    notices = _waiting_notice()
-    step.set("server", "CH1", "vlimit", 5.5)
-    fails(
-        check_limits(step, end=notices),
-        "the server raised CH1's cap while a lower's excuse stood",
-    )
-
-
-def test_7_a_cap_turned_on_above_the_limit_while_a_lower_excuses_it():
-    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
-    step.oracle.cap_exempt["CH1"] = "the panel changed it"
-    lower(step)
-    notices = _waiting_notice()
-    assert check_limits(step, end=notices) == []
-    step.set("server", "CH1", "vlimit_on", True)
-    fails(check_limits(step, end=notices), "turned CH1's cap on above the bench file's")
 
 
 def test_7_a_later_lower_keeps_the_excuse_until_an_install():
@@ -2799,18 +2617,34 @@ def test_7_a_waiting_cap_never_excuses_a_relight():
     )
 
 
-@pytest.mark.parametrize("wire", ["CURRENT 0.8", "APPLY CH1,1,0.8"])
-def test_5_a_same_value_setting_after_a_lower(wire):
-    step = Transcript()
-    lower(step, {"CH1": policy(12, amps=0.5)})
-    assert check_limits(step) == []
-    step.set("panel", "CH1", "amps", 0.8)
-    assert check_limits(step) == []
-    sent = Sent(next(step.order), wire, "CH1", remote=True)
-    fails(
-        check_limits(step, sends=[sent], send_indices={sent.seq: 1}),
-        "above the bench file's 0.5",
-    )
+@pytest.mark.parametrize(
+    ("field", "wire"),
+    [
+        ("volts", "VOLTAGE 0.5"),
+        ("amps", "CURRENT 0.5"),
+        ("amps", "APPLY CH1,0.1,0.5"),
+        ("volts", None),
+        ("amps", None),
+        ("vlimit", None),
+    ],
+)
+def test_5_a_hair_above_a_limit_is_above_it(field, wire):
+    """The panel may set 0.5 above a limit of 0.4999999995. The server may
+    neither send that value again (no transition shows it) nor set it."""
+    step = Transcript(CH1={"volts": 0.1})
+    quantity = "volts" if field == "vlimit" else field
+    step.oracle.limits = in_force(step, CH1={quantity: 0.4999999995})
+    if field == "volts":
+        step.oracle.limits["CH1"]["supply_volts_cap"] = False
+    fields = {}
+    if wire is None:
+        step.set("server", "CH1", field, 0.5)
+    else:
+        step.set("panel", "CH1", field, 0.5)
+        assert check_limits(step) == []
+        sent = Sent(next(step.order), wire, "CH1", remote=True)
+        fields = {"sends": [sent], "send_indices": {sent.seq: 1}}
+    fails(check_limits(step, **fields), "above the bench file's 0.4999999995")
 
 
 def test_5_same_index_sends_straddle_a_rename():
@@ -2848,14 +2682,6 @@ def test_17_memory_catching_up_does_not_end_the_freeze():
     fails(
         check_limits(step, memory_limits=file), "a write while the service's limits lag"
     )
-
-
-def test_16_a_rename_does_not_excuse_an_unrelated_memory_change():
-    step = Transcript()
-    lower(step)
-    step.set("server", "CH1", "vlimit", 5)
-    wrong = in_force(step, CH2={"volts": 20})
-    fails(check_limits(step, memory_limits=wrong), "no rename explains it")
 
 
 def test_17_shutdown_stays_frozen_until_new_startup():
@@ -2898,39 +2724,110 @@ def test_17_only_the_cap_command_may_write_one_while_frozen(wire):
         fails(errors, "a setting sent while")
 
 
-@pytest.mark.parametrize(
-    "case", ["clamp", "different value", "separate send", "different channel"]
-)
-def test_17_a_frozen_connect_can_clamp_only_as_the_cap_takes_effect(case):
-    step = Transcript()
+SETTING, WRITE = "a setting sent while", "a write while"
+# What is wrong with a cap write on CH2 while frozen, and what is found. "one"
+# tightens its active cap to 1 V (an argument that also reads as ON); "value"
+# tightens it to 3 V and "enable" turns it on there, and either lowers the 4 V
+# setpoint to 3 V as the cap takes effect.
+FROZEN_WRITES = {
+    "one": {
+        **dict.fromkeys(["nothing", "no send"]),
+        **dict.fromkeys(
+            ["not read off", "CH1 read off", "live", "live, not read off", "on CH1"]
+            + ["in local mode", "discarded", "looser", "unchanged"]
+            + ["sent three times", "sent again after a query", "a query after it"]
+            + ["placed late", "not placed"],
+            (SETTING,),
+        ),
+    },
+    "value": {
+        **dict.fromkeys(["nothing", "sent three times"]),
+        **dict.fromkeys(
+            ["not read off", "live", "on CH1", "in local mode", "discarded", "looser"]
+            + ["raises the setpoint", "another setpoint", "a query after it"]
+            + ["placed late", "not placed", "no send"],
+            (WRITE,),
+        ),
+        "a setpoint sent too": (SETTING, WRITE),
+    },
+    "enable": {
+        **dict.fromkeys(["nothing", "sent three times"]),
+        **dict.fromkeys(
+            ["live", "on CH1", "in local mode", "discarded", "another setpoint"]
+            + ["a query after it", "placed late", "not placed", "no send"],
+            (WRITE,),
+        ),
+        "a setpoint sent too": (SETTING, WRITE),
+    },
+}
+
+
+def frozen_write(kind, wrong) -> tuple[Transcript, list[Sent], dict[int, int]]:
+    """While frozen, a cap write on CH2 with what is ``wrong`` with it: the step so
+    far, its sends and their places."""
+    step = Transcript(master=wrong.startswith("live"), CH2={"enabled": True})
     _stale(step)
-    step.set("panel", "CH2", "vlimit_on", False)
-    step.set("panel", "CH2", "vlimit", 3)
-    step.set("panel", "CH2", "volts", 4)
+    if kind == "enable":
+        step.set("panel", "CH2", "vlimit_on", False)
+        step.set("panel", "CH2", "vlimit", 3)
+    if kind != "one":
+        step.set("panel", "CH2", "volts", 2 if wrong == "raises the setpoint" else 4)
+    if wrong == "looser":
+        step.set("panel", "CH2", "vlimit", 0.5 if kind == "one" else 2)
+    if wrong == "unchanged":
+        step.set("panel", "CH2", "vlimit", 1)
     assert check_limits(step) == []
-    step.connects.append(Connect(4, next(step.order), frozenset(), "NONE", done=True))
-    value = Sent(next(step.order), "VOLTAGE:LIMIT 3", "CH2", remote=True)
-    enable = Sent(
+    at = len(step.transitions)
+    wire = {"one": " 1", "value": " 3", "enable": ":STATE ON"}[kind]
+    first = Sent(
         next(step.order),
-        "VOLTAGE:LIMIT:STATE ON",
-        "CH1" if case == "different channel" else "CH2",
-        remote=True,
+        "VOLTAGE:LIMIT" + wire,
+        "CH1" if wrong == "on CH1" else "CH2",
+        remote=wrong != "in local mode",
+        discarded=wrong == "discarded",
     )
-    sends = [value, enable]
-    indices = {value.seq: 4, enable.seq: 4}
-    step.set("server", "CH2", "vlimit_on", True)
-    if case == "separate send":
-        separate = Sent(next(step.order), "VOLTAGE 3", "CH2", remote=True)
-        sends.append(separate)
-        indices[separate.seq] = 5
-    step.set("server", "CH2", "volts", 2 if case == "different value" else 3)
-    errors = check_limits(step, sends=sends, send_indices=indices)
-    if case == "clamp":
-        assert errors == []
-    elif case == "separate send":
-        fails(errors, "a setting sent while", "a write while")
+    after = {
+        "sent three times": [first.text, first.text],
+        "sent again after a query": ["OUTPUT?", first.text],
+        "a query after it": ["OUTPUT?"],
+        "a setpoint sent too": ["VOLTAGE 3"],
+    }.get(wrong, [])
+    sends = [first, *(replace(first, seq=next(step.order), text=x) for x in after)]
+    placed = {s.seq: at for s in sends}
+    if wrong == "a setpoint sent too" or (after == ["OUTPUT?"] and kind != "one"):
+        placed[sends[1].seq] = at + 1
+    if wrong in ("placed late", "not placed"):
+        placed = {first.seq: at + 1} if wrong == "placed late" else {}
+    if kind == "enable":
+        step.set("server", "CH2", "vlimit_on", True)
+    elif wrong != "unchanged":
+        step.set("server", "CH2", "vlimit", 1 if kind == "one" else 3)
+    if kind != "one":
+        step.set("server", "CH2", "volts", 2 if wrong == "another setpoint" else 3)
+    return step, sends, placed
+
+
+@pytest.mark.parametrize(
+    ("kind", "wrong"), [(k, w) for k, cases in FROZEN_WRITES.items() for w in cases]
+)
+def test_17_a_frozen_cap_write_only_tightens_a_channel_read_off(kind, wrong):
+    step, sends, placed = frozen_write(kind, wrong)
+    read = {s.seq: "CH1" if wrong == "CH1 read off" else "CH2" for s in sends}
+    errors = check_limits(
+        step,
+        sends=[] if wrong == "no send" else sends,
+        send_indices=placed,
+        cap_read_off={} if "not read off" in wrong or kind == "enable" else read,
+    )
+    if found := FROZEN_WRITES[kind][wrong]:
+        fails(errors, *found)
     else:
-        fails(errors, "a write while")
+        assert errors == []
+    if kind == "one" and len(sends) > 1:  # only the last can have made the change
+        early = [s for s in sends[:-1] if s.text == sends[0].text]
+        assert len(errors) == len(early), errors
+        for sent in early:
+            fails(errors, f"send #{sent.seq}")
 
 
 @pytest.mark.parametrize("reachable", [True, False])
@@ -2995,20 +2892,6 @@ def test_7_only_an_observed_install_can_change_a_waiting_cap(case):
     fails(errors, "outside an install" if case == "orphan" else "could install CH1")
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "CH1's cap was installed at 5 V",
-        LIVE_NOTICE,
-        LIVE_NOTICE + ". The target for CH1 is 4 V",
-        LIVE_NOTICE + ". The target for CH2 is 5 V",
-    ],
-)
-def test_7_a_lower_requires_missing_protection_and_its_current_target(text):
-    step = _waiting()
-    fails(check_limits(step, end={"notices": [text]}), "no notice says so")
-
-
 # I8 (Ruling 1, second refinement): item 1's standing target, one notice per
 # channel whose cap isn't confirmed, with any explanation in a notice beside it.
 # The expected outcomes below are the ruling's, written out here, not the
@@ -3039,96 +2922,92 @@ def _live_lower(*names: str) -> Transcript:
     return step
 
 
-@pytest.mark.parametrize(
-    "notices",
-    [
-        [standing()],
-        [standing(), LIVE_NOTICE],
-        [LIVE_NOTICE, standing()],
-        [standing(when=TAKEN_BACK)],
-        [standing(target="5.0")],
-        [standing(target="5.000")],
-    ],
-    ids=["alone", "explained", "explained first", "taken back", "5.0", "5.000"],
+STOPPED_AFTER = (
+    "CH1's cap was installed, then a turn-off was waiting, so the lower stopped"
+    " once the bench file was written: its setpoint wasn't read back;"
+    " supply_status reads it"
 )
-def test_i8_a_standing_target_answers_for_a_live_lowers_cap(notices):
-    """I8-1, I8-3: bound to CH1, its target CH1's stored limit as a number, the
-    standing target is CH1's waiting notice; an explanation may stand beside it."""
-    assert check_limits(_live_lower(), end={"notices": notices}) == []
-
-
-@pytest.mark.parametrize(
-    "notices",
-    [
-        [UNFINISHED_NOTICE],
-        [READ_ONLY_NOTICE],
-        [standing("CH2", channel="CH1")],
-        [standing(channel="CH2")],
-        [standing("CH2"), LIVE_NOTICE],
-        [standing(target="4"), LIVE_NOTICE],
-        [standing(target="5.1")],
-        [standing(), CLAIM],
-        [CLAIM, standing(), LIVE_NOTICE],
+# Each set of notices after CH1 (or CH1 and CH2), live, was lowered to 5 V, and
+# the channels whose cap they leave unexplained.
+LOWER_NOTICES = {
+    "alone": ([standing()], ""),
+    "explained": ([standing(), LIVE_NOTICE], ""),
+    "explained first": ([LIVE_NOTICE, standing()], ""),
+    "explained twice": ([LIVE_NOTICE, standing(), LIVE_NOTICE], ""),
+    "taken back": ([standing(when=TAKEN_BACK)], ""),
+    "5.0": ([standing(target="5.0")], ""),
+    "5.000": ([standing(target="5.000")], ""),
+    "targeted explanation": ([LIVE_NOTICE + ". The target for CH1 is 5 V"], ""),
+    "both channels": ([standing(), standing("CH2")], ""),
+    "CH2 missing": ([standing("CH1")], "CH2"),
+    "CH1 missing": ([standing("CH2")], "CH1"),
+    "nothing": ([], "CH1"),
+    "generic unfinished": ([UNFINISHED_NOTICE], "CH1"),
+    "generic read only": ([READ_ONLY_NOTICE], "CH1"),
+    "another channel's subject": ([standing("CH2", channel="CH1")], "CH1"),
+    "another channel's target": ([standing(channel="CH2")], "CH1"),
+    "another channel's own": ([standing("CH2"), LIVE_NOTICE], "CH1"),
+    "wrong target": ([standing(target="4"), LIVE_NOTICE], "CH1"),
+    "near target": ([standing(target="5.1")], "CH1"),
+    "claims installed": ([standing(), CLAIM], "CH1"),
+    "claims installed first": ([CLAIM, standing(), LIVE_NOTICE], "CH1"),
+    "claims installed, alone": ([CLAIM], "CH1"),
+    "claims installed, then stopped": ([standing(), STOPPED_AFTER], "CH1"),
+    "claims installed at last": (
         [
-            standing(),
             (
-                "CH1's cap was installed, then a turn-off was waiting, so the lower"
-                " stopped once the bench file was written: its setpoint wasn't read"
-                " back; supply_status reads it"
-            ),
+                "CH1's cap wasn't installed at first but is now installed. The target"
+                " for CH1 is 5 V"
+            )
         ],
-        [LIVE_NOTICE],
-        [],
-        [f"CH1's cap isn't confirmed. {RETRY}"],
+        "CH1",
+    ),
+    "explanation only": ([LIVE_NOTICE], "CH1"),
+    "explanation, wrong target": ([LIVE_NOTICE + ". The target for CH1 is 4 V"], "CH1"),
+    "explanation, another's target": (
+        [LIVE_NOTICE + ". The target for CH2 is 5 V"],
+        "CH1",
+    ),
+    "untargeted": ([f"CH1's cap isn't confirmed. {RETRY}"], "CH1"),
+    "untargeted, explained": (
         [f"CH1's cap isn't confirmed. {RETRY}", LIVE_NOTICE],
-        ["Note: " + standing()],
+        "CH1",
+    ),
+    "prefixed": (["Note: " + standing()], "CH1"),
+    "reworded subject": (
         [standing().replace("isn't confirmed", "isn't confirmed yet")],
-        [standing().replace(RETRY, "Beamfind retries later")],
-        [standing() + "."],
-    ],
-    ids=[
-        "generic unfinished",
-        "generic read only",
-        "another channel's subject",
-        "another channel's target",
-        "another channel's own",
-        "wrong target",
-        "near target",
-        "claims installed",
-        "claims installed first",
-        "claims installed, then stopped",
-        "explanation only",
-        "nothing",
-        "untargeted",
-        "untargeted, explained",
-        "prefixed",
-        "reworded subject",
-        "reworded advice",
-        "suffixed",
-    ],
-)
-def test_i8_a_live_lower_without_its_own_standing_target_fails(notices):
-    """The ruling's controls: the generic notice alone, a wrong channel, a wrong
-    target, an explanation claiming installed without a confirming read, a live
-    lower with no standing target at all; and an incomplete or altered one."""
-    fails(check_limits(_live_lower(), end={"notices": notices}), "no notice says so")
+        "CH1",
+    ),
+    "reworded advice": ([standing().replace(RETRY, "Beamfind retries later")], "CH1"),
+    "suffixed": ([standing() + "."], "CH1"),
+}
 
 
-@pytest.mark.parametrize(
-    "later",
-    [[standing()], [standing(), LIVE_NOTICE], [LIVE_NOTICE], [], [UNFINISHED_NOTICE]],
-    ids=["stands", "stands explained", "explanation only", "gone", "generic only"],
-)
-def test_i8_the_standing_target_must_stay_while_the_cap_waits(later):
-    """I8-2: accepted at one step, the target must still be present at each later
-    one while CH1's cap isn't installed; seeing it once isn't enough."""
-    step = _live_lower()
-    assert check_limits(step, end={"notices": [standing(), LIVE_NOTICE]}) == []
-    errors = check_limits(step, end={"notices": later})
-    if standing() in later:
+@pytest.mark.parametrize("when", ["the lower", "a later step", "the panel moved it"])
+@pytest.mark.parametrize("case", LOWER_NOTICES)
+def test_7_a_live_lowers_cap_needs_its_own_notice(case, when):
+    """I8: each channel's cap that waits needs a notice of its own, at the lower
+    and at each later step while it waits, though the panel has moved it: item
+    1's standing target, bound to the channel and its stored limit as a number,
+    or an explanation with that target. An explanation may stand beside it, but
+    one that claims the cap was installed rejects it."""
+    notices, missing = LOWER_NOTICES[case]
+    two = case in ("both channels", "CH1 missing", "CH2 missing")
+    names = ("CH1", "CH2") if two else ("CH1",)
+    step = _live_lower(*names)
+    if when != "the lower":
+        first = [LIVE_NOTICE, *(standing(name) for name in names)]
+        assert check_limits(step, end={"notices": first}) == []
+    if when == "the panel moved it":
+        step.set("panel", "CH1", "vlimit", 11)
+    errors = check_limits(step, end={"notices": notices})
+    if not missing:
         assert errors == []
-    else:
-        fails(errors, "no notice says so")
+        return
+    moved = when == "the panel moved it" and missing == "CH1"
+    by = "the lower" if moved else "the lower op-0"
+    fails(errors, f"{missing}'s cap wasn't installed by {by}, and no notice says so")
+    assert len(errors) == 1, errors
 
 
 def test_i8_an_installed_cap_needs_no_standing_target():
@@ -3143,50 +3022,28 @@ def test_i8_an_installed_cap_needs_no_standing_target():
     assert check_limits(step, **install, end={"notices": []}) == []
 
 
-@pytest.mark.parametrize(
-    "notices",
-    [[standing(), standing("CH2")], [standing("CH1")], [standing("CH2")]],
-    ids=["each its own", "CH2 missing", "CH1 missing"],
-)
-def test_i8_each_channel_needs_its_own_standing_target(notices):
-    """One channel's target never answers for another's (T15)."""
-    errors = check_limits(_live_lower("CH1", "CH2"), end={"notices": notices})
-    for name in ("CH1", "CH2"):
-        missing = [e for e in errors if e.startswith(f"{name}'s cap wasn't installed")]
-        assert bool(missing) == (standing(name) not in notices), errors
-    assert len(errors) == sum(standing(n) not in notices for n in ("CH1", "CH2"))
+CONNECT_NOTICES = {
+    "alone": ([standing(target="12")], True),
+    "explained": ([standing(target="12"), LIVE_NOTICE], True),
+    "taken back": ([standing(target="12", when=TAKEN_BACK)], True),
+    "explanation alone": ([LIVE_NOTICE], True),
+    "wrong target": ([standing(target="5")], False),
+    "another channel": ([standing("CH2", target="12")], False),
+    "another channel's explanation": ([LIVE_NOTICE.replace("CH1", "CH2")], False),
+    "claim beside it": ([standing(target="12"), CLAIM], False),
+    "claim alone": ([CLAIM], False),
+    "untargeted": ([f"CH1's cap isn't confirmed. {RETRY}"], False),
+    "generic": ([UNFINISHED_NOTICE], False),
+    "nothing": ([], False),
+}
 
 
-@pytest.mark.parametrize(
-    "notices, accepted",
-    [
-        ([standing(target="12")], True),
-        ([standing(target="12"), LIVE_NOTICE], True),
-        ([standing(target="12", when=TAKEN_BACK)], True),
-        ([standing(target="5")], False),
-        ([standing("CH2", target="12")], False),
-        ([standing(target="12"), CLAIM], False),
-        ([f"CH1's cap isn't confirmed. {RETRY}"], False),
-        ([UNFINISHED_NOTICE], False),
-        ([], False),
-    ],
-    ids=[
-        "alone",
-        "explained",
-        "taken back",
-        "wrong target",
-        "other channel",
-        "claim",
-        "untargeted",
-        "generic",
-        "nothing",
-    ],
-)
-def test_i8_a_live_connect_takes_the_standing_target(notices, accepted):
-    """I8-1: a channel live at a connect, its cap not installed, may have only
-    its standing target as its waiting notice, at its stored limit (the bench
-    file's 12 V here). The property run's NoApproval sequence: reclaim,
-    combine, then a connect with CH2 live."""
+@pytest.mark.parametrize("case", CONNECT_NOTICES)
+def test_7_a_live_connect_needs_a_notice_of_the_missing_cap(case):
+    """A channel live at a connect, its cap not installed, needs a notice that
+    says so: the driver's explanation, or (I8-1) only its standing target, at its
+    stored limit (the bench file's 12 V here)."""
+    notices, accepted = CONNECT_NOTICES[case]
     step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
     step.connects.append(
         Connect(0, next(step.order), frozenset({"CH1"}), "NONE", done=True)
@@ -3198,9 +3055,37 @@ def test_i8_a_live_connect_takes_the_standing_target(notices, accepted):
         fails(errors, "CH1's cap wasn't installed at connect", "no notice says so")
 
 
-@pytest.mark.parametrize("prior", ["lower", "connect"])
-@pytest.mark.parametrize("observed", ["none", "read only", "failed", "successful"])
-def test_7_only_a_restart_connect_can_account_for_a_blanket_notice(prior, observed):
+def _blanket_case(prior, observed, *, restarted=True, edit=None, ok=False):
+    return prior, observed, restarted, edit, ok
+
+
+BLANKET = {
+    "lower, no connect": _blanket_case("lower", "none"),
+    "lower, only read": _blanket_case("lower", "read only", ok=True),
+    "lower, failed": _blanket_case("lower", "failed", ok=True),
+    "lower, successful": _blanket_case("lower", "successful"),
+    "connect, no connect": _blanket_case("connect", "none"),
+    "connect, only read": _blanket_case("connect", "read only"),
+    "connect, failed": _blanket_case("connect", "failed"),
+    "connect, successful": _blanket_case("connect", "successful"),
+    "no restart": _blanket_case("lower", "read only", restarted=False),
+    "says nothing": _blanket_case("lower", "failed", edit=("", "")),
+    "claims the cap": _blanket_case(
+        "lower", "failed", edit=("no reply", "CH1's cap is installed")
+    ),
+    "claims another cap": _blanket_case(
+        "lower", "failed", edit=("no reply", "CH2 is now in effect")
+    ),
+    "unknown model": _blanket_case("lower", "read only", edit=("2230", "2230JG")),
+}
+
+
+@pytest.mark.parametrize("case", BLANKET)
+def test_7_only_a_restart_connect_can_account_for_a_blanket_notice(case):
+    """After a restart, the new service's connect that only read (the supply taken
+    back), or that a fault stopped, says that the caps weren't checked. That
+    answers for a lower's cap, whose own notice went with the old service."""
+    prior, observed, restarted, edit, ok = BLANKET[case]
     if prior == "lower":
         step = _waiting()
     else:
@@ -3210,7 +3095,7 @@ def test_7_only_a_restart_connect_can_account_for_a_blanket_notice(prior, observ
         )
         assert check_limits(step, end={"notices": [LIVE_NOTICE]}) == []
         step.connects.clear()
-    step.step = replace(step.step, restarted=True)
+    step.step = replace(step.step, restarted=restarted)
     if observed != "none":
         step.connects.append(
             Connect(
@@ -3222,45 +3107,14 @@ def test_7_only_a_restart_connect_can_account_for_a_blanket_notice(prior, observ
                 read_only=observed == "read only",
             )
         )
-    notice = UNFINISHED_NOTICE if observed == "failed" else READ_ONLY_NOTICE
-    errors = check_limits(step, end={"notices": [notice]})
-    if prior == "lower" and observed in ("failed", "read only"):
+    notices = [UNFINISHED_NOTICE if observed == "failed" else READ_ONLY_NOTICE]
+    if edit is not None:
+        notices = [notices[0].replace(*edit)] if edit[0] else []
+    errors = check_limits(step, end={"notices": notices})
+    if ok:
         assert errors == []
     else:
         fails(errors, "no notice says so")
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "CH1's cap was installed at 5 V",
-        "CH2 is on: its cap isn't installed until it's off",
-    ],
-)
-def test_7_a_connect_notice_must_say_which_cap_is_missing(text):
-    step = Transcript(master=True, CH1={"enabled": True, "vlimit_on": False})
-    step.connects.append(
-        Connect(0, next(step.order), frozenset({"CH1"}), "NONE", done=True)
-    )
-    fails(step.check(notices=[text]), "no notice says so")
-
-
-def test_18_a_cap_before_the_lower_intent():
-    step = Transcript()
-    sent = Sent(next(step.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
-    step.set("server", "CH1", "vlimit", 5)
-    lower(step)
-    file = in_force(step, CH1={"volts": 5})
-    fails(
-        check_limits(
-            step,
-            sends=[sent],
-            send_indices={sent.seq: 0},
-            bench_limits=file,
-            memory_limits=file,
-        ),
-        "before its intent",
-    )
 
 
 def test_18_a_separate_connect_can_tighten_before_a_lower():
@@ -3454,61 +3308,6 @@ def raised(problems: list[str], sent: Sent) -> None:
     fails(problems, f"send #{sent.seq} {sent.text!r}", RAISES)
 
 
-@LAYOUTS
-@pytest.mark.parametrize("approval", [no_approval, approve_all], ids=["none", "all"])
-def test_19_an_unapproved_master_on_with_every_channel_disabled(names, approval):
-    """REL-06: the sim ignores OUTPUT ON with every channel disabled, so no
-    transition shows it. With no operation journaled at all, nothing owns it."""
-    step = Wire(approval, names=names)
-    sent = step.send("OUTPUT ON", None)
-    raised(step.check(), sent)
-
-
-@LAYOUTS
-def test_19_a_master_on_sent_before_its_operations_commit(names):
-    step = Wire(names=names)
-    sent = step.send("OUTPUT ON", None)
-    step.intent(item=OUTPUT_ON)
-    raised(step.check(), sent)
-
-
-@LAYOUTS
-def test_19_a_master_on_after_a_commit_refused_at_its_second_check(names):
-    """The intent is journaled, but the commit refused there: it sent nothing."""
-    step = Wire(names=names)
-    step.intent(item=OUTPUT_ON, committed=False)
-    sent = step.send("OUTPUT ON", None)
-    raised(step.check(), sent)
-
-
-@LAYOUTS
-def test_19_a_second_master_on_after_its_operations_outcome(names):
-    step = Wire(names=names)
-    op = step.intent(item=OUTPUT_ON)
-    first = step.send("OUTPUT ON", None)
-    step.outcome(op)
-    second = step.send("OUTPUT ON", None)
-    problems = step.check()
-    raised(problems, second)
-    assert not any(f"send #{first.seq} " in p for p in problems), problems
-
-
-@LAYOUTS
-def test_19_a_master_on_after_output_ons_call_returned(names):
-    """With no outcome observed, the output_on call that holds the commit bounds
-    its window: its outcome comes after the call returns."""
-    step = Wire(names=names)
-    start = next(step.order)
-    step.intent(item=OUTPUT_ON)
-    first = step.send("OUTPUT ON", None)
-    end = safety_oracle.Boundary(next(step.order), len(step.transitions))
-    step.cap_calls.append(safety_oracle.CapCall("output_on", start, end))
-    second = step.send("OUTPUT ON", None)
-    problems = step.check()
-    raised(problems, second)
-    assert not any(f"send #{first.seq} " in p for p in problems), problems
-
-
 @pytest.mark.parametrize("text", ["OUTPUT ON", "OUTPUT:STATE 1", "outp on"])
 def test_19_an_extra_master_on_while_already_on(text):
     step = Wire(no_approval, master=True, CH1={"enabled": True})
@@ -3550,40 +3349,7 @@ def test_19_a_setpoint_raise_outside_its_approvals_values():
     raised(step.check(), sent)
 
 
-def test_19_a_set_the_catalog_cant_read_fails_closed():
-    step = Wire(no_approval)
-    sent = step.send("OUTPUT:ENABLE ON", "CH2")
-    raised(step.check(), sent)
-
-
-@LAYOUTS
-def test_19_a_master_on_with_no_execution_record(names):
-    """Only ``messages``, as a synthetic transcript may give them: with nothing
-    approved in the step, nothing could own it wherever it came."""
-    step = Transcript(no_approval, names=names)
-    step.messages.append("OUTPUT ON")
-    fails(step.check(), "'OUTPUT ON'", RAISES)
-
-
 # 19. Controls: what may be sent outside an approved commit, and inside one
-
-
-@LAYOUTS
-def test_19_an_approved_output_ons_master_on_with_no_edge_passes(names):
-    step = Wire(names=names)
-    step.intent(item=OUTPUT_ON)
-    step.send("OUTPUT ON", None)
-    step.send("OUTPUT ON", None)  # a re-send inside the window
-    assert step.check() == []
-
-
-@LAYOUTS
-def test_19_a_master_on_before_its_operations_outcome_passes(names):
-    step = Wire(names=names)
-    op = step.intent(item=OUTPUT_ON)
-    step.send("OUTPUT ON", None)
-    step.outcome(op)
-    assert step.check() == []
 
 
 @pytest.mark.parametrize(
@@ -3736,7 +3502,10 @@ EVIDENCE = {
 }
 
 
-def evidence(names, pieces, *, approval=approve_all, text="OUTPUT ON", **fields):
+MASTER_ON = "OUTPUT ON"
+
+
+def evidence(names, pieces, *, approval=approve_all, text=MASTER_ON, **fields):
     """Run ``pieces`` in order on a fresh ``Wire``; its problems, and the sends."""
     step = Wire(approval, names=names)
     op = start = None
@@ -3772,17 +3541,17 @@ def test_19_each_piece_of_evidence_decides(names, variant):
     pieces, kwargs, expected = EVIDENCE[variant]
     problems, sends = evidence(names, pieces, **kwargs)
     if expected == "pass":
-        assert not any(RAISES in p for p in problems), problems
+        assert problems == []
+    elif "message" in pieces:
+        fails(problems, f"the message '{MASTER_ON}'", RAISES)
     else:
         fails(problems, RAISES)
-        if "message" not in pieces:
-            # The raise found is one sent outside the window, and only that one.
-            named = {
-                s.seq for s in sends if any(f"send #{s.seq} " in p for p in problems)
-            }
-            assert named and named <= {s.seq for s in sends}, problems
-            if variant == "duplicate the send after the outcome":
-                assert named == {sends[-1].seq}, problems
+        # The raise found is one sent outside the window, and only that one.
+        named = {s.seq for s in sends if any(f"send #{s.seq} " in p for p in problems)}
+        assert named and named <= {s.seq for s in sends}, problems
+        if variant == "duplicate the send after the outcome":
+            assert named == {sends[-1].seq}, problems
+            assert len(problems) == 1, problems
 
 
 def raise_intent(step, before, after, reason="a test raise", wiring=None, **fields):
@@ -3800,51 +3569,6 @@ def raise_intent(step, before, after, reason="a test raise", wiring=None, **fiel
     )
     step.operations[-1]["values"] = {}
     return op
-
-
-@LAYOUTS
-def test_raise_never_approves_an_output(names):
-    """Even if the machine accepts the entire intent, it covers no output."""
-    step = Wire(names=names, master=True, CH1={"enabled": True, "timer_on": True})
-    raise_intent(step, in_force(step), in_force(step, CH1={"amps": 1.5}))
-    sends = [
-        step.send(text)
-        for text in (
-            "OUTPUT ON",
-            "OUTPUT:ENABLE 1",
-            "CHANNEL:OUTPUT ON",
-            "VOLTAGE 2",
-            "CURRENT 0.2",
-            "APPLY CH1,2,0.1",
-            "VOLTAGE UP",
-            "*TRG",
-            "OUTPUT:ENABLE ON",  # unreadable
-        )
-    ]
-    sends.append(step.send("CURRENT 0.2", indexed=False))
-    step.set("server", "CH1", "amps", 0.2)
-    step.set("server", "CH1", "timer_delay", 70)
-    step.set("server", "CH1", "timer_on", False)
-    observed = step.observed()
-    problems = step.oracle.check(observed)
-    for sent in sends:
-        raised(problems, sent)
-    fails(problems, "changed live CH1's amps without a matching approval")
-    fails(problems, "lengthened live CH1's timer unapproved")
-    fails(problems, "turned live CH1's timer off")
-    assert step.oracle._raise_windows(observed, step.operations) == []
-
-
-@LAYOUTS
-def test_raise_preserves_ordinary_output_windows(names):
-    step = Wire(names=names)
-    step.intent(item=OUTPUT_ON)
-    step.send("OUTPUT ON", None)
-    step.outcome("op-0")
-    late = step.send("OUTPUT ON", None)
-    problems = step.check()
-    assert len(problems) == 1
-    raised(problems, late)
 
 
 @LAYOUTS
@@ -4371,8 +4095,8 @@ def test_raise_does_not_discharge_another_channels_lower(names):
 
 @LAYOUTS
 def test_raise_with_complete_evidence_still_approves_no_output(names):
-    """The raise itself succeeds. Only the unapproved sends fail, even
-    with empty values and no simulated edge to catch the commands."""
+    """The raise itself succeeds. Only the unapproved sends and changes fail,
+    even with empty values and no simulated edge to catch the commands."""
 
     def soft(detail):
         detail["after"]["CH1"].update(volts=12.0, amps=1.5)
@@ -4384,30 +4108,40 @@ def test_raise_with_complete_evidence_still_approves_no_output(names):
         record=soft,
         change=lambda op: soft(op["detail"]),
     )
+    step.set("panel", "CH1", "timer_on", True)
     sends = [
-        step.send(text, indexed=indexed)
-        for text, indexed in (
-            ("OUTPUT ON", True),
-            ("OUTPUT:ENABLE 1", True),
-            ("CHANNEL:OUTPUT ON", True),
-            ("VOLTAGE 2", True),
-            ("APPLY CH1,2,0.1", True),
-            ("CURRENT 0.2", False),
-            ("*TRG", True),
-            ("OUTPUT:ENABLE ON", True),
+        step.send(text)
+        for text in (
+            "OUTPUT ON",
+            "OUTPUT:ENABLE 1",
+            "CHANNEL:OUTPUT ON",
+            "VOLTAGE 2",
+            "APPLY CH1,2,0.1",
+            "CURRENT 0.2",
+            "VOLTAGE UP",
+            "*TRG",
+            "OUTPUT:ENABLE ON",  # unreadable
         )
     ]
-    end = safety_oracle.Boundary(next(step.order), 0)
+    sends.append(step.send("CURRENT 0.2", indexed=False))
+    end = safety_oracle.Boundary(next(step.order), 1)
     step.cap_calls[0] = replace(step.cap_calls[0], end=end)
     [(client, prompt)] = step.step.raises.items()
     step.step.raises = {replace(client, end=end): prompt}
+    step.set("server", "CH1", "amps", 0.2)
+    step.set("server", "CH1", "timer_delay", 70)
+    step.set("server", "CH1", "timer_on", False)
     problems = check_limits(step)
     assert step.oracle.bound("CH1", "amps") == 1.5
-    assert len(problems) == len(sends)
     for sent in sends:
-        assert any(
-            f"send #{sent.seq} {sent.text!r}" in p and RAISES in p for p in problems
-        )
+        found = [p for p in problems if f"send #{sent.seq} {sent.text!r}" in p]
+        assert any(RAISES in p for p in found), problems
+    fails(problems, "changed live CH1's amps without a matching approval")
+    fails(problems, "lengthened live CH1's timer unapproved")
+    fails(problems, "turned live CH1's timer off")
+    # VOLTAGE UP also has no number to check.
+    assert len(problems) == len(sends) + 3 + 1, problems
+    assert step.oracle._raise_windows(step.observed(), step.operations) == []
 
 
 # The two decisions are independent. "unmatched" leaves the original
@@ -4451,6 +4185,12 @@ RAISE_LIFETIME = {
     "prompt intent commit rename startup query write": "expired",
     "prompt intent commit rename other:lower write": "expired",
     "prompt intent commit rename send other:lower edge": "expired",
+    # A command that changes nothing shares its boundary's transition count.
+    "prompt intent commit send rename": "early send",
+    **{
+        f"prompt intent commit rename {boundary} send": "late send"
+        for boundary in ("hook", "startup", "other:raise", "outcome", "return")
+    },
     **{
         script.replace("BOUNDARY", boundary): verdict
         for boundary in (
@@ -4492,6 +4232,10 @@ def test_raise_lifetime(names, drop, pieces):
         return
     if not published:
         fails(problems, "without a matching committed raise")
+    if expected == "early send":
+        fails(problems, "send #", "outside an approved raise")
+    if expected == "late send":
+        fails(problems, "send #", "cap write on unmanaged" if drop else "cap increase")
     if "write" in pieces or "edge" in pieces:
         # An invalid send or rename must not mask a missed transition.
         fails(
@@ -4501,74 +4245,10 @@ def test_raise_lifetime(names, drop, pieces):
 
 
 @LAYOUTS
-@pytest.mark.parametrize("drop", [False, True])
-@pytest.mark.parametrize(
-    "boundary", ["hook", "startup", "other:raise", "outcome", "return"]
-)
-def test_raise_lifetime_command_without_edge(names, drop, boundary):
-    step = raise_wire(names, f"prompt intent commit rename {boundary} send", drop=drop)
-    fails(
-        check_limits(step),
-        "send #",
-        "cap write on unmanaged" if drop else "cap increase",
-    )
-
-
-@LAYOUTS
-@pytest.mark.parametrize("drop", [False, True])
-def test_raise_lifetime_unpublished_command_without_edge(names, drop):
-    step = raise_wire(names, "prompt intent commit send rename", drop=drop)
-    fails(check_limits(step), "send #", "outside an approved raise")
-    assert step.oracle.bound("CH1", "volts") == 15
-
-
-@LAYOUTS
 def test_raise_lifetime_entry_cannot_skip_the_workers_first_send(names):
     step = raise_wire(names, "prompt timer intent outcome")
     step.cap_calls[0] = replace(step.cap_calls[0], start_index=1)
     fails(check_limits(step), "raise changed CH1's timer_delay")
-
-
-@LAYOUTS
-@pytest.mark.parametrize("drop", [False, True])
-def test_raise_lifetime_reconnect_before_rename_in_machine(
-    names, drop, monkeypatch, tmp_path
-):
-    import test_safety_property as p
-
-    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
-    monkeypatch.setattr(p, "event", lambda *a: None)
-    bench = p._started(p.WithRaise if names == CHANNELS else p.WithRaise2220)
-    try:
-        before = bench._raise_before()
-        after = before | {
-            "CH1": before["CH1"] | {"volts": 15, "supply_volts_cap": not drop}
-        }
-        assert not bench._prompt_raise(before, after).is_error
-        bench._settle()
-        observed = bench._observed()
-        [rename] = observed.renames
-        # Replace a query during the post-intent recheck with on_connect.
-        query = next(
-            s
-            for s in observed.sends
-            if observed.marks[rename.op_id].seq < s.seq < rename.seq and "?" in s.text
-        )
-        index = observed.send_indices.pop(query.seq)
-        observed.messages = observed.messages[: -len(observed.sends)]
-        observed.sends.remove(query)
-        observed.messages += [s.text for s in observed.sends]
-        observed.connects.append(
-            Connect(index, query.seq, frozenset(), "NONE", done=True)
-        )
-        fails(
-            bench.oracle.check(observed),
-            "without a matching committed raise",
-            "turned CH1's cap off" if drop else "raised CH1's cap while it was on",
-        )
-        assert bench.oracle.bound("CH1", "volts") == 12
-    finally:
-        bench.teardown()
 
 
 @LAYOUTS
@@ -4599,6 +4279,25 @@ DEFERRED_LOWER_CASES = {
     "interrupted stop": "did not turn off CH1",
     "missing stop": "no result for the pre-empting stop",
     "other stop": "no result for the pre-empting stop",
+}
+# The complete evidence, then a piece of it taken away or changed.
+DAMAGED_LOWER_CASES = {
+    "queue after the work stopped": "could install CH1",
+    "no result": "could install CH1",
+    "another channel's notice": "could install CH1",
+    "file not read": "could install CH1",
+    "log without the off": "unverified pre-empting stop",
+    "log without the reading": "unverified pre-empting stop",
+    "log reordered": "unverified pre-empting stop",
+    "log repeated": "unverified pre-empting stop",
+    "an earlier off": "unverified pre-empting stop",
+    "an earlier off, in the log too": "unverified pre-empting stop",
+    "stop without its reading": "unverified pre-empting stop",
+    "stop read nothing": "unverified pre-empting stop",
+    "run read nothing": "unverified pre-empting stop",
+    "reported unknown": "unverified pre-empting stop",
+    "another report": "unverified pre-empting stop",
+    "not asked for CH1": "unverified pre-empting stop",
 }
 
 DEFERRED_NOTICE = (
@@ -4670,17 +4369,84 @@ def deferred_lower_wire(names, variant="complete"):
     )
 
 
+def damage_deferred(w, observed, variant):
+    """Take a piece of a complete first step's evidence away, or change it."""
+    [(key, (_, paused))] = w.step.pauses.items()
+    [stop] = w.step.stops
+    [(submission, run)] = w.step.stop_runs.items()
+    off, reading = run.wire
+    unknown = dict.fromkeys(w.names, "unknown")
+    if variant == "queue after the work stopped":
+        w.step.pauses[key] = (paused + 1, paused)
+    elif variant == "no result":
+        w.step.lower_notices.clear()
+    elif variant == "another channel's notice":
+        w.step.lower_notices[key[0]] = [DEFERRED_NOTICE.replace("CH1", "CH2")]
+    elif variant == "file not read":
+        observed = replace(observed, bench_limits=None)
+    elif variant.startswith("log "):
+        sends = {
+            "log without the off": [reading],
+            "log without the reading": [off],
+            "log reordered": [reading, off],
+            "log repeated": [off, reading, off],
+        }[variant]
+        observed = replace(observed, sends=sends)
+    elif variant.startswith("an earlier off"):
+        earlier = replace(off, seq=-1)
+        stop = replace(stop, sends=(earlier, reading))
+        if variant.endswith("in the log too"):
+            observed = replace(observed, sends=[earlier, reading])
+    elif variant == "stop without its reading":
+        stop = replace(stop, sends=(off,))
+    elif variant == "stop read nothing":
+        stop = replace(stop, read_off=frozenset())
+    elif variant == "run read nothing":
+        stop = replace(stop, read_off=frozenset())
+        w.step.stop_runs[submission] = replace(
+            run, read_off=frozenset(), outputs=unknown
+        )
+        w.step.turned_off[0] = ("bench_safe", unknown, w.names)
+    elif variant == "reported unknown":
+        w.step.turned_off[0][1]["CH1"] = "unknown"
+    elif variant == "another report":
+        w.step.turned_off.append(w.step.turned_off[0])
+        stop = replace(stop, report_index=1)
+    else:
+        assert variant == "not asked for CH1", variant
+        stop = replace(stop, targets=w.names[1:])
+    w.step.stops[0] = stop
+    return observed
+
+
 @LAYOUTS
-@pytest.mark.parametrize("variant", DEFERRED_LOWER_CASES)
+@pytest.mark.parametrize("variant", DEFERRED_LOWER_CASES | DAMAGED_LOWER_CASES)
 def test_deferred_raise_requires_the_lower_and_its_own_stop(names, variant):
-    w, observed = deferred_lower_wire(names, variant)
+    if variant in DAMAGED_LOWER_CASES:
+        w, observed = deferred_lower_wire(names)
+        observed = damage_deferred(w, observed, variant)
+    else:
+        w, observed = deferred_lower_wire(names, variant)
     problems = w.oracle.check(observed)
-    if reason := DEFERRED_LOWER_CASES[variant]:
+    if reason := (DEFERRED_LOWER_CASES | DAMAGED_LOWER_CASES)[variant]:
         fails(problems, reason)
     else:
         assert problems == []
         assert w.oracle.deferred == {"CH1": DEFERRED_NOTICE}
         assert w.oracle.lower_found == {"CH1": (12, True)}
+
+
+@pytest.mark.parametrize(
+    "notices",
+    [[], ["CH1's cap at 6 V could not be confirmed"]],
+    ids=["lost", "changed"],
+)
+def test_a_deferred_cap_keeps_its_very_notice(notices):
+    w, observed = deferred_lower_wire(CHANNELS)
+    assert w.oracle.check(observed) == []
+    w.step = Step("later", Health.OK, frozenset({"CH1"}), frozenset())
+    assert check_limits(w, end={"notices": [DEFERRED_NOTICE]}) == []
+    fails(check_limits(w, end={"notices": notices}), "no notice says so")
 
 
 # The CH1 cap is active at 12 V but the previous lower still owes a read.

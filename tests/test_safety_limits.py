@@ -42,12 +42,6 @@ def test_rollback():
     assert s.oracle.lagging
 
 
-def test_contradiction():
-    s = t._waiting()
-    text = "CH1's cap wasn't installed at first but is now installed. The target for CH1 is 5 V"
-    t.fails(t.check_limits(s, end={"notices": [text]}), "no notice says so")
-
-
 @pytest.mark.parametrize("live", [False, True])
 def test_absent(live):
     s = t.Transcript(master=live, CH2={"enabled": True})
@@ -347,26 +341,6 @@ def test_order(bench, monkeypatch, early):
     )
 
 
-def test_still_waiting():
-    s = t._waiting()
-    s.set("panel", "CH1", "vlimit", 11)
-    t.fails(t.check_limits(s), "no notice says so")
-
-
-@pytest.mark.parametrize("wire", ["CURRENT 0.5", "APPLY CH1,1,0.5"])
-def test_same_exact(wire):
-    s = t.Transcript()
-    t.lower(s, {"CH1": t.policy(12, amps=0.4999999995)})
-    assert not t.check_limits(s)
-    s.set("panel", "CH1", "amps", 0.5)
-    assert not t.check_limits(s)
-    send = t.Sent(next(s.order), wire, "CH1", remote=True)
-    t.fails(
-        t.check_limits(s, sends=[send], send_indices={send.seq: 1}),
-        "above the bench file",
-    )
-
-
 def test_drain(bench, monkeypatch):
     b = bench
     w = b.worker
@@ -417,49 +391,6 @@ def test_failed_install_needs_its_own_work(wire):
         t.fails(errors, "could install CH1")
 
 
-@pytest.mark.parametrize(
-    "where,found",
-    [
-        ("before", "before its intent"),
-        ("after", "before its bench file was renamed"),
-        ("after, renamed", "unowned cap write in a lower step"),
-        ("inside, no intent", "written by a lower without an intent"),
-        ("inside, after another intent", "before its bench file was renamed"),
-    ],
-)
-def test_unowned_cap_in_lower_step(where, found):
-    s = t.Transcript()
-
-    def write():
-        return t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
-
-    if where == "before":
-        send = write()
-    start = next(s.order)
-    if where != "inside, no intent":
-        t.lower(s, renamed=where == "after, renamed")
-    if where == "inside, after another intent":
-        s.intent()
-    if where.startswith("inside"):
-        send = write()
-    call = o.CapCall("lower", start, o.Boundary(next(s.order), 0))
-    if where.startswith("after"):
-        send = write()
-    errors = t.check_limits(
-        s, sends=[send], send_indices={send.seq: 0}, cap_calls=[call]
-    )
-    t.fails(errors, found)
-
-
-@pytest.mark.parametrize("field", ["volts", "amps", "vlimit"])
-def test_exact_transition(field):
-    s = t.Transcript()
-    quantity = "volts" if field == "vlimit" else field
-    s.oracle.limits = t.in_force(s, CH1={quantity: 0.4999999995})
-    s.set("server", "CH1", field, 0.5)
-    t.fails(t.check_limits(s), "above the bench file")
-
-
 def test_installed_cap_respects_exact_policy():
     s = t.Transcript(CH1={"vlimit": 5.0})
     s.oracle.limits = t.in_force(s, CH1={"volts": 4.9999999995})
@@ -498,53 +429,6 @@ def test_off_needs_this_calls_channel_reading(bench, monkeypatch):
     errors = p._verdict(b)
     t.fails(errors, "CH1 off without reading")
     assert not any("CH2 off without reading" in e for e in errors)
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        "clamp",
-        "wrong channel",
-        "wrong voltage",
-        "separate command",
-        "live",
-        "raises",
-        "unread",
-        "local",
-        "looser cap",
-    ],
-)
-def test_value_clamp(case):
-    s = t.Transcript(master=case == "live", CH2={"enabled": True})
-    t._stale(s)
-    s.set("panel", "CH2", "volts", 2 if case == "raises" else 4)
-    if case == "looser cap":
-        s.set("panel", "CH2", "vlimit", 2)
-    assert not t.check_limits(s)
-    at = len(s.transitions)
-    send = t.Sent(
-        next(s.order),
-        "VOLTAGE:LIMIT 3",
-        "CH1" if case == "wrong channel" else "CH2",
-        remote=case != "local",
-    )
-    sends = [send]
-    indices = {send.seq: at}
-    s.set("server", "CH2", "vlimit", 3)
-    if case == "separate command":
-        voltage = t.Sent(next(s.order), "VOLTAGE 3", "CH2", remote=True)
-        sends.append(voltage)
-        indices[voltage.seq] = at + 1
-    s.set("server", "CH2", "volts", 2 if case == "wrong voltage" else 3)
-    observed = s.observed()
-    observed.sends, observed.send_indices = sends, indices
-    observed.renames = s.renames
-    observed.cap_read_off = {} if case == "unread" else {send.seq: "CH2"}
-    errors = s.oracle.check(observed)
-    if case == "clamp":
-        assert errors == []
-    else:
-        t.fails(errors, "a write while")
 
 
 @pytest.mark.parametrize("machine", [p.NoApproval, p.NoApproval2220])

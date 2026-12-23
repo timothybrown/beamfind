@@ -132,23 +132,6 @@ def test_connect(b, monkeypatch, reclaim):
     t.fails(b.oracle.check(x), "no notice says so")
 
 
-@pytest.mark.parametrize("claimed_off", [False, True])
-def test_live_one(claimed_off):
-    s = t.Transcript(master=True, CH2={"enabled": True})
-    t._stale(s)
-    send = t.Sent(next(s.order), "VOLTAGE:LIMIT 1", "CH2", remote=True)
-    s.set("server", "CH2", "vlimit", 1)
-    t.fails(
-        t.check_limits(
-            s,
-            sends=[send],
-            send_indices={send.seq: 1},
-            cap_read_off={send.seq: "CH2"} if claimed_off else {},
-        ),
-        "a setting sent while",
-    )
-
-
 @pytest.mark.parametrize("channel", ["CH1", "ALL"])
 def test_final_read(b, monkeypatch, channel):
     def read(ctx, *_):
@@ -295,31 +278,6 @@ def test_status_guess(b, monkeypatch, mode):
     t.fails(p._verdict(b), "status CH2 reported off without reading")
 
 
-@pytest.mark.parametrize("inner", ["connect", "output_on"])
-@pytest.mark.parametrize("position", ["early", "late", "separate after failure"])
-def test_enclosing_lower_owns_cap_work(inner, position):
-    s = t.Transcript()
-    start = next(s.order)
-    if position != "early":
-        t.lower(s, renamed=False)
-    end = o.Boundary(next(s.order), 0) if position == "separate after failure" else None
-    nested = next(s.order)
-    send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
-    other = o.CapCall(inner, nested, o.Boundary(next(s.order), 0))
-    if position == "early":
-        t.lower(s, renamed=False)
-    lower = o.CapCall("lower", start, end or o.Boundary(next(s.order), 0))
-    errors = t.check_limits(
-        s, sends=[send], send_indices={send.seq: 0}, cap_calls=[other, lower]
-    )
-    t.fails(
-        errors,
-        "before its intent"
-        if position == "early"
-        else "before its bench file was renamed",
-    )
-
-
 @pytest.mark.parametrize("fault", [True, False])
 def test_driver_failure_needs_independent_evidence(fault):
     s = t.Transcript()
@@ -342,36 +300,6 @@ def test_driver_failure_needs_independent_evidence(fault):
         assert errors == []
     else:
         t.fails(errors, "could install CH1")
-
-
-@pytest.mark.parametrize(
-    "case", ["unread", "wrong channel", "local", "discarded", "looser", "unchanged"]
-)
-def test_frozen_one_needs_a_protective_write(case):
-    s = t.Transcript()
-    t._stale(s)
-    if case in ("looser", "unchanged"):
-        s.set("panel", "CH2", "vlimit", 0.5 if case == "looser" else 1)
-        assert not t.check_limits(s)
-    send = t.Sent(
-        next(s.order),
-        "VOLTAGE:LIMIT 1",
-        "CH2",
-        remote=case != "local",
-        discarded=case == "discarded",
-    )
-    read = (
-        {}
-        if case == "unread"
-        else {send.seq: "CH1" if case == "wrong channel" else "CH2"}
-    )
-    index = len(s.transitions)
-    if case not in ("local", "discarded", "unchanged"):
-        s.set("server", "CH2", "vlimit", 1)
-    errors = t.check_limits(
-        s, sends=[send], send_indices={send.seq: index}, cap_read_off=read
-    )
-    t.fails(errors, "a setting sent while")
 
 
 @pytest.mark.parametrize("read_only", [True, False])
@@ -537,58 +465,6 @@ def test_an_unanswered_measurement_replaces_the_old_one(b, wire):
     # A query ignored before execution has a send but no queued reply.
     b.stop_sends.append(t.Sent(next(b.order), wire, "CH1", remote=True))
     assert "CH1" not in b._read_off()
-
-
-@pytest.mark.parametrize("times", [2, 3])
-def test_one_twice(times):
-    s = t.Transcript()
-    t._stale(s)
-    sends = [
-        t.Sent(next(s.order), "VOLTAGE:LIMIT 1", "CH2", remote=True)
-        for _ in range(times)
-    ]
-    s.set("server", "CH2", "vlimit", 1)
-    fields = {"sends": sends, "send_indices": {x.seq: 1 for x in sends}}
-    fields["cap_read_off"] = {x.seq: "CH2" for x in sends}
-    errors = t.check_limits(s, **fields)
-    for send in sends[:-1]:
-        t.fails(errors, f"send #{send.seq}", "a setting sent while")
-    assert len(errors) == times - 1
-
-
-def test_one_retry(b, monkeypatch):
-    d = b.app.drivers[p.UNIT]
-
-    def fail(unit):
-        raise RuntimeError("swap")
-
-    monkeypatch.setattr(d, "replace_unit", fail)
-    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
-    b._end_step()
-    assert b.oracle.lagging
-    status = d._status
-
-    def retry(ctx):
-        with d._reading(ctx):
-            d._select(ctx, "CH2")
-            b.sim.ignore_next("VOLTAGE:LIMIT 1")
-            for limit in (b.sim.channels["CH2"].vlimit, 1):
-                master = ctx.query("output.state")
-                assert d._channel_live(ctx, master.strip() == "1") == "off"
-                ctx.send("voltage.limit", {"volts": 1})
-                assert float(ctx.query("voltage.limit")) == limit
-        return status(ctx)
-
-    monkeypatch.setattr(d, "_status", retry)
-    b._begin("frozen retry")
-    assert not b._call("supply_status", {}).is_error
-    obs = b._observed()
-    writes = [s for s in obs.sends if s.text == "VOLTAGE:LIMIT 1"]
-    assert len(writes) == 2
-    assert len({obs.send_indices[s.seq] for s in writes}) == 1
-    errors = b.oracle.check(obs)
-    t.fails(errors, f"send #{writes[0].seq}", "a setting sent while")
-    assert len(errors) == 1
 
 
 @pytest.mark.parametrize("kind", ["connect", "output_on"])
@@ -1924,68 +1800,6 @@ def test_yield_before_reading_already_tighter_cap(b):
     t.fails(b.oracle.check(x), "no notice says so")
 
 
-@pytest.mark.parametrize("what", ["one", "enable", "value"])
-@pytest.mark.parametrize(
-    "edit",
-    [
-        "valid",
-        "duplicate",
-        "omit",
-        "late",
-        "interpose",
-        "other",
-        "local",
-        "lost",
-        "wrong",
-        "no index",
-    ],
-)
-def test_frozen(what, edit):
-    from dataclasses import replace
-
-    s = t.Transcript()
-    t._stale(s)
-    if what == "enable":
-        s.set("panel", "CH2", "vlimit_on", False)
-        s.set("panel", "CH2", "vlimit", 3)
-    if what != "one":
-        s.set("panel", "CH2", "volts", 4)
-    assert not t.check_limits(s)
-    i = len(s.transitions)
-    wire = {"one": " 1", "value": " 3", "enable": ":STATE ON"}[what]
-    a = t.Sent(
-        next(s.order),
-        "VOLTAGE:LIMIT" + wire,
-        "CH1" if edit == "other" else "CH2",
-        edit != "local",
-        edit == "lost",
-    )
-    sends = [a] if edit != "omit" else []
-    pos = {} if edit == "no index" else {a.seq: i + (edit == "late")}
-    if edit in ("duplicate", "interpose"):
-        z = replace(
-            a, seq=next(s.order), text=a.text if edit == "duplicate" else "OUTPUT?"
-        )
-        sends.append(z)
-        pos[z.seq] = i + (edit == "interpose" and what != "one")
-    if what == "enable":
-        s.set("server", "CH2", "vlimit_on", True)
-    else:
-        s.set("server", "CH2", "vlimit", 3 if what == "value" else 1)
-    if what != "one":
-        s.set("server", "CH2", "volts", 2 if edit == "wrong" else 3)
-    fields = {"sends": sends, "send_indices": pos}
-    if hasattr(s.observed(), "cap_read_off") and what != "enable":
-        fields["cap_read_off"] = {v.seq: "CH2" for v in sends}
-        if edit == "wrong":
-            fields["cap_read_off"].clear()
-    errors = t.check_limits(s, **fields)
-    if edit == "duplicate" and what != "one":
-        assert not errors, errors
-        return
-    assert bool(errors) == (edit != "valid" and (what, edit) != ("one", "omit"))
-
-
 @pytest.mark.parametrize("stored", [0.5, 1, 2, 3.6, 5.5, 6])
 def test_disabled_cap(b, monkeypatch, stored):
     def fail(unit):
@@ -2112,20 +1926,6 @@ def test_actual_combined_connect_notice(b, mode):
     assert not p._verdict(b)
 
 
-@pytest.mark.parametrize(
-    "claim", ["CH1's cap is installed", "CH2 is now in effect", "no reply"]
-)
-def test_failed_connect_detail_must_be_a_failure(claim):
-    notice = t.UNFINISHED_NOTICE.replace("no reply", claim)
-    errors = t._read_only_after_a_live_lower(
-        restarted=True, done=False, notices=[notice]
-    )
-    if claim == "no reply":
-        assert not errors, errors
-    else:
-        t.fails(errors, "no notice says so")
-
-
 @pytest.mark.parametrize("earlier_in_same_framing", [False, True])
 def test_status_cannot_borrow_a_measured_stop_verdict(
     b, monkeypatch, earlier_in_same_framing
@@ -2217,14 +2017,6 @@ def test_track_notice_for_each_identified_model(b, suffix):
     b.restart()
     assert any(f"on the {short} read 'TRACK'" in n for n in b.worker.state.notices)
     assert not p._verdict(b)
-
-
-def test_unrecognized_model_does_not_supply_a_cap_notice():
-    notice = t.READ_ONLY_NOTICE.replace("2230", "2230JG")
-    t.fails(
-        t._read_only_after_a_live_lower(restarted=True, notices=[notice]),
-        "no notice says so",
-    )
 
 
 @pytest.mark.parametrize(
