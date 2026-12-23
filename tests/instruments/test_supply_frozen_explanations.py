@@ -100,6 +100,44 @@ async def test_a_frozen_raise_keeps_the_limit_in_force(bench, monkeypatch):
         assert "bench file's 4.0 V" in line and "lower its limit" not in line
 
 
+@pytest.mark.parametrize("refused", [True, False])
+@pytest.mark.parametrize(
+    "cap,active,waits,target",
+    [
+        (2, True, False, []),
+        (3, True, False, []),
+        (4, True, True, []),
+        (5, True, True, []),
+        (6, True, True, ["5 V"]),
+        (2, False, True, ["5 V"]),
+    ],
+)
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+async def test_frozen_raise_keeps_the_connect_bound(
+    bench, layout, monkeypatch, refused, cap, active, waits, target
+):
+    """The connect still tries 3 V, even when a pair confirms the file's 5 V."""
+    options = {} if refused else {"on_rename": fail_swap}
+    async with bench(audit=True, volts=3, **options) as (app, sim, path, client):
+        if refused:
+            monkeypatch.setattr(app.drivers["supply"], "replace_unit", fail_swap)
+        result = await raise_to(app, client, {CH: {"volts": 5}})
+        assert result.is_error and app.frozen_reason
+        assert load_bench(path).units["supply"].limits[CH]["volts"] == 5
+        assert targets(await supply_notices(client)) == ["5 V"]
+        sim.panel_set_vlimit(CH, cap, active)
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        for lines in (await reconnect(sim, client), await status(client)):
+            assert targets(lines) == target, lines
+            assert (LIVE in lines) == waits, lines
+            expected = f"CH1 cap 2.0 V on the {layout} is tighter than the bench file's 3.0 V; kept"
+            assert kept(lines) == ([expected] if active and cap == 2 else [])
+        sim.panel_set_vlimit(CH, 3, True)
+        lines = await status(client)
+        assert LIVE not in lines and not kept(lines) and not targets(lines)
+
+
 async def test_frozen_lower_yields_before_any_cap_work(bench, session, monkeypatch):
     async with bench(audit=True, volts=12) as (app, sim, path, client):
         sim.panel_set_vlimit(CH, 5, True)
