@@ -202,7 +202,7 @@ REFUSED = {
     "port": ("1-3", "dmm4020", {"port": "/dev/ttyUSB1"}, "not /dev/ttyUSB1"),
     "USB driver": ("1-3", "keithley2230", {}, "not through a serial port"),
     "no such driver": ("1-3", "nosuch", {}, "hasn't loaded a driver 'nosuch'"),
-    "no sequence": ("1-3", "serialmeter", {}, "declares no identity sequence"),
+    "no sequence": ("1-3", "serialmeter", {}, "sequence. bench_file_edit adds it"),
     "flow control": ("1-3", "dmm4020", {"flow_control": "rtscts"}, "not 'rtscts'"),
     # Its real reason, though the words are wrong too.
     "baud": ("1-4", "owon_oel", {"baud": 9600, "note": "x"}, "Correct baud"),
@@ -304,6 +304,7 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         if outcome == "no_answer":
             advice = "again with the menu's" if meter else "set the instrument to match"
             assert advice in asked["reason"] and asked["add"] is None
+            assert "close its menu" in asked["reason"]
         elif outcome == "not_usable":
             assert "off and on" in asked["reason"] and "type" not in asked["reason"]
         elif change == "OEL8511":

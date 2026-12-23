@@ -1115,7 +1115,8 @@ class _OnPort:
         return (
             "Ask the user whether it's switched on, whether it's on this cable, and what"
             f" its menu gives for the baud rate and the other line settings. {differs}"
-            " Never try a list of speeds: each call needs the user's approval."
+            " If nothing differs, have the user close its menu, since an open one can keep"
+            " it from answering, and ask it again. Never try a list of speeds: each call needs the user's approval."
         )
 
     @property
@@ -1163,7 +1164,9 @@ class _OnPort:
             )
         words = _port_words(cls)
         if words is None:
-            raise NothingSent(not_alike([cls]))
+            raise NothingSent(
+                f"{not_alike([cls])} bench_file_edit adds it without that check."
+            )
         problem = flow_problem(cls, args.flow_control) or cls.line_problem(self.fields)
         if problem is not None:
             raise NothingSent(f"{problem[:1].upper()}{problem[1:].rstrip('.')}.")
@@ -1569,6 +1572,15 @@ def _cant_be_added(
     app, model = asking.app, found.identity.row
     if not model.supported:
         return f"It can't be added: {UNSUPPORTED.format(model.idn_model)}"
+    if isinstance(entry, NewSerialEntry):  # moved to another port or cable
+        for name, filed in app.file_config.units.items():
+            cls = app.driver_classes.get(filed.driver)
+            if (cls, filed.instrument_serial) == (found.driver, found.identity.serial):
+                return (
+                    f"It's `{name}`, which the bench file has already, so don't add it"
+                    " again. To use it here, change that entry's usb_port, or remove the"
+                    " entry and add it again if it's found by its cable's USB serial."
+                )
     serial = entry.usb_serial
     if serial == "":
         return (
@@ -2207,7 +2219,8 @@ def _check_port(app: App, driver: Driver, root: Path) -> None:
             f"{UNCHANGED} Beamfind adds a serial instrument, or moves it to another port,"
             " only once it has said who it is. Nothing has on the cable at USB path"
             f" {cable.usb_path} since it was plugged in, through the {entry.driver} driver"
-            " with these line settings, or it gave no answer when it was last asked.",
+            " with these line settings, or its last try gave no answer that Beamfind can"
+            " use.",
             next_step=f"{restart}have the user switch the instrument on, then call {ask},"
             " and try again",
         )
