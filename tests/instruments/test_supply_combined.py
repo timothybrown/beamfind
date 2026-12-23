@@ -915,6 +915,22 @@ async def test_changed_combined_limits_must_fit_the_live_carrier(bench, rows):
         assert not any(m.startswith("VOLTAGE:LIMIT") for m in sim.received[mark:])
 
 
+async def test_a_lower_of_a_joined_pair_not_known_off_says_how_to_go_on(bench, rows):
+    """While the master is on, a joined pair isn't off by CH1's own switch."""
+    async with bench(path=rows) as (_, sim, _, client):
+        await enter(client, "series", {"V1+V2": {"volts": 5}})
+        sim.panel_press_output()
+        assert sim.master
+        args = {"limits": {"V1+V2": {"volts": 6}}}
+        refused = await client.call_tool(raises.LOWER, args)
+        assert refused.is_error and "V1+V2's output reads unknown" in text(refused)
+        assert "turn it off with supply_output_off" in text(refused)
+        off = await client.call_tool("supply_output_off", {})
+        assert set(off.structured_content["outputs"].values()) == {"off"}
+        lower = await client.call_tool(raises.LOWER, args)
+        assert not lower.is_error, text(lower)
+
+
 async def test_v1v2_turns_on_through_the_commit_with_its_own_row(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})

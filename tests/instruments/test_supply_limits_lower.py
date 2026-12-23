@@ -296,7 +296,7 @@ async def test_lower_refuses_unknown_preflight_output(bench, monkeypatch):
             "lower wrote the file with an unreadable CH1 output state"
         )
         message = text(result)
-        assert "CH1's output state couldn't be read" in message
+        assert "CH1's output reads unknown" in message
         assert "the limits weren't lowered and the bench file wasn't changed" in message
         assert not prepared
         no_change(app, path, before)
@@ -341,7 +341,7 @@ async def test_unknown_preflight_refusal_accounts_for_reconnect_setup(
         assert channel.vlimit_on and channel.volts == 5.0
         no_change(app, path, before)
         assert (
-            f"CH1's output state couldn't be read on the {layout}, so the limits"
+            f"CH1's output reads unknown on the {layout}, so the limits"
             " weren't lowered and the bench file wasn't changed"
         ) in message
         assert "nothing was changed" not in message
