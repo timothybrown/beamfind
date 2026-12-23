@@ -6,6 +6,7 @@ The passing case of every rule is also what the ordinary meter tests check: the
 conformance rig and the meter's App tests run the check over their own logs.
 """
 
+import pytest
 from conftest import FakeClock
 from meter_check import MeterLog, Seen, check
 
@@ -122,6 +123,7 @@ class Story:
         )
 
 
+# Long on purpose: each case needs the history before it, in one log.
 def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
     # Each of the owner's exceptions holds on its own: a primary entry probed
     # right after it, a secondary entry and a leave each after an accepted probe.
@@ -386,6 +388,63 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
     ]
 
 
+@pytest.mark.parametrize(
+    ("profile", "jack", "lines", "found"),
+    [
+        (
+            "fluke45",
+            "10A",
+            [("ADC", {"function": "ADC"}), ("VDC", {"function": "VDC"})],
+            [
+                (
+                    "ADC entered on the primary unmarked: the profile is fluke45, not"
+                    " dmm4020"
+                ),
+                (
+                    "ADC left on the primary (to VDC) unmarked: the profile is fluke45,"
+                    " not dmm4020; no accepted probe in a current primary came before it"
+                    " in the call with the function unchanged since"
+                ),
+            ],
+        ),
+        (
+            "dmm4020",
+            "mA",
+            [("ADC", {"function": "ADC"})],
+            [
+                "ADC entered on the primary unmarked: the jack declared is mA, not 10A",
+            ],
+        ),
+        (
+            "dmm4020",
+            "10A",
+            [("AACDC", {"function": "AACDC"})],
+            ["AACDC entered on the primary unmarked: AC+DC current is never probed"],
+        ),
+        (
+            "dmm4020",
+            "10A",
+            [("AAC2", {"secondary": "AAC"})],
+            [
+                (
+                    "AAC entered on the secondary unmarked: the primary is VDC; no accepted"
+                    " probe came before it in the call"
+                ),
+            ],
+        ),
+    ],
+    ids=["another profile", "another jack", "AC+DC", "a secondary beside a voltage"],
+)
+def test_k1_a_condition_that_no_exception_covers(profile, jack, lines, found):
+    story = Story(jack=jack)
+    story.connect(profile)
+    story.call("meter_configure")
+    for text, sets in lines:
+        story.line(text, **sets)
+    story.end()
+    assert story.findings() == [f"K1: {text}" for text in found]
+
+
 def test_k2_no_setter_before_identity_after_power_on():
     story = Story()
     story.connect()
@@ -419,6 +478,7 @@ def test_k4_only_queries_verified_for_the_profile():
     assert story.findings() == ["K4: RANGE2? isn't verified for the profile fluke45"]
 
 
+# One log on purpose here too: what the check has read, and knows, carries over.
 def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
     # K5 judges from the replies Beamfind read: a clean read at a held call's
     # start that differs from what Beamfind last read is a takeover.

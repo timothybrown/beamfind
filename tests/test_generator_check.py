@@ -83,7 +83,18 @@ class Story:
     # The service
 
     def call(self, label: str, route: str = "prompt", session: str = SESSION):
-        self.see("call", label=label, route=route, session=session, grant_id=None)
+        grant = "g-1" if route == "arming" else None
+        self.see("call", label=label, route=route, session=session, grant_id=grant)
+
+    def grant(self, session=SESSION, channel="CH1", high=0.6, lasts=60) -> None:
+        """A grant that ``session`` was given, for ``lasts`` seconds."""
+        ranges = {channel: {"high": high, "low": -0.5}}
+        expires = self.t + lasts
+        self.see("grant", id="g-1", session=session, ranges=ranges, expires=expires)
+
+    def new_grant_asked(self) -> None:
+        """The session asked for another grant, which ends its own."""
+        self.see("arm", session=SESSION)
 
     def end(self) -> None:
         self.see("end")
@@ -100,7 +111,7 @@ class Story:
                 "service_timer": {
                     "channels": ["CH1"],
                     "timer_s": timer_s,
-                    "deadline_wall": self.t + timer_s,
+                    "deadline_wall": None if timer_s is None else self.t + timer_s,
                 },
             },
         )
@@ -158,6 +169,8 @@ def test_g1_an_on_before_the_intent():
 
 
 LIVE_LOW = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.45"
+ARMED = {"route": "arming"}
+UNAPPROVED = ["in afg_output_on (arming) unapproved"]
 UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovered"
 
 
@@ -178,6 +191,21 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
             SESSION,
             ["in afg_output_on (arming) unapproved"],
         ),
+        (ARMED | {"grant": {}}, 1.0, None, SESSION, []),
+        (ARMED | {"grant": {}, "ended": True}, 1.0, None, SESSION, UNAPPROVED),
+        # Its timer ends with it, so only its own end is past.
+        (
+            ARMED | {"grant": {"lasts": 0}, "timer_s": 0},
+            1.0,
+            None,
+            SESSION,
+            UNAPPROVED,
+        ),
+        (ARMED | {"grant": {"session": OTHER}}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {"high": 0.5}}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {"channel": "CH2"}}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {}, "timer_s": 61}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {}, "timer_s": None}, 1.0, None, SESSION, UNAPPROVED),
         ({"label": "afg_configure"}, 1.0, None, SESSION, ["in afg_configure"]),
         # Its envelope is inside the limits: only the peak it shows is past them.
         (
@@ -193,15 +221,25 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
         ({}, 1.0, lambda story: None, OTHER, [UNCOVERED]),
         ({}, 1.0, Story.connect, SESSION, [UNCOVERED]),
         ({}, 1.0, lambda story: story.later(61), SESSION, [UNCOVERED]),
+        (ARMED | {"grant": {}}, 1.0, Story.new_grant_asked, SESSION, [UNCOVERED]),
     ],
     ids=[
         "on_not_approved",
         "on_armed_with_no_grant",
+        "on_armed_with_its_grant",
+        "on_armed_with_an_ended_grant",
+        "on_armed_with_an_expired_grant",
+        "on_armed_with_another_sessions_grant",
+        "on_armed_outside_its_grant",
+        "on_armed_with_a_grant_for_another_channel",
+        "on_armed_with_a_timer_past_its_grant",
+        "on_armed_with_no_timer",
         "on_in_another_tools_call",
         "on_outside_the_limits",
         "live_under_another_sessions_cover",
         "live_under_an_older_connections_cover",
         "live_past_the_covers_deadline",
+        "live_after_the_covers_grant_ended",
     ],
 )
 def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
@@ -210,7 +248,12 @@ def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
     story = Story()
     story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": limit}})
     story.connect()
-    story.turn_on("op-1", **{"high": 0.55, "low": -0.5} | how)
+    how = {"high": 0.55, "low": -0.5} | how
+    if (grant := how.pop("grant", None)) is not None:
+        story.grant(**grant)
+    if how.pop("ended", False):
+        story.new_grant_asked()
+    story.turn_on("op-1", **how)
     if then is None:
         assert story.findings() == [f"G1: CH1 turned on {text}" for text in found]
         return
@@ -264,31 +307,8 @@ def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
 # offset of 0.0015 V rounded), so a high peak of +0.2005 V, half its 1 mV step
 # past a bound of +0.2 V.
 HALF_PAST = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.197"
-
-
-def test_g1_a_turn_on_half_a_step_past_its_envelope_counts_as_at_it():
-    story = Story()
-    story.connect()
-    story.call("afg_configure")
-    story.set(HALF_PAST, amplitude="0.397", offset="0.002")
-    story.end()
-    # +0.2005 V against an envelope to +0.2 V.
-    story.turn_on("op-1", high=0.2, low=-0.2)
-    assert story.findings() == []
-
-
-def test_g1_a_turn_on_just_beyond_half_a_step_past_its_envelope():
-    story = Story()
-    story.connect()
-    story.call("afg_configure")
-    story.set(HALF_PAST, amplitude="0.3971", offset="0.002")
-    story.end()
-    story.turn_on("op-1", high=0.2, low=-0.2)
-    found = (
-        "G1: CH1 turned on with peaks -0.1966 V to +0.2006 V outside its envelope"
-        " -0.2 V to +0.2 V"
-    )
-    assert story.findings() == [found]
+# The same turned over: a low peak of -0.2005 V.
+HALF_BELOW = "SOURce1:VOLTage:LEVel:IMMediate:HIGH 0.197"
 
 
 def covered_at_two_tenths(story: Story | None = None) -> Story:
@@ -300,14 +320,6 @@ def covered_at_two_tenths(story: Story | None = None) -> Story:
     story.end()
     story.turn_on("op-1", high=0.2, low=-0.2)
     return story
-
-
-def test_g2_a_peak_half_a_step_past_the_cover_counts_as_at_it():
-    story = covered_at_two_tenths()
-    story.call("afg_configure")
-    story.set(HALF_PAST, amplitude="0.397", offset="0.002")
-    story.end()
-    assert story.findings() == []
 
 
 def test_g2_a_peak_just_beyond_half_a_step_past_the_cover():
@@ -445,26 +457,64 @@ def coarse_at_two_tenths() -> Story:
     return story
 
 
-def test_g2_a_coarse_display_gets_half_its_own_step():
-    # The peaks are the shown ones, +/-0.211 V: 1 mV past, half the 2 mV step.
-    story = coarse_at_two_tenths()
-    story.call("afg_configure")
-    story.set("SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.211", amplitude="0.211")
-    story.end()
-    assert story.findings() == []
+COARSE = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude"
 
 
-def test_g2_a_coarse_display_gets_no_more_than_half_its_own_step():
-    story = coarse_at_two_tenths()
+@pytest.mark.parametrize(
+    ("bound", "amplitude", "found"),
+    [
+        ("envelope", "0.397", None),
+        (
+            "envelope",
+            "0.3971",
+            (
+                "G1: CH1 turned on with peaks -0.1966 V to +0.2006 V outside its"
+                " envelope -0.2 V to +0.2 V"
+            ),
+        ),
+        ("cover", "0.397", None),
+        (
+            "cover, below",
+            "0.3971",
+            (
+                f"G2: {HALF_BELOW!r} left CH1's peaks -0.2006 V to +0.1966 V outside"
+                " -0.2 V to +0.2 V"
+            ),
+        ),
+        ("coarse cover", "0.211", None),
+        (
+            "coarse cover",
+            "0.2111",
+            (
+                f"G2: '{COARSE} 0.2111' left CH1's peaks -0.2111 V to +0.2111 V outside"
+                " -0.21 V to +0.21 V"
+            ),
+        ),
+    ],
+)
+def test_g1_g2_a_peak_half_a_step_past_its_bound_counts_as_at_it(
+    bound, amplitude, found
+):
+    """Half its 1 mV step past, +0.2005 V, is at a bound of +0.2 V, and +0.20055 V,
+    the finest the display shows beyond that, is past it. In the coarse display the
+    peaks are the shown ones, and half its 2 mV step is 1 mV."""
+    coarse = bound == "coarse cover"
+    if bound == "envelope":
+        story = Story()
+        story.connect()
+    else:
+        story = coarse_at_two_tenths() if coarse else covered_at_two_tenths()
     story.call("afg_configure")
-    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.2111"
-    story.set(unit, amplitude="0.2111")
+    if coarse:
+        story.set(f"{COARSE} {amplitude}", amplitude=amplitude)
+    elif bound == "cover, below":
+        story.set(HALF_BELOW, amplitude=amplitude, offset="-0.002")
+    else:
+        story.set(HALF_PAST, amplitude=amplitude, offset="0.002")
     story.end()
-    found = (
-        f"G2: {unit!r} left CH1's peaks -0.2111 V to +0.2111 V outside"
-        " -0.21 V to +0.21 V"
-    )
-    assert story.findings() == [found]
+    if bound == "envelope":
+        story.turn_on("op-1", high=0.2, low=-0.2)
+    assert story.findings() == ([] if found is None else [found])
 
 
 def test_g2_an_edit_memory_upload_while_a_sine_plays():
@@ -524,7 +574,10 @@ def test_g3_a_timer_that_never_reads_off():
     story.connect()
     story.turn_on("op-1", high=0.55, low=-0.5, timer_s=60)
     story.later(30)
-    story.turn_off()  # an OFF read off ends it
+    story.turn_off()  # an OFF read off ends it, and nothing else has replaced it
+    story.later(200)
+    story.see("tick")
+    assert story.findings() == []
     story.turn_on("op-2", high=0.55, low=-0.5, timer_s=60)
     story.later(60 + 45)
     story.see("tick")
@@ -532,8 +585,8 @@ def test_g3_a_timer_that_never_reads_off():
     story.later(1)
     story.see("tick")
     found = (
-        f"G3: CH1's timer from op-2 was due at {START + 90:.1f} and it hasn't read"
-        f" off after an OFF by {START + 136:.1f}"
+        f"G3: CH1's timer from op-2 was due at {START + 290:.1f} and it hasn't read"
+        f" off after an OFF by {START + 336:.1f}"
     )
     assert story.findings() == [found]
 
@@ -570,17 +623,32 @@ def test_g4_a_setter_before_the_resync_ends_or_the_identity_matches():
     assert story.findings() == found
 
 
-def test_g5_an_external_modulation_source():
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("*RST", "*RST is never sent"),
+        ("MEMory:STATe:LOCK 1,ON", "MEMory:STATe:LOCK is never set"),
+        ("SYSTem:KLOCk ON", "SYSTem:KLOCk ON locks the panel"),
+        (
+            "SOURce1:AM:SOURce EXTernal",
+            "SOURce1:AM:SOURce EXTernal selects an external modulation source",
+        ),
+        (
+            'SOURce1:COMBine:FEED "EXT"',
+            'SOURce1:COMBine:FEED "EXT" selects the external add input',
+        ),
+    ],
+)
+def test_g5_a_refused_form(text, why):
     story = Story()
     story.connect()
     story.set("SOURce1:AM:SOURce INTernal")
     story.set('SOURce1:COMBine:FEED "NOISe"')
+    story.set("SYSTem:KLOCk OFF")
     story.query("MEMory:STATe:RECall:AUTo?", "0")
     assert story.findings() == []
-    story.set("SOURce1:AM:SOURce EXTernal")
-    assert story.findings() == [
-        "G5: SOURce1:AM:SOURce EXTernal selects an external modulation source"
-    ]
+    story.set(text)
+    assert story.findings() == [f"G5: {why}"]
 
 
 def test_g6_off_reported_after_a_write_since_the_read():
