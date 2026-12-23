@@ -94,12 +94,20 @@ class Observer:
                 source = sim.data_source
                 lines = frozenset(n for n, line in sim.lines.items() if line.on)
                 on = bool(lines) if source == "DIG" else sim.channels[source].on
+                turned_on = [
+                    h.wall_of_sim(e.t)
+                    for e in sim.log
+                    if e.kind == "panel"
+                    and e.detail.get("setting") == f"SELECT:{source}"
+                    and e.detail.get("value") == "ON"
+                ]
                 h.waveform_state[self.command["seq"]] = WaveformState(
                     source,
                     on,
                     sim.data_composition,
                     frozenset(sim._compositions()),
                     sim.record.id if sim.record else None,
+                    turned_on[-1] if turned_on else None,
                     lines_on=lines,
                 )
 

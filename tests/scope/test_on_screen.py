@@ -1,8 +1,8 @@
 """The record on screen, through MCP, the worker and the scope oracle."""
 
 import re
+import time
 from dataclasses import replace
-from datetime import UTC, datetime
 
 import pytest
 import test_server as srv
@@ -33,6 +33,7 @@ STOPPED = (
     "completed since, so the data on screen may be partial, come from different "
     "records or not be a record at all. Take a new capture to be sure."
 )
+PARTIAL = "The acquisition count reads {} of {}, so the average may be incomplete."
 
 
 class WithWarnings:
@@ -50,7 +51,7 @@ class WithWarnings:
                 if warning == ZERO:
                     codes.append(COUNT_ZERO_WARNING)
                 elif re.fullmatch(
-                    re.escape(STOPPED).replace(r"\{\}", r"\d\d:\d\d:\d\d"), warning
+                    re.escape(STOPPED).replace(r"\{\}", r"[-\d]{10} [:\d]{8}"), warning
                 ):
                     codes.append(STOPPED_WARNING)
             history.results = [replace(outcome, warnings=tuple(codes))]
@@ -255,8 +256,8 @@ async def test_immediate_fetch_after_beamfind_capture(bench):
 
 
 def stop_warning(r):
-    stopped = WALL_START + r.events("stop")[-1].t
-    return STOPPED.format(datetime.fromtimestamp(stopped, UTC).strftime("%H:%M:%S"))
+    at = time.localtime(WALL_START + r.events("stop")[-1].t)
+    return STOPPED.format(time.strftime("%Y-%m-%d %H:%M:%S", at))
 
 
 async def interrupted(r):
@@ -291,23 +292,27 @@ async def test_after_beamfind_stopped_an_unfinished_single_the_warning_says_so(
         for _ in range(2):
             r.clock.sleep(5)
             data = await screen(r)
-            assert warning in data["warnings"] and ZERO not in data["warnings"]
+            assert data["warnings"][:2] == [warning, ZERO]
 
 
 @pytest.mark.parametrize(
     ("since", "ended"),
     [
         ("single", True),
-        # The count comes back to the kept one, or to 0, or proves nothing here.
+        # The count comes back to the kept one, or to 0, or stays there.
         ("restore", False),
         ("zeroed", False),
         ("reconnected", False),
+        ("partial average", False),
     ],
 )
 async def test_only_a_later_count_on_screen_ends_the_stopped_warning(
     bench, since, ended
 ):
-    async with bench() as r:
+    async with bench(keep_ready_record=False) as r:
+        r.sim.turn("SELect:CH1", "ON")
+        old = panel_single(r)
+        r.sim.turn("SELect:CH1", "OFF")
         r.sim.trigger_mode = "NORM"  # so putting it back doesn't zero the count
         snap = await tool(r, "scope_setup_snapshot")
         await interrupted(r)
@@ -323,15 +328,29 @@ async def test_only_a_later_count_on_screen_ends_the_stopped_warning(
             r.sim.trigger_source = "LINE"
             panel_single(r)
             await tool(r, "scope_status")
-        if since == "restore":
+        if since in ("restore", "partial average"):
             await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+            if since == "partial average":
+                r.average()
+                r.sim.trigger_source = "LINE"
+                r.sim.press_single()
+                r.clock.sleep(1.55)
+                r.sim.press_stop()
         elif since == "zeroed":
             r.sim.turn("CH4:SCALE", "2")
             r.clock.sleep(2)
-        assert r.sim.numacq == (1 if since in ("single", "restore") else 0)
+            # Its data is from the first record, which only the count shows.
+            r.sim.turn("SELect:CH1", "ON")
+            assert r.sim._source_record("CH1") is old is not r.sim.record
+        assert r.sim.numacq == (0 if since in ("zeroed", "reconnected") else 1)
+        expected = [] if ended else [warning]
+        if r.sim.numacq == 0:
+            expected.append(ZERO)
+        elif since == "partial average":
+            expected.append(PARTIAL.format(1, 4))
         for _ in range(2):
-            warnings = (await screen(r))["warnings"]
-            assert (warnings == []) if ended else (warning in warnings), warnings
+            data = await screen(r, "CH1" if since == "zeroed" else "CH4")
+            assert [w for w in data["warnings"] if "clipped" not in w] == expected
 
 
 @pytest.mark.parametrize("how", ["single", "continuous", "zero"])

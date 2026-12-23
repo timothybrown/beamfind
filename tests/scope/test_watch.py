@@ -898,7 +898,7 @@ async def test_first_screen_a_minute_after_lease_end(bench, case):
             assert STOP not in r.sent
         r.clock.sleep(60)
         assert r.sim.numacq == 0
-        warnings = [warning]
+        warnings = [ZERO] if warning == ZERO else [warning, ZERO]
         if case != "completed":
             warnings.append(f"CH4 has {r.sim.record.length} clipped samples")
         assert (await screen(r))["warnings"] == warnings

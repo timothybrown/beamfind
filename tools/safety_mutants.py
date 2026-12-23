@@ -2445,7 +2445,7 @@ MUTANTS = (
         "SCOPE_COUNT_ZERO",
         "drop the warning when the count on screen is zero",
         None,
-        ((_CAPTURE, "warning = COUNT_ZERO", "warning = None"),),
+        ((_CAPTURE, "warnings.append(COUNT_ZERO)", "pass"),),
         tests=(f"{_GUARDS}::test_zero_count_warning",),
         expect='assert ZERO in out.structured_content["warnings"]',
     ),

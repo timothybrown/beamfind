@@ -663,7 +663,7 @@ class History(Observer):
             if warning == ZERO:
                 warnings.append(COUNT_ZERO_WARNING)
             if re.fullmatch(
-                re.escape(STOPPED).replace(r"\{\}", r"\d\d:\d\d:\d\d"), warning
+                re.escape(STOPPED).replace(r"\{\}", r"[-\d]{10} [:\d]{8}"), warning
             ):
                 warnings.append(STOPPED_WARNING)
         stimulus = None

@@ -1,9 +1,9 @@
 """One stopped record, new or on screen. All poll times use the worker clock."""
 
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, Field
@@ -107,6 +107,9 @@ STOPPED_SINGLE = (
     "Beamfind stopped an unfinished Single at {time} and can't tell that a record has "
     "completed since, so the data on screen may be partial, come from different "
     "records or not be a record at all. Take a new capture to be sure."
+)
+PARTIAL_AVERAGE = (
+    "The acquisition count reads {count} of {target}, so the average may be incomplete."
 )
 # Bench, 2026-12-22.
 ENDED_NOTE = "The trigger is where the pattern ended."
@@ -1488,6 +1491,18 @@ def capture_new(
         )
 
 
+def _partial(driver: ScopeDriver, count: int, target: int) -> ToolError:
+    # NUMAVG can change without clearing a completed record's count.
+    readings = f"the acquisition count is {count}, NUMAVG is {target}"
+    if count < min(driver.capabilities.average_counts):
+        reason = f"partial Average: {readings}"
+    else:
+        reason = (
+            "can't establish Average completion from the current settings "
+            f"({readings}). The record may be partial"
+        )
+    return ToolError(reason, unit=driver.unit.name, next_step="re-run the capture")
+
 def capture_on_screen(
     driver: ScopeDriver,
     ctx: SequenceContext,
@@ -1521,26 +1536,18 @@ def capture_on_screen(
         running=running,
     )
     same = driver.judge_count(count, target)
-    warning = None
+    warnings = []
     if same and driver.stopped_single_wall is not None:
-        warning = STOPPED_SINGLE.format(
-            time=datetime.fromtimestamp(driver.stopped_single_wall, UTC).strftime(
-                "%H:%M:%S"
-            )
+        at = time.localtime(driver.stopped_single_wall)
+        warnings.append(
+            STOPPED_SINGLE.format(time=time.strftime("%Y-%m-%d %H:%M:%S", at))
         )
-    elif count == 0:
-        warning = COUNT_ZERO
+    if count == 0:
+        warnings.append(COUNT_ZERO)
     elif count < target:
-        # NUMAVG can change without clearing a completed record's count.
-        readings = f"the acquisition count is {count}, NUMAVG is {target}"
-        if count < min(driver.capabilities.average_counts):
-            reason = f"partial Average: {readings}"
-        else:
-            reason = (
-                "can't establish Average completion from the current settings "
-                f"({readings}). The record may be partial"
-            )
-        raise ToolError(reason, unit=unit, next_step="re-run the capture")
+        if not warnings:
+            raise _partial(driver, count, target)
+        warnings.append(PARTIAL_AVERAGE.format(count=count, target=target))
 
     channels = {}
     for ch in asked.channels:
@@ -1589,7 +1596,7 @@ def capture_on_screen(
             waited=0,
             turn_on=[],
             settings=settings,
-            warning=warning,
+            warnings=warnings,
         )
 
 
@@ -1655,7 +1662,7 @@ def _publish(
     waited: float,
     turn_on: list[str],
     settings: dict,
-    warning: str | None = None,
+    warnings: Sequence[str] = (),
     stimulus: tuple[str, float, str] | None = None,
     note: str | None = None,
 ) -> CaptureOut:
@@ -1680,7 +1687,7 @@ def _publish(
     if label == "triggered" and when.startswith(("longer_than", "shorter_than")):
         notes.append(ENDED_NOTE)
     notes += _line_notes(plan, waves, reused=label == "reused")
-    warnings = [] if warning is None else [warning]
+    warnings = list(warnings)
     for ch, stats in summaries.items():
         if stats.clipped:
             warnings.append(f"{ch} has {stats.clipped} clipped samples")
