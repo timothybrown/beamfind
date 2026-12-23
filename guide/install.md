@@ -180,6 +180,8 @@ sh deploy/install.sh
 
 `install.sh` builds the new commit beside the running release and leaves it pending. Its last lines give you the other two commands. `beamfind restart` switches to it only when the bench is idle. That requires no lease, arming grant or pending timer, no call running and every switchable output it can read confirmed off. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output on an instrument Beamfind can reach keeps the bench busy.
 
+**Then reconnect every Claude Code session that was open:** type `/mcp`, pick `beamfind` and choose **Reconnect**. An open session keeps the old bridge, and with it the old rules for [a call that waits](safety.md#the-trust-boundary-claude-codes-approval-prompt).
+
 **An instrument that's switched off or unplugged** doesn't block a restart by itself. `restart`, `beamfind status --idle` and `bench_restart` name it, with why Beamfind couldn't reach it. Any outputs it has are unknown and may be on, so look at the instrument. It blocks the restart if an output there last read on, if Beamfind began to turn one on or change it live and has no reading since, or if a timer is pending. To restart without it, make sure at the instrument that its outputs are off, then follow the whole-bench checks for [forcing a restart](#forcing-a-restart).
 
 Beamfind notices that an instrument has gone, or is back, only when it next talks to it. This check reads the outputs of each supply, generator and load again, unless somebody holds it, it's busy or set aside after a fault, or Beamfind already couldn't reach it. A generator's panel stays usable meanwhile.
