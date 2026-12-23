@@ -15,6 +15,7 @@ SIM_ASSUMPTIONS = sim_assumptions("rigol_dp800")
 
 NO_ERROR = '0,"No error"'
 UNKNOWN = '-113,"Undefined header; keyword cannot be found"'
+CONFLICT = '-221,"Settings conflict"'
 OUT_OF_RANGE = '-222,"Data out of range"'
 BAD_VALUE = '-224,"Illegal parameter value"'
 
@@ -174,6 +175,48 @@ def test_switches_setpoints_and_readings_belong_to_one_channel():
         ("panel", "CH2", False),
         ("supply", "CH1", False),
     ]
+
+
+@pytest.mark.parametrize(
+    "which,source,level,over",
+    [("OVP", "VOLT", "5", "5.01"), ("OCP", "CURR", "0.5", "5.01")],
+)
+def test_a_trip_blocks_an_on_until_it_is_cleared(which, source, level, over):
+    supply = Supply()
+    supply.sim.set_load("CH1", 10)
+    protection, tripped = f":OUTP:{which}", f":OUTP:{which}:QUES? CH1"
+    supply.send(":SOUR1:VOLT 5", f"{protection}:VAL CH1,{level}")
+    supply.send(f"{protection} CH1,ON", ":OUTP CH1,ON", ":OUTP CH3,ON")
+    assert supply.on() == ["CH1", "CH3"]  # at the level isn't over it
+    assert supply.ask(tripped) == "NO"
+    supply.send(f":SOUR1:VOLT {over}")
+    assert supply.on() == ["CH3"] and supply.ask(tripped) == "YES"
+    assert supply.changes("output")[-1] == ("supply", "CH1", False)
+    # Neither an ON, a key nor turning the protection off gets past it.
+    supply.send(":OUTP CH1,ON", f"{protection} CH1,OFF", ":OUTP CH1,ON")
+    supply.sim.panel_output_key("CH1")
+    assert supply.on() == ["CH3"]
+
+    # With the cause still there, the spelling that also turns on is refused and the
+    # other lets the output trip again.
+    supply.send(f"{protection} CH1,ON")
+    assert supply.error_after(f":SOUR1:{source}:PROT:CLE") == CONFLICT
+    assert supply.ask(tripped) == "YES"
+    supply.send(f"{protection}:CLEAR CH1")
+    assert supply.ask(tripped) == "NO" and supply.on() == ["CH3"]
+    supply.send(":OUTP CH1,ON")
+    assert supply.on() == ["CH3"] and supply.ask(tripped) == "YES"
+
+    supply.send(":SOUR1:VOLT 4", f":SOUR1:{source}:PROT:CLE")
+    assert supply.on() == ["CH1", "CH3"] and supply.ask(tripped) == "NO"
+    assert supply.changes("output")[-1] == ("server", "CH1", True)
+    supply.send(f":SOUR2:{source}:PROT:CLE")  # turns on one that never tripped
+    assert supply.on() == ["CH1", "CH2", "CH3"]
+
+    supply.sim.label_only_clear = True
+    supply.send(f":SOUR1:VOLT {over}", ":SOUR1:VOLT 4", f"{protection}:CLEAR CH1")
+    supply.send(":OUTP CH1,ON")
+    assert supply.ask(tripped) == "NO" and supply.on() == ["CH2", "CH3"]
 
 
 @pytest.mark.parametrize(

@@ -8,8 +8,8 @@ is the list of them, each with its page, in ``tests/sim/assumptions/rigol_dp800.
 ``SimRigolDP800`` is a DP832, DP822 or DP821, each with or without the A. The DP831,
 DP811 and DP813 answer ``*IDN?`` and nothing else.
 
-Several things here move an output with no command from the server: the panel and the
-supply itself. The ``log`` says for each change who caused it.
+Several things here move an output with no command from the server: a trip and the
+panel. The ``log`` says for each change who caused it.
 """
 
 import errno
@@ -38,6 +38,7 @@ ERROR_QUEUE_SIZE = 20
 # Only the first text is the guide's. The others are SCPI's own.
 ERRORS = {
     -113: "Undefined header; keyword cannot be found",
+    -221: "Settings conflict",
     -222: "Data out of range",
     -224: "Illegal parameter value",
     -350: "Queue overflow",
@@ -122,6 +123,10 @@ class _Channel:
     ovp: Decimal
     ocp: Decimal
     output: bool = False
+    ovp_on: bool = False
+    ocp_on: bool = False
+    tripped: frozenset[str] = frozenset()  # what QUES? answers YES to
+    latched: bool = False  # the trip itself, which blocks an ON
 
 
 class _Refused(Exception):
@@ -159,12 +164,22 @@ _COMMANDS = tuple(
             ("_s_setpoint", "amps"),
             ("_q_setpoint", "amps"),
         ),
+        ("[:SOURce[<n>]]:VOLTage:PROTection:CLEar", ("_s_clear_and_on", "OVP"), None),
+        ("[:SOURce[<n>]]:CURRent:PROTection:CLEar", ("_s_clear_and_on", "OCP"), None),
         (":MEASure:ALL[:DC]", None, ("_q_measure",)),
         (":OUTPut[:STATe]", ("_s_output",), ("_q_switch", "output")),
         (":OUTPut:CVCC", None, ("_q_mode",)),
         (":OUTPut:MODE", None, ("_q_mode",)),
+        (":OUTPut:OVP[:STATe]", ("_s_switch", "ovp_on"), ("_q_switch", "ovp_on")),
+        (":OUTPut:OCP[:STATe]", ("_s_switch", "ocp_on"), ("_q_switch", "ocp_on")),
         (":OUTPut:OVP:VALue", ("_s_level", "ovp"), ("_q_level", "ovp")),
         (":OUTPut:OCP:VALue", ("_s_level", "ocp"), ("_q_level", "ocp")),
+        (":OUTPut:OVP:QUES", None, ("_q_tripped", "OVP")),
+        (":OUTPut:OVP:ALAR", None, ("_q_tripped", "OVP")),
+        (":OUTPut:OCP:QUES", None, ("_q_tripped", "OCP")),
+        (":OUTPut:OCP:ALAR", None, ("_q_tripped", "OCP")),
+        (":OUTPut:OVP:CLEAR", ("_s_clear", "OVP"), None),
+        (":OUTPut:OCP:CLEAR", ("_s_clear", "OCP"), None),
         (":SYSTem:ERRor", None, ("_q_error",)),
         (":SYSTem:LOCal", ("_s_remote", False), None),
         (":SYSTem:REMote", ("_s_remote", True), None),
@@ -193,8 +208,10 @@ class SimRigolDP800:
     or a setting that the supply doesn't have. ``shut_off`` is the supply's monitor or
     over-temperature protection turning an output off.
 
-    ``clear_recovers = False`` plays a worse supply, where a USBTMC clear leaves a
-    wedged link wedged.
+    Two switches play a supply that's worse than the default:
+    - ``clear_recovers = False``: a USBTMC clear leaves a wedged link wedged;
+    - ``label_only_clear = True``: ``:OUTPut:OVP:CLEAR`` and ``:OUTPut:OCP:CLEAR``
+      clear what ``QUES?`` answers and leave the output blocked.
     """
 
     def __init__(
@@ -222,6 +239,7 @@ class SimRigolDP800:
         self.loads: dict[str, float] = {}
         self.reply_delay_s = REPLY_DELAY_S
         self.clear_recovers = True
+        self.label_only_clear = False
         self._powered = True
         self._unplugged = False
         self.stalled = False
@@ -268,10 +286,14 @@ class SimRigolDP800:
 
     @contextmanager
     def _acting(self, origin: Origin) -> Iterator[None]:
-        """What changes inside is ``origin``'s doing."""
+        """What changes inside is ``origin``'s doing. What the supply
+        does about it by itself follows."""
         with self._lock:
             self._origin, self._t = origin, self.clock()
             yield
+            if self._powered:
+                self._origin = "supply"
+                self._trip()
 
     def _event(self, kind: str, detail: str = "") -> None:
         self._log.append(SimEvent(self._t, self._origin, kind, detail))
@@ -303,10 +325,28 @@ class SimRigolDP800:
             return round(limit * load, 9), limit, "CC"
         return v, wanted, "CV" if wanted < limit else "UR"
 
-    def _switch(self, name: str, on: bool) -> None:
-        """Switch one output."""
+    def _over(self, name: str, volts: float, amps: float) -> frozenset[str]:
+        """The protections that are on and that this output would trip."""
         channel = self._channels[name]
-        if channel.output == on:
+        over = set()
+        if channel.ovp_on and volts > float(channel.ovp):
+            over.add("OVP")
+        if channel.ocp_on and amps > float(channel.ocp):
+            over.add("OCP")
+        return frozenset(over)
+
+    def _trip(self) -> None:
+        for name, channel in self._channels.items():
+            over = self._over(name, *self._output(name)[:2])
+            if channel.output and over:
+                self._set(name, "tripped", channel.tripped | over)
+                self._set(name, "latched", True)
+                self._switch(name, False)
+
+    def _switch(self, name: str, on: bool) -> None:
+        """Switch one output. An ON does nothing while a trip blocks it."""
+        channel = self._channels[name]
+        if channel.output == on or (on and channel.latched):
             return
         self._set(name, "output", on)
 
@@ -524,10 +564,43 @@ class SimRigolDP800:
         name = self._name(args)
         self._switch(name, _SWITCH[self._last(args, _SWITCH)])
 
+    def _s_switch(self, args: list[str], setting: str) -> None:
+        name = self._name(args)
+        self._set(name, setting, _SWITCH[self._last(args, _SWITCH)])
+
     def _q_switch(self, args: list[str], setting: str) -> str:
         name = self._name(args)
         self._end(args)
         return "ON" if getattr(self._channels[name], setting) else "OFF"
+
+    def _q_tripped(self, args: list[str], which: Protection) -> str:
+        name = self._name(args)
+        self._end(args)
+        return "YES" if which in self._channels[name].tripped else "NO"
+
+    def _s_clear(self, args: list[str], which: Protection) -> None:
+        name = self._name(args)
+        self._end(args)
+        self._clear_label(name, which, keep_latched=self.label_only_clear)
+
+    def _clear_label(
+        self, name: str, which: Protection, *, keep_latched: bool = False
+    ) -> None:
+        channel = self._channels[name]
+        self._set(name, "tripped", channel.tripped - {which})
+        if not channel.tripped and not keep_latched:
+            self._set(name, "latched", False)
+
+    def _s_clear_and_on(self, args: list[str], which: Protection) -> None:
+        """The spelling that also turns the output on, tripped or not."""
+        name = self._name(args)
+        self._end(args)
+        channel = self._channels[name]
+        output = self._into_load(name, channel.volts, channel.amps)
+        if which in self._over(name, *output[:2]):
+            raise _Refused(-221)
+        self._clear_label(name, which)
+        self._switch(name, True)
 
     # --- The panel, the loads and the power switch --------------------------------
 
@@ -568,11 +641,22 @@ class SimRigolDP800:
         name: str,
         which: Protection,
         *,
-        level: str,
+        on: bool | None = None,
+        level: str | None = None,
     ) -> None:
         setting = which.lower()
         with self._panel(f"{name} {which}"):
-            self._set(name, setting, self._checked(name, setting, Decimal(level)))
+            if level is not None:
+                kept = self._checked(name, setting, Decimal(level))
+                self._set(name, setting, kept)
+            if on is not None:
+                self._set(name, setting + "_on", on)
+
+    def panel_clear_trip(self, name: str) -> None:
+        """Clear the trip and leave the output off."""
+        with self._panel(f"{name} clear"):
+            self._set(name, "tripped", frozenset())
+            self._set(name, "latched", False)
 
     def panel_set_power_on(self, *, last: bool) -> None:
         with self._panel("power-on"):

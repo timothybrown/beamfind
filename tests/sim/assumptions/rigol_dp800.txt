@@ -155,6 +155,33 @@ An output that goes off by itself: the monitor (DP800 PG pp. 2-48, 2-49) and the
 protection against heat (p. 2-122) can each turn one off. Neither is modelled, but
 shut_off() plays it. Guess: no reply then says why. Not yet settled on the bench.
 
+Trips: with its protection on, an output that exceeds the level goes off (DP800 PG pp.
+2-54, 2-56, 2-58, 2-60). At the level it stays on. Guess: the output is off, and reads
+off, at once. No accuracy, delay or overshoot is modelled, since the guide gives none.
+Not yet settled on the bench.
+
+A setpoint above the trip level: guess: the supply takes it without an error, and the
+output trips if it's on. Not yet settled on the bench.
+
+An ON while tripped: the guide doesn't say. Guess: it does nothing and queues no error,
+and neither does the key, until the trip is cleared. Turning the protection off or
+raising the level doesn't clear it. Not yet settled on the bench.
+
+Clearing a trip: :OUTPut:OVP:CLEAR and :OUTPut:OCP:CLEAR leave the output off (DP800 PG
+pp. 2-55, 2-59). Guess: they also work with the cause still there, and the next ON trips
+again. Not yet settled on the bench.
+
+What that clears: the guide says those two clear the trip's label, and that the :SOURce
+spelling clears its circuit too (DP800 PG pp. 2-55, 2-59, 2-86, 2-93). Guess: an ON
+works after either. That's the easier reading. In the harder one QUES? answers NO and
+the output stays blocked, which label_only_clear=True plays. Not yet settled on the
+bench.
+
+Clearing that turns on: the :SOURce spelling clears the trip and turns the output on,
+and is invalid while the cause is there (DP800 PG pp. 2-86, 2-93). Guess: the cause is
+there if the output would trip again as it's set now, and -221 is queued. It also turns
+on an output that never tripped. Not yet settled on the bench.
+
 Power-up: the outputs come up off. With DEFault every setting but the marked ones is the
 factory's, protection off included. With LAST everything but the outputs' switches comes
 back (DP800 PG pp. 2-123, 5-7 to 5-11). Not yet settled on the bench.
