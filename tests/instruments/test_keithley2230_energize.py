@@ -1552,14 +1552,14 @@ async def test_output_on_turns_a_timer_off_only_after_its_commit(make_rig):
 
 @pytest.mark.usefixtures("set_live_enabled")
 async def test_set_live_with_no_timer_turns_the_channels_timer_off(make_rig):
-    """timer_s "none" on set_live: the live channel's timer is turned off, read back
-    off before the setpoints are written; nothing is due."""
+    """timer_s "none" on set_live: the live channel's timer is turned off once the new
+    setpoints are in, and read back off; nothing is due."""
     rig = await ready(make_rig)
     await call(rig, "output_on", on_args(CH1_5V, timer_s=60))
     mark = len(rig.sim.received)
     result = await call(rig, "set_live", live_args(volts=4.0, timer_s="none"))
     sent = rig.sent_since(mark)
-    assert sent.index("OUTPUT:TIMER OFF") < sent.index("VOLTAGE 4")
+    assert sent.index("VOLTAGE 4") < sent.index("OUTPUT:TIMER OFF")
     assert not any(m.startswith("OUTPUT:TIMER:DELAY ") for m in sent)
     assert (result.after.volts_set, result.timer.on, result.due_by) == (
         4.0,
@@ -1571,6 +1571,30 @@ async def test_set_live_with_no_timer_turns_the_channels_timer_off(make_rig):
     op = ops(rig)[-1]
     assert (op["status"], op["detail"]["timer_s"]) == ("done", "none")
     assert any("output timer is off, as approved" in n for n in result.notes)
+
+
+@pytest.mark.usefixtures("set_live_enabled")
+@pytest.mark.parametrize("sent", ["VOLTAGE 4", "CURRENT 0.3"])
+async def test_a_stop_during_a_change_to_no_timer_leaves_the_old_timer_on(
+    make_rig, sent
+):
+    """A stop of another channel comes between its writes: the channel stays on, so it
+    keeps the timer that it had."""
+    rig = await ready(make_rig)
+    await call(rig, "output_on", on_args(CH1_5V, timer_s=60))
+    due = rig.sim.channels["CH1"].timer_deadline
+    release = rig.hold_next(sent)
+    change = live_args(volts=4.0, amps=0.3, timer_s="none")
+    changing = asyncio.create_task(call(rig, "set_live", change))
+    await wait_until(lambda: rig.sim.received[-1:] == [sent])
+    rig.worker.begin_safe()
+    release.set()
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
+        await changing
+    ch1 = rig.sim.channels["CH1"]
+    assert rig.sim.live() == {"CH1"}
+    assert (ch1.timer_on, ch1.timer_deadline) == (True, due)
+    assert ops(rig)[-1]["status"] == "unknown"  # some of it went out
 
 
 def test_timer_s_takes_none_and_says_so(unit_config):

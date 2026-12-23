@@ -6662,7 +6662,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         verified again: the output timer (``_live_timer``), read back armed as
         written, and only then the setpoints, so a fault or a refused timer write
         never leaves a new setpoint live without its timer (the final review's
-        F1)."""
+        F1). For timer_s "none", the setpoints and then the timer."""
         unit = self.unit.name
         self._no_timer_armed(ctx, timer_s)
         snap = None
@@ -6744,8 +6744,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     timer_s=timer_s,
                 )
                 # 7. With the selection verified again: the timer, read back armed;
-                # then a setpoint being lowered first, so the output never passes
-                # through both new highs.
+                # then the setpoints. A timer turned off goes last instead, so a
+                # stop between the writes leaves the channel on with the old one.
                 try:
                     self._select(ctx, channel)
                 except ToolError as e:
@@ -6755,7 +6755,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         command=e.command,
                         next_step=f"{channel} is as it was; {self._retry(ctx)}; {STILL_OFF}",
                     ) from e
+                writes = []  # the one being lowered first, never both new highs
+                if volts is not None:
+                    writes.append((final_v < held_v, "source.voltage", "volts", final_v))
+                if amps is not None:
+                    writes.append((final_a < held_a, "source.current", "amps", final_a))
+                writes.sort(key=lambda w: not w[0])
+
+                def write_setpoints() -> None:
+                    for _, entry, field, value in writes:
+                        ctx.send(entry, {field: value})
+                        self._setting_readbacks.add((channel, field))
+
                 if timer.delay is None:
+                    write_setpoints()
                     ctx.send("output.timer", {"state": False})
                 else:
                     ctx.send("output.timer.delay", {"seconds": timer.delay})
@@ -6776,21 +6789,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     self._live_since[channel] = LiveSince(
                         armed_at, False, False, NONE_SET
                     )
-                if armed:
-                    writes = []
-                    if volts is not None:
-                        writes.append(
-                            (final_v < held_v, "source.voltage", "volts", final_v)
-                        )
-                    if amps is not None:
-                        writes.append(
-                            (final_a < held_a, "source.current", "amps", final_a)
-                        )
-                    for _, entry, field, value in sorted(
-                        writes, key=lambda w: not w[0]
-                    ):
-                        ctx.send(entry, {field: value})
-                        self._setting_readbacks.add((channel, field))
+                if armed and timer.delay is not None:
+                    write_setpoints()
                 # 8. Read back every channel, the one changed included.
                 self.sleep(SETTLE_S)
                 snap = self._framed()
@@ -6857,7 +6857,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     if timer.delay is None
                     else f"set to {timer.delay:g} s (on)"
                 )
-                if not armed:
+                if not armed and timer.delay is not None:
                     notes.append(
                         f"{channel}'s timer read back"
                         f" {_timer_text(delay_read, timer_read)} after it was {asked},"
