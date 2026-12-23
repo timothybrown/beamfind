@@ -1059,10 +1059,13 @@ async def test_a_taken_back_connect_whose_reading_fails_still_says_so(
     assert notice in rig.state.notices, rig.state.notices
 
 
-@pytest.mark.parametrize("last", ["on", "unknown"])
+@pytest.mark.parametrize(
+    ("last", "unread"),
+    [("on", None), ("unknown", "CHANNEL:OUTPUT?"), ("unknown", "OUTPUT?")],
+)
 @base.layouts
 async def test_prepare_cap_rereads_the_channel(
-    make_rig, unit_config, layout, monkeypatch, last
+    make_rig, unit_config, layout, monkeypatch, last, unread
 ):
     rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
     await rig.initialize()
@@ -1078,7 +1081,7 @@ async def test_prepare_cap_rereads_the_channel(
         if timer_s is None and last == "on":
             panel_on(rig.sim, managed)
         elif timer_s is None:
-            rig.sim.garble_next("CHANNEL:OUTPUT?")
+            rig.sim.garble_next(unread)
         return result
 
     monkeypatch.setattr(rig.driver, "_check_on", check_then_change)

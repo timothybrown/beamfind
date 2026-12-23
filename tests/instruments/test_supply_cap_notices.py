@@ -371,7 +371,7 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
     ],
     ids=["down", "up", "drop"],
 )
-@pytest.mark.parametrize("last", ["unknown", "live"])
+@pytest.mark.parametrize("last", ["CHANNEL:OUTPUT?", "OUTPUT?", "live"])
 async def test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off(
     bench, monkeypatch, last, found, change, missing
 ):
@@ -385,8 +385,8 @@ async def test_a_raise_does_not_move_a_cap_once_its_channel_isnt_known_off(
         def on_after_its_reading(ctx, entry, *args):
             reply = query(ctx, entry, *args)
             if entry == "measure.voltage" and app.limits_revision["supply"]:
-                if last == "unknown":
-                    sim.garble_next("CHANNEL:OUTPUT?")
+                if last != "live":
+                    sim.garble_next(last)
                 else:
                     sim.panel_enable("CH1", True)
                     sim.panel_on("CH1")
