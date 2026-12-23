@@ -934,9 +934,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """The outputs for the check before a restart, and nothing else: an error
         already queued is left for the next call to report. The user keeps the panel
         meanwhile, as the AFG2021 showed on the bench."""
-        found = None if ctx.turn_off_waiting else self.snapshot(ctx)
-        ctx.skip_error_collection()
-        return found
+        try:
+            return None if ctx.turn_off_waiting else self.snapshot(ctx)
+        finally:
+            ctx.skip_error_collection()
 
     def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
         """Each output unless it is off, with the way out. Without ``trust_off``
