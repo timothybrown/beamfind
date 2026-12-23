@@ -362,10 +362,10 @@ async def test_an_older_call_leaves_a_newer_instruments_record(when, tmp_path, b
             bus.plug(0, "2-1", silent, serial="A1", devnum=6)
             ask()
 
-        def begin_late(*args):
+        def begin_late(*args, **more):
             meanwhile()
             bus.as_it_opens = ask  # if our call gets that far
-            return begin(*args)
+            return begin(*args, **more)
 
         if when == "as it opens":
             bus.as_it_opens = meanwhile

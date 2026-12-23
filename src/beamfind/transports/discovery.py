@@ -382,14 +382,33 @@ def usbtmc_on(
         for entry in _usbtmc_entries(sysfs_root)
         if (entry / "device").resolve().parent.name == device.usb_path
     ]
+    return _one_node(device, names, "USBTMC node", sysfs_root, dev_root)
+
+
+def serial_on(
+    device: UsbDevice, *, sysfs_root: Path = Path("/sys"), dev_root: Path = Path("/dev")
+) -> DeviceNode:
+    """``usbtmc_on`` for the tty of ``device``, a USB-serial cable. One with several is
+    refused as ``find_serial`` refuses it, since the bench file can't say which."""
+    names = [
+        entry.name
+        for entry, cable in _serial_devices(sysfs_root)
+        if cable.name == device.usb_path
+    ]
+    return _one_node(device, names, "serial port", sysfs_root, dev_root)
+
+
+def _one_node(
+    device: UsbDevice, names: list[str], kind: str, sysfs_root: Path, dev_root: Path
+) -> DeviceNode:
     if _read_usb_device(_usb_directory(sysfs_root, device)) != device or not names:
         raise DeviceGone(
             f"USB path {device.usb_path} no longer has device {device.devnum} and its"
-            " USBTMC node"
+            f" {kind}"
         )
     if len(names) > 1:
         raise DiscoveryError(
-            f"the device at {device.usb_path} has {len(names)} USBTMC nodes"
+            f"the device at {device.usb_path} has {len(names)} {kind}s"
         )
     return DeviceNode(
         dev_root / names[0], device.usb_path, device.vid, device.pid, device.serial

@@ -19,15 +19,16 @@ Beamfind includes the following note in the first result on each supply connecti
 
 ## The tools
 
-This table lists the 29 tools you have with the supply alone. The example bench adds [twelve for the generator](generator.md#using-the-generator), [nine for the scope](scope.md#using-the-scope), [four for the meter](meter.md#using-the-meter) and [seven for the load](load.md#using-the-load). The three `capture_` tools read saved captures even when no scope is configured.
+This table lists the 30 tools you have with the supply alone. The example bench adds [twelve for the generator](generator.md#using-the-generator), [nine for the scope](scope.md#using-the-scope), [four for the meter](meter.md#using-the-meter) and [seven for the load](load.md#using-the-load). The three `capture_` tools read saved captures even when no scope is configured.
 
 | Tool | Effect | What it does |
 |---|---|---|
 | `bench_status` | PASSIVE | Instruments, USB instruments found but not set up, limits, notices, cached outputs, [leases](safety.md#sharing-the-bench-leases-and-the-front-panel), grants and unfinished operations, even while an instrument is busy. After an ordinary [hand-back](safety.md#sharing-the-bench-leases-and-the-front-panel) of the panel, `panel_handed_back_since_read` is true and outputs show only the last readings at `observed_at`. During a [takeover](safety.md#sharing-the-bench-leases-and-the-front-panel), after you took the panel back, every output shows unknown. Use the instrument's status tool for fresh readings. |
 | `bench_scan` | PASSIVE | List the USB instruments connected to the lab machine without sending them anything. Lists USBTMC instruments and USB-serial cables separately. Says what `bench_identify` would do with each USB instrument, and gives the text of a request for support for one Beamfind can't use. |
 | `bench_identify` | CONFIGURE | Ask USB instruments that aren't in the bench file who they are, and get the values to add each with. Changes nothing, except that it reads and empties an AFG2021's error list. One that has answered since it was plugged in isn't asked again: its earlier answer is given, with the time. |
+| `bench_identify_port` | ENERGIZE, marked | Open one serial port and ask what's on it who it is, with the driver and line settings you approve, then close it. Turns nothing on. Each call needs approval, even under a grant. |
 | `bench_file_read` | PASSIVE | Show the instruments and settings in the bench file as Beamfind last loaded or wrote it. |
-| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is. With `restart: true`, Beamfind then restarts if the bench is idle. |
+| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is, and so is a serial one's until `bench_identify_port` has had its answer. With `restart: true`, Beamfind then restarts if the bench is idle. |
 | `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. The bench must be idle. Names each instrument it couldn't reach. |
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |

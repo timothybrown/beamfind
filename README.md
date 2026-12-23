@@ -119,6 +119,7 @@ claude
 - open or close a meter's current path, except some 10 A cases on a DMM4020 or 8808A
 - loosen a limit, or change the load declared for a generator
 - edit the bench file, take control again after you took a panel back, or overwrite a saved setup or waveform
+- open a serial port during setup, to ask a meter or a load who it is
 
 **Read the tool name and every value in the prompt.** For a generator or a load, it also says what Claude may change later without asking.
 

@@ -1,0 +1,402 @@
+"""bench_identify_port: what setup may open and send on a serial cable.
+
+Each instrument is simulated at the far end of a cable in a fake sysfs, and reached
+through its family's real transport and ``open_serial_port``. Only pyserial is a stand-in.
+"""
+
+import errno
+import re
+import sys
+import termios
+import time
+import tomllib
+from functools import partial
+from types import SimpleNamespace
+
+import anyio
+import pytest
+
+from beamfind import setup_record, setup_tools
+from beamfind.config import LINE_FIELDS, UnitConfig
+from beamfind.instruments.base import CallContext, ToolError
+from beamfind.setup_tools import IdentifyPortArgs
+from beamfind.sim.fluke45 import SimDMM4020
+from beamfind.sim.owon_oel import SimOwonOEL
+from beamfind.sim.serial_port import SimSerialPort
+from beamfind.transports.serial import LineFraming, LineSettings
+from beamfind.workers import Authority
+from tests.test_app_swap import write_bench
+from tests.test_first_contact import lose_reply
+from tests.test_server import new_session, settle, text
+from tests.test_setup_tools import drop_in_meter, edit, edited, served, table
+from tests.transports.test_discovery import FakeTtys
+
+pytestmark = pytest.mark.anyio
+
+FTDI = {"vid": "0403", "pid": "6001", "serial": "A1B2C3D4"}
+CH340 = {"vid": "1a86", "pid": "7523", "serial": None}
+LINE = {"data_bits": 8, "parity": "none", "stop_bits": 1, "flow_control": "none"}
+BAUD = {"owon_oel": 115200}  # any other is a meter, at 9600
+RAISES = "Opening this port raises DTR and RTS, which resets some boards."
+LOWERS = (
+    "Beamfind lowers DTR and RTS on this port. They may pulse as it opens, which resets"
+    " some boards."
+)
+LOAD_TABLE = """
+[units.load]
+driver = "owon_oel"
+usb_port = "1-2"
+usb_vid = "1a86"
+usb_pid = "7523"
+instrument_serial = "1234567"
+baud = 115200
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+wiring_date = 2026-12-21
+limits = { INPUT = { volts = 30, amps = 2, watts = "none" } }
+wiring = { INPUT = "supply CH1" }
+"""
+
+
+class Port(SimSerialPort):
+    """pyserial's ``Serial``. Like the kernel, it opens with DTR and RTS raised unless
+    they were lowered first."""
+
+    def __init__(self, cables, port, baudrate, bytesize, parity, stopbits, **more):
+        flows = [name for name in ("xonxoff", "rtscts", "dsrdtr") if more[name]]
+        parities = {"N": "none", "E": "even", "O": "odd"}
+        self.lines = LineSettings(
+            *(baudrate, bytesize, parities[parity], stopbits),
+            *("".join(flows) or "none", LineFraming()),
+        )
+        assert more["exclusive"] is True
+        self.cables, self.port, self.dtr, self.rts = cables, port, True, True
+        if port is not None:
+            self.open()
+
+    def open(self):
+        self.cables.log.append("open, raised" if self.dtr or self.rts else "open, low")
+        self.cables.as_it_opens()
+        sim = self.cables.behind[self.port]
+        super().__init__(sim, self.lines, clock=time.monotonic, sleep=time.sleep)
+
+    def write(self, data):
+        self.cables.log.append(bytes(data))
+        return super().write(data)
+
+    def close(self):
+        self.cables.log.append("close")
+        super().close()
+
+    def fileno(self):
+        return -1
+
+
+class Cables(FakeTtys):
+    """``log`` has every open, write and close of a port, in order."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path / "sys")
+        self.behind, self.log, self.as_it_opens = {}, [], lambda: None
+        self.dev.mkdir()
+        monkeypatch.setattr(setup_tools, "DEV_ROOT", self.dev)
+        serial = SimpleNamespace(Serial=partial(Port, self))
+        monkeypatch.setitem(sys.modules, "serial", serial)
+        monkeypatch.setattr(termios, "tcgetattr", lambda fd: [0] * 7)
+        monkeypatch.setattr(termios, "tcsetattr", lambda *args: None)
+        # Only Linux says which start of the computer this is.
+        boot = tmp_path / "bus_boot"
+        boot.write_text("this start of the computer")
+        monkeypatch.setattr(setup_record, "BOOT_ID", boot)
+
+    def plug(self, name, usb_path, sim, *, devnum=5, product="USB Serial", **ids):
+        self.add_cable(name, usb_path, **ids)
+        self.set_attribute(usb_path, "devnum", str(devnum))
+        self.set_attribute(usb_path, "product", product)
+        (self.bus_devices / usb_path).symlink_to(self._usb_dir(usb_path))
+        (self.dev / name).touch()
+        self.behind[str(self.dev / name)] = sim
+        return sim
+
+
+@pytest.fixture
+def cables(tmp_path, monkeypatch):
+    return Cables(tmp_path, monkeypatch)
+
+
+def bench(folder, *tables):
+    """The example bench file, with ``tables`` after its own."""
+    path = write_bench(folder)
+    path.write_text("".join([path.read_text(), *tables]))
+    return path
+
+
+async def approved(client, usb_path, driver, **changes) -> dict:
+    """The call as Claude makes it from a scan, for the cable at ``usb_path``."""
+    scan = edited(await client.call_tool("bench_scan"))
+    [port] = [p for p in scan["serial_ports"] if p["usb_path"] == usb_path]
+    model = {"dmm4020": "TEKTRONIX DMM4020", "owon_oel": "OWON OEL1520"}.get(driver)
+    rows = [row for row in scan["supported"] if model in row["models"]]
+    words = {name: rows[0][name] or "" if rows else "" for name in ("sends", "note")}
+    line = {**LINE, "baud": BAUD.get(driver, 9600)}
+    call = {**words, **line, "driver": driver}
+    return {**call, "cable": port["cable"], "port": port["node"], **changes}
+
+
+async def ask(client, usb_path, driver, **changes) -> dict:
+    call = await approved(client, usb_path, driver, **changes)
+    result = await client.call_tool("bench_identify_port", call)
+    # In words a newcomer can use: no exception's class.
+    assert not re.search(r"[a-z](Error|IO|Gone|Exceeded|Uncertain)\b", text(result))
+    return edited(result)["asked"]
+
+
+async def test_a_port_opens_only_by_the_prompt(tmp_path, cables):
+    cables.plug("ttyUSB0", "1-3", SimDMM4020(), **FTDI)
+
+    async def no_progress(progress, total, message) -> None:
+        pass
+
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = cables.root
+        call = await approved(client, "1-3", "dmm4020")
+        spec = app.registry.get("bench_identify_port")
+        assert spec.marked
+        session = new_session()
+        for route in ("none", "arming", "safe"):
+            by_route = CallContext(
+                session=session,
+                app=app,
+                authority=Authority(session.token, session.label, route),
+                report_progress=no_progress,
+            )
+            with pytest.raises(ToolError, match="an arming grant never covers it"):
+                await spec.handler(by_route, IdentifyPortArgs.model_validate(call))
+        armed = {"tool": "bench_identify_port", "arguments": call}
+        refused = await client.call_tool("bench_armed_call", armed)
+        assert refused.is_error and "cannot run under an arming grant" in text(refused)
+        assert cables.log == []
+        assert (await ask(client, "1-3", "dmm4020"))["outcome"] == "identified"
+
+
+def cable(**changes):
+    return lambda call: {"cable": {**call["cable"], **changes}}
+
+
+# The cable, the driver, what differs from the right call, and why it's refused. The bench
+# file has the load at 1-2, and one it had at the start, at 1-5, was removed since.
+REFUSED = {
+    "in the bench file": ("1-2", "owon_oel", {}, "of `load`, which is in"),
+    "removed": ("1-5", "owon_oel", {}, "was `spare`, which was removed"),
+    "a worker's": ("1-6", "dmm4020", {}, "connects to it as `other`"),
+    "a USB instrument": ("1-7", "dmm4020", {}, "Ask it with bench_identify."),
+    "gone": ("1-3", "dmm4020", cable(usb_path="1-9"), "Call bench_scan again"),
+    "devnum": ("1-3", "dmm4020", cable(devnum=4), "no longer has device 4"),
+    "vid": ("1-3", "dmm4020", cable(vid="0404"), "another device now"),
+    "pid": ("1-3", "dmm4020", cable(pid="6002"), "another device now"),
+    "serial": ("1-3", "dmm4020", cable(usb_serial="A9"), "another device now"),
+    "no serial": ("1-3", "dmm4020", cable(usb_serial=None), "another device now"),
+    "name": ("1-3", "dmm4020", cable(name="a meter"), "isn't named as"),
+    "port": ("1-3", "dmm4020", {"port": "/dev/ttyUSB1"}, "not /dev/ttyUSB1"),
+    "USB driver": ("1-3", "keithley2230", {}, "not through a serial port"),
+    "no such driver": ("1-3", "nosuch", {}, "hasn't loaded a driver 'nosuch'"),
+    "no sequence": ("1-3", "serialmeter", {}, "sequence. bench_file_edit adds it"),
+    "flow control": ("1-3", "dmm4020", {"flow_control": "rtscts"}, "not 'rtscts'"),
+    # Its real reason, though the words are wrong too.
+    "baud": ("1-4", "owon_oel", {"baud": 9600, "note": "x"}, "Correct baud"),
+    "another cable": ("1-3", "owon_oel", {}, "the load's own USB port"),
+    "sends": ("1-3", "dmm4020", {"sends": "*IDN? once. Nothing else."}, "own words"),
+    "note": ("1-3", "dmm4020", {"note": LOWERS}, "own words"),
+}
+
+
+async def test_a_port_that_isnt_as_approved_is_never_opened(tmp_path, cables):
+    spare = LOAD_TABLE.replace("units.load", "units.spare").replace("1-2", "1-5")
+    path = bench(tmp_path, LOAD_TABLE, spare)
+    drop_in_meter(path)
+    for minor, port in enumerate(("1-2", "1-4", "1-5")):
+        cables.plug(f"ttyUSB{minor}", port, SimOwonOEL(), **CH340)
+    for minor, port in ((3, "1-3"), (6, "1-6")):
+        ids = {**FTDI, "serial": f"A{minor}"}
+        cables.plug(f"ttyUSB{minor}", port, SimDMM4020(), **ids)
+    cables.plug("ttyACM0", "1-7", SimDMM4020(), vid="05e6", pid="2230", serial="S1")
+    async with served(path) as (app, client):
+        app.scan_root = cables.root
+        await settle(app)
+        edited(await edit(client, "spare", before=await table(client, "spare")))
+        with app.device_locks.held("1-6", 5, unit="other"):
+            pass
+        for name, (port, driver, changes, why) in REFUSED.items():
+            if callable(changes):
+                changes = changes(await approved(client, port, driver))
+            asked = await ask(client, port, driver, **changes)
+            assert asked["outcome"] == "not_asked" and why in asked["reason"], name
+        call = await approved(client, "1-3", "dmm4020")
+        app.scan_root, root = None, app.scan_root
+        simulated = await client.call_tool("bench_identify_port", call)
+        assert "running a simulation" in text(simulated)
+        app.scan_root, app.draining = root, True
+        stopping = await client.call_tool("bench_identify_port", call)
+        assert stopping.is_error and "restarting" in text(stopping)
+        app.draining = False
+        assert cables.log == [] and not app.setup_record.path.exists()
+        # The scan says so too, of a cable that can't be asked about.
+        ports = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        offered = {p["usb_path"]: "that lists its model" in str(p) for p in ports}
+        assert [port for port, can in offered.items() if can] == ["1-4", "1-3"]
+
+
+CTRL_C = "Ctrl-C. If that's answered, *IDN? once. Nothing else."
+ONCE_MORE = (
+    "*IDN? once, and once more only if another message garbles the reply. Nothing else."
+)
+
+
+UNUSUAL = {"baud": 4800, "data_bits": 7, "parity": "even", "stop_bits": 2}
+
+
+def unusual(sim):
+    """A meter at other line settings, that adds a digit to its serial."""
+    sim.turn("line_settings", LineSettings(*UNUSUAL.values(), "none", LineFraming()))
+    sim.set_extra_serial_digit(4)
+
+
+@pytest.mark.parametrize(
+    ("driver", "change", "outcome", "sent"),
+    [
+        ("dmm4020", unusual, "identified", [b"\x03", b"*IDN?\r\n"]),
+        ("dmm4020", lambda sim: sim.mute(True), "no_answer", [b"\x03"]),
+        ("owon_oel", None, "identified", [b"*IDN?\n"]),
+        ("owon_oel", lose_reply, "no_answer", [b"*IDN?\n"]),
+        # A serial that can't be the label's.
+        (
+            "dmm4020",
+            lambda sim: setattr(sim, "serial", "NOT-SET"),
+            *("not_usable", [b"\x03", b"*IDN?\r\n"]),
+        ),
+        # Beamfind only recognises this one.
+        ("owon_oel", "OEL8511", "identified", [b"*IDN?\n"]),
+    ],
+)
+async def test_a_port_gets_what_the_prompt_says_and_is_closed(
+    driver, change, outcome, sent, tmp_path, cables
+):
+    meter = driver == "dmm4020"
+    sim = SimDMM4020() if meter else SimOwonOEL()
+    if callable(change):
+        change(sim)
+    elif change is not None:
+        sim.model = change
+    cables.plug("ttyUSB0", "1-3", sim, **(FTDI if meter else CH340))
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = cables.root
+        line = UNUSUAL if change is unusual else {}
+        call = await approved(client, "1-3", driver, **line)
+        assert (call["sends"], call["note"]) == (
+            (CTRL_C, RAISES) if meter else (ONCE_MORE, LOWERS)
+        )
+        asked = await ask(client, "1-3", driver, **line)
+        assert asked["outcome"] == outcome
+        opened = "open, raised" if meter else "open, low"
+        assert cables.log == [opened, *sent, "close"]
+        if outcome == "no_answer":
+            advice = "again with the menu's" if meter else "set the instrument to match"
+            assert advice in asked["reason"] and asked["add"] is None
+            assert "close its menu" in asked["reason"]
+        elif outcome == "not_usable":
+            assert "off and on" in asked["reason"] and "type" not in asked["reason"]
+        elif change == "OEL8511":
+            [unsupported] = asked["notes"]
+            assert asked["add"] is None and "OEL8511 yet" in unsupported
+        else:
+            by = {"usb_serial": "A1B2C3D4"} if meter else {"usb_port": "1-3"}
+            ids = FTDI if meter else CH340
+            assert asked["add"] == {
+                **{name: call[name] for name in ("driver", *LINE_FIELDS)},
+                **by,
+                "usb_vid": ids["vid"],
+                "usb_pid": ids["pid"],
+                "instrument_serial": "1234567",
+            }
+            needs = ["wiring", "wiring_date", "current_jack" if meter else "limits"]
+            assert asked["add_also_needs"] == needs
+            # Asked afresh each time, unlike a USB instrument.
+            await ask(client, "1-3", driver, **line)
+            assert cables.log == [opened, *sent, "close"] * 2
+            if meter:  # a load's is saved in test_load_setup.py
+                rest = {"wiring_date": "2026-12-20", "current_jack": "none"}
+                wired = dict.fromkeys(("volts", "current", "connector"), "nothing")
+                after = {**asked["add"], **rest, "wiring": wired}
+                edited(await edit(client, "meter", after=after))
+                assert (await table(client, "meter")).items() >= asked["add"].items()
+        log = edited(await client.call_tool("bench_log", {"limit": 200}))["records"]
+        audited = [record["command"] for record in log if record.get("unit") == "1-3"]
+        assert len(audited) == cables.log.count("close") * len(sent)
+
+
+@pytest.mark.parametrize(
+    ("when", "why"),
+    [
+        ("replugged", "no longer has device 5"),
+        ("replugged before the open", "no longer has device 5"),
+        ("another node", "is on "),
+        ("added", "of `load`, which is in the bench file"),
+        ("stopping", "Beamfind is restarting"),
+        ("in use", "sent to it: the serial port is in use by another program."),
+        ("no access", "run `~/.local/bin/beamfind doctor`"),
+    ],
+)
+async def test_the_cable_is_looked_at_again_with_the_port_open(
+    when, why, tmp_path, cables
+):
+    """Before the first byte, and whatever is wrong then drops the answer from before. A
+    cable that changed while the record was written isn't opened at all. Nothing waits for a port meanwhile: not a stop."""
+    meter = when == "replugged"  # what would get a Ctrl-C as it opens
+    driver = "dmm4020" if meter else "owon_oel"
+    sim, ids = (SimDMM4020(), FTDI) if meter else (SimOwonOEL(), CH340)
+    cables.plug("ttyUSB0", "1-2", sim, **ids)
+    stopped = []
+
+    def meanwhile():
+        stopped.append(anyio.from_thread.run(client.call_tool, "bench_safe"))
+        if when.startswith("replugged"):
+            cables.set_attribute("1-2", "devnum", "6")
+        elif when == "another node":
+            entry = cables.root / "class" / "tty" / "ttyUSB0"
+            entry.rename(entry.with_name("ttyUSB1"))
+        elif when == "added":
+            entry = tomllib.loads(LOAD_TABLE)["units"]["load"]
+            filed = UnitConfig(name="load", **entry)
+            units = {**app.file_config.units, "load": filed}
+            app.file_config = app.file_config.model_copy(update={"units": units})
+        elif when == "stopping":
+            app.draining = True
+        elif when == "in use":
+            raise OSError(errno.EAGAIN, "Could not exclusively lock port")
+        else:
+            raise PermissionError(errno.EACCES, "Permission denied")
+
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = cables.root
+        assert (await ask(client, "1-2", driver))["outcome"] == "identified"
+        assert "found" in app.setup_record.path.read_text()
+        cables.log.clear()
+        opened = ["open, raised" if meter else "open, low", "close"]
+        if when == "replugged before the open":
+            begin, opened = app.setup_record.begin, []
+
+            def begin_then(*args, **more):
+                begin(*args, **more)
+                meanwhile()
+
+            app.setup_record.begin = begin_then
+        else:
+            cables.as_it_opens = meanwhile
+        asked = await ask(client, "1-2", driver)
+        app.draining = False
+        assert asked["outcome"] == "not_asked" and why in asked["reason"]
+        assert cables.log == opened
+        assert "found" not in app.setup_record.path.read_text()
+        assert not stopped.pop().is_error

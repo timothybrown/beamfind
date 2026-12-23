@@ -171,7 +171,7 @@ def test_dmm4020_profile_compares_the_label_serial(model):
         assert identity.serial == "1234567" and identity.firmware == "2.5 D2.0"
         [notice] = meter.connection_notes(identity)
         assert "*IDN?" in notice and "extra characters" in notice
-        assert "compared" in notice and "seven digits" in notice
+        assert "first seven digits" in notice and "bench file" not in notice
         assert "power cycle" in notice and "unit" not in notice
         assert "1234567" + suffix not in notice
     assert meter.connection_notes(meter.check_identity(IDN[model])) == []
