@@ -497,7 +497,9 @@ inherits `begin_write`, `snapshot` and the class's other policy methods unchange
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
-waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
+waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`. Make a tool that needs approval
+one sequence: the worker refuses one that hasn't begun 15 seconds after the call arrived, and a second
+sequence would be refused too, with the first already done.
 
 1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
    `identify(ctx)` reads `*IDN?`. The only exception is one audited Ctrl-C before `*IDN?` on a

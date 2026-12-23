@@ -341,7 +341,10 @@ def build_server(app: App) -> Server:
         # Every unit's bench_safe epoch as the call arrives, before any wait: a
         # bench_safe that begins later refuses it at its commit, however long it
         # takes to reach a worker (Global Constraints: the commit gate). Every unit,
-        # not only the targets, so no unit a handler submits to is missed.
+        # not only the targets, so no unit a handler submits to is missed. And when it
+        # arrived, for the worker's limit on how long an approved call may wait.
+        clock = app.boot or app.monotonic
+        arrived = clock()
         received = {
             unit: worker.state.safe_epoch for unit, worker in app.workers.items()
         }
@@ -361,6 +364,7 @@ def build_server(app: App) -> Server:
             session.label,
             route,
             safe_epochs=received,
+            waited=lambda: clock() - arrived,
         )
         call = CallContext(
             session=session,
