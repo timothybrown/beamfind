@@ -781,7 +781,7 @@ def test_run_refuses_items_outside_the_allowlist(cat):
             "output.enable", "set", "OUTPUT:ENABLE 1", "", "OUTPUT:ENABLE?", "CH1",
             cat.entry("output.enable").set, "enable", 1,
         ),
-        # Review round 1 (R25): compound, misfiled or mismatched items.
+        # Compound, misfiled or mismatched items.
         probe.ProbeItem("common.idn", "query", "*RST;*IDN?", "TEXT"),
         probe.ProbeItem("common.idn", "query", "OUTPUT?", "TEXT"),
         probe.ProbeItem("common.idn", "query", "*IDN?\t", "TEXT"),

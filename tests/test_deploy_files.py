@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +37,12 @@ PROMOTE = "run `beamfind restart` to promote it"
 
 GIT = """\
 set -eu
+locked() {
+    if "$TEST_PYTHON" -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.local/share/beamfind/deploy.lock"; then
+        printf '%s without the deploy lock\n' "$1" >&2
+        exit 1
+    fi
+}
 case "$*" in
     'rev-parse --verify HEAD^{commit}'|'rev-parse --verify topic^{commit}')
         printf '%s\n' "$TEST_COMMIT"
@@ -50,14 +57,13 @@ case "$*" in
         # while the hook holds the deploy lock.
         [ "${GIT_DIR+x}" != x ]
         [ "$PWD" = "$HOME/Work/Beamfind" ]
-        if "$TEST_PYTHON" -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.local/share/beamfind/deploy.lock"; then
-            printf 'main was read without the deploy lock\n' >&2
-            exit 1
-        fi
+        locked 'main was read'
         [ "${TEST_NO_MAIN:-}" != yes ] || exit 1
         printf '%s\n' "$TEST_COMMIT"
         ;;
     "archive $TEST_COMMIT")
+        # Two pushes at once would build over each other without it.
+        [ "${FAIL_ARCHIVE:-}" = yes ] || locked 'a release was built'
         tar -cf - -C "$TEST_ARCHIVES/$TEST_COMMIT" deploy
         if [ "${FAIL_ARCHIVE:-}" = yes ]; then
             printf 'simulated git archive failure\n' >&2
@@ -250,7 +256,13 @@ def test_each_small_example_bench_passes_the_check(tmp_path, name, driver):
 
 def test_example_bench_loads(bench_config):
     bench = load_bench(bench_config)
-    assert set(bench.units) == {"supply", "scope", "meter", "afg", "load"}
+    assert {name: unit.instrument_serial for name, unit in bench.units.items()} == {
+        "supply": "1234567",
+        "scope": "C000000",
+        "meter": "1234567",
+        "afg": "1234567",
+        "load": "1234567",
+    }
     afg = bench.units["afg"]
     assert afg.driver == "tek_afg"
     assert afg.usb_serial == afg.instrument_serial == "1234567"
@@ -725,14 +737,22 @@ def test_smoke_runs_from_root(sandbox):
     assert daemon_call[1] == bridge_call[1] == "/"
 
 
-def test_failed_smoke_leaves_current_untouched(sandbox):
+@pytest.mark.parametrize(
+    ("flag", "says"),
+    [
+        ("FAIL_BRIDGE", "simulated bridge smoke failure"),
+        ("REJECT_BENCH", "simulated invalid bench file"),
+    ],
+)
+def test_failed_smoke_leaves_current_untouched(sandbox, flag, says):
     for commit in (FIRST, SECOND):
         done = sandbox.install(commit)
         assert done.returncode == 0, done.stderr
     sandbox.log.unlink()
-    done = sandbox.install(THIRD, FAIL_BRIDGE="yes")
+    value = str(sandbox.bench) if flag == "REJECT_BENCH" else "yes"
+    done = sandbox.install(THIRD, **{flag: value})
     assert done.returncode != 0
-    assert "simulated bridge smoke failure" in done.stderr
+    assert says in done.stderr
     assert not (sandbox.release(THIRD) / "COMPLETE").exists()
     assert (sandbox.base / "current").resolve() == sandbox.release(FIRST)
     assert (sandbox.base / "pending").resolve() == sandbox.release(SECOND)
@@ -942,6 +962,9 @@ def test_hook_stages_what_main_points_at_once_it_holds_the_lock(hooked):
     """F18: the push reported SECOND, but while it waited for the deploy lock another
     push moved main to THIRD. Holding the lock, the hook reads main again (the git
     stub answers only then) and stages THIRD, never SECOND."""
+    held = (hooked.base / "deploy.lock").open()
+    fcntl.flock(held, fcntl.LOCK_EX)
+    threading.Timer(0.5, held.close).start()  # another deployment, then done
     done = hooked.push(THIRD, refs=f"{FIRST} {SECOND} refs/heads/main\n")
     assert done.returncode == 0, done.stderr
     assert (hooked.base / "pending").readlink() == hooked.release(THIRD)
@@ -975,6 +998,8 @@ def test_hook_reports_activation_failure(hooked):
     done = hooked.push(TEST_RESTART_EXIT="5")
     assert done.returncode == 5
     assert "the new release didn't come up" in done.stderr
+    assert "when idle" not in done.stdout + done.stderr
+    assert (hooked.base / "current").readlink() == hooked.release(FIRST)
     assert (hooked.base / "pending").readlink() == hooked.release(SECOND)
 
 
