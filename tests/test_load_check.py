@@ -279,6 +279,7 @@ RAISED = ("SYST:LOC", "level", "SYST:REM", "INP?", "CURR 0.05")
         (NO_COVER, ["arm elsewhere", "INP?", "CURR 0.05"], ARMED),
         (NO_COVER, ["flag", FLAGS, "INP?", "CURR 0.05"], {}),
         (NO_COVER, ["CURR 0.05"], {"instead": {"INP 1": ("INP 1", "flag", FLAGS)}}),
+        (NO_COVER, ["CURR 0.05"], {"instead": {"INP 1": ("INP 1", "stopped")}}),
         ("with the input on", ["FUNC VOLT"], {}),
         ("in the mode CURR", ["VOLT 1"], {}),
     ],
