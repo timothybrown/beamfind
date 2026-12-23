@@ -292,6 +292,8 @@ async def test_garbled_reply_quarantines_before_any_send(bench, query):
         await srv.wait_for(
             lambda: r.worker.state.generation > previous and srv.idle(r.app)
         )
+        # The worker is idle just before it reports the watch it dropped.
+        await srv.wait_for(lambda: r.driver.pending_arm is None)
         r.tap.rewrite = None
         on_old = [
             e.detail["text"]
@@ -301,7 +303,6 @@ async def test_garbled_reply_quarantines_before_any_send(bench, query):
         assert r.tap.received[mark] == TRIGGER
         # Nothing went on the quarantined connection after the unknown reply.
         assert on_old[-1] == query
-        assert r.driver.pending_arm is None
         status = await tool(r, "scope_status")
         notes = " ".join(status["notes"])
         assert MAY_BE_ARMED in notes and "nothing more was sent" in notes
@@ -318,8 +319,8 @@ async def test_watch_timeout_quarantines(bench):
         await srv.wait_for(
             lambda: r.worker.state.generation > previous and srv.idle(r.app)
         )
+        await srv.wait_for(lambda: r.driver.pending_arm is None)
         r.sim.reply_delay_s["TRIGGER:STATE"] = 0
-        assert r.driver.pending_arm is None
         assert STOP not in r.tap.received[r.mark :]
         status = await tool(r, "scope_status")
         assert MAY_BE_ARMED in " ".join(status["notes"])
@@ -434,15 +435,26 @@ async def test_straddle_triggered_with_window_note(bench):
         data = await tool(r, "scope_fetch")
         assert data["trigger"] == "triggered"
         assert (
-            f"the trigger came between {hms(lower)} and {hms(upper)}, and the"
-            f" stimulus at {hms(s)} falls inside that window"
+            f"The trigger came between {hms(lower)} and {hms(upper)}. What falls inside"
+            " that window may have come before the trigger or after it: psu_output_on at"
+            f" {hms(s)}."
         ) in data["notes"]
+        assert data["stimulus"] is None
 
 
-@pytest.mark.parametrize("waiting", [False, True], ids=["seen_before", "during"])
-async def test_no_stimulus_triggered_with_note(bench, waiting):
+@pytest.mark.parametrize(
+    ("waiting", "stimulus"),
+    [(False, False), (True, False), (True, True)],
+    ids=["seen_before", "during", "during_after_a_stimulus"],
+)
+async def test_no_stimulus_triggered_with_note(bench, waiting, stimulus):
+    """A trigger that came as the fetch waited isn't put down to any stimulus: a timer
+    can have sent a later one meanwhile."""
     async with bench() as r:
         await armed(r)
+        if stimulus:
+            stamp(r, r.clock.wall())
+            await poll(r)
         if waiting:
             r.sim.signals["CH4"] = LINE
         else:
@@ -450,23 +462,110 @@ async def test_no_stimulus_triggered_with_note(bench, waiting):
         data = await tool(r, "scope_fetch")
         assert data["trigger"] == "triggered" and data["stimulus"] is None
         notes = " ".join(data["notes"])
+        assert (LATER in notes) == waiting
+        if stimulus:
+            assert ", after psu_output_on at" in notes and "the last" not in notes
+            return
         assert NO_STIMULUS in notes and "not yet admitted" in notes
-        assert "the start of this fetch" in notes and (LATER in notes) == waiting
+        assert "the start of this fetch" in notes
 
 
-async def test_stray_trigger_between_configure_and_output_on_refused(bench):
+ON, OFF = "psu_output_on", "psu_output_off"
+INSIDE = "What falls inside that window may have come before the trigger or after it: "
+LAST = "the last that this session or a Beamfind timer sent before it"
+KEPT_NOTE = "Beamfind keeps the first stimulus since the arm and the newest 15."
+
+
+@pytest.mark.parametrize(
+    ("steps", "says", "named"),
+    [
+        (
+            [ON, "trigger", OFF],
+            ", after {0}, " + LAST + ". {1} followed the trigger.",
+            0,
+        ),
+        ([ON, OFF, "trigger"], ", after {1}, " + LAST + ".", 1),
+        (["trigger", ON, OFF], None, None),
+        (
+            [f"inside {ON}", "trigger", OFF],
+            ". " + INSIDE + "{0}. {1} followed the trigger.",
+            None,
+        ),
+        (
+            [ON, f"inside {OFF}", "trigger"],
+            ", after {0}. " + INSIDE + "{1}.",
+            0,
+        ),
+        (
+            [ON, "load_input_on", "trigger", "load_input_off", OFF],
+            ", after {1}, "
+            + LAST
+            + "."
+            + " Others followed the trigger, the last {3}.",
+            1,
+        ),
+        (
+            [ON, "trigger", *[OFF] * 20],
+            ", after {0}. Others between {0} and {6} may be missing: "
+            + KEPT_NOTE
+            + " Others followed the trigger, the last {20}.",
+            None,
+        ),
+        ([ON] * 20 + ["trigger"], ", after {19}, " + LAST + ".", 19),
+        ([OFF, f"earlier {ON}", "trigger"], ", after {0}, " + LAST + ".", 0),
+        ([ON, "arm", "trigger"], NO_STIMULUS, None),
+        ([f"another session's {ON}", "scope_screenshot", "trigger"], NO_STIMULUS, None),
+    ],
+    ids=[
+        "on_trigger_off",
+        "on_off_trigger",
+        "trigger_before_both",
+        "on_inside_the_window",
+        "off_inside_the_window",
+        "two_instruments",
+        "more_than_kept",
+        "more_than_kept_before",
+        "ended_out_of_order",
+        "second_arm",
+        "not_its_own",
+    ],
+)
+async def test_a_trigger_after_any_stimulus_is_taken(bench, steps, says, named):
+    """Switching the stimulus off again must not cost the record. The note never
+    names what may have come after the trigger as what came before it."""
     async with bench() as r:
         await armed(r)
         await poll(r)
-        stamp(r, r.clock.wall(), "psu_configure")
-        await poll(r)
-        await triggered(r)
-        await poll(r, 4)
-        s = r.clock.wall()
-        stamp(r, s, "psu_output_on")
-        text = await tool(r, "scope_fetch", refusal="this record doesn't show it")
-        assert f"before psu_output_on at {hms(s)}" in text
-        disarmed(r)
+        sent = []
+        for step in steps:
+            if step == "trigger":
+                await triggered(r)
+            elif step == "arm":
+                await tool(r, "scope_configure", run=False)
+                await armed(r)
+            else:
+                *where, label = step.split()
+                at, unit = r.clock.wall(), label.split("_")[0]
+                if where == ["inside"]:
+                    at = r.driver.pending_arm.watch.last_ready_wall + 0.05
+                elif where == ["earlier"]:  # than the call that ended before it
+                    at = sent[-1][1] - 0.01
+                session = srv.new_session("B") if len(where) > 1 else r.session
+                finish(r.app, session.token, unit, at, label)
+                sent.append((unit, at, label))
+                if where == ["inside"]:
+                    continue
+            await poll(r)
+        shown = [f"{label} at {hms(at)}" for _, at, label in sent]
+        if says is None:
+            text = await tool(r, "scope_fetch", refusal="this record doesn't show it")
+            assert f"before {shown[0]}" in text and 'record="on_screen"' in text
+            assert (await screen(r))["warnings"] == [ZERO]  # the mode was put back
+            return
+        data = await tool(r, "scope_fetch")
+        assert data["trigger"] == "triggered"
+        assert says.format(*shown) in " ".join(data["notes"])
+        assert data["stimulus"] == (None if named is None else list(sent[named]))
 
 
 class Psu:
@@ -551,7 +650,7 @@ async def test_fetch_while_the_stimulus_call_is_running_refused_and_arm_kept(
             await caught_up(r)
             data = await tool(r, "scope_fetch")
             assert data["trigger"] == "triggered"
-            assert data["stimulus"][0] == "psu"
+            assert "psu_output_on at" in " ".join(data["notes"])
         finally:
             await psu.close()
 
@@ -890,7 +989,8 @@ async def test_partial_single_after_lease(bench):
     "case", ["completed", "panel", "panel_after_stop", "running", "restarted"]
 )
 async def test_first_screen_a_minute_after_lease_end(bench, case):
-    async with bench(keep_ready_record=False) as r:
+    async with bench() as r:
+        r.sim.acquire()  # stays on screen after a Single stopped in READY
         warning = ZERO
         if case == "panel_after_stop":
             await interrupted(r)
@@ -907,7 +1007,7 @@ async def test_first_screen_a_minute_after_lease_end(bench, case):
         elif case != "running":
             r.sim.press_stop()
             await poll(r)
-            assert not r.sim.record.complete
+            assert not r.sim.acquisitions[-1].complete
             assert r.events("stop")[-1].detail["origin"] == "panel"
         r.mark = len(r.tap.received)
         await poll(r, step=181, kind="lease_end", restore_trigger_mode="auto")
@@ -921,8 +1021,6 @@ async def test_first_screen_a_minute_after_lease_end(bench, case):
         r.clock.sleep(60)
         assert r.sim.numacq == 0
         warnings = [ZERO] if warning == ZERO else [warning, ZERO]
-        if case != "completed":
-            warnings.append(f"CH4 has {r.sim.record.length} clipped samples")
         assert (await screen(r))["warnings"] == warnings
 
 
@@ -930,9 +1028,10 @@ async def test_lease_stop_then_screen(bench):
     """The lease-end STOP of a waiting Single is recorded: the on-screen record
     after it carries the stopped warning, not the count-zero one."""
     async with bench() as r:
+        r.sim.acquire()
         await armed(r)
         await poll(r, step=200, kind="lease_end", restore_trigger_mode="auto")
-        assert not r.sim.running and not r.sim.record.complete
+        assert not r.sim.running and not r.sim.acquisitions[-1].complete
         data = await screen(r)
         stopped = "Beamfind stopped an unfinished Single at "
         assert [w[: len(stopped)] for w in data["warnings"]][:1] == [stopped], data

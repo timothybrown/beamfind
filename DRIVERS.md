@@ -77,6 +77,8 @@ run the check before each restart.
 ### The checks at the bench
 
 A person does these checks at the instrument, asking Claude for each call and answering every prompt.
+The [bench sheets](bench-sheets/README.md) go through most of them step by step, though not check 3, for the
+families we support. For another family, check a sheet's values against the instrument first.
 
 **If a check fails, or an output's state is unknown, treat the output as on.** Stop it at the panel,
 isolate it from its circuit and see that it's off. Only then look for the cause. Don't go on to the
@@ -735,8 +737,8 @@ hardware or use real bench state.
   and recovery. Extend the relevant tests to exercise the new family.
 - `tools/safety_mutants.py` breaks one guard at a time in temporary copies. A test must catch each
   mutant with an assertion. A crash or import error does not count. The `MUTANTS` list is
-  **append-only**. Add a mutant for a new guard and a deterministic test if random steps rarely
-  reach it. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
+  **append-only**. Add a mutant for a new guard, judged by a test that reaches it every
+  time. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
 
 Budget 100 to 190 test functions for a new family's own tests.
 
@@ -845,9 +847,9 @@ For changes through the running service, use `BenchFile` in `src/beamfind/benchf
    `app.commit_bench(unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id)`, so a
    cancelled call stops just before replacement. The writer rechecks the resolved path and contents.
    It saves the old bytes under `bench-history/<time>-<operation ID>.toml` in the state directory,
-   syncs the new file beside the target and checks file identity again before replacement.
-   A symlink stays in place. Keep these checks even though an editor can still save between
-   the last check and replacement.
+   syncs the new file beside the target and checks the path and contents again before
+   replacement. A symlink stays in place. Keep these checks even though an editor can still save
+   between the last check and replacement.
 3. Let `App.swap_unit` publish changes in replacement order. Preserve `Driver.replace_unit`'s
    identity, channel and validation checks. A failure during commit after replacement freezes
    normal writes across the service until restart. Keep reads, turn-offs and panel hand-backs

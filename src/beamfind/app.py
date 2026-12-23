@@ -17,9 +17,8 @@ App is built once, before the first is accepted (Design 5.1).
   ``drivers_dir`` (Design 6). The daemon passes the ``instruments`` folder beside
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
   with None there are no drop-ins.
-- **start()** creates the state directory and syncs its entry and its ancestors'
-  (an ancestor that can't be opened is skipped), creates the journal and the lease
-  manager, reads the journal's incomplete intents (for bench_status), compares the
+- **start()** creates the state directory, the journal and the lease manager,
+  reads the journal's incomplete intents (for bench_status), compares the
   loaded limits with ``limits-written.json``, and opens the capture store.
   Opening the store writes nothing (it only checks its folders' types), so a disk
   that stalls writes can't hold up start-up and bench_safe with it: the store's
@@ -110,14 +109,15 @@ App is built once, before the first is accepted (Design 5.1).
 - **When a call sent its stimulus** (Plan 2's arm watch). ``finished`` also
   remembers, for each session, when each of its calls that wrote sent its stimulus,
   on ``wall``: the moment just before its last counted write, whether or not it
-  committed. ``stimulus_snapshot`` finds the newest on units other than the one
-  asking. Each session keeps only its newest stamp on each unit, in memory: that is
-  exact for the lookup, and bounded by the units. They stay for the service's life,
-  a few hundred bytes for each session seen, and a restart forgets them. A call's
-  stamp is there only once it ends, so ``admit`` also records each admitted call as
-  running, bench_safe's included, and ``finished`` clears that as it keeps the
-  stamp, under one lock: ``stimulus_snapshot`` also names the session's calls still
-  running on other units, both answers from one look.
+  committed. ``stimulus_snapshot`` finds those since a scope's arm, on units other
+  than the scope, while the arm is pending: they are kept with the arm, bounded, and
+  go when it ends. Without an arm it finds the newest: each session keeps its newest
+  stamp on each unit, in memory, for the service's life, a few hundred bytes for
+  each session seen. A restart forgets them all. A call's stamp is there only once
+  it ends, so ``admit`` also records each admitted call as running, bench_safe's
+  included, and ``finished`` clears that as it keeps the stamp, under one lock:
+  ``stimulus_snapshot`` also names the session's calls still running on other
+  units, both answers from one look.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -190,6 +190,7 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
+from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb
 from beamfind.transports.serial import SerialTransport
@@ -367,7 +368,7 @@ class App:
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
         self.sims: dict[str, SimDevice | SimLineDevice] = {}
-        # Each session's newest stimulus stamp on each unit (``stimulus_snapshot``),
+        # Each session's newest stimulus stamp on each unit (``_stamp``),
         # unit -> (stimulus_wall, recorded, label), where ``recorded`` counts the
         # stamps kept, so that of two at one time the later one wins; and the label
         # of each call admitted and not yet finished, by (session, unit)
@@ -563,13 +564,11 @@ class App:
         return timers
 
     def _open_state(self) -> None:
-        """The state directory, made if missing, with its entry and those of its
-        ancestors synced (``benchfile._make_folder``: an ancestor that can't be
-        opened is skipped); the journal, the leases, captures and incomplete intents; and,
-        with a bench file, the limits record (``_open_limits_record``). File I/O,
-        so start() runs it on a thread."""
+        """The state directory, made if missing; the journal, the leases, captures
+        and incomplete intents; and, with a bench file, the limits record
+        (``_open_limits_record``). File I/O, so start() runs it on a thread."""
         state_dir = self.config.state_dir
-        benchfile._make_folder(state_dir, sync_ancestors=True)
+        make_directories(state_dir)
         if self._sim_state_dir is not None:
             self._sim_state_dir.mkdir(parents=True, exist_ok=True)
         self.journal = Journal(state_dir)
@@ -750,7 +749,7 @@ class App:
         temporary = benchfile._write_beside(path, data, sync=True)
         try:
             os.replace(temporary, path)
-            benchfile._sync_folder(path.parent)
+            sync_directory(path.parent)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -1642,18 +1641,13 @@ class App:
         self, session: str, unit: str, stimulus_wall: float | None, label: str
     ) -> None:
         """Under one lock, so no reader sees the call neither running nor stamped:
-        it stops running, and its stamp is kept if it is the session's newest on
-        the unit (a call that ends later may have sent its stimulus earlier)."""
+        it stops running, and its stamp is kept (``_stamp``)."""
         key = _session_hash(session)
         with self._writes_lock:
             self._running.pop((key, unit), None)
             if stimulus_wall is None:
                 return
-            units = self._writes.setdefault(key, {})
-            kept = units.get(unit)
-            if kept is None or stimulus_wall >= kept[0]:
-                self._recorded += 1
-                units[unit] = (stimulus_wall, self._recorded, label)
+            self._stamp(key, unit, stimulus_wall, label)
 
     def sessionless_started(self, unit: str, *, label: str) -> None:
         """An item no session sent (a hand-back, a dead-man turn-off) is about to
@@ -1667,32 +1661,45 @@ class App:
         self, unit: str, *, label: str, stimulus_wall: float | None
     ) -> None:
         """The sessionless item ends: as ``_ended``, in one lock step, it stops
-        running and its stamp (on ``wall``; None if it wrote nothing) is kept if it
-        is the newest under ``EVERY_SESSION`` on ``unit``. No I/O, no lease."""
+        running and its stamp (on ``wall``; None if it wrote nothing) is kept under
+        ``EVERY_SESSION``. No I/O, no lease."""
         with self._writes_lock:
             self._running.pop((EVERY_SESSION, unit), None)
             if stimulus_wall is None:
                 return
-            units = self._writes.setdefault(EVERY_SESSION, {})
-            kept = units.get(unit)
-            if kept is None or stimulus_wall >= kept[0]:
-                self._recorded += 1
-                units[unit] = (stimulus_wall, self._recorded, label)
+            self._stamp(EVERY_SESSION, unit, stimulus_wall, label)
+
+    def _stamp(self, key: str, unit: str, at: float, label: str) -> None:
+        """With the lock held: keep the stamp if it is the newest under ``key`` on
+        ``unit`` (a call that ends later may have sent its stimulus earlier), and with
+        each pending arm on another unit that it counts for (its session's, or any
+        with ``EVERY_SESSION``)."""
+        self._recorded += 1
+        units = self._writes.setdefault(key, {})
+        if unit not in units or at >= units[unit][0]:
+            units[unit] = (at, self._recorded, label)
+        for armed, driver in self.drivers.items():
+            if armed == unit or not isinstance(driver, ScopeDriver):
+                continue
+            arm = driver.pending_arm
+            if arm and key in (_session_hash(arm.session_key), EVERY_SESSION):
+                arm.keep((at, self._recorded, unit, label))
 
     def stimulus_snapshot(
         self, session: str, unit: str, since_wall: float
-    ) -> tuple[list[tuple[str, str]], tuple[str, float, str] | None]:
-        """What the session whose token is ``session`` has running, and last wrote,
-        on units other than ``unit``. From one look under one lock, so a call that
+    ) -> tuple[list[tuple[str, str]], list[tuple[str, float, str]]]:
+        """What the session whose token is ``session`` has running, and wrote, on
+        units other than ``unit``. From one look under one lock, so a call that
         ends meanwhile is seen either running or stamped, never neither.
 
         - The ``(unit, label)`` of each call admitted and not finished, bench_safe's
           included: its stimulus may have gone out already, but its stamp isn't
           there until it finishes.
-        - The newest ``(unit, stimulus_wall, label)`` that ``finished`` remembered at
-          or after ``since_wall``, or None. Newest by ``stimulus_wall``: a long call
-          can end after a shorter one that sent its stimulus later. Of two at one
-          time, the one recorded later.
+        - Each ``(unit, stimulus_wall, label)`` at or after ``since_wall`` that the
+          session's pending arm on ``unit`` keeps (``PendingArm.keep``), or, without
+          an arm, only the newest. Oldest first by ``stimulus_wall``: a long call can
+          end after a shorter one that sent its stimulus later. Of two at one time,
+          the one recorded later comes later.
 
         The scope's fetch asks this. Any thread may call it; it never waits on
         I/O."""
@@ -1700,7 +1707,7 @@ class App:
         with self._writes_lock:
             return (
                 self._running_on_others(key, unit),
-                self._newest_on_others(key, unit, since_wall),
+                self._stimuli_on_others(key, unit, since_wall),
             )
 
     def _running_on_others(self, key: str, unit: str) -> list[tuple[str, str]]:
@@ -1712,22 +1719,25 @@ class App:
             if session in (key, EVERY_SESSION) and other != unit
         )
 
-    def _newest_on_others(
+    def _stimuli_on_others(
         self, key: str, unit: str, since_wall: float
-    ) -> tuple[str, float, str] | None:
-        """With the lock held: the newest stamp for the session hashed ``key``,
-        the sessionless stamps (``EVERY_SESSION``) counted as its own. The
-        ``recorded`` counter is shared, so a tie goes to the stamp recorded later."""
-        found = [
-            (at, recorded, other, label)
-            for owner in (key, EVERY_SESSION)
-            for other, (at, recorded, label) in self._writes.get(owner, {}).items()
-            if other != unit and at >= since_wall
-        ]
-        if not found:
-            return None
-        at, _, other, label = max(found)
-        return other, at, label
+    ) -> list[tuple[str, float, str]]:
+        """With the lock held: the pending arm's stamps, or the newest one, for the
+        session hashed ``key``, the sessionless stamps (``EVERY_SESSION``) counted as
+        its own. The ``recorded`` counter is shared, so a tie goes to the stamp
+        recorded later."""
+        driver = self.drivers.get(unit)
+        arm = driver.pending_arm if isinstance(driver, ScopeDriver) else None
+        if arm is not None and _session_hash(arm.session_key) == key:
+            found = arm.stimuli
+        else:
+            found = sorted(
+                (at, recorded, other, label)
+                for owner in (key, EVERY_SESSION)
+                for other, (at, recorded, label) in self._writes.get(owner, {}).items()
+                if other != unit
+            )[-1:]
+        return [(other, at, label) for at, _, other, label in found if at >= since_wall]
 
     def on_generation(self, unit: str, generation: int) -> None:
         """A new connection to ``unit``: end the grants covering it, and refuse a

@@ -339,7 +339,7 @@ class DriverServices:
     mark_setup_kept: Callable[[str, int, str], None]
     stimulus_snapshot: Callable[
         [str, str, float],
-        tuple[list[tuple[str, str]], tuple[str, float, str] | None],
+        tuple[list[tuple[str, str]], list[tuple[str, float, str]]],
     ]
     schedule_background: Callable[..., None]
 

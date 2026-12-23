@@ -515,7 +515,7 @@ def services_for(tmp_path) -> DriverServices:
         taken_back=lambda unit: False,
         setup_kept=lambda unit: 0,
         mark_setup_kept=lambda unit, epoch, setup_id: None,
-        stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+        stimulus_snapshot=lambda session, unit, since_wall: ([], []),
         schedule_background=lambda *args, **kwargs: None,
     )
 
@@ -618,7 +618,7 @@ async def test_app_attaches_services_before_any_tool(tmp_path, monkeypatch, cloc
         assert services.holds_lease("supply", token) is True
         assert services.lease_epoch("supply") > before
         assert services.holds_lease("supply", srv.new_session().token) is False
-        assert services.stimulus_snapshot(token, "scope", 0.0) == ([], None)
+        assert services.stimulus_snapshot(token, "scope", 0.0) == ([], [])
         # The background schedule is the unit's worker's.
         services.schedule_background(
             "watch", lambda ctx: True, interval_s=60.0, deadline_s=1.0

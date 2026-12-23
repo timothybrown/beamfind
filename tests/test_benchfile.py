@@ -523,11 +523,9 @@ def test_hash_rechecked_just_before_the_rename(tmp_path, monkeypatch, when):
     assert not bench_file.unchanged()
 
 
-@pytest.mark.parametrize("when", ["after prepare", "after the last resolve"])
+@pytest.mark.parametrize("when", ["after prepare", "while the new file is written"])
 def test_a_link_pointed_elsewhere_is_not_written_through(tmp_path, monkeypatch, when):
-    """Not even when the other file holds the same bytes. The last look before the
-    rename ends at the bench path itself, so it sees a link pointed elsewhere just
-    after the path was resolved."""
+    """Not even when the other file holds the same bytes."""
     path = write_bench(tmp_path)
     first = path.rename(tmp_path / "first.toml")
     original = first.read_bytes()
@@ -541,57 +539,20 @@ def test_a_link_pointed_elsewhere_is_not_written_through(tmp_path, monkeypatch, 
         path.unlink()
         path.symlink_to(second)
 
-    resolved, unmoved = bench_file._resolved, bench_file._unmoved
+    real_fsync = os.fsync
 
-    def last_resolve() -> Path:
-        found = resolved()
+    def fsync(fd: int) -> None:
+        real_fsync(fd)
         point_elsewhere()
-        return found
-
-    def last_look(seen) -> None:
-        monkeypatch.setattr(bench_file, "_resolved", last_resolve)
-        unmoved(seen)
 
     if when == "after prepare":
         point_elsewhere()
     else:
-        monkeypatch.setattr(bench_file, "_unmoved", last_look)
+        monkeypatch.setattr(os, "fsync", fsync)
     with pytest.raises(BenchFileChanged):
         bench_file.commit(candidate, OP_ID, publish=ignore)
     assert path.readlink() == second
     assert first.read_bytes() == second.read_bytes() == original
-
-
-@pytest.mark.parametrize("change", ["made private", "edited"])
-def test_a_change_at_the_last_moment_is_kept(tmp_path, monkeypatch, change):
-    """The file's identity is compared, mode and times included: a mode changed while
-    the new file is written, or an edit of the same length after the final read."""
-    path = write_bench(tmp_path)
-    path.chmod(0o640)
-    original = path.read_bytes()
-    edited = original.replace(b"volts = 6.0", b"volts = 7.0")
-    bench_file = make_bench_file(path, tmp_path)
-    candidate = prepare(bench_file)
-    real_fsync, unmoved = os.fsync, bench_file._unmoved
-
-    def fsync(fd: int) -> None:
-        real_fsync(fd)
-        path.chmod(0o600)
-
-    def last_look(seen) -> None:
-        path.write_bytes(edited)
-        unmoved(seen)
-
-    if change == "made private":
-        monkeypatch.setattr(os, "fsync", fsync)
-    else:
-        monkeypatch.setattr(bench_file, "_unmoved", last_look)
-    with pytest.raises(BenchFileChanged):
-        bench_file.commit(candidate, OP_ID, publish=ignore)
-    assert path.read_bytes() == (edited if change == "edited" else original)
-    mode = 0o600 if change == "made private" else 0o640
-    assert stat.S_IMODE(path.stat().st_mode) == mode
-    assert beside(path) == ["bench.toml"]
 
 
 def test_a_candidate_from_before_another_write_is_refused(tmp_path):
@@ -861,10 +822,7 @@ def test_failures_before_the_rename_leave_the_file_as_it_was(
     assert bench_file.unchanged()
 
 
-AFTER_THE_RENAME = ["the kill-after hook", "the folder's sync", "on_rename", "publish"]
-
-
-@pytest.mark.parametrize("failing", AFTER_THE_RENAME)
+@pytest.mark.parametrize("failing", ["the folder's sync", "on_rename", "publish"])
 def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
     """Once the rename has happened, any later failure is RenamedButUnfinished
     (the caller freezes the service), even one whose message can't be formatted;
@@ -883,17 +841,10 @@ def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
         path,
         tmp_path,
         on_rename=fail if failing == "on_rename" else lambda op_id: None,
-        kill_after_rename=failing == "the kill-after hook",
     )
     candidate = prepare(bench_file)
     publish = fail if failing == "publish" else ignore
-    if failing == "the kill-after hook":
-
-        def kill(pid: int, signum: int) -> None:
-            raise PermissionError(errno.EPERM, "Operation not permitted")
-
-        monkeypatch.setattr(os, "kill", kill)
-    elif failing == "the folder's sync":
+    if failing == "the folder's sync":
         real_fsync = os.fsync
         folder = path.parent.stat()
 

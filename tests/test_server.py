@@ -189,9 +189,9 @@ async def call_as(info, client, name, arguments, results, key) -> None:
     results[key] = await client.call_tool(name, arguments)
 
 
-def sim_on(clock: FakeClock) -> Sim2230:
+def sim_on(clock: FakeClock, **options) -> Sim2230:
     """The example supply's simulator, with the bench's 10 Ω load on CH1, on ``clock``."""
-    return Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic)
+    return Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, **options)
 
 
 # Fixtures

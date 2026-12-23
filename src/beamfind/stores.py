@@ -52,6 +52,12 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def sync_directory(path) -> None:
+    """Sync ``path``, a directory, so the entries made in it last: to confirm a
+    record whose write was ``PublishUncertain``."""
+    _sync_directory(Path(path))
+
+
 def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
     """Write ``value`` as JSON to ``path``, so that a reader finds either the old
     file whole or the new one whole, never part of one.
@@ -101,7 +107,7 @@ def make_directories(path, *, mode: int = 0o700) -> None:
     the OSError ``mkdir`` raises."""
     path = Path(path)
     missing = []
-    while not path.exists():
+    while not path.is_dir():
         missing.append(path)
         if path.parent == path:
             break
@@ -110,7 +116,9 @@ def make_directories(path, *, mode: int = 0o700) -> None:
         try:
             directory.mkdir(mode=mode)
         except FileExistsError:
-            continue  # made meanwhile; mkdir below it refuses if it isn't one
+            if not directory.is_dir():
+                raise
+            continue  # made meanwhile
         _sync_directory(directory.parent)
 
 

@@ -234,7 +234,7 @@ class MeterRig:
                 taken_back=lambda unit: self.hold == "taken_back",
                 setup_kept=lambda unit: 0,
                 mark_setup_kept=lambda unit, epoch, setup_id: None,
-                stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+                stimulus_snapshot=lambda session, unit, since_wall: ([], []),
                 schedule_background=self.worker.schedule_background,
             )
         )

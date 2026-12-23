@@ -219,7 +219,8 @@ def test_make_directories_syncs_the_parent_of_each_it_makes(tmp_path, monkeypatc
     assert synced == []
 
 
-def test_make_directories_refuses_a_file_in_the_way(tmp_path):
+@pytest.mark.parametrize("path", ["a", "a/b"])
+def test_make_directories_refuses_a_file_in_the_way(tmp_path, path):
     (tmp_path / "a").write_text("not a folder")
     with pytest.raises(OSError):
-        make_directories(tmp_path / "a" / "b", mode=0o700)
+        make_directories(tmp_path / path, mode=0o700)

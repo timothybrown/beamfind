@@ -148,7 +148,10 @@ class Rig:
         )
 
     def elsewhere(self, unit: str = "scope", since_wall: float = SINCE_EVER):
-        return self.app.stimulus_snapshot(self.session.token, unit, since_wall)[1]
+        """The newest stamp; with no arm pending, the only one the App answers."""
+        sent = self.app.stimulus_snapshot(self.session.token, unit, since_wall)[1]
+        assert len(sent) <= 1
+        return sent[0] if sent else None
 
     def running(self, unit: str = "scope") -> list[tuple[str, str]]:
         return self.app.stimulus_snapshot(self.session.token, unit, SINCE_EVER)[0]
@@ -376,14 +379,12 @@ async def test_the_newest_stamp_skips_the_named_unit_and_older_items(rig):
         "meter_configure",
     )
     assert rig.elsewhere("scope", since_wall=200.5) is None
-    assert app.stimulus_snapshot(other, "scope", SINCE_EVER)[1] == (
-        "supply",
-        400.0,
-        "supply_output_on",
-    )
-    assert app.stimulus_snapshot(other, "supply", SINCE_EVER)[1] is None
+    assert app.stimulus_snapshot(other, "scope", SINCE_EVER)[1] == [
+        ("supply", 400.0, "supply_output_on")
+    ]
+    assert app.stimulus_snapshot(other, "supply", SINCE_EVER)[1] == []
     never = srv.new_session("session C").token
-    assert app.stimulus_snapshot(never, "scope", SINCE_EVER)[1] is None
+    assert app.stimulus_snapshot(never, "scope", SINCE_EVER)[1] == []
 
 
 async def test_newest_is_by_stimulus_not_by_when_the_item_ended(rig):
@@ -534,14 +535,14 @@ async def test_one_snapshot_never_misses_a_call_ending_between_lookups(rig):
     app._writes_lock = EndsAfterFirstLookup(app._writes_lock, end)
     assert app.stimulus_snapshot(token, "scope", SINCE_EVER) == (
         [("meter", "meter_configure")],
-        None,
+        [],
     )
     assert app.stimulus_snapshot(token, "scope", SINCE_EVER) == (
         [],
-        ("meter", 100.0, "meter_configure"),
+        [("meter", 100.0, "meter_configure")],
     )
-    assert app.stimulus_snapshot(token, "scope", 100.5) == ([], None)
-    assert app.stimulus_snapshot(token, "meter", SINCE_EVER) == ([], None)
+    assert app.stimulus_snapshot(token, "scope", 100.5) == ([], [])
+    assert app.stimulus_snapshot(token, "meter", SINCE_EVER) == ([], [])
 
 
 async def test_a_call_still_running_is_named_until_its_stamp_is_there(rig):
@@ -565,7 +566,7 @@ async def test_a_call_still_running_is_named_until_its_stamp_is_there(rig):
         assert await asyncio.to_thread(committed.wait, WAIT_S)
         assert rig.running() == [("psu", "psu_output_on")]
         assert rig.running("psu") == []  # the unit asking is left out
-        assert rig.app.stimulus_snapshot(other, "scope", SINCE_EVER) == ([], None)
+        assert rig.app.stimulus_snapshot(other, "scope", SINCE_EVER) == ([], [])
         assert rig.elsewhere() is None
     finally:
         release.set()

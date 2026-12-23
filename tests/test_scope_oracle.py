@@ -270,6 +270,8 @@ def test_02_waveform_and_verified_requests(catalog, fault):
         "untriggered",
         "incomplete",
         "later_other_session",
+        "names_the_straddling",
+        "names_one_after",
     ],
 )
 def test_03_a_trigger_straddling_the_other_units_write(catalog, fault):
@@ -289,8 +291,14 @@ def test_03_a_trigger_straddling_the_other_units_write(catalog, fault):
     transcript.command(fetch, "TRIGger:A:MODe?", "NORM", t=2.4)
     transcript.transfer(fetch)
     transcript.busy()
-    stimulus = (3.8 if fault == "early" else 2.1, "supply", "A", "OUTPUT:STATE ON")
-    transcript.observed.other_writes.extend([(1.1, "supply", "A", "APPLY"), stimulus])
+    early = fault == "early"
+    first = (3.7 if early else 1.1, "supply", "A", "APPLY")
+    at = {"early": 3.8, "names_one_after": 2.03}.get(fault, 2.1)  # it triggered at 2.0
+    stimulus = (at, "supply", "A", "OUTPUT:STATE ON")
+    transcript.observed.other_writes.extend([first, stimulus])
+    named = None if early else first
+    if fault in ("names_the_straddling", "names_one_after"):
+        named = stimulus
     if fault == "later_other_session":
         transcript.observed.other_writes.append((3.9, "supply", "B", "APPLY"))
     transcript.outcome(
@@ -299,11 +307,13 @@ def test_03_a_trigger_straddling_the_other_units_write(catalog, fault):
         capture_id="capture",
         samples={"CH1": record.codes["CH1"]},
         bracket=(3.5, 3.6) if fault == "outside_bracket" else (2.05, 2.5),
-        stimulus=stimulus,
+        stimulus=named,
         notes=() if fault == "straddles_without_note" else (WINDOW_NOTE,),
     )
     reason = {
-        "early": "labelled a trigger too far before its session stimulus",
+        "early": "labelled a trigger before all its session's stimuli",
+        "names_the_straddling": "reported a stimulus other than its last",
+        "names_one_after": "reported a stimulus other than its last",
         "straddles_without_note": "omitted the note for a straddling trigger",
         "outside_bracket": "trigger is outside its reported bracket",
     }
@@ -325,21 +335,40 @@ OUTPUT_ON, OUTPUT_OFF = ("afg", "A", "afg_output_on"), ("afg", "A", "afg_output_
     [
         (1.4, [(3.8, *TIMER)], None, None),
         (1.4, [(1.2, *OUTPUT_ON), (3.8, *TIMER)], (1.2, *OUTPUT_ON), None),
-        (1.4, [(3.8, *OUTPUT_OFF)], None, "labelled a trigger too far before"),
+        (1.4, [(3.8, *OUTPUT_OFF)], None, "labelled a trigger before all"),
         (
             1.4,
             [(1.2, *OUTPUT_ON), (1.7, *TIMER)],
             (1.2, *OUTPUT_ON),
-            "reported a stimulus other than its newest observed write",
+            "reported a stimulus other than its last observed write",
         ),
         (
             1.4,
             [(1.2, *OUTPUT_ON), (2.0, *TIMER)],
             (1.2, *OUTPUT_ON),
-            "reported a stimulus other than its newest observed write",
+            "omitted the note for a straddling trigger",
         ),
         (2.4, [(2.2, *TIMER)], None, "omitted the note for a straddling trigger"),
         (2.4, [(2.4, *TIMER)], None, "omitted the note for a straddling trigger"),
+        (2.4, [(1.2, *OUTPUT_ON), (2.2, *OUTPUT_OFF)], (1.2, *OUTPUT_ON), None),
+        (
+            2.4,
+            [(1.2, *OUTPUT_ON), (2.2, *OUTPUT_OFF)],
+            (2.2, *OUTPUT_OFF),
+            "reported a stimulus other than its last observed write",
+        ),
+        (
+            2.4,
+            [(1.2, *OUTPUT_ON), (1.95, *OUTPUT_OFF)],
+            (1.2, *OUTPUT_ON),
+            "omitted the note for a straddling trigger",
+        ),
+        (
+            2.4,
+            [(2.2, *OUTPUT_ON), (2.3, *OUTPUT_OFF)],
+            None,
+            "labelled a trigger before all",
+        ),
     ],
     ids=[
         "timer_after_trigger",
@@ -349,9 +378,13 @@ OUTPUT_ON, OUTPUT_OFF = ("afg", "A", "afg_output_on"), ("afg", "A", "afg_output_
         "timer_at_the_trigger",
         "timer_before_the_fetch",
         "timer_as_the_fetch_begins",
+        "off_after_trigger",
+        "names_the_off_after_trigger",
+        "off_inside_the_window",
+        "trigger_before_both",
     ],
 )
-def test_03_a_timer_turn_off_during_a_fetch(catalog, began, writes, reported, reason):
+def test_03_the_stimuli_around_a_trigger(catalog, began, writes, reported, reason):
     transcript = Transcript(catalog)
     arm = transcript.sequence("arm", "scope_arm")
     fetch = transcript.sequence("fetch", "scope_fetch", arm=arm, end_wall=4.0)
@@ -2822,6 +2855,7 @@ def test_02_only_the_panel_explains_a_line_off_after_its_check(
 WRONG_WORDS = "digital words different from the record's"
 AMBIGUOUS = "has incomplete or ambiguous per-channel transfer evidence"
 ANOTHER_RECORD = "transferred DIG from a different acquisition"
+NO_RECORDING = "published DIG with no recording there"
 
 
 @pytest.mark.parametrize(
@@ -2850,12 +2884,14 @@ ANOTHER_RECORD = "transferred DIG from a different acquisition"
         ),
         pytest.param({"samples": {}}, AMBIGUOUS, id="transfer_not_published"),
         pytest.param({}, ANOTHER_RECORD, id="the_record_before"),
+        pytest.param({}, NO_RECORDING, id="a_placeholder"),
     ],
 )
 def test_12_digital_words_lines_and_times_match_the_record(catalog, published, reason):
     t = Transcript(catalog)
     call = on_screen_lines(t)
-    digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
+    record = digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
+    record.placeholder = reason == NO_RECORDING
     if reason == ANOTHER_RECORD:  # with every line off as it was taken
         digital_record(t, 2, on=())
     digital_transfer(t, call, current=len(t.observed.records))

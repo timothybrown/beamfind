@@ -73,40 +73,38 @@ async def test_reserved_entry_is_every_sessions_own(app):
     a, b = srv.new_session("session A"), srv.new_session("session B")
     app.sessionless_started("supply", label="afg dead-man turn-off")
     for session in (a, b):
-        running, last = app.stimulus_snapshot(session.token, "scope", SINCE_EVER)
+        running, sent = app.stimulus_snapshot(session.token, "scope", SINCE_EVER)
         assert running == [("supply", "afg dead-man turn-off")]
-        assert last is None
+        assert sent == []
     app.record_stimulus("supply", label="afg dead-man turn-off", stimulus_wall=7.5)
     for session in (a, b):
-        running, last = app.stimulus_snapshot(session.token, "scope", SINCE_EVER)
+        running, sent = app.stimulus_snapshot(session.token, "scope", SINCE_EVER)
         assert running == []
-        assert last == ("supply", 7.5, "afg dead-man turn-off")
+        assert sent == [("supply", 7.5, "afg dead-man turn-off")]
 
 
 async def test_reserved_entry_excluded_on_its_own_unit(app):
     token = srv.new_session().token
     app.sessionless_started("supply", label="dmm hand-back")
-    assert app.stimulus_snapshot(token, "supply", SINCE_EVER) == ([], None)
+    assert app.stimulus_snapshot(token, "supply", SINCE_EVER) == ([], [])
     app.record_stimulus("supply", label="dmm hand-back", stimulus_wall=7.5)
-    assert app.stimulus_snapshot(token, "supply", SINCE_EVER) == ([], None)
+    assert app.stimulus_snapshot(token, "supply", SINCE_EVER) == ([], [])
 
 
 async def test_reserved_stamp_filtered_by_since_wall(app):
     token = srv.new_session().token
     app.record_stimulus("supply", label="dmm hand-back", stimulus_wall=7.5)
-    assert app.stimulus_snapshot(token, "scope", 7.5)[1] == (
-        "supply",
-        7.5,
-        "dmm hand-back",
-    )
-    assert app.stimulus_snapshot(token, "scope", 7.6)[1] is None
+    assert app.stimulus_snapshot(token, "scope", 7.5)[1] == [
+        ("supply", 7.5, "dmm hand-back")
+    ]
+    assert app.stimulus_snapshot(token, "scope", 7.6)[1] == []
 
 
 async def test_record_stimulus_none_wrote_nothing(app):
     token = srv.new_session().token
     app.sessionless_started("supply", label="dmm hand-back")
     app.record_stimulus("supply", label="dmm hand-back", stimulus_wall=None)
-    assert app.stimulus_snapshot(token, "scope", SINCE_EVER) == ([], None)
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER) == ([], [])
 
 
 async def test_newest_wins_between_own_and_reserved_stamps(app):
@@ -115,31 +113,25 @@ async def test_newest_wins_between_own_and_reserved_stamps(app):
     # The session's own newer stamp beats an older reserved one.
     app.record_stimulus("dmm", label="dmm hand-back", stimulus_wall=5.0)
     finish(app, token, "supply", 6.0, "supply_output_on")
-    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1] == (
-        "supply",
-        6.0,
-        "supply_output_on",
-    )
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1] == [
+        ("supply", 6.0, "supply_output_on")
+    ]
     # And a newer reserved stamp beats the session's own older one.
     app.record_stimulus("dmm", label="dmm hand-back", stimulus_wall=8.0)
-    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1] == (
-        "dmm",
-        8.0,
-        "dmm hand-back",
-    )
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1] == [
+        ("dmm", 8.0, "dmm hand-back")
+    ]
     # An older reserved stamp doesn't replace the newer one kept.
     app.record_stimulus("dmm", label="dmm hand-back", stimulus_wall=4.0)
-    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1][1] == 8.0
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1][0][1] == 8.0
 
 
 async def test_tie_goes_to_the_stamp_recorded_later(app):
     token = srv.new_session().token
     finish(app, token, "supply", 6.0, "supply_output_on")
     app.record_stimulus("dmm", label="dmm hand-back", stimulus_wall=6.0)
-    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1][0] == "dmm"
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1][0][0] == "dmm"
     finish(app, token, "supply", 6.0, "supply_output_off")
-    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1] == (
-        "supply",
-        6.0,
-        "supply_output_off",
-    )
+    assert app.stimulus_snapshot(token, "scope", SINCE_EVER)[1] == [
+        ("supply", 6.0, "supply_output_off")
+    ]

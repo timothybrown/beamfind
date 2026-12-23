@@ -99,9 +99,9 @@ REUSED_NOTE = (
 )
 COUNT_ZERO = (
     "The scope's acquisition count reads 0: settings changed after this record "
-    "was taken, or nothing has been acquired since power-on. A channel turned "
-    "on since then returns data that isn't from this record, and the scope "
-    "gives no sign of it."
+    "was taken, a Single was stopped early, or nothing has been acquired since "
+    "power-on. A channel turned on since then returns data that isn't from this "
+    "record, and the scope gives no sign of it."
 )
 STOPPED_SINGLE = (
     "Beamfind stopped an unfinished Single at {time} and can't tell that a record has "
@@ -1293,6 +1293,7 @@ def _fetch(
 ) -> _Waves:
     """Transfer and stage each channel, then the digital lines all at once."""
     waves = _Waves()
+    suspects = []
     transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
 
     def check(what: str, seconds: float) -> None:
@@ -1326,6 +1327,8 @@ def _fetch(
                 )
         elif wf.codes.size != plan.points:
             raise ToolError(PANEL, unit=ctx.unit.name)
+        if plan.expected == 0 and driver.may_be_placeholder(wf):
+            suspects.append(ch)
         channel["rails"] = list(wf.provenance["rails"])
         channel["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
         stage.add_channel(
@@ -1347,6 +1350,26 @@ def _fetch(
         waves.digital = driver.to_digital(raw)
         waves.unread = _store_lines(
             stage, plan.asked, waves.digital, lines, settings["trigger"]
+        )
+    if suspects:
+        names, one = " and ".join(suspects), len(suspects) == 1
+        again = f"read it again without {names}. A new capture would replace it"
+        if waves.digital is not None:  # their samples show that there is a recording
+            raise ToolError(
+                f"the scope has a recording, but {names} {'is' if one else 'are'} off"
+                f" the scale throughout in it, or {'isn' if one else 'aren'}'t part of"
+                " it",
+                unit=ctx.unit.name,
+                next_step=again,
+            )
+        raise ToolError(
+            f"either the scope has no recording, or {names}"
+            f" {'was' if one else 'were'} off the scale throughout",
+            unit=ctx.unit.name,
+            next_step=again
+            if len(waves.channels) > len(suspects)
+            else "take a new capture, with a longer timeout or a trigger that comes, and"
+            " with a larger volts_per_div if the signal was off the scale",
         )
     # A RUN can leave the previous count visible for 0.46 s (bench 2026-12-13).
     driver.sleep(0.5)
@@ -2002,15 +2025,14 @@ def fetch_new(
     *,
     refusal: str | None = None,
     arrived: float | None = None,
-    stimulus: tuple[str, float, str] | None = None,
+    stimuli: list[tuple[str, float, str]],
 ) -> CaptureOut:
     """Take the pending arm's record: the capture's steps 5 to 11, the timeout
     counted from the call's arrival at the driver (``arrived``, on the worker
     clock; this sequence's start without it). Whatever the outcome, the scope
     is stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
     only that, and has no ``stage``. The record's label is the watch's
-    ``verdict`` against ``stimulus``, the session's last write elsewhere since the
-    arm."""
+    ``verdict`` against ``stimuli``, what the session sent elsewhere since the arm."""
     unit = ctx.unit.name
     started, began = ctx.clock(), driver.services.wall()
     if arrived is None:
@@ -2086,9 +2108,14 @@ def fetch_new(
                 seq._previous = arm.ready.timeline[-1][3]
             latest = arrived + plan.timeout_s
             _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
-            judged = verdict(arm, stimulus, seq.forced, began)
+            judged = verdict(arm, stimuli, seq.forced, began)
             if judged.refusal is not None:
-                raise ToolError(judged.refusal, unit=unit)
+                raise ToolError(
+                    judged.refusal,
+                    unit=unit,
+                    next_step="the record should still be on the scope: to see it, use"
+                    f' {unit}_capture with record="on_screen"',
+                )
             waited = ctx.clock() - started
             driver.completed_acquisition()
             taken = driver.services.wall()
@@ -2121,6 +2148,6 @@ def fetch_new(
             waited=waited,
             turn_on=[],
             settings=settings,
-            stimulus=stimulus,
+            stimulus=judged.stimulus,
             note=judged.note,
         )

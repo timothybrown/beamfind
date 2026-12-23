@@ -462,7 +462,7 @@ class ScopeRig:
                 taken_back=lambda unit: False,
                 setup_kept=lambda unit: self.kept,
                 mark_setup_kept=self._mark_setup_kept,
-                stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+                stimulus_snapshot=lambda session, unit, since_wall: ([], []),
                 schedule_background=self.worker.schedule_background,
             )
         )

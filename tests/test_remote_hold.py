@@ -823,12 +823,13 @@ async def test_menu_after_a_passing_takeover_check_refuses_an_armed_call(
         assert not sim.remote
 
 
+@pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
 @pytest.mark.parametrize(
     "menu_at", [b"INSTRUMENT:COMBINE?", b"*CLS"], ids=["the mode read", "the proof"]
 )
 @pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
 async def test_menu_during_a_turn_offs_framing_doesnt_stop_it(
-    bench, session, tool, menu_at
+    example_config, session, tool, menu_at, layout
 ):
     """Backlog 4 (the re-review's Opus N3 and Sol 2): A holds the unit in remote,
     armed, with CH1 on. The user presses Menu while the turn-off's mode read or
@@ -837,7 +838,7 @@ async def test_menu_during_a_turn_offs_framing_doesnt_stop_it(
     turns off, verifies (CH1 below OFF_VOLTS) and returns to local, and says so.
     The takeover is recorded with its notice, A's lease and grant end, and the next
     unmarked write is refused as taken back."""
-    build, _, sim = bench
+    build, _, sim = bench_on(example_config, layout)
     async with (
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
@@ -868,9 +869,9 @@ async def test_menu_during_a_turn_offs_framing_doesnt_stop_it(
             notes = result["units"]["supply"]["notes"]
         else:
             outputs, notes = result["outputs"], result["notes"]
-        assert outputs == dict.fromkeys(
-            ("CH1", "CH2", "CH3", "V1+V2", "I1+I2"), "off"
-        ), result
+        assert outputs == dict.fromkeys((*layout.channels, "V1+V2", "I1+I2"), "off"), (
+            result
+        )
         assert any("entered remote mode once more" in n for n in notes), notes
         assert sim.live() == set() and not sim.master
         assert sim.measured("CH1")[0] < 0.1  # OFF_VOLTS

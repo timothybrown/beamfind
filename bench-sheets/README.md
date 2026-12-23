@@ -1,0 +1,68 @@
+# Bench sheets
+
+A bench sheet is a short test that you and your own Claude Code run together on one of your instruments, through Beamfind. Claude makes the calls. You stand at the bench, approve what needs approving, and say what the instrument really shows.
+
+Your result tells everyone whether that model works. It can move a model from "supported, not tried" to "tried on a real bench" in [INSTRUMENTS.md](../INSTRUMENTS.md), and it's how a new driver gets confirmed. A sheet that fails halfway is just as useful as one that passes.
+
+## The sheets
+
+| Sheet | For | Short version | Full sheet | You also need |
+|---|---|---|---|---|
+| [supply.md](supply.md) | Keithley 2220 and 2230 supplies | 10 min | 30 min | Nothing |
+| [scope.md](scope.md) | Tektronix MSO/DPO2000 and 2000B scopes | 10 min | 35 to 45 min | A probe |
+| [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
+| [generator.md](generator.md) | Tektronix AFG2021 | 10 min | 30 min | Nothing |
+| [load.md](load.md) | OWON OEL15, OEL30 and OEL60 loads | 15 min | 40 min | A bench supply with a current limit |
+
+The times are estimates. **The short version, parts 1 to 3, is worth sending by itself.** You can do the rest another day.
+
+**The sheets are new.** Only parts 1 to 3 of the supply sheet have been run, once, on a Keithley 2230-30-1. Every step matched, though nobody looked at the display at two of them. The rest hasn't been run on an instrument yet, so a sheet itself can be wrong. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
+
+Every sheet goes in the same order: read the instrument with nothing connected, change settings with the outputs off, turn on at low values and off again, then live changes, timers and the panel, and last a pulled cable and a power cycle. The meter and scope have no output to turn on, so they take readings there instead.
+
+## Before you start
+
+- **Beamfind is installed, and your instrument is in its bench file.** If not, follow the [install guide](../guide/install.md), then type `/mcp__beamfind__setup` in Claude Code.
+- **You use Claude Code.** Beamfind's approval prompts are only safe there.
+- **You're at the bench, and can reach the instrument's power switch.** Read the sheet's "How to stop" before the first call.
+- **Nobody else needs the bench.** The supply, generator and load sheets use `bench_safe`, which turns off every supply, generator and load in your bench file. They ask you first, and you can say no.
+- **The lab machine stays awake.** Beamfind's timers for generators and loads don't work while it sleeps.
+- **Your bench limits fit the sheet.** Each sheet lists what it needs, and checks.
+
+## Run one
+
+1. Open Claude Code and check that `/mcp` shows `beamfind` as connected.
+2. Tell Claude: "Follow `bench-sheets/supply.md` with me on my supply. Do parts 1 to 3." If Claude can't open the files, paste the sheet into the chat, and [result.md](result.md) at the end.
+3. Answer its questions with what you really see, even when it isn't what you'd expect. "It says 0.98" is better than "yes". Take your time: a timer that runs out while you answer isn't a failure.
+4. At the end, Claude fills in [result.md](result.md) for you to send.
+
+If Beamfind's tools go missing after a restart, type `/mcp`, reconnect `beamfind`, and carry on.
+
+## The rules
+
+- **You approve every prompt yourself, in Claude Code.** Nobody and nothing else does it for you, and typing "yes" in the chat approves nothing. If Claude asks you to approve something in the chat, end the sheet and tell us.
+- **Read the whole prompt first.** Check the instrument, the values and the timer against the step. If the prompt is cut short, make the window wider, or compare it with the arguments that Claude printed. If it doesn't match, decline it.
+- **Two kinds of question.** Steps marked **Prompt** need your approval every time. Claude Code may also ask before Beamfind's ordinary tools, such as reading a status, until you [allow them](../guide/install.md#6-choose-which-unmarked-tools-to-allow).
+- **Only Beamfind's own tools touch the instrument.** No scripts and no other program, while a sheet is running.
+- **Use the values in the sheet.** They're low on purpose, and safe on every model that the sheet covers.
+- **Rewire only when a step says so,** and only with everything off.
+
+**A grant lets you step away; a sheet doesn't.** The load sheet tries `bench_arm`, one approval for many turn-ons within limits you see. In ordinary work that means you don't have to answer each prompt. During a sheet, stay: we need to know what the instrument shows.
+
+## If something looks wrong
+
+1. Say "stop". Claude uses the instrument's own turn-off first.
+2. If that doesn't work, `bench_safe` stops every supply, generator and load on the bench.
+3. If you still aren't sure, use the power switch.
+
+**Two things that no tool here turns off:** `bench_safe` skips a meter, so take its leads off instead. And a generator's Trigger Out stays live until you switch the generator off.
+
+Then end the sheet, and send what you have.
+
+## Send the result
+
+1. **Check it for private details.** The issue is public. Remove every serial number, the instrument's and the USB one, and anything about your wiring or workplace that you'd rather not share.
+2. Open a [**Bench sheet result**](https://github.com/timothybrown/beamfind/issues/new?template=bench-sheet-result.yml) issue. Use it whether everything matched or not.
+3. Pick the sheet, enter the model and firmware, say what didn't match, and paste the filled-in form.
+
+**Report a safety problem privately instead,** through [SECURITY.md](../SECURITY.md). That means an output that turned on or changed without your approval, a turn-off that said "off" while the output was still on, or anything unread that was shown as off.

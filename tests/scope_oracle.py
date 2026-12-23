@@ -11,7 +11,7 @@
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
-12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
+12. Published samples match their acquisition codes and come from one record, never the placeholder sent when there is no recording, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
 13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning, and never more acquisitions than the counter can hold. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
@@ -1813,6 +1813,10 @@ class _Transcript:
                     12, f"capture {name!r} had no current acquisition for {channel}"
                 )
                 continue
+            if current.placeholder:
+                self.fail(
+                    12, f"capture {name!r} published {channel} with no recording there"
+                )
             acquisition_ids.add(current.id)
             transferred_records.append((self.commands[seq].index, current.id))
             if channel == _COLLECTION:
@@ -2160,46 +2164,67 @@ class _Transcript:
         finish = self._finished_at(sequence, commands, run)
         # A service timer's turn-off sent after both the fetch's own first command and
         # this record's trigger can't have caused it, and the fetch had already looked
-        # for its stimulus: the newest write is then the one before it. A turn-off sent
-        # no later than either still counts, and so does the session's own write.
-        settled = max(trigger, commands[0].wall) if commands else finish
-        newest = max(
-            (
-                write
-                for write in observed.other_writes
-                if run.wall < write[0] <= finish
-                and write[1] != observed.unit
-                and write[2] == outcome.session
-                and not (
-                    outcome.tool == "scope_fetch"
-                    and write[3] == TIMER_LABEL
-                    and write[0] > settled
-                )
-            ),
+        # for its stimuli, so it doesn't count. A turn-off sent no later than either
+        # still counts, and so does the session's own write.
+        looked = commands[0].wall if commands else finish
+        settled = max(trigger, looked)
+        sent = [
+            write
+            for write in observed.other_writes
+            if run.wall < write[0] <= finish
+            and write[1] != observed.unit
+            and write[2] == outcome.session
+            and not (
+                outcome.tool == "scope_fetch"
+                and write[3] == TIMER_LABEL
+                and write[0] > settled
+            )
+        ]
+        lower, upper = bracket or (trigger, trigger)
+        # A record names only what was sent last before the trigger's window.
+        last = max(
+            (write for write in sent if write[0] <= lower),
             key=lambda write: write[0],
             default=None,
         )
-        if outcome.stimulus is not None and outcome.stimulus != newest:
+        if outcome.stimulus is not None and (
+            outcome.stimulus != last or last[0] > trigger
+        ):
             self.fail(
                 3,
-                f"{outcome.tool} reported a stimulus other than its newest observed write",
+                f"{outcome.tool} reported a stimulus other than its last observed write"
+                " before the trigger's window",
             )
-        if newest is not None and trigger < newest[0]:
+        # One that triggered before all of them is refused.
+        first = min((write[0] for write in sent), default=None)
+        early = first is not None and trigger < first
+        if early:
             interval = observed.poll_interval_s
             if (
                 interval is None
                 or not isfinite(interval)
                 or interval <= 0
-                or newest[0] - trigger > interval + lag
+                or first - trigger > interval + lag
+                or first > upper
             ):
                 self.fail(
                     3,
-                    f"{outcome.tool} labelled a trigger too far before its session stimulus",
+                    f"{outcome.tool} labelled a trigger before all its session's stimuli",
                 )
-            if WINDOW_NOTE not in outcome.notes:
-                self.fail(
-                    3, f"{outcome.tool} omitted the note for a straddling trigger"
-                )
+        # The note must say what falls inside the window, but a fetch that names no
+        # stimulus can't know of a timer's turn-off sent since it looked.
+        inside = any(
+            lower < write[0] <= upper
+            and not (
+                outcome.tool == "scope_fetch"
+                and outcome.stimulus is None
+                and write[3] == TIMER_LABEL
+                and write[0] > looked
+            )
+            for write in sent
+        )
+        if (early or inside) and WINDOW_NOTE not in outcome.notes:
+            self.fail(3, f"{outcome.tool} omitted the note for a straddling trigger")
 
     def _finished_at(
         self, sequence: ScopeSequence, commands: list[_Command], run: _Command | None

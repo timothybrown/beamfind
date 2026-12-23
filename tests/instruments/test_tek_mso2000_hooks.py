@@ -295,7 +295,7 @@ def driver(unit_config) -> TekMSO2000Family:
             taken_back=lambda unit: False,
             setup_kept=lambda unit: 0,
             mark_setup_kept=lambda unit, epoch, setup_id: None,
-            stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+            stimulus_snapshot=lambda session, unit, since_wall: ([], []),
             schedule_background=lambda *args, **kwargs: None,
         )
     )
