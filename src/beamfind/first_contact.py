@@ -36,6 +36,7 @@ from beamfind.transports.base import (
     Transport,
 )
 from beamfind.transports.serial import LineSettings
+from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import IDN_ENTRY, PREPARE_S
 
@@ -88,7 +89,7 @@ def first_contact(
         )
     deadline = clock() + PREPARE_S  # for all of it, as a connection has
     transport = open_transport()
-    _check_link(cls, transport)
+    _check_link(cls, transport, sequence.opening)
 
     def ask(question: tuple[str, ReplyContract]) -> str:
         text, contract = question
@@ -140,10 +141,10 @@ def _question(
     return text, ReplyContract(form.reply, form.max_bytes, form.deadline_s)
 
 
-def _check_link(cls: type[Driver], transport: Transport) -> None:
+def _check_link(cls: type[Driver], transport: Transport, declared: str | None) -> None:
     """Refuse, unopened, a link that already shows it would send what ``cls`` doesn't
     declare: another framing than the family's, whose clear byte goes out on opening,
-    or a poll of the status byte."""
+    a poll of the status byte, or an AFG's resync."""
     settings = getattr(transport, "settings", None)
     framing = settings.framing if isinstance(settings, LineSettings) else None
     problem = None
@@ -151,14 +152,16 @@ def _check_link(cls: type[Driver], transport: Transport) -> None:
         problem = "it doesn't frame its lines as the driver does"
     elif getattr(transport, "stb_mode", StbMode.NONE) is not StbMode.NONE:
         problem = "it polls the status byte"
+    elif isinstance(transport, TekAFGTransport) and transport.clear_text != declared:
+        problem = f"opening it sends {transport.clear_text}, which isn't declared"
     if problem is not None:
         raise ToolError(f"Setup didn't open the {cls.family_label} link: {problem}.")
 
 
 def _open(transport: Transport, declared: str | None, audit: Audit) -> None:
     """Open the link and audit what opening it sent, which must be what the driver
-    declares: if it isn't, nothing more is sent. Not every link can say beforehand
-    what its ``open`` sends (``_check_link``)."""
+    declares: if it isn't, nothing more is sent. ``_check_link`` finds the built-in
+    links' differences first; a private driver's own link shows its only now."""
     try:
         transport.open()
     finally:

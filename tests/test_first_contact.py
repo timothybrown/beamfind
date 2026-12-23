@@ -495,10 +495,13 @@ REFUSED = {
         {"transport_to": classmethod(lambda cls, serial: None)},
     ),
     "resync not declared": Refusal(
-        "afg",
-        "declares nothing",
-        {"identity_sequence": IdentitySequence()},
-        sent=(*RESYNC[:-2], "6.35 close"),
+        "afg", "sends AFG resync", {"identity_sequence": IdentitySequence()}
+    ),
+    "opening that sends nothing": Refusal(
+        "supply",
+        "sent nothing, but its driver declares a reset",
+        {"identity_sequence": IdentitySequence(opening="a reset")},
+        sent=("0.00 open", "0.00 close"),
     ),
     "second try not declared": Refusal(
         "load",
