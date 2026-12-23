@@ -15,7 +15,7 @@ but ``found`` means that the device isn't asked again.
 
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal, Self
@@ -111,22 +111,25 @@ class SetupRecord:
         return Asked(device=device, boot=self._boot, outcome=outcome, **more)
 
     def bars(self, entry: Asked | None, device: UsbDevice) -> bool:
-        """Whether ``entry`` says that ``device`` isn't asked again."""
-        return (
-            entry is not None
-            and (entry.device, entry.boot) == (device, self._boot)
-            and entry.outcome != "found"
-        )
+        """Whether ``entry`` says that ``device`` isn't asked again. Only two known boots
+        that differ show that the computer has restarted."""
+        if entry is None or entry.outcome == "found" or entry.device != device:
+            return False
+        return "" in (entry.boot, self._boot) or entry.boot == self._boot
 
-    def begin(self, device: UsbDevice) -> Asked | None:
+    def begin(
+        self, device: UsbDevice, still_there: Callable[[], object]
+    ) -> Asked | None:
         """Put ``asking`` on record for ``device``, synced, unless the entry there bars
-        it. Returns the entry that was there. If ``asking`` can't be written and synced,
+        it. Returns the entry that was there. ``still_there`` raises if the device has
+        gone, so that a late call never takes the place of a newer device's entry. If ``asking`` can't be written and synced,
         what was there is put back, and OSError raised. RecordUnreadable, with nothing
         written, if the record can't be read."""
         with self._lock:
             before = self._read().get(device.usb_path)
             if self.bars(before, device):
                 return before
+            still_there()
             try:
                 self._write(device, self.entry(device, "asking"))
             except OSError:

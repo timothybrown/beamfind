@@ -295,23 +295,36 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
             assert answer["serial"] == ("7000001" if ours.received else "7000002")
 
 
-async def test_an_older_call_leaves_a_newer_instruments_record(tmp_path, bus):
-    """As the node opens, another instrument like ours is on its port, and has been
-    asked and stayed silent. It gets no second question, now or later."""
+@pytest.mark.parametrize("when", ["before its record", "as it opens"])
+async def test_an_older_call_leaves_a_newer_instruments_record(when, tmp_path, bus):
+    """While our call is under way, another instrument like ours is put on its port, is
+    asked and stays silent. It gets no second question, now or later."""
     ours = bus.plug(0, "2-1", supply(), serial="A1", devnum=5)
     silent = says()
     async with served(example_path(tmp_path)) as (app, client):
         app.scan_root = bus.root
         await settle(app)
-        answers = []
+        answers, begin = [], app.setup_record.begin
 
-        def meanwhile():
+        def ask():
             bus.as_it_opens = lambda: None
-            bus.remove(0, "2-1")
-            bus.plug(0, "2-1", silent, serial="A1", devnum=6)
             answers.extend(anyio.from_thread.run(identify, client, "2-1"))
 
-        bus.as_it_opens = meanwhile
+        def meanwhile():
+            app.setup_record.begin = begin
+            bus.remove(0, "2-1")
+            bus.plug(0, "2-1", silent, serial="A1", devnum=6)
+            ask()
+
+        def begin_late(*args):
+            meanwhile()
+            bus.as_it_opens = ask  # if our call gets that far
+            return begin(*args)
+
+        if when == "as it opens":
+            bus.as_it_opens = meanwhile
+        else:
+            app.setup_record.begin = begin_late
         answers.extend(await identify(client, "2-1"))
         answers.extend(await identify(client, "2-1"))
         outcomes = [answer["outcome"] for answer in answers]
@@ -329,6 +342,9 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     scope = bus.plug(0, "2-1", says("TEKTRONIX", "MSO2024B", "C1", "FV:v1.56"), **ids)
     unknown = bus.plug(1, "2-2", supply("2231A-30-3"), serial="A2")
     record = tmp_path / "state" / setup_record.RECORD_FILE
+    boot = tmp_path / "boot"
+    boot.write_text("this start of the computer")
+    monkeypatch.setattr(setup_record, "BOOT_ID", boot)
 
     async def ask(*expected):
         async with served(path) as (app, client):  # a restart each time
@@ -350,7 +366,9 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     said = kept["2-2"]
     assert (said["model"], said["firmware"]) == ("2231A-30-3", "1.15-1.03")
     assert "7000001" not in str(kept)
+    boot.rename(tmp_path / "unread")  # which isn't another start
     await ask("not_asked", "not_asked")
+    (tmp_path / "unread").rename(boot)
     record.write_text(asking[0])  # what a crash during the question leaves
     crashed, _ = await ask("not_asked", "not_asked")
     assert "stopped while it was asking" in crashed["reason"]
@@ -358,8 +376,7 @@ async def test_an_instrument_that_gave_no_full_answer_is_left_alone(
     bus.plug(1, "2-2", unknown, serial="A2", devnum=99)
     await ask("not_asked", "not_usable")
     scope.stalled = False
-    (tmp_path / "boot").write_text("another start of the computer")
-    monkeypatch.setattr(setup_record, "BOOT_ID", tmp_path / "boot")
+    boot.write_text("another start of the computer")
     await ask("no_answer", "not_usable")
     assert len(asking) == 2 and unknown.received == [b"*IDN?\n"] * 3
 

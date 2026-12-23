@@ -645,7 +645,7 @@ def _ask(
         record = app.setup_record
         # On record first, so that it stands whatever happens once a byte is out.
         try:
-            before = record.begin(device)
+            before = record.begin(device, partial(_find_again, root, usb_path, devnum))
         except RecordUnreadable as e:
             raise NothingSent(
                 f"Beamfind can't read {record.path}, which says what mustn't be asked"
