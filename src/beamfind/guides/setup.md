@@ -165,9 +165,8 @@ Each call needs another approval. **Never try a list of speeds.**
 
 ## Meter
 
-- Its `driver` is `dmm4020`, `fluke8808a` or `fluke45`, by its model, though `supported`
-  lists all three under `fluke45`. One that answers `FLUKE, 45` in emulation mode is
-  `fluke45`.
+- Its `driver` is the one that `supported` lists its model under: `dmm4020`,
+  `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
 - Its cable must have a single port and a unique USB serial number.
 - Have the user read `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` from
   its RS-232 menu. Match them exactly. Flow control must be `none`. Have them turn off
