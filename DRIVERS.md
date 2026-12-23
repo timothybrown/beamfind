@@ -505,7 +505,9 @@ inherits `begin_write`, `snapshot` and the class's other policy methods unchange
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
-waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
+waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`. Make a tool that needs approval
+one sequence: the worker refuses one that hasn't begun 15 seconds after the call arrived, and a second
+sequence would be refused too, with the first already done.
 
 1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
    `identify(ctx)` reads `*IDN?`. The only exception is one audited Ctrl-C before `*IDN?` on a
@@ -581,7 +583,10 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.
 - Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
-  uses it to name the tool in a refusal. The server recognizes those two names alone as an
+  uses it to name the tool in a refusal. The driver must have that tool, or it's refused. The name
+  must be `off` or end in `_off`: the bridge knows a turn-off by that, and passes it on however late,
+  while any other call that has waited 15 seconds for the service is never sent. So a tool that needs
+  approval can't have such a name. The server recognizes `output_off` and `input_off` alone as an
   instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`. The driver's
   `stops_on_safe_route` says which of its calls go past a lease or a restart, as `bench_safe` does.
 - Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it

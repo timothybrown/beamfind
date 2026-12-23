@@ -73,6 +73,7 @@ from beamfind.server import (
     current_session,
     instructions_for,
 )
+from beamfind.service_timer import TIMER_AUTHORITY
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DiscoveryError
@@ -214,6 +215,18 @@ def sim_on(clock: FakeClock, **options) -> Sim2230:
     return Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, **options)
 
 
+def simulated(config: BenchConfig, clock: FakeClock, boot=None) -> App:
+    """The supply-only bench on ``clock``, its only clock unless ``boot`` is given."""
+    return App(
+        config,
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        boot=boot or clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+
 # Fixtures
 
 
@@ -241,14 +254,7 @@ def clock() -> FakeClock:
 async def app(example_config, session, clock):
     """The tests' supply-only bench (``example``), simulated on a fake clock,
     started, with ``session``'s connection open."""
-    built = App(
-        example_config,
-        simulate=True,
-        sims={"supply": sim_on(clock)},
-        monotonic=clock.monotonic,
-        boot=clock.monotonic,
-        sleep=clock.sleep,
-    )
+    built = simulated(example_config, clock)
     async with running(built, session):
         await settle(built)
         yield built
@@ -1934,6 +1940,124 @@ async def test_an_approved_output_on_does_not_reopen_after_a_replug(
         assert opens == [sim.connection]
         assert worker.state.generation == generation + 1
         assert sim.received[mark] == "*IDN?"
+
+
+CH1_ON = {"CH1": {"volts": 5.0, "amps": 0.2}}
+TURN_ON = {"channels": ["CH1"], "expect": CH1_ON, "timer_s": 60}
+WAITING = {  # what each call is; the others need no approval
+    "prompt": ("supply_output_on", TURN_ON),
+    "arming": (
+        "bench_armed_call",
+        {"tool": "supply_output_on", "arguments": TURN_ON},
+    ),
+    "unmarked": ("supply_configure", {"channels": {"CH1": {"volts": 4.0}}}),
+    "off": ("supply_output_off", {}),
+    "bench_safe": ("bench_safe", {}),
+}
+
+OTHER = Authority(None, "other", "none")
+
+
+async def submit(worker, fn, label: str, authority: Authority) -> None:
+    await worker.submit(
+        lambda ctx: fn(), label=label, authority=authority, writes=False, deadline_s=99
+    )
+
+
+def wait_until(condition) -> None:
+    """``wait_for`` on a worker's thread."""
+    deadline = time.monotonic() + WAIT_S
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+def audited(app: App, session: SessionInfo) -> list[dict]:
+    """The audit log's records of ``session``: what was sent for it, and refusals."""
+    path = app.config.state_dir / "audit.jsonl"
+    lines = path.read_text().splitlines() if path.exists() else []
+    records = [json.loads(line) for line in lines]
+    return [r for r in records if r.get("session_id") == session.public_id]
+
+
+@pytest.mark.parametrize(
+    ("kind", "waits_for", "seconds", "runs"),
+    [
+        ("prompt", "another call", 15.0, False),
+        ("arming", "another call", 15.0, False),
+        ("prompt", "start-up", 15.0, False),
+        ("prompt", "the leases", 15.0, False),  # before it is queued
+        ("arming", "the leases", 15.0, False),
+        ("prompt", "connecting", 15.0, False),
+        ("prompt", "a sleep", 15.0, False),
+        ("prompt", "another call", 14.9, True),
+        ("arming", "another call", 14.9, True),
+        ("prompt", "connecting", 14.9, True),
+        ("prompt", "its own sequence", 20.0, True),  # begun: it isn't stopped
+        ("unmarked", "another call", 50.0, True),
+        ("off", "another call", 50.0, True),
+        ("bench_safe", "another call", 50.0, True),
+        ("timer", "another call", 50.0, True),
+    ],
+)
+async def test_an_approved_call_that_waited_15_s_is_refused(
+    kind, waits_for, seconds, runs, example_config, session, clock, monkeypatch
+):
+    """An approved call that hasn't begun 15 s after it arrived is refused with nothing
+    of it sent, whatever it waited for: somebody may be at the wiring by now. Once begun
+    it runs on. What needs no approval, a turn-off above all, is never refused so."""
+    asleep = []
+    app = simulated(example_config, clock, lambda: clock.now + sum(asleep))
+    sim, driver = app.sims["supply"], app.drivers["supply"]
+
+    def wait(*args) -> None:
+        if waits_for in ("another call", "start-up", "a sleep"):
+            wait_until(lambda: app.workers["supply"].state.queued == 1)
+        if waits_for == "a sleep":
+            asleep.append(seconds)
+        else:
+            clock.sleep(seconds)
+
+    def slow(owner, name: str) -> None:
+        then = getattr(owner, name)
+        monkeypatch.setattr(owner, name, lambda *a, **k: (wait(), then(*a, **k))[1])
+
+    if waits_for == "start-up":
+        slow(driver, "identify")
+    results: dict = {}
+    async with running(app, session), connected(app, "legacy", session) as c:
+        worker = app.workers["supply"]
+        if waits_for != "start-up":
+            await settle(app)
+            await c.call_tool("supply_configure", {"channels": CH1_ON})
+        if kind == "arming":
+            assert not (await c.call_tool("bench_arm", ARM_CH1)).is_error
+        if waits_for == "connecting":
+            worker._close()
+            slow(driver, "identify")
+        elif waits_for == "the leases":
+            slow(app.leases, "check_write")
+        elif waits_for == "its own sequence":
+            slow(driver, "_output_on")
+        mark = len(audited(app, session))
+        async with anyio.create_task_group() as tg:
+            if waits_for in ("another call", "a sleep"):
+                tg.start_soon(submit, worker, wait, "meter_burst", OTHER)
+                await wait_for(lambda: worker.state.busy == "meter_burst")
+            if kind == "timer":
+                tg.start_soon(submit, worker, lambda: None, "timer", TIMER_AUTHORITY)
+            else:
+                tg.start_soon(call_as, session, c, *WAITING[kind], results, "call")
+        if runs:
+            assert kind == "timer" or not results["call"].is_error, results
+            assert sim.master is (kind in ("prompt", "arming"))
+            if kind == "bench_safe":  # one it couldn't stop is no error of the call
+                assert results["call"].structured_content["all_off"] is True
+            return
+        assert results["call"].is_error
+        assert "supply_output_on waited over 15 s" in text(results["call"])
+        assert {r["type"] for r in audited(app, session)[mark:]} <= {"refused"}
+        assert app.journal.operations() == [] and sim.master is False
 
 
 ARM_CH1 = {
