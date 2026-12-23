@@ -728,6 +728,10 @@ async def test_restored_channel_waits_for_observed_acquisition(bench, completion
             assert WAVE not in r.sent
             assert (await screen(r, "CH4"))["warnings"] == []
 
+        await arm(r)
+        await tool(r, "scope_fetch", timeout_s=0, refusal="no trigger")
+        await screen(r, "CH1", refusal="a setup restore turned on CH1")
+        r.sim.trigger_source = "LINE"
         r.sim.turn("CH4:SCALE", "2")
         r.clock.sleep(2)
         assert r.sim.numacq == 0
@@ -940,7 +944,11 @@ async def test_configure_stop_keeps_the_target_before_its_acquisition_changes(
         r.sim.press_single()
         r.clock.sleep(24)
         assert r.sim.running and r.sim.numacq == 2
+        # Replies this soon after the STOP can miss the last count.
+        r.reply(COUNT, b"1")
         await tool(r, "scope_configure", acquisition=change, run=False)
+        await tool(r, "scope_status")
+        r.tap.rewrite = None
         r.clock.sleep(3)
         record = r.sim.record
         assert not r.sim.running and not record.complete
