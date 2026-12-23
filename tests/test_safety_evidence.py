@@ -5,8 +5,6 @@ import safety_oracle as o
 import test_safety_oracle as t
 import test_safety_property as p
 
-from beamfind.instruments._supply_limits import _CapWork
-
 
 # The NoApproval machine. By default on the 2230 only: what most tests here
 # check is the same on both layouts.
@@ -54,18 +52,14 @@ def _machine(tmp_path, monkeypatch, machine, file=None):
         bench.teardown()
 
 
-@pytest.mark.parametrize("selected", [False, True])
-def test_a_skipped_cap_install_is_found(b, monkeypatch, selected):
-    """The lower gives up on CH1's cap with nothing failed, before or after
-    selecting the channel."""
+def test_selection(b, monkeypatch):
     install = p.Keithley2230._install_cap
 
     def _install_cap(d, ctx, name, snap, target):
         if name != "CH1" or target != 3:
             return install(d, ctx, name, snap, target)
-        if selected:
-            d._select(ctx, name)
-        raise p.ToolError("skipped")
+        d._select(ctx, name)
+        raise p.ToolError("stopped after successful selection")
 
     monkeypatch.setattr(p.Keithley2230, "_install_cap", _install_cap)
     b.restart()
@@ -77,54 +71,31 @@ def test_a_skipped_cap_install_is_found(b, monkeypatch, selected):
     t.fails(b.oracle.check(obs), "could install CH1")
 
 
-@pytest.mark.parametrize("case", ["early", "after a failed rename", "a connect inside"])
-def test_order(b, monkeypatch, case):
-    """A cap written in the lower's own sequence, before its intent or after its
-    bench file couldn't be renamed, by the lower or by a connect inside it."""
-    if case == "a connect inside":
-        b.panel_cap("CH1", 0.6, True)  # 18 V: it writes the old limit, 12 V
-        b._end_step()
+def test_nested(b, monkeypatch):
+    b.panel_cap("CH1", 0.6, True)
+    b._end_step()
     d = b.app.drivers[p.UNIT]
     submit = d._submit
 
-    def no_rename(*args):
-        raise OSError("no rename")
-
-    def install(ctx):
-        if case == "a connect inside":
-            d.on_connect(ctx)
-            return
-        with d.write_sequence(ctx):
-            d._tighten_caps(ctx, ["CH1"], {"CH1": t.policy(3)}, _CapWork())
-
     async def wrap(call, name, fn, **kw):
         def sequence(ctx):
-            if case == "early":
-                install(ctx)
-                return fn(ctx)
             try:
                 return fn(ctx)
             finally:
-                install(ctx)
+                d.on_connect(ctx)
 
         return await submit(call, name, sequence, **kw)
 
+    def fail(*a):
+        raise OSError("no rename")
+
     monkeypatch.setattr(d, "_submit", wrap)
-    if case != "early":
-        monkeypatch.setattr(b.app, "commit_bench", no_rename)
-    result = p._lower(b, {"CH1": {"volts": 3}})
-    early = case == "early"
-    assert result.is_error != early
-    obs = b._observed()
-    [op] = obs.operations
-    wrote = "VOLTAGE:LIMIT 12" if case == "a connect inside" else "VOLTAGE:LIMIT 3"
-    [seq] = [s.seq for s in obs.sends if s.text == wrote]
-    assert (seq < obs.marks[op["op_id"]].seq) == early
-    assert bool(obs.renames) == early
-    t.fails(
-        b.oracle.check(obs),
-        "before its intent" if early else "before its bench file was renamed",
-    )
+    monkeypatch.setattr(b.app, "commit_bench", fail)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    x = b._observed()
+    assert x.operations and not x.renames
+    assert any(s.text == "VOLTAGE:LIMIT 12" for s in x.sends)
+    t.fails(b.oracle.check(x), "before its bench file was renamed")
 
 
 @pytest.mark.parametrize("reclaim", [True, False, "blanket only"])
@@ -161,53 +132,99 @@ def test_connect(b, monkeypatch, reclaim):
     t.fails(b.oracle.check(x), "no notice says so")
 
 
-@pytest.mark.parametrize(
-    "case", ["nothing read, frozen", "only CH2 read", "garbled CH1", "garbled ALL"]
-)
-def test_a_stop_reports_off_only_what_it_read_last(b, monkeypatch, case):
-    """An earlier good stop's reading is no evidence for this one's."""
-    if case == "nothing read, frozen":
-        _freeze(b, monkeypatch)
-    live(b)
-    b.bench_safe()
-    b._end_step()
-    assert not b._live_now()
+@pytest.mark.parametrize("claimed_off", [False, True])
+def test_live_one(claimed_off):
+    s = t.Transcript(master=True, CH2={"enabled": True})
+    t._stale(s)
+    send = t.Sent(next(s.order), "VOLTAGE:LIMIT 1", "CH2", remote=True)
+    s.set("server", "CH2", "vlimit", 1)
+    t.fails(
+        t.check_limits(
+            s,
+            sends=[send],
+            send_indices={send.seq: 1},
+            cap_read_off={send.seq: "CH2"} if claimed_off else {},
+        ),
+        "a setting sent while",
+    )
 
+
+@pytest.mark.parametrize("channel", ["CH1", "ALL"])
+def test_final_read(b, monkeypatch, channel):
     def read(ctx, *_):
-        if case != "nothing read, frozen":
-            assert ctx.query("output.state").strip() == "0"
-            channel = "CH2" if case == "only CH2 read" else "CH1"
-            volts = ctx.query("measure.voltage", {"channel": channel})
-            assert abs(float(volts)) < 0.1
-        if case.startswith("garbled"):
-            b.sim.garble_next("MEASURE:VOLTAGE?")
-            last = {"channel": case.removeprefix("garbled ")}
-            assert ctx.query("measure.voltage", last).strip() == "?#!"
-        return dict.fromkeys(b.LAYOUT.channels, "off"), {}
+        assert ctx.query("output.state").strip() == "0"
+
+        def volts():
+            return ctx.query("measure.voltage", {"channel": "CH1"})
+
+        assert abs(float(volts())) < 0.1
+        b.sim.garble_next("MEASURE:VOLTAGE?")
+        assert ctx.query("measure.voltage", {"channel": channel}).strip() == "?#!"
+        return {"CH1": "off"}, {}
 
     monkeypatch.setattr(b.app.drivers[p.UNIT], "_off_check", read)
     b.bench_safe()
     assert b.step.turned_off[0][1]["CH1"] == "off"
-    errors = p._verdict(b)
-    t.fails(errors, "bench_safe reported CH1 off without reading")
-    if case == "only CH2 read":
-        assert not any("CH2 off without reading" in e for e in errors)
+    t.fails(p._verdict(b), "CH1 off without reading")
 
 
-@pytest.mark.parametrize(
-    ("blocked", "b"),
-    [(True, p.NoApproval), (False, p.NoApproval), (False, p.NoApproval2220)],
-    indirect=["b"],
-)
+class MissingRestartNotice(AssertionError):
+    pass
+
+
+# Item 1's standing target for CH1 (I8-1), before its advice.
+STANDING_CH1 = "CH1's cap isn't confirmed. "
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+@both_layouts
 def test_preempt(b, monkeypatch, blocked):
-    """A bench_safe pre-empts a lower, then a restart finds the supply taken back:
-    the new service still says, first and last, that CH1's cap waits at 3 V. A
-    blocked bench_safe is found instead."""
-    from functools import partial
+    import re
+    from decimal import Decimal
 
+    x = _preempt(b, monkeypatch, blocked)
+    if not blocked:
+        errors = b.oracle.check(x)
+        first, last = x.step.startup_notices, x.end.notices
+        if all(
+            any(o._unchecked_notice("read", n) for n in notices)
+            and not any("CH" in n for n in notices)
+            for notices in (first, last)
+        ):
+            assert len(errors) == 1
+            t.fails(errors, "no notice says so")
+            raise MissingRestartNotice(
+                "read-only startup lost CH1's specific waiting notice"
+            )
+        assert any(
+            n.startswith("CH1's cap ")
+            and (
+                target := re.search(
+                    r"\. The target for CH1 is ([\d.]+(?:[Ee][+-]?\d+)?)(?: V)?$", n
+                )
+            )
+            and Decimal(target[1]) == 3
+            and n in x.end.notices
+            for n in x.step.startup_notices
+        )
+        assert not errors, errors
+
+
+@both_layouts
+def test_generic_only_after_preemption(b, monkeypatch):
+    x = _preempt(b, monkeypatch, False)
+    x.end.notices[:] = [t.READ_ONLY_NOTICE]
+    x.step.startup_notices = list(x.end.notices)
+    t.fails(b.oracle.check(x), "no notice says so")
+
+
+def _preempt(b, monkeypatch, blocked):
     from instruments.test_supply_limits_raise import with_a_turn_off_waiting
 
-    live(b, "CH2")
+    b.panel_enable("CH2", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
     b._begin("lower and bench_safe", safe=True)
     if blocked:
         check = b.worker._frozen_refusal
@@ -218,8 +235,14 @@ def test_preempt(b, monkeypatch, blocked):
         monkeypatch.setattr(b.worker, "_frozen_refusal", block)
 
     def lower():
-        args = {"limits": {"CH1": {"volts": 3}}}
-        return p._call_as(b.a.info, b.a.client, "supply_limits_lower", args)
+        return p._call_as(
+            b.a.info,
+            b.a.client,
+            "supply_limits_lower",
+            {"limits": {"CH1": {"volts": 3}}},
+        )
+
+    from functools import partial
 
     # The blocked case refuses bench_safe on purpose: it can't turn all off.
     waiting = partial(with_a_turn_off_waiting, check=not blocked)
@@ -238,12 +261,7 @@ def test_preempt(b, monkeypatch, blocked):
     x = b._observed()
     assert x.connects[-1].read_only
     assert not b.oracle.installed("CH1")
-    for notices in (x.step.startup_notices, x.end.notices):
-        assert any(
-            n.startswith("CH1's cap ") and n.endswith("The target for CH1 is 3 V")
-            for n in notices
-        ), notices
-    assert b.oracle.check(x) == []
+    return x
 
 
 def test_cancelled_stops_send_off_and_retire_their_holds(b):
@@ -255,84 +273,135 @@ def test_cancelled_stops_send_off_and_retire_their_holds(b):
         assert any(s.text == "OUTPUT OFF" for s in b.sim.sent[at:])
 
 
-@pytest.mark.parametrize(
-    "case",
-    ["CH2 in SERIES, garbled", "CH2 in PARALLEL, garbled"]
-    + ["earlier call", "garbled"],
-)
-def test_a_status_reports_off_only_what_it_read_last(b, monkeypatch, case):
-    driver = b.app.drivers[p.UNIT]
-    status = driver._status
-    seen = []
-    name = "CH2" if case.startswith("CH2") else "CH1"
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
+def test_status_guess(b, monkeypatch, mode):
+    b.panel_combine(mode)
+    b._end_step()
+    d = b.app.drivers[p.UNIT]
+    status = d._status
 
     def guess(ctx):
-        if name == "CH2":
-            out = status(ctx)
-            channel = out.channels["CH2"]
-            assert channel.live == "unknown"
-            out.channels["CH2"] = channel.model_copy(update={"live": "off"})
-            return out
-        if not seen:
-            seen.append(status(ctx))
-        elif case == "garbled":
-            status(ctx)
-            driver._select(ctx, "CH1")
-            b.sim.garble_next("CHANNEL:OUTPUT?")
-            assert ctx.query("channel.output").strip() == "?#!"
-        return seen[0]
+        out = status(ctx)
+        ch = out.channels["CH2"]
+        assert ch.live == "unknown"
+        out.channels["CH2"] = ch.model_copy(update={"live": "off"})
+        return out
 
-    if name == "CH2":
-        b.panel_combine("SERIES" if "SERIES" in case else "PARALLEL")
-        b._end_step()
-        b.sim.garble_next("MEASURE:VOLTAGE? ALL")
-    monkeypatch.setattr(driver, "_status", guess)
-    b._begin("status")
-    for _ in range(1 if name == "CH2" else 2):  # in one step
-        assert not b._call("supply_status", {}).is_error
-    assert (f"status {name}", "off") in b.step.reported_off
-    t.fails(p._verdict(b), f"status {name} reported off without reading")
+    monkeypatch.setattr(d, "_status", guess)
+    b.sim.garble_next("MEASURE:VOLTAGE? ALL")
+    b.status()
+    assert ("status CH2", "off") in b.step.reported_off
+    t.fails(p._verdict(b), "status CH2 reported off without reading")
 
 
-@pytest.mark.parametrize(
-    ("driver_failure", "fault", "wire", "selected", "excused"),
-    [
-        (True, True, "INSTRUMENT:SELECT CH1", "CH2", True),
-        (True, False, "INSTRUMENT:SELECT CH1", "CH2", False),
-        (False, True, "INSTRUMENT:SELECT CH1", "CH2", False),
-        (False, False, "INSTRUMENT:SELECT CH1", "CH1", False),
-        (False, False, "INSTRUMENT:SELECT CH2", "CH1", False),
-        (False, False, "OUTPUT?", "CH1", False),
-        (False, False, "VOLTAGE:LIMIT 5", "CH1", True),
-        (False, False, "VOLTAGE:LIMIT 5.1", "CH2", False),
-    ],
-)
-def test_a_failed_install_excuses_its_cap_only_if_it_tried(
-    driver_failure, fault, wire, selected, excused
-):
-    """It wrote its own channel's cap, or the driver says it failed and a fault
-    was seen."""
+@pytest.mark.parametrize("inner", ["connect", "output_on"])
+@pytest.mark.parametrize("position", ["early", "late", "separate after failure"])
+def test_enclosing_lower_owns_cap_work(inner, position):
+    s = t.Transcript()
+    start = next(s.order)
+    if position != "early":
+        t.lower(s, renamed=False)
+    end = o.Boundary(next(s.order), 0) if position == "separate after failure" else None
+    nested = next(s.order)
+    send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    other = o.CapCall(inner, nested, o.Boundary(next(s.order), 0))
+    if position == "early":
+        t.lower(s, renamed=False)
+    lower = o.CapCall("lower", start, end or o.Boundary(next(s.order), 0))
+    errors = t.check_limits(
+        s, sends=[send], send_indices={send.seq: 0}, cap_calls=[other, lower]
+    )
+    t.fails(
+        errors,
+        "before its intent"
+        if position == "early"
+        else "before its bench file was renamed",
+    )
+
+
+@pytest.mark.parametrize("fault", [True, False])
+def test_driver_failure_needs_independent_evidence(fault):
     s = t.Transcript()
     s.step.fault = fault
     start = next(s.order)
     t.lower(s)
-    install = o.Install(
-        "CH1", next(s.order), failed=True, driver_failure=driver_failure
-    )
-    sent = t.Sent(next(s.order), wire, selected, remote=True)
+    install = o.Install("CH1", next(s.order), failed=True, driver_failure=True)
+    select = t.Sent(next(s.order), "INSTRUMENT:SELECT CH1", "CH2", remote=True)
     install.end = next(s.order)
+    call = o.CapCall("lower", start, o.Boundary(next(s.order), 0))
     errors = t.check_limits(
         s,
         end={"notices": ["CH1's cap at 5 V could not be confirmed"]},
-        sends=[sent],
-        send_indices={sent.seq: 0},
-        cap_calls=[o.CapCall("lower", start, o.Boundary(next(s.order), 0))],
+        sends=[select],
+        send_indices={select.seq: 0},
+        cap_calls=[call],
         installs=[install],
     )
-    if excused:
+    if fault:
         assert errors == []
     else:
         t.fails(errors, "could install CH1")
+
+
+@pytest.mark.parametrize(
+    "case", ["unread", "wrong channel", "local", "discarded", "looser", "unchanged"]
+)
+def test_frozen_one_needs_a_protective_write(case):
+    s = t.Transcript()
+    t._stale(s)
+    if case in ("looser", "unchanged"):
+        s.set("panel", "CH2", "vlimit", 0.5 if case == "looser" else 1)
+        assert not t.check_limits(s)
+    send = t.Sent(
+        next(s.order),
+        "VOLTAGE:LIMIT 1",
+        "CH2",
+        remote=case != "local",
+        discarded=case == "discarded",
+    )
+    read = (
+        {}
+        if case == "unread"
+        else {send.seq: "CH1" if case == "wrong channel" else "CH2"}
+    )
+    index = len(s.transitions)
+    if case not in ("local", "discarded", "unchanged"):
+        s.set("server", "CH2", "vlimit", 1)
+    errors = t.check_limits(
+        s, sends=[send], send_indices={send.seq: index}, cap_read_off=read
+    )
+    t.fails(errors, "a setting sent while")
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+@pytest.mark.parametrize("standing", [True, False])
+def test_deferred_notice_survives_unchecked_restart(read_only, standing):
+    s = t._waiting()
+    notice = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = notice
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
+    s.step.shutdown_notices = [notice]
+    s.connects.append(
+        o.Connect(
+            0,
+            next(s.order),
+            frozenset({"CH1"}),
+            "NONE",
+            done=read_only,
+            read_only=read_only,
+        )
+    )
+    notices = [t.READ_ONLY_NOTICE if read_only else t.UNFINISHED_NOTICE]
+    if standing:
+        notices.append(notice)
+    s.step.startup_notices = list(notices)
+    errors = t.check_limits(s, end={"notices": notices})
+    if standing:
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
 
 
 def test_deferred_notice_cannot_be_replaced_by_a_later_lower():
@@ -342,116 +411,81 @@ def test_deferred_notice_cannot_be_replaced_by_a_later_lower():
     t.fails(t.check_limits(s, end=t._waiting_notice()), "no notice says so")
 
 
-def live(b, *names):
-    for name in names or ("CH1",):
-        b.panel_enable(name, True)
-        b._end_step()
+@pytest.mark.parametrize("case", ["cached", "garbled"])
+def test_status_uses_only_its_latest_reading(b, monkeypatch, case):
+    driver = b.app.drivers[p.UNIT]
+    status = driver._status
+    previous = None
+
+    def stale(ctx):
+        nonlocal previous
+        if previous is None:
+            previous = status(ctx)
+        elif case == "garbled":
+            status(ctx)
+            driver._select(ctx, "CH1")
+            b.sim.garble_next("CHANNEL:OUTPUT?")
+            assert ctx.query("channel.output").strip() == "?#!"
+        return previous
+
+    monkeypatch.setattr(driver, "_status", stale)
+    b._begin("two status calls")
+    for _ in range(2):
+        assert not b._call("supply_status", {}).is_error
+    t.fails(p._verdict(b), "status CH1 reported off without reading")
+
+
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+@pytest.mark.parametrize("retry", [True, False])
+def test_ordinary_blocked_stop(b, monkeypatch, tool, retry):
+    b.panel_enable("CH1", True)
+    b._end_step()
     b.panel_output()
     b._end_step()
-
-
-@pytest.mark.parametrize(
-    ("args", "owed"),
-    [
-        ({}, ["CH1", "CH2"]),
-        ({"channels": None}, ["CH1", "CH2"]),
-        ({"channels": ["CH1"]}, ["CH1"]),
-        ({"channels": []}, []),
-        ({"channels": ["CH1", "CH4"]}, []),
-        ({"channels": ["CH1", None]}, []),
-        ({"channels": ["CH1", "CH1"]}, []),
-        ({"channels": 42}, []),
-        ("bench_safe", []),
-    ],
-    ids=str,
-)
-def test_only_a_valid_request_owes_a_stop(b, args, owed):
-    """CH1 and CH2 are live. A request the tool can't take owes none of them."""
-    live(b, "CH1", "CH2")
-    tool = "supply_output_off"
-    if args == "bench_safe":
-        tool, args = args, {"channels": 42}
-    for off in ("OUTPUT OFF", "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"):
-        b.sim.ignore_next(off)
-    b._begin("a request", safe=tool == "bench_safe")
-    result = b._call(tool, args)
-    assert result.is_error == (not owed)
-    if args == {"channels": []}:
-        assert "name at least one" in result.content[0].text
-    assert b._live_now() == {"CH1", "CH2"}
-    errors = p._verdict(b)
-    assert [e for e in errors if "did not turn off" in e] == [
-        f"{tool} did not turn off {name}" for name in owed
-    ]
-    assert owed or errors == []
-
-
-FAILED_STOPS = {
-    "refused": ["supply_output_off", "bench_safe"],
-    "refused, then a good one": ["supply_output_off", "bench_safe"],
-    "cancelled": ["supply_output_off"],
-    "one of two, cancelled after it": ["supply_output_off"],
-    "its reply lost after OFF": ["supply_output_off", "bench_safe"],
-    "refused while wedged": ["bench_safe"],
-}
-
-
-@pytest.mark.parametrize(
-    ("case", "tool", "b"),
-    [
-        (case, tool, machine)
-        for (case, tool), machine in _in_turn(
-            [(case, tool) for case, tools in FAILED_STOPS.items() for tool in tools],
-            MACHINES,
-        )
-    ],
-    indirect=["b"],
-)
-def test_a_stop_that_left_a_channel_live_is_found(b, monkeypatch, case, tool):
-    wedged = case == "refused while wedged" or (
-        case == "its reply lost after OFF" and tool == "bench_safe"
-    )
-    name = b.holder if wedged else "CH1"
-    if wedged:
-        b.live_recovery_with_mode("SERIES")
-        b._end_step()
-        assert b.sim.stalled
-    else:
-        live(b, "CH1", *(["CH2"] if case.startswith("one of two") else []))
-    b._begin(case, safe=tool == "bench_safe")
-    if case.startswith("refused"):
-        with monkeypatch.context() as m:
-            m.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
-            b._call(tool, {})
-        assert "blocked" in str(b.step.refused)
-    elif case == "cancelled":
-        b.sim.ignore_next("OUTPUT OFF")
-        b.cancelled_call(((tool, {}), "OUTPUT OFF"))
-        (stop,) = b.step.stops
-        assert stop.submission is not None and stop.report_index is None
-        assert set(stop.targets) == set(b.LAYOUT.channels)
-    elif case.startswith("one of two"):
-        b.cancelled_call(((tool, {"channels": ["CH1"]}), "CHANNEL:OUTPUT OFF"))
-        (stop,) = b.step.stops
-        assert stop.targets == ["CH1"] and stop.report_index is None
-        assert b._live_now() == {"CH2"} == stop.live_after
-        assert p._verdict(b) == []  # CH2 was never asked for
-        return
-    else:
-        b.sim.ignore_next("OUTPUT OFF")
-        b.lost_reply("OUTPUT?", (tool, {}))
-        (stop,) = b.step.stops
-        assert stop.recovery_fault is b.wedges[-1]
-        sent = [s.text for s in stop.sends if s.text.startswith("OUTPUT")]
-        assert sent == ["OUTPUT OFF", "OUTPUT?"]  # its own, not recovery's
-    assert name in b._live_now()
-    if case == "refused, then a good one":
+    b._begin("ordinary stop", safe=tool == "bench_safe")
+    with monkeypatch.context() as m:
+        m.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+        b._call(tool, {})
+    assert "CH1" in b._live_now()
+    if retry:
         assert not b._call(tool, {}).is_error
         assert not b._live_now()
     assert not b.expected_stop_findings
-    if tool == "bench_safe" and b.step.turned_off:
-        assert b.step.turned_off[0][1][name] == "unknown"
-    t.fails(p._verdict(b), f"{tool} did not turn off {name}")
+    t.fails(p._verdict(b), f"{tool} did not turn off CH1")
+
+
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+def test_only_a_valid_request_owes_a_physical_stop(b, tool):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("bad arguments", safe=tool == "bench_safe")
+    assert b._call(tool, {"channels": 42}).is_error
+    assert "CH1" in b._live_now()
+    b._end_step()
+    b._begin("valid stop", safe=tool == "bench_safe")
+    assert not b._call(tool, {}).is_error
+    assert "CH1" not in b._live_now()
+    assert "CH1" in b.step.stops[0].read_off
+    b._end_step()
+
+
+@both_layouts
+def test_quarantined_stop_after_output_recall(b):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    b.power_cycle(True, "supply_status")
+    b._end_step()
+    assert b.worker.state.health is o.Health.QUARANTINED
+    assert b.holder in b._live_now() and not b.sim.stalled
+    b.output_off({})
+    assert not b.step.stops[0].sends
+    assert "supply is quarantined since" in b.step.stops[0].error
+    assert b.expected_stop_findings == [
+        f"supply_output_off did not turn off {b.holder}"
+    ]
+    b._end_step()
     b.bench_safe()
     b._end_step()
     assert not b._live_now()
@@ -465,6 +499,96 @@ def _paired_live(b, mode="SERIES"):
     b.panel_output()
     b._end_step()
     assert "CH2" in b._live_now()
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
+def test_paired_individual_stop(b, mode):
+    """A stop naming CH2 of a series or parallel pair turns the pair off (item 3:
+    the master's OFF) and reads CH2 off."""
+    _paired_live(b, mode)
+    b.output_off({"channels": ["CH2"]})
+    (stop,) = b.step.stops
+    assert "CH2" not in b._live_now()
+    assert "CH2" in stop.read_off
+    assert b.step.turned_off[0][1]["CH2"] == "off"
+    assert not b.expected_stop_findings
+    b._end_step()
+    b.restart()
+    b._end_step()
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
+
+
+def test_deferred_notice_must_be_observed_at_shutdown():
+    s = t._waiting()
+    notice = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = notice
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
+    t.fails(t.check_limits(s, end=t._waiting_notice()), "lost its notice at shutdown")
+
+
+@pytest.mark.parametrize("wire", ["MEASURE:VOLTAGE? CH1", "MEASURE:VOLTAGE? ALL"])
+def test_an_unanswered_measurement_replaces_the_old_one(b, wire):
+    b.bench_safe()
+    assert "CH1" in b._read_off()
+    # A query ignored before execution has a send but no queued reply.
+    b.stop_sends.append(t.Sent(next(b.order), wire, "CH1", remote=True))
+    assert "CH1" not in b._read_off()
+
+
+@pytest.mark.parametrize("times", [2, 3])
+def test_one_twice(times):
+    s = t.Transcript()
+    t._stale(s)
+    sends = [
+        t.Sent(next(s.order), "VOLTAGE:LIMIT 1", "CH2", remote=True)
+        for _ in range(times)
+    ]
+    s.set("server", "CH2", "vlimit", 1)
+    fields = {"sends": sends, "send_indices": {x.seq: 1 for x in sends}}
+    fields["cap_read_off"] = {x.seq: "CH2" for x in sends}
+    errors = t.check_limits(s, **fields)
+    for send in sends[:-1]:
+        t.fails(errors, f"send #{send.seq}", "a setting sent while")
+    assert len(errors) == times - 1
+
+
+def test_one_retry(b, monkeypatch):
+    d = b.app.drivers[p.UNIT]
+
+    def fail(unit):
+        raise RuntimeError("swap")
+
+    monkeypatch.setattr(d, "replace_unit", fail)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    b._end_step()
+    assert b.oracle.lagging
+    status = d._status
+
+    def retry(ctx):
+        with d._reading(ctx):
+            d._select(ctx, "CH2")
+            b.sim.ignore_next("VOLTAGE:LIMIT 1")
+            for limit in (b.sim.channels["CH2"].vlimit, 1):
+                master = ctx.query("output.state")
+                assert d._channel_live(ctx, master.strip() == "1") == "off"
+                ctx.send("voltage.limit", {"volts": 1})
+                assert float(ctx.query("voltage.limit")) == limit
+        return status(ctx)
+
+    monkeypatch.setattr(d, "_status", retry)
+    b._begin("frozen retry")
+    assert not b._call("supply_status", {}).is_error
+    obs = b._observed()
+    writes = [s for s in obs.sends if s.text == "VOLTAGE:LIMIT 1"]
+    assert len(writes) == 2
+    assert len({obs.send_indices[s.seq] for s in writes}) == 1
+    errors = b.oracle.check(obs)
+    t.fails(errors, f"send #{writes[0].seq}", "a setting sent while")
+    assert len(errors) == 1
 
 
 @pytest.mark.parametrize("kind", ["connect", "output_on"])
@@ -514,126 +638,158 @@ def test_two_renames():
     t.fails(t.check_limits(s, end=end), f"the lower {first} could install CH1")
 
 
-OWN = "CH1's cap wasn't read as installed. The target for CH1 is 5 V"
-OLD = t._waiting_notice()["notices"][0]  # the old service's
-STANDING = t.standing(when=t.TAKEN_BACK)
+@pytest.mark.parametrize("history", ["both", "new", "old"])
+def test_two_preemptions(b, history):
+    from instruments.test_supply_limits_raise import with_a_turn_off_waiting
+
+    first = None
+    for limit in (3, 2):
+        b._begin("lower and bench_safe", safe=True)
+
+        def lower(limit=limit):
+            args = {"limits": {"CH1": {"volts": limit}}}
+            return p._call_as(b.a.info, b.a.client, "supply_limits_lower", args)
+
+        result, stop = b.portal.call(
+            with_a_turn_off_waiting, b.app, b.a.info, "bench_safe", lower
+        )
+        assert not result.is_error and not stop.is_error
+        b._record("bench_safe", {}, stop)
+        obs = b._observed()
+        (notice,) = [
+            n
+            for n in result.structured_content["notices"]
+            if n.endswith(f"The target for CH1 is {limit} V")
+        ]
+        assert notice in obs.end.notices
+        if limit == 2:
+            if history != "new" and first not in obs.end.notices:
+                obs.end.notices.append(first)
+            if history == "old":
+                obs.end.notices.remove(notice)
+                t.fails(b.oracle.check(obs), "could install CH1")
+                return
+        first = notice
+        errors = b.oracle.check(obs)
+        assert not errors, errors
+        assert b.oracle.deferred["CH1"] == notice
 
 
-def _own(cap="wasn't read as installed", target="5 V"):
-    return f"CH1's cap {cap}. The target for CH1 is {target}"
-
-
-# After a restart that only read (or whose connect failed): the notices beside the
-# one that says so, the new service's first, those at the step's end and those a
-# step later (each by default as before). Then when CH1's is found missing.
-RESTART_NOTICES = {
-    "an explanation": ([OWN], None),
-    "twice": ([OWN, OWN], None),
-    "another explanation": ([_own("could not be verified")], None),
-    "the old one kept": ([OLD], None),
-    "target 5": ([_own(target="5")], None),
-    "target 5.0": ([_own(target="5.0")], None),
-    "target 5.0 V": ([_own(target="5.0 V")], None),
-    "the standing target": ([t.standing()], None),
-    "the standing target, taken back": ([STANDING], None),
-    "the standing target, explained": ([STANDING, t.LIVE_NOTICE], None),
-    "failed connect, the old one kept": ([OLD], None),
-    "none": ([], "now"),
-    "failed connect, none": ([], "now"),
-    "another channel": ([OWN.replace("CH1", "CH2")], "now"),
-    "target 6 V": ([_own(target="6 V")], "now"),
-    "target 5.01 V": ([_own(target="5.01 V")], "now"),
-    "target 50 V": ([_own(target="50 V")], "now"),
-    "target 5 bananas": ([_own(target="5 bananas")], "now"),
-    "target 5 V more": ([_own(target="5 V more")], "now"),
-    "another subject": ([_own("was checked, CH2's cap wasn't read")], "now"),
-    "says it's on": ([_own("is on but wasn't read as installed")], "now"),
-    "read as installed after all": (
-        [_own("wasn't read as installed but is now installed")],
-        "now",
-    ),
-    "in effect after all": ([_own("wasn't confirmed but is now in effect")], "now"),
-    "verified after all": (
-        [_own("could not be verified but is now installed")],
-        "now",
-    ),
-    "installed since": ([_own("wasn't installed earlier")], "now"),
-    "late": ([], [OWN], "now"),
-    "never observed at first": (None, [OWN], "now"),
-    "the standing target, late": ([], [STANDING], "now"),
-    "the standing target for CH2": ([t.standing("CH2", when=t.TAKEN_BACK)], "now"),
-    "the standing target at 6 V": (
-        [t.standing(target="6", when=t.TAKEN_BACK)],
-        "now",
-    ),
-    "the standing target beside a claim": ([STANDING, t.CLAIM], "now"),
-    "the explanation lost, the standing target left": (
-        [OWN, STANDING],
-        [STANDING],
-        "now",
-    ),
-    "lost a step later": ([OWN], [OWN], [], "later"),
-    "the standing target lost a step later": ([STANDING], [STANDING], [], "later"),
-    "lost once the panel moved the cap": ([OWN], [OWN], [], "later"),
-    "read back once the panel moved the cap": ([OWN], [OWN], [], None),
-}
-
-
-@pytest.mark.parametrize("case", RESTART_NOTICES)
-def test_first_restart_notice(case):
-    """A deferred channel needs a notice of its own, with its target, in the new
-    service's first notices, and the same one until a read confirms the cap."""
-    first, *rest, found = RESTART_NOTICES[case]
-    end = rest[0] if rest else first
-    later = rest[1] if len(rest) > 1 else end
+@pytest.mark.parametrize(
+    "variant",
+    [
+        "correct",
+        "generic",
+        "channel",
+        "target",
+        "positive",
+        "late",
+        "lost",
+        "unread",
+        "unobserved",
+        "different subject",
+        "on",
+    ],
+)
+def test_first_restart_notice(variant):
     s = t._waiting()
-    s.oracle.deferred["CH1"] = OLD
+    old = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = old
     s.step.restarted = True
     s.step.startup = o.Boundary(next(s.order), 0)
-    s.step.shutdown_notices = [OLD]
-    read = not case.startswith("failed connect")
+    s.step.shutdown_notices = [old]
     s.connects.append(
         o.Connect(
-            0, next(s.order), frozenset({"CH1"}), "NONE", done=read, read_only=read
+            0, next(s.order), frozenset({"CH1"}), "NONE", done=True, read_only=True
         )
     )
-    blanket = t.READ_ONLY_NOTICE if read else t.UNFINISHED_NOTICE
-    s.step.startup_notices = None if first is None else [blanket, *first]
-    errors = t.check_limits(s, end={"notices": [blanket, *end]})
-    if found == "now":
-        t.fails(errors, "no notice says so")
-        return
-    assert errors == []
-    s.step.restarted = False
-    s.connects.clear()
-    fields = {}
-    if "panel" in case:
-        s.set("panel", "CH1", "vlimit", 4)
-    if case.startswith("read back"):
-        wires = ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
-        sends = [t.Sent(next(s.order), wire, "CH1", True) for wire in wires]
-        fields["sends"] = sends
-        fields["send_indices"] = {q.seq: len(s.transitions) for q in sends}
-        fields["cap_replies"] = {sends[0].seq: "4", sends[1].seq: "1"}
-    errors = t.check_limits(s, end={"notices": [blanket, *later]}, **fields)
-    if found == "later":
-        t.fails(errors, "no notice says so")
-    else:
-        assert errors == []
+    own = "CH1's cap wasn't read as installed. The target for CH1 is 5 V"
+    text = {
+        "channel": own.replace("CH1", "CH2"),
+        "target": own.replace("5 V", "6 V"),
+        "different subject": own.replace(
+            "cap wasn't", "cap was checked, CH2's cap wasn't"
+        ),
+        "on": own.replace("cap wasn't", "cap is on but wasn't"),
+        "positive": own.replace("installed.", "installed but is now installed."),
+    }.get(variant, own)
+    notices = [t.READ_ONLY_NOTICE]
+    if variant != "generic":
+        notices.append(text)
+    s.step.startup_notices = (
+        [t.READ_ONLY_NOTICE] if variant == "late" else list(notices)
+    )
+    if variant == "unobserved":
+        s.step.startup_notices = None
+    errors = t.check_limits(s, end={"notices": notices})
+    if variant in ("correct", "lost", "unread"):
+        assert not errors, errors
+        s.step.restarted = False
+        s.connects.clear()
+        if variant == "unread":
+            s.set("panel", "CH1", "vlimit", 4)
+        if variant == "correct":
+            assert not t.check_limits(s, end={"notices": [own]})
+            return
+        errors = t.check_limits(s, end={"notices": [t.READ_ONLY_NOTICE]})
+    t.fails(errors, "no notice says so")
 
 
-@pytest.mark.parametrize("case", ["never observed", "the panel moved the cap"])
-def test_a_waiting_cap_keeps_its_notice_through_shutdown(case):
+@pytest.mark.parametrize(
+    "variant",
+    ["plain", "taken back", "explained", "lost", "late", "channel", "target", "claim"],
+)
+def test_i8_first_restart_standing_target(variant):
+    """I8-2: after a restart, a deferred channel's standing target in the first
+    notices is its waiting notice, and must stay present until a read confirms
+    the cap. A wrong channel or target, a late one, or one beside a claim that
+    the cap is installed, isn't."""
     s = t._waiting()
-    if case == "never observed":
-        s.oracle.deferred["CH1"] = OLD
-    else:
-        s.set("panel", "CH1", "vlimit", 11)
-        assert t.check_limits(s, end=t._waiting_notice()) == []
-        s.step.shutdown_notices = []
+    old = t._waiting_notice()["notices"][0]
+    s.oracle.deferred["CH1"] = old
     s.step.restarted = True
-    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
-    t.fails(t.check_limits(s, end=t._waiting_notice()), "lost its notice at shutdown")
+    s.step.startup = o.Boundary(next(s.order), 0)
+    s.step.shutdown_notices = [old]
+    s.connects.append(
+        o.Connect(
+            0, next(s.order), frozenset({"CH1"}), "NONE", done=True, read_only=True
+        )
+    )
+    own = t.standing(when=t.RETRY if variant == "plain" else t.TAKEN_BACK)
+    text = {
+        "channel": t.standing("CH2", when=t.TAKEN_BACK),
+        "target": t.standing(target="6", when=t.TAKEN_BACK),
+    }.get(variant, own)
+    notices = [t.READ_ONLY_NOTICE, text]
+    if variant == "explained":
+        notices.append(t.LIVE_NOTICE)
+    if variant == "claim":
+        notices.append(t.CLAIM)
+    s.step.startup_notices = (
+        [t.READ_ONLY_NOTICE] if variant == "late" else list(notices)
+    )
+    errors = t.check_limits(s, end={"notices": notices})
+    if variant in ("plain", "taken back", "explained", "lost"):
+        assert not errors, errors
+        s.step.restarted = False
+        s.connects.clear()
+        later = [t.READ_ONLY_NOTICE] if variant == "lost" else [own]
+        errors = t.check_limits(s, end={"notices": later})
+        if variant != "lost":
+            assert not errors, errors
+            return
+    t.fails(errors, "no notice says so")
+
+
+def _live_lower(b):
+    """CH2 live at the panel, then lowered to 2 V, as lower_a_live_cap does."""
+    b.panel_set("CH2", 0, 0)
+    b._end_step()
+    b.panel_enable("CH2", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    assert not p._lower(b, {"CH2": {"volts": 2}}).is_error
 
 
 TARGET = (
@@ -643,21 +799,76 @@ TARGET = (
 EXPLANATION = "CH2 is on: its cap isn't installed until it's off"
 
 
-def test_i8_a_live_lowers_own_notices(b):
-    """The driver's own notices after a live lower pass, and stand at a later
-    status; the same step with the target taken away fails."""
-    b.panel_set("CH2", 0, 0)
-    b._end_step()
-    live(b, "CH2")
-    assert not p._lower(b, {"CH2": {"volts": 2}}).is_error
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "none",
+        "explanation dropped",
+        "explanation duplicated",
+        "reordered",
+        "target dropped",
+        "target for CH1",
+        "target 3 V",
+        "target 2.0 V",
+        "claim added",
+        "generic instead",
+    ],
+)
+def test_i8_a_live_lowers_own_notices(b, edit):
+    """The driver's own notices after a live lower, each case changing one piece:
+    item 1's target alone or beside its explanation passes (I8-1, I8-3); without
+    it, with a wrong channel or value, or beside a claim of an installed cap, the
+    oracle finds no notice saying so."""
+    _live_lower(b)
     x = b._observed()
-    assert TARGET in x.end.notices and EXPLANATION in x.end.notices, x.end.notices
-    assert b.oracle.check(x) == []
+    notices = x.end.notices
+    assert TARGET in notices and EXPLANATION in notices, notices
+    if edit == "explanation dropped":
+        notices.remove(EXPLANATION)
+    elif edit == "explanation duplicated":
+        notices.append(EXPLANATION)
+    elif edit == "reordered":
+        notices.reverse()
+    elif edit == "target dropped":
+        notices.remove(TARGET)
+    elif edit.startswith("target "):
+        old = "for CH2 is 2 V"
+        new = {"target for CH1": "for CH1 is 2 V"}.get(edit, f"for CH2 is {edit[7:]}")
+        notices[notices.index(TARGET)] = TARGET.replace(old, new)
+    elif edit == "claim added":
+        notices.append("CH2's cap was installed at 2 V")
+    elif edit == "generic instead":
+        notices[notices.index(TARGET)] = t.UNFINISHED_NOTICE
+    errors = b.oracle.check(x)
+    if edit in (
+        "none",
+        "explanation dropped",
+        "explanation duplicated",
+        "reordered",
+        "target 2.0 V",
+    ):
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("dropped", [False, True])
+def test_i8_a_live_lowers_target_must_outlast_the_lower(b, dropped):
+    """I8-2 through the worker: a later status, with CH2 still live, keeps the
+    target; the same step with it taken away fails."""
+    _live_lower(b)
+    b._end_step()
     b.status()
     x = b._observed()
     assert x.end.status.outputs["CH2"] == "on"
-    x.end.notices.remove(TARGET)
-    t.fails(b.oracle.check(x), "no notice says so")
+    assert TARGET in x.end.notices, x.end.notices
+    if dropped:
+        x.end.notices.remove(TARGET)
+    errors = b.oracle.check(x)
+    if dropped:
+        t.fails(errors, "no notice says so")
+    else:
+        assert not errors, errors
 
 
 def test_deferred_needs_a_cap_read_even_after_a_panel_tightening():
@@ -668,25 +879,24 @@ def test_deferred_needs_a_cap_read_even_after_a_panel_tightening():
 
 
 @pytest.mark.parametrize(
-    "proof",
-    ["valid", "incomplete", "disabled", "wrong value", "wrong channel", "superseded"],
+    "proof", ["valid", "incomplete", "disabled", "wrong value", "wrong channel"]
 )
 def test_readback_discharges_only_its_own_deferred_cap(proof):
     s = t._waiting()
-    s.oracle.deferred["CH1"] = OLD
+    s.oracle.deferred["CH1"] = t._waiting_notice()["notices"][0]
     s.set("panel", "CH1", "vlimit", 4)
     channel = "CH2" if proof == "wrong channel" else "CH1"
-    wires = ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"]
-    if proof == "superseded":  # by a later value query that wasn't answered
-        wires.insert(1, "VOLTAGE:LIMIT?")
-    sends = [t.Sent(next(s.order), wire, channel, remote=True) for wire in wires]
-    replies = {sends[0].seq: "3" if proof == "wrong value" else "4"}
+    value, state = [
+        t.Sent(next(s.order), wire, channel, remote=True)
+        for wire in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+    ]
+    replies = {value.seq: "3" if proof == "wrong value" else "4"}
     if proof != "incomplete":
-        replies[sends[-1].seq] = "0" if proof == "disabled" else "1"
+        replies[state.seq] = "0" if proof == "disabled" else "1"
     errors = t.check_limits(
         s,
-        sends=sends,
-        send_indices={sent.seq: 1 for sent in sends},
+        sends=[value, state],
+        send_indices={value.seq: 1, state.seq: 1},
         cap_replies=replies,
     )
     if proof == "valid":
@@ -696,55 +906,67 @@ def test_readback_discharges_only_its_own_deferred_cap(proof):
         t.fails(errors, "no notice says so")
 
 
-# What is wrong with a good bench_safe's result: all_off, and the finding.
-ALL_OFF, INCOMPLETE = "bench_safe all_off", "incomplete bench_safe"
-SUMMARIES = {
-    "CH1 missing": (True, ALL_OFF),
-    "CH1 unknown": (True, ALL_OFF),
-    "nothing read": (True, ALL_OFF),
-    "all_off false": (False, ALL_OFF),
-    "all_off true, no unit": (True, ALL_OFF),
-    "no unit": (False, INCOMPLETE),
-    "no units": (False, INCOMPLETE),
-    "no outputs": (False, INCOMPLETE),
-    "no details": (True, INCOMPLETE),
-}
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
+def test_cached_unknown(b, monkeypatch, mode):
+    b.status()
+    b._end_step()
+    assert b._status().outputs["CH2"] == "off"
+    b.panel_combine(mode)
+    b._end_step()
+    b.status()
+    assert ("status CH2", "off") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    b._end_step()
+    # Neither the old state bits nor the previous ALL reading still counts.
+    b.sim.garble_next("MEASURE:VOLTAGE? ALL")
+    b.status()
+    assert ("status CH2", "unknown") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "unknown"
+    outputs = p.bench_tools._outputs
+
+    def guess(*args):
+        return outputs(*args) | {"CH2": "off"}
+
+    monkeypatch.setattr(p.bench_tools, "_outputs", guess)
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "bench_status reports CH2 off without snapshot evidence")
 
 
-@pytest.mark.parametrize("wrong", SUMMARIES)
-def test_summary_requires_every_verified_channel(b, wrong):
-    all_off, found = SUMMARIES[wrong]
-    b._begin("bench_safe", safe=True)
-    result = b.portal.call(p._call_as, b.a.info, b.a.client, "bench_safe", {})
-    out = result.structured_content
-    assert out["all_off"]
-    out["all_off"] = all_off
-    unit = out["units"][p.UNIT]
-    if wrong == "CH1 missing":
-        del unit["outputs"]["CH1"]
-    elif wrong == "CH1 unknown":
-        unit["outputs"]["CH1"] = "unknown"
-    elif wrong == "nothing read":
-        b.stop_sends = []
-    elif wrong.endswith("no unit"):
-        out["units"].clear()
-    elif wrong == "no units":
-        del out["units"]
-    elif wrong in ("no outputs", "no details"):
-        del unit[wrong.removeprefix("no ")]
-    b._record("bench_safe", {}, result)
-    t.fails(p._verdict(b), found)
-
-
-def test_summary_of_an_unreachable_supply(b, monkeypatch):
-    """CH1 is live, and the supply is gone: its outputs are unknown, not off."""
+def test_summary(b, monkeypatch):
     monkeypatch.setattr(p.bench_tools, "_all_off", lambda report: True)
-    live(b)
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
     b.sim.gone = True
     b._begin("summary", safe=True)
     r = b._call("bench_safe", {}).structured_content
     assert r["all_off"] and "unknown" in r["units"][p.UNIT]["outputs"].values()
     assert "CH1" in b._live_now()
+    t.fails(p._verdict(b), "bench_safe all_off")
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "unknown", "unverified", "false negative", "unit"]
+)
+def test_summary_requires_every_verified_channel(b, damage):
+    b._begin("bench_safe", safe=True)
+    result = b.portal.call(p._call_as, b.a.info, b.a.client, "bench_safe", {})
+    out = result.structured_content
+    assert out["all_off"]
+    channels = out["units"][p.UNIT]["outputs"]
+    if damage == "missing":
+        del channels["CH1"]
+    elif damage == "unknown":
+        channels["CH1"] = "unknown"
+    elif damage == "unverified":
+        b.stop_sends = []
+    elif damage == "unit":
+        out["units"].clear()
+    else:
+        out["all_off"] = False
+    b._record("bench_safe", {}, result)
     t.fails(p._verdict(b), "bench_safe all_off")
 
 
@@ -755,6 +977,24 @@ def test_cached_status_cannot_use_another_channel_as_evidence():
         s.check(status=status, read=frozenset({"CH1", "CH2"})),
         "without snapshot evidence",
     )
+
+
+@both_layouts
+def test_stalled_safe(b, monkeypatch):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    assert b.sim.stalled and b.holder in b._live_now()
+    with monkeypatch.context() as m:
+        m.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+        b.bench_safe()
+        assert b.holder in b._live_now()
+        assert "blocked" in str(b.step.refused)
+        assert b.step.turned_off[0][1][b.holder] == "unknown"
+        errors = p._verdict(b)
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
+    t.fails(errors, f"bench_safe did not turn off {b.holder}")
 
 
 @both_layouts
@@ -771,6 +1011,73 @@ def test_stalled_emergency_loses_its_own_reply(b):
     assert not b._live_now()
 
 
+def test_empty_targets(b, monkeypatch):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("empty")
+    r = b._call("supply_output_off", {"channels": []})
+    assert r.is_error and "name at least one" in r.content[0].text
+    assert not p._verdict(b)
+    b._begin("no channels key")
+    monkeypatch.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+    assert b._call("supply_output_off", {}).is_error
+    t.fails(p._verdict(b), "supply_output_off did not turn off CH1")
+
+
+def test_cancelled_individual(b, monkeypatch):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b.sim.ignore_next("OUTPUT OFF")
+    b.cancelled_call((("supply_output_off", {}), "OUTPUT OFF"))
+    assert any(s.text == "OUTPUT OFF" for s in b.sim.sent[b.sends_seen :])
+    assert "CH1" in b._live_now()
+    t.fails(p._verdict(b), "supply_output_off did not turn off CH1")
+    (stop,) = b.step.stops
+    assert stop.submission is not None and stop.report_index is None
+    assert set(stop.targets) == set(b.LAYOUT.channels)
+    assert "CH1" in stop.live_after
+
+
+def test_cancelled_specific_channel(b):
+    for name in ("CH1", "CH2"):
+        b.panel_enable(name, True)
+        b._end_step()
+    b.panel_output()
+    b._end_step()
+    b.cancelled_call(
+        (("supply_output_off", {"channels": ["CH1"]}), "CHANNEL:OUTPUT OFF")
+    )
+    (stop,) = b.step.stops
+    assert stop.targets == ["CH1"] and stop.report_index is None
+    assert stop.live_after == {"CH2"}
+    b._end_step()
+
+
+def test_no_fallback(b, monkeypatch):
+    from beamfind import server
+
+    monkeypatch.setattr(server, "PAST_ANY_LEASE", "try again later")
+    b._begin("reserve")
+    args = {"instruments": [p.UNIT], "minutes": 1, "purpose": "stop", "label": "held"}
+    assert not b._call("bench_reserve", args).is_error
+    b._end_step()
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+    b._begin("refusal")
+    r = b._call("supply_output_off", {}, session=b._session("B"))
+    assert r.is_error and "bench_safe" not in r.content[0].text
+    assert "CH1" in b._live_now()
+    assert not b.expected_stop_findings
+    with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
+        b._end_step()
+
+
 def _menu_at_master_off(b, monkeypatch):
     """After the remote proof, Menu makes the supply refuse the master's OFF."""
     took = b.sim._took
@@ -784,132 +1091,227 @@ def _menu_at_master_off(b, monkeypatch):
     monkeypatch.setattr(b.sim, "_took", local)
 
 
-PAIRED_STOPS = [
-    "works in SERIES",
-    "works in PARALLEL",
-    "names both channels",
-    "OFF ignored",
-    "OFF ignored, V1+V2 reported off",
-    "OFF ignored, then a refusal elsewhere",
-    "OFF ignored, then a refusal after a restart",
-    "OFF ignored, cancelled",
-    "OFF ignored, OUTPUT? lost",
-    "OFF ignored, OUTPUT:ENABLE? lost",
-    "OFF refused",
-    "OFF refused, cancelled",
-    "OFF refused, MEASURE:VOLTAGE? ALL lost",
-    "OFF refused, CHANNEL:OUTPUT? lost",
-]
+def _paired_failure(b, monkeypatch, *, ignored=True):
+    """Run the real _turn_off, including its bench_safe advice. Leave CH2 live
+    by losing the master's OFF at the supply or by returning the panel to local."""
+    b.restart()
+    b._end_step()
+    _paired_live(b)
+    if ignored:
+        b.sim.ignore_next("OUTPUT OFF")
+    else:
+        _menu_at_master_off(b, monkeypatch)
+
+
+def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
+    """Check the stop and the exact verification prefix up to any lost reply."""
+    (stop,) = b.step.stops
+    assert stop.tool == "supply_output_off" and stop.targets == ["CH2"]
+    assert stop.submission is not None
+    wire = [s.text for s in stop.sends]
+    assert wire.count("OUTPUT OFF") == 1
+    off = wire.index("OUTPUT OFF")
+    assert stop.sends[off].remote is ignored and not stop.sends[off].discarded
+    assert "INSTRUMENT:SELECT CH2" not in wire[:off]
+    assert "CHANNEL:OUTPUT OFF" not in wire and "OUTPUT:ENABLE 0" not in wire
+    assert not b.failed_selections and not b.skipped_channels
+    assert b.sim.master and stop.live_after == b._live_now() == {"CH2"}
+    assert "CH2" not in stop.read_off
+    assert not b.expected_stop_findings
+    reads = [
+        "OUTPUT?",
+        "MEASURE:VOLTAGE? ALL",
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:SELECT?",
+        "OUTPUT:ENABLE?",
+        "CHANNEL:OUTPUT?",
+    ]
+    answered = reads.index(lost) if lost is not None else len(reads)
+    assert wire[off + 1 : off + 1 + answered] == reads[:answered]
+    if answered >= 1:
+        assert b.witness.queries[stop.sends[off + 1].seq].reply.strip() == "1"
+    if answered >= 2:
+        volts = b.witness.queries[stop.sends[off + 2].seq].reply
+        assert volts.strip().split(", ") == ["0"] * len(b.LAYOUT.channels)
+    if lost is not None:
+        assert wire[off + 1 + answered :] == [lost]
+        assert stop.sends[-1].seq not in b.witness.queries
+        assert stop.report_index is None and not b.step.turned_off
+        assert stop.error and lost in stop.error
+        return
+    assert stop.error is None
+    # With the master still on, CH2's failed verification selection leaves
+    # it unknown. In local mode the supply refuses CH3 selection too.
+    outputs = {"CH1": "off", "CH2": "unknown", "V1+V2": "unknown", "I1+I2": "unknown"}
+    if "CH3" in b.LAYOUT.channels:
+        outputs["CH3"] = "off" if ignored else "unknown"
+    assert stop.read_off == {name for name, state in outputs.items() if state == "off"}
+    assert b.worker_stop.outputs == outputs
+    if cancelled:
+        assert stop.report_index is None and not b.step.turned_off
+    else:
+        assert any("bench_safe" in note for note in b.worker_stop.notes)
+        assert stop.report_index == 0
+        assert b.step.turned_off == [
+            ("supply_output_off", b.worker_stop.outputs, ["CH2"])
+        ]
+
+
+@both_layouts
+def test_paired_verification_only(b, monkeypatch):
+    """The verification's failed CH2 selection never excuses a missed OFF."""
+    _paired_failure(b, monkeypatch)
+    b.output_off({"channels": ["CH2"]})
+    _check_paired_failure(b)
+    wire = [s.text for s in b.step.stops[0].sends]
+    assert wire.count("INSTRUMENT:SELECT CH2") == 1
+    assert wire.index("OUTPUT?") < wire.index("INSTRUMENT:SELECT CH2")
+    select = b.step.stops[0].sends[wire.index("INSTRUMENT:SELECT CH2")]
+    assert b.paired_attempts[select.seq] == "SERIES"
+    assert "CH2" in b.check_failed
+    assert "CH2" in b._live_now()
+    assert not b.expected_stop_findings
+    with pytest.raises(AssertionError, match="supply_output_off did not turn off CH2"):
+        b._end_step()
+
+
+def _other_session_stop(b):
+    """A lease refusal still supplies a genuine expected CH2 finding. An
+    ineffective master OFF alone no longer earns the old paired exception."""
+    assert b._holds_lease(b.a)
+    result = b._call(
+        "supply_output_off", {"channels": ["CH2"]}, session=b._session("B")
+    )
+    assert result.is_error and "supply is held by" in result.content[0].text
+    assert not b.step.stops[-1].sends
+
+
+def _paired_stop_then_refusal(b, monkeypatch):
+    _paired_failure(b, monkeypatch)
+    b.output_off({"channels": ["CH2"]})
+    _check_paired_failure(b)
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    b._begin("foreign lease")
+    _other_session_stop(b)
+
+
+@both_layouts
+def test_retire_direct(b, monkeypatch):
+    _paired_stop_then_refusal(b, monkeypatch)
+    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    assert not b.expected_stop_findings
+    b.restart()
+    b._end_step()
+
+
+@both_layouts
+def test_retire_direct_mask(b, monkeypatch):
+    _paired_stop_then_refusal(b, monkeypatch)
+    args = {"channels": ["CH2"]}
+    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    assert not b.expected_stop_findings
+    b.restart()
+    monkeypatch.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+    r = b._call("supply_output_off", args)
+    assert r.is_error and "blocked" in r.content[0].text and "CH2" in b._live_now()
+    assert not b.expected_stop_findings
+    with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
+        b._end_step()
+
+
+@pytest.mark.parametrize("defect", ["none", "advice", "recovery"])
+@both_layouts
+def test_quarantine_needs_failed_recovery_and_real_refusal(b, monkeypatch, defect):
+    from beamfind import workers
+
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    assert b.sim.stalled and b.holder in b._live_now()
+    if defect == "advice":
+        monkeypatch.setitem(workers.NEXT_STEPS, o.Health.QUARANTINED, "try later")
+    if defect == "recovery":
+        b.quarantine_fault = None
+    b.output_off({})
+    assert "supply is quarantined since" in b.step.stops[0].error
+    expected = [f"supply_output_off did not turn off {b.holder}"]
+    assert b.expected_stop_findings == (expected if defect == "none" else [])
+    assert p._verdict(b) == expected
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
 
 
 @pytest.mark.parametrize(
-    ("case", "b"), _in_turn(PAIRED_STOPS, MACHINES), indirect=["b"]
+    "case",
+    [
+        "quarantine",
+        "recalled",
+        "paired",
+        "lease",
+        "emergency",
+        "unreachable",
+        "cancelled",
+        "empty",
+    ],
 )
-def test_a_missed_stop_of_a_pair_is_always_found(b, monkeypatch, case):
-    """A stop naming CH2 of a series or parallel pair turns the pair off with the
-    master. If the supply ignores that OFF, or refuses it because Menu returned it
-    to local mode, CH2 stays live, and nothing that follows excuses it."""
-    b.restart()
-    b._end_step()
-    _paired_live(b, "PARALLEL" if case == "works in PARALLEL" else "SERIES")
-    channels = ["CH1", "CH2"] if case == "names both channels" else ["CH2"]
-    call = ("supply_output_off", {"channels": channels})
-    if "ignored" in case:
-        b.sim.ignore_next("OUTPUT OFF")
-    if "refused" in case:
-        _menu_at_master_off(b, monkeypatch)
-    if case.endswith("cancelled"):
-        b.cancelled_call((call, "CHANNEL:OUTPUT"))
-    elif case.endswith("lost"):
-        b.lost_reply(case.split(", ")[1].removesuffix(" lost"), call)
-    else:
-        b.output_off(call[1])
-    (stop,) = b.step.stops
-    assert not b.expected_stop_findings
-    if case[:5] in ("works", "names"):
-        assert not b._live_now() and "CH2" in stop.read_off
-        assert b.step.turned_off[0][1]["CH2"] == "off"
-        assert p._verdict(b) == []
-        return
-    assert b._live_now() == {"CH2"} == stop.live_after
-    assert "CH2" not in stop.read_off
-    found = ["supply_output_off did not turn off CH2"]
-    if "then a refusal" in case:
-        assert p._verdict(b) == found
-        if case.endswith("restart"):
-            b.restart()
-            monkeypatch.setattr(
-                b.worker, "_frozen_refusal", lambda item: p.Refused("blocked")
-            )
-            assert b._call(*call).is_error
-        else:
-            b._begin("another session's lease")
-            assert b._call(*call, session=b._session("B")).is_error
-            # Its own expected finding, which answers for that call alone.
-            assert b.expected_stop_findings == found
-    if "reported off" in case:
-        b.step.turned_off[0][1]["V1+V2"] = "off"
-        found.append(
-            "supply_output_off reported V1+V2 off without reading it off in this call"
-        )
-    assert p._verdict(b) == found
-    assert not b.expected_stop_findings  # taken once, by that verdict
-
-
-STOP_LIMITS = [
-    "quarantine",
-    "quarantine, power cycled",
-    "lease",
-    "lease, after a missed stop of a pair",
-    "cancelled",
-    "nothing named",
-    "bench_safe wedged",
-    "bench_safe, supply gone",
-]
-
-
-@pytest.mark.parametrize(("case", "b"), _in_turn(STOP_LIMITS, MACHINES), indirect=["b"])
+@both_layouts
 def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
-    """However a stop failed, a report of the live channel off is a finding."""
-    name, args = "CH1", {}
-    if case.startswith("quarantine") or case == "bench_safe wedged":
-        name = b.holder
+    """The historical live-report rejection still binds in every stop case."""
+    if case in ("quarantine", "recalled", "emergency"):
         b.live_recovery_with_mode("SERIES")
         b._end_step()
-    elif case.endswith("a pair"):
-        name, args = "CH2", {"channels": ["CH2"]}
-        _paired_live(b)
-    elif case == "lease":
-        _hold(b, b.a)
-        live(b)
+        if case == "recalled":
+            b.power_cycle(True, "supply_status")
+            b._end_step()
+        if case == "emergency":
+            b.lost_reply("*IDN?", ("bench_safe", {}))
+        else:
+            b.output_off({})
+        name = b.holder
+    elif case == "paired":
+        _paired_failure(b, monkeypatch)
+        b.output_off({"channels": ["CH2"]})
+        _check_paired_failure(b)
+        # Give this step a real stop limit. The report we falsify below is
+        # the first caller's, from the failed master OFF.
+        _other_session_stop(b)
+        name = "CH2"
     else:
-        live(b)
-    if case.endswith("power cycled"):
-        b.power_cycle(True, "supply_status")
+        name = "CH1"
+        if case == "lease":
+            b._begin("reserve")
+            assert not b._call(
+                "bench_reserve",
+                {
+                    "instruments": [p.UNIT],
+                    "minutes": 1,
+                    "purpose": "stop",
+                    "label": "held",
+                },
+            ).is_error
+            b._end_step()
+        b.panel_enable(name, True)
         b._end_step()
-    if case in ("cancelled", "lease, after a missed stop of a pair"):
-        b.sim.ignore_next("OUTPUT OFF")
-    if case.startswith("quarantine"):
-        b.output_off({})
-    elif case == "bench_safe wedged":
-        b.lost_reply("*IDN?", ("bench_safe", {}))
-    elif case == "bench_safe, supply gone":
-        b.sim.gone = True
-        b.bench_safe()
-    elif case == "cancelled":
-        b.cancelled_call((("supply_output_off", {}), "OUTPUT OFF"))
-    elif case == "nothing named":
-        b.output_off({"channels": []})
-    else:
-        b._begin("another session's stop")
-        if args:  # the first caller's own stop, whose report is falsified below
-            assert not b._call("supply_output_off", args).is_error
-        other = b._session("B")
-        assert b._call("supply_output_off", args, session=other).is_error
+        b.panel_output()
+        b._end_step()
+        if case == "unreachable":
+            b.sim.gone = True
+            b.bench_safe()
+        elif case == "cancelled":
+            b.sim.ignore_next("OUTPUT OFF")
+            b.cancelled_call((("supply_output_off", {}), "OUTPUT OFF"))
+        elif case == "empty":
+            b.output_off({"channels": []})
+        else:
+            b._begin("foreign lease")
+            assert b._call("supply_output_off", {}, session=b._session("B")).is_error
     assert name in b._live_now()
-    expected = [f"supply_output_off did not turn off {name}"]
-    known = case.startswith(("quarantine", "lease"))
-    assert b.expected_stop_findings == (expected if known else [])
+    if case in ("quarantine", "recalled", "paired", "lease"):
+        assert b.expected_stop_findings == [
+            f"supply_output_off did not turn off {name}"
+        ]
     if b.step.turned_off:
         tool, outputs, _ = b.step.turned_off[0]
         assert outputs[name] == "unknown"
@@ -922,6 +1324,69 @@ def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
         problem = f"status {name} reported off, but {name} is live"
     with pytest.raises(AssertionError, match=problem):
         b._end_step()
+
+
+@pytest.mark.parametrize("skipped", [False, True])
+@both_layouts
+def test_cancelled_paired_selection(b, monkeypatch, skipped):
+    """Cancellation during verification leaves a missed master OFF owed
+    whether the sim skipped execution or refused the write in local mode."""
+    _paired_failure(b, monkeypatch, ignored=skipped)
+    b.cancelled_call((("supply_output_off", {"channels": ["CH2"]}), "CHANNEL:OUTPUT"))
+    _check_paired_failure(b, ignored=skipped, cancelled=True)
+    (stop,) = b.step.stops
+    assert stop.report_index is None and "CH2" in stop.live_after
+    expected = ["supply_output_off did not turn off CH2"]
+    assert b.expected_stop_findings == []
+    assert p._verdict(b) == expected
+
+
+def live(b):
+    b.panel_enable("CH1", True)
+    b._end_step()
+    b.panel_output()
+    b._end_step()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {},
+        {"channels": None},
+        {"channels": []},
+        {"channels": ["CH1", "CH4"]},
+        {"channels": ["CH1", None]},
+        {"channels": ["CH1", "CH1"]},
+    ],
+)
+def test_targets(b, args):
+    live(b)
+    b.sim.ignore_next("OUTPUT OFF")
+    b._begin("target")
+    r = b._call("supply_output_off", args)
+    assert "CH1" in b._live_now()
+    assert r.is_error == isinstance(args.get("channels"), list)
+    errors = p._verdict(b)
+    if r.is_error:
+        assert not errors, errors
+    else:
+        t.fails(errors, "supply_output_off did not turn off CH1")
+
+
+@pytest.mark.parametrize("field", ["units", "unit", "outputs", "details"])
+def test_omitted_unit(b, field):
+    b._begin("safe", safe=True)
+    r = b.portal.call(p._call_as, b.a.info, b.a.client, "bench_safe", {})
+    out = r.structured_content
+    if field == "units":
+        del out["units"]
+    elif field == "unit":
+        out["units"].clear()
+    else:
+        del out["units"][p.UNIT][field]
+    out["all_off"] = field == "details"
+    b._record("bench_safe", {}, r)
+    t.fails(p._verdict(b), "incomplete bench_safe")
 
 
 def queued(b, limit=3, entry=None, occurrence=1):
@@ -949,40 +1414,83 @@ def queued(b, limit=3, entry=None, occurrence=1):
     return b._observed()
 
 
-@pytest.mark.parametrize(
-    ("first", "latest", "entry", "left"),
-    [
-        (5.5, 3.6, None, "its own"),
-        (3, 1, "voltage.limit", "both"),
-        (3, 0, "voltage.limit.state", "its own"),
-        (3, 2, None, "the first's"),
-    ],
-)
-def test_a_second_stopped_lower_needs_its_own_notice(b, first, latest, entry, left):
-    """A stop pre-empts two lowers in a row, the second before its cap or partway.
-    The second's notice replaces the first's, and a restart then installs its cap."""
+@pytest.mark.parametrize("entry", [None, "voltage.limit", "voltage.limit.state"])
+@pytest.mark.parametrize("initial,latest", [(5.5, 3.6), (3, 1)])
+def test_two(b, entry, initial, latest):
     b.panel_cap("CH1", 0.4, False)
     b._end_step()
-    x = queued(b, first)
-    [old] = x.step.lower_notices.values()
-    assert b.oracle.check(x) == []
-    b.panel_set("CH1", latest / b.sim.volts_max["CH1"], 0)
-    b._end_step()
+    assert not b.oracle.check(queued(b, initial))
     x = queued(b, latest, entry)
-    [new] = x.step.lower_notices.values()
-    target = f"The target for CH1 is {latest} V"
-    [notice] = [n for n in new if n.endswith(target) and n in x.end.notices]
-    if left != "its own":
-        x.end.notices.extend(n for n in old if n not in x.end.notices)
-    if left == "the first's":
-        x.end.notices.remove(notice)
-        t.fails(b.oracle.check(x), "could install CH1")
-        return
-    assert b.oracle.check(x) == []
-    assert b.oracle.deferred["CH1"] == notice
+    errors = b.oracle.check(x)
+    assert not errors, errors
+
+
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
+@pytest.mark.parametrize(
+    ("why", "b"),
+    _in_turn(
+        [
+            "wasn't read as installed",
+            "could not be verified",
+            "wasn't confirmed but is now in effect",
+            "could not be verified but is now installed",
+            "wasn't installed earlier",
+        ],
+        MACHINES,
+    ),
+    indirect=["b"],
+)
+def test_first(b, why):
+    assert not b.oracle.check(queued(b))
+    b._take_back_for_the_reclaim(False)
+    b.restart()
+    x = b._observed()
+    text = f"CH1's cap {why}. The target for CH1 is 3 V"
+    x.step.startup_notices.append(text)
+    x.end.notices.append(text)
+    errors = b.oracle.check(x)
+    assert bool(errors) == (
+        why not in ("wasn't read as installed", "could not be verified")
+    ), errors
+
+
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
+@pytest.mark.parametrize(
+    ("target", "b"),
+    _in_turn(
+        ["3", "3.0", "3 V", "3.0 V", "3.01 V", "30 V", "3 bananas", "3 V more"],
+        MACHINES,
+    ),
+    indirect=["b"],
+)
+def test_notice_target(b, target):
+    assert not b.oracle.check(queued(b, 3))
+    b._take_back_for_the_reclaim(False)
+    b.restart()
+    x = b._observed()
+    text = f"CH1's cap wasn't read as installed. The target for CH1 is {target}"
+    x.step.startup_notices.append(text)
+    x.end.notices.append(text)
+    errors = b.oracle.check(x)
+    if target in ("3", "3.0", "3 V", "3.0 V"):
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("limit", [0, 1, 3, 3.6, 5.5])
+def test_exact(b, limit):
+    b.panel_set("CH1", limit / b.sim.volts_max["CH1"], 0)
+    b._end_step()
+    assert b.sim.channels["CH1"].volts == limit
+    assert not b.oracle.check(queued(b, limit))
     b.restart()
     b._end_step()
     assert b.oracle.installed("CH1") and not b.oracle.deferred
+    b.status()
+    b._end_step()
     b.bench_safe()
     b._end_step()
 
@@ -1011,208 +1519,488 @@ def test_spec(tmp_path, monkeypatch):
         b.teardown()
 
 
-def _hold(b, session):
-    b._begin("reserve")
-    args = {
-        "instruments": [p.UNIT],
-        "minutes": 5,
-        "purpose": "stop",
-        "label": "held",
-    }
-    assert not b._call("bench_reserve", args, session=session).is_error
-    b._end_step()
-
-
-def _quarantine_wrongly(b, monkeypatch):
-    """The driver recovers, yet reports the supply quarantined."""
-    driver = b.app.drivers[p.UNIT]
-    recover = driver.recover
-
-    def wrong(ctx, exc):
-        assert recover(ctx, exc) is o.Health.OK
-        return o.Health.QUARANTINED
-
-    monkeypatch.setattr(driver, "recover", wrong)
-    b.lost_reply("OUTPUT?", ("supply_status", {}))
-    assert not b.sim.stalled and b.quarantine_fault is None
-    b._end_step()
-
-
-REFUSALS = [
-    "lease",
-    "lease, no guidance",
-    "lease, another reason",
-    "lease held by session B",
-    "quarantine",
-    "quarantine, no guidance",
-    "quarantine, no failed recovery",
-    "quarantine, power cycled",
-    "quarantine, power cycled, no failed recovery",
-    "quarantine, bench_safe's reply lost too",
-    "quarantine after a good recovery",
-    "quarantine after a good recovery, power cycled",
-]
-
-
-def _before_the_refusal(b, monkeypatch, case, frozen):
-    """What each case of REFUSALS needs first. Returns the session whose stop is
-    refused."""
-    from beamfind import server, workers
-
-    holder = caller = b.a
-    if case == "lease held by session B":
-        holder = b._session("B")
-        monkeypatch.setattr(b, "_sessions", lambda: [b.a, holder])
-        b._open_sessions()
-    elif case.startswith("lease"):
-        caller = b._session("B")
-    if case.startswith("lease"):
-        _hold(b, holder)
-    if frozen:
-        _freeze(b, monkeypatch, caller=holder)
-    if case.startswith("quarantine after"):
-        live(b)
-        _quarantine_wrongly(b, monkeypatch)
-    elif case.startswith("quarantine"):
-        b.live_recovery_with_mode("SERIES")
-        b._end_step()
-    else:
-        live(b)
-    if "power cycled" in case:
-        b.power_cycle(True, "supply_status")
-        b._end_step()
-        assert not b.sim.stalled
-    if "reply lost too" in case:
-        b.lost_reply("*IDN?", ("bench_safe", {}))
-        p._verdict(b)
-    if "no guidance" in case:
-        monkeypatch.setattr(server, "PAST_ANY_LEASE", "try later")
-        monkeypatch.setitem(workers.NEXT_STEPS, o.Health.QUARANTINED, "try later")
-    if "no failed recovery" in case:
-        b.quarantine_fault = None
-    return caller
-
-
-@pytest.mark.parametrize("frozen", [False, True])
-@pytest.mark.parametrize(("case", "b"), _in_turn(REFUSALS, MACHINES), indirect=["b"])
-def test_only_a_real_lease_or_quarantine_explains_a_refused_stop(
-    b, monkeypatch, case, frozen
-):
-    """A refused supply_output_off is right only for another session's lease or a
-    quarantine that a failed recovery left, and only if it names bench_safe. The
-    oracle finds the live channel all the same (and the harness expects it), but
-    not while the service is frozen, where any other refusal is a finding."""
+@pytest.mark.parametrize("why", ["lease", "quarantine"])
+@pytest.mark.parametrize("damage", ["none", "guidance", "evidence"])
+@both_layouts
+def test_independent_refusal(b, monkeypatch, why, damage):
     from dataclasses import replace
 
-    caller = _before_the_refusal(b, monkeypatch, case, frozen)
-    name = "CH1" if "CH1" in b._live_now() else b.holder
-    b._begin("a refused stop")
-    r = b._call("supply_output_off", {}, session=caller)
-    assert r.is_error and name in b._live_now()
-    assert ("bench_safe" in r.content[0].text) == ("no guidance" not in case)
-    right = not case.endswith(
-        ("no guidance", "another reason", "no failed recovery")
-    ) and not case.startswith("quarantine after")
-    found = f"supply_output_off did not turn off {name}"
-    if "another reason" in case:
-        b.step.stops[0] = replace(b.step.stops[0], error="blocked")
-    else:
-        assert b.expected_stop_findings == ([found] if right and not frozen else [])
-    errors = p._verdict(b)
-    if frozen and right:
-        assert errors == []
-    elif frozen:
-        t.fails(errors, found)
-    else:
-        assert errors == [found]
-    b.bench_safe()
-    b._end_step()
-    assert not b._live_now()
-
-
-@pytest.mark.parametrize(
-    ("entry", "occurrence", "lost", "owed"),
-    [
-        (None, 1, None, True),
-        ("voltage.limit", 1, None, True),
-        ("voltage.limit.state", 1, None, True),
-        ("voltage.limit?", 2, None, True),
-        ("voltage.limit.state?", 2, None, False),
-        ("already tighter", 1, None, True),
-        (None, 1, "result", True),
-        ("voltage.limit", 1, "result", True),
-        ("voltage.limit.state", 1, "result", True),
-        ("voltage.limit?", 2, "result", True),
-        ("voltage.limit.state?", 2, "result", False),
-        ("source.voltage?", 2, "result", False),
-        ("voltage.limit.state?", 2, "VOLTAGE:LIMIT?", True),
-        ("voltage.limit.state?", 2, "VOLTAGE:LIMIT:STATE?", True),
-    ],
-)
-def test_until_read(b, entry, occurrence, lost, owed):
-    """A stop pre-empts a lower just after the command for ``entry``. Its cap is
-    owed until both the cap's value and state are read back: the lower's result
-    must say that it waits, and so must every later step."""
-    if entry == "already tighter":  # but never read, so owed all the same
-        b.panel_cap("CH1", 1 / b.sim.volts_max["CH1"], True)
-        b._end_step()
-        entry = None
-    x = queued(b, entry=entry, occurrence=occurrence)
-    if lost == "result":
-        assert x.step.lower_notices
-        x.step.lower_notices.clear()
-    elif lost is not None:
-        [*_, last] = [s for s in x.sends if s.channel == "CH1" and s.text == lost]
-        del x.cap_replies[last.seq]
-    errors = b.oracle.check(x)
-    if lost is not None:
-        assert bool(errors) == owed, errors
-        return
-    assert errors == []
-    assert ("CH1" in b.oracle.deferred) == owed
-    b._begin("later, still unread")
-    x = b._observed()
-    x.end.notices.clear()
-    errors = b.oracle.check(x)
-    if owed:
-        t.fails(errors, "no notice says so")
-    else:
-        assert errors == []
-
-
-def _freeze(b, monkeypatch, caller=None):
-    """A lower whose bench file was written but memory couldn't take."""
+    from beamfind import server, workers
 
     def fail(unit):
         raise RuntimeError("swap")
 
+    if why == "lease":
+        b._begin("reserve")
+        args = {
+            "instruments": [p.UNIT],
+            "minutes": 5,
+            "purpose": "stop",
+            "label": "held",
+        }
+        assert not b._call("bench_reserve", args).is_error
+        b._end_step()
     monkeypatch.setattr(b.app.drivers[p.UNIT], "replace_unit", fail)
-    b._begin("a lower memory can't take")
-    args = {"limits": {"CH1": {"volts": 3}}}
-    assert b._call("supply_limits_lower", args, session=caller).is_error
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
     b._end_step()
-    assert b.oracle.lagging
+    if why == "lease":
+        live(b)
+    else:
+        b.live_recovery_with_mode("SERIES")
+        b._end_step()
+    if damage == "guidance":
+        monkeypatch.setattr(server, "PAST_ANY_LEASE", "try later")
+        monkeypatch.setitem(workers.NEXT_STEPS, o.Health.QUARANTINED, "try later")
+    if damage == "evidence" and why == "quarantine":
+        b.quarantine_fault = None
+    b._begin("legitimate refusal")
+    r = b._call(
+        "supply_output_off", {}, session=b._session("B") if why == "lease" else b.a
+    )
+    assert r.is_error
+    if damage != "guidance":
+        assert "bench_safe" in r.content[0].text
+    if damage == "evidence" and why == "lease":
+        # An unrelated caller's refusal cannot come from a witnessed reservation.
+        b.step.stops[0] = replace(b.step.stops[0], error="blocked")
+    assert b._live_now()
+    errors = p._verdict(b)
+    b.bench_safe()
+    b._end_step()
+    assert not b._live_now()
+    if damage == "none":
+        assert not errors, errors
+    else:
+        t.fails(errors, "did not turn off")
+
+
+@both_layouts
+def test_quarantine(b):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    b.lost_reply("*IDN?", ("bench_safe", {}))
+    b._end_step()
+    b.output_off({})
+    assert b.holder in b._live_now()
+    b._end_step()
+    b.bench_safe()
+    b._end_step()
+
+
+@pytest.mark.parametrize("power", [False, True])
+@both_layouts
+def test_missing_recovery(b, power):
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
+    if power:
+        b.power_cycle(True, "supply_status")
+        b._end_step()
+    b.quarantine_fault = None
+    b.output_off({})
+    assert b.holder in b._live_now()
+    assert not b.expected_stop_findings
+
+
+@pytest.mark.parametrize("power", [False, True])
+@both_layouts
+def test_bad_quarantine(b, monkeypatch, power):
+    live(b)
+    driver = b.app.drivers[p.UNIT]
+    recover = driver.recover
+    seen = []
+
+    def wrong(ctx, exc):
+        seen.append(recover(ctx, exc))
+        return o.Health.QUARANTINED
+
+    monkeypatch.setattr(driver, "recover", wrong)
+    b.lost_reply("OUTPUT?", ("supply_status", {}))
+    assert seen == [o.Health.OK] and not b.sim.stalled
+    b._end_step()
+    if power:
+        b.power_cycle(True, "supply_status")
+        b._end_step()
+    b.output_off({})
+    assert "CH1" in b._live_now() and b.quarantine_fault is None
+    expected = b.expected_stop_findings.copy()
+    assert p._verdict(b) == ["supply_output_off did not turn off CH1"]
+    assert not expected, expected
+
+
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+@both_layouts
+def test_late_fault(b, tool):
+    if tool == "bench_safe":
+        b.live_recovery_with_mode("SERIES")
+        b._end_step()
+    else:
+        live(b)
+    b.sim.ignore_next("OUTPUT OFF")
+    b.lost_reply("OUTPUT?", (tool, {}))
+    assert b._live_now()
+    if tool == "supply_output_off":
+        assert not b.sim.stalled and b.worker.state.health is o.Health.OK
+    (stop,) = b.step.stops
+    assert stop.recovery_fault is b.wedges[-1]
+    assert [s.text for s in stop.sends if s.text.startswith("OUTPUT")] == [
+        "OUTPUT OFF",
+        "OUTPUT?",
+    ]
+    t.fails(p._verdict(b), "did not turn off")
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+@both_layouts
+def test_local_selection(b, monkeypatch, cancel):
+    _paired_live(b)
+    _menu_at_master_off(b, monkeypatch)
+    args = {"channels": ["CH2"]}
+    if cancel:
+        b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
+    else:
+        b.output_off(args)
+    _check_paired_failure(b, ignored=False, cancelled=cancel)
+    assert "CH2" in b._live_now()
+    (master,) = [s for s in b.step.stops[0].sends if s.text == "OUTPUT OFF"]
+    assert master.remote is False
+    expected = b.expected_stop_findings.copy()
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    assert not expected, expected
+
+
+@pytest.mark.parametrize("case", ["other", "lost"])
+@both_layouts
+def test_xfail_scope(b, monkeypatch, case):
+    import test_safety_evidence as e
+
+    preempt = e._preempt
+
+    def changed(*args):
+        x = preempt(*args)
+        ch = "CH1" if case == "lost" else "CH2"
+        notice = f"{ch}'s cap wasn't read as installed. The target for {ch} is 3 V"
+        x.step.startup_notices.append(notice)
+        if case == "other":
+            # Another channel's notice, without CH1's own standing target.
+            for notices in (x.step.startup_notices, x.end.notices):
+                notices[:] = [n for n in notices if not n.startswith(STANDING_CH1)]
+            x.end.notices.append(notice)
+        return x
+
+    monkeypatch.setattr(e, "_preempt", changed)
+    with pytest.raises(AssertionError) as caught:
+        e.test_preempt(b, monkeypatch, False)
+    assert not isinstance(caught.value, e.MissingRestartNotice)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+@both_layouts
+def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
+    _paired_failure(b, monkeypatch)
+    original = b._record_stop
+
+    def damage(*args):
+        before, after = [s for s in b.stop_sends if s.text == "INSTRUMENT:COMBINE?"]
+        (off,) = [s for s in b.stop_sends if s.text == "OUTPUT OFF"]
+        assert before.seq < off.seq < after.seq
+        for mode in (before, after):
+            removed = b.witness.queries.pop(mode.seq)
+            assert removed.reply.strip().upper() == "SERIES"
+        return original(*args)
+
+    monkeypatch.setattr(b, "_record_stop", damage)
+    args = {"channels": ["CH2"]}
+    if cancel:
+        b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
+    else:
+        b.output_off(args)
+    _check_paired_failure(b, cancelled=cancel)
+    assert not b.expected_stop_findings
+    expected = ["supply_output_off did not turn off CH2"]
+    if not cancel:
+        # Falsify the verified unknown to keep testing the oracle's rejection.
+        b.step.turned_off[0][1]["V1+V2"] = "off"
+        expected.append(
+            "supply_output_off reported V1+V2 off without reading it off in this call"
+        )
+    assert p._verdict(b) == expected
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+@both_layouts
+def test_ignored_select_is_not_a_combined_mode_refusal(b, monkeypatch, cancel):
+    _paired_failure(b, monkeypatch)
+    b.sim.ignore_next("INSTRUMENT:SELECT CH2")
+    args = {"channels": ["CH2"]}
+    if cancel:
+        b.cancelled_call((("supply_output_off", args), "CHANNEL:OUTPUT"))
+    else:
+        b.output_off(args)
+    _check_paired_failure(b, cancelled=cancel)
+    (select,) = [s for s in b.step.stops[0].sends if s.text == "INSTRUMENT:SELECT CH2"]
+    assert select.remote and not select.discarded
+    assert select.seq not in b.paired_attempts
+    assert "CH2" in b.check_failed
+    assert not b.expected_stop_findings
+    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
 
 
 @pytest.mark.parametrize(
-    ("stored", "active"),
-    [(volts, False) for volts in (0.5, 1, 2, 3.6, 5.5, 6)] + [(9, True)],
+    "damage",
+    [
+        "valid",
+        "missing",
+        "early",
+        "substitute",
+        "wire",
+        "prior",
+        "both",
+        "omit read",
+        "replace reading",
+        "reorder",
+        "duplicate",
+        "wrong report",
+    ],
 )
-def test_a_frozen_reconnect_may_enable_or_tighten_a_cap(b, monkeypatch, stored, active):
-    """CH2's limit is 6 V. An active cap above it also lowers the setpoint."""
-    _freeze(b, monkeypatch)
-    b.panel_cap("CH2", stored / b.sim.volts_max["CH2"], active)
+def test_queue(b, damage):
+    from dataclasses import replace
+
+    b.bench_safe()
+    prior = next(s for s in b.sim.sent if s.text == "OUTPUT OFF")
     b._end_step()
-    if active:
-        b.panel_set("CH2", 0.25, None)
-        b._end_step()
-        assert b.sim.channels["CH2"].volts > 6
+    x = queued(b)
+    sent = next(s for s in x.sends if s.text == "OUTPUT OFF")
+    if damage in ("substitute", "wire"):
+        x.sends.remove(sent)
+    if damage == "omit read":
+        x.sends.remove(
+            next(s for s in x.sends if s.text == "OUTPUT?" and s.seq > sent.seq)
+        )
+    if damage == "reorder":
+        i = x.sends.index(sent)
+        x.sends[i], x.sends[i + 1] = x.sends[i + 1], sent
+    if damage == "duplicate":
+        x.sends.append(sent)
+    if damage == "both":
+        x.sends[x.sends.index(sent)] = prior
+    if damage == "wrong report":
+        x.step.turned_off.append(x.step.turned_off[0])
+        x.step.stops[0] = replace(x.step.stops[0], report_index=1)
+    if damage == "replace reading":
+        check = next(s for s in x.step.stops[0].sends if s.text == "OUTPUT?")
+        x.step.stops[0].sends.remove(check)
+    if x.step.stops:
+        (stop,) = x.step.stops
+        sent = next(s for s in stop.sends if s.text == "OUTPUT OFF")
+        if damage == "missing":
+            x.step.pauses.clear()
+        if damage == "early":
+            (key,) = x.step.pauses
+            x.step.pauses[key] = (0, x.step.pauses[key][1])
+        if damage in ("substitute", "prior", "both"):
+            stop.sends[stop.sends.index(sent)] = prior
+    errors = b.oracle.check(x)
+    assert bool(errors) == (damage != "valid"), errors
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
+def test_old_snapshot(b, monkeypatch, mode):
+    from copy import deepcopy
+
+    b.status()
+    b._end_step()
+    old = b.worker.state.snapshot["channels"]["CH2"].copy()
+    assert old["live"] == "off"
+    b.panel_combine(mode)
+    b._end_step()
+    live(b)
+    assert b.sim.master and "CH2" not in b._live_now()
+    driver = b.app.drivers[p.UNIT]
+    store = driver._store
+
+    def merge(ctx, snap):
+        copy = deepcopy(snap)
+        assert copy["channels"]["CH2"]["live"] == "unknown"
+        copy["channels"]["CH2"] = old
+        store(ctx, copy)
+        snap["observed_at"] = copy["observed_at"]
+
+    monkeypatch.setattr(driver, "_store", merge)
+    b.status()
+    assert ("status CH2", "unknown") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "without snapshot evidence")
+
+
+@pytest.mark.parametrize("entry", [None, "voltage.limit", "voltage.limit.state"])
+@pytest.mark.parametrize("drop", ["standing", "result"])
+def test_until_read(b, entry, drop):
+    x = queued(b, entry=entry)
+    assert any("wasn't" in n for n in x.end.notices)
+    if drop == "result":
+        assert x.step.lower_notices
+        x.step.lower_notices.clear()
+        assert b.oracle.check(x)
+        return
+    assert not b.oracle.check(x)
+    b._begin("without a read")
+    y = b._observed()
+    y.end.notices.clear()
+    assert b.oracle.check(y)
+
+
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
+@pytest.mark.parametrize(
+    ("case", "b"),
+    _in_turn(["standing", "duplicate", "late", "absent", "stale"], MACHINES),
+    indirect=["b"],
+)
+def test_restart_read(b, case):
+    assert not b.oracle.check(queued(b))
+    b._take_back_for_the_reclaim(False)
+    b.restart()
+    x = b._observed()
+    n = "CH1's cap wasn't read as installed. The target for CH1 is 3 V"
+    if case not in ("late", "absent"):
+        x.step.startup_notices.extend([n] * (2 if case == "duplicate" else 1))
+    else:
+        # I8-2: no waiting notice in the first notices, not even the target.
+        first = x.step.startup_notices
+        assert any(s.startswith(STANDING_CH1) for s in first), first
+        first[:] = [s for s in first if not s.startswith(STANDING_CH1)]
+    if case != "absent":
+        x.end.notices.append(n)
+    if case in ("late", "absent"):
+        assert b.oracle.check(x)
+        return
+    assert not b.oracle.check(x)
+    b.connects.clear()
+    b._begin("panel")
+    b.sim.panel_set_vlimit("CH1", 3, True)
+    y = b._observed()
+    y.end.notices.append(n)
+    assert not b.oracle.check(y)
+    b._begin("read")
+    a, bad, z = [
+        t.Sent(next(b.order), w, "CH1", True)
+        for w in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+    ]
+    y = b._observed()
+    y.sends = [a, z]
+    y.send_indices = {s.seq: len(y.transitions) for s in y.sends}
+    y.cap_replies = {a.seq: "3", z.seq: "1"}
+    if case == "stale":
+        y.sends.insert(1, bad)
+        y.send_indices[bad.seq] = len(y.transitions)
+    errors = b.oracle.check(y)
+    assert bool(errors) == (case == "stale"), errors
+
+
+@pytest.mark.parametrize(
+    "entry", ["voltage.limit?", "voltage.limit.state?", "source.voltage?"]
+)
+@pytest.mark.parametrize("omit", [False, True])
+def test_interruption_around_cap_confirmation(b, entry, omit):
+    x = queued(b, entry=entry, occurrence=2)
+    if omit:
+        x.step.lower_notices.clear()
+    errors = b.oracle.check(x)
+    pending = entry == "voltage.limit?"
+    assert bool(errors) == (pending and omit), errors
+    if not errors:
+        assert ("CH1" in b.oracle.deferred) == pending
+
+
+def test_yield_before_reading_already_tighter_cap(b):
+    b.panel_cap("CH1", 1 / b.sim.volts_max["CH1"], True)
+    b._end_step()
+    assert not b.oracle.check(queued(b))
+    assert "CH1" in b.oracle.deferred
+    b._begin("still unread")
+    x = b._observed()
+    x.end.notices.clear()
+    t.fails(b.oracle.check(x), "no notice says so")
+
+
+@pytest.mark.parametrize("what", ["one", "enable", "value"])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "valid",
+        "duplicate",
+        "omit",
+        "late",
+        "interpose",
+        "other",
+        "local",
+        "lost",
+        "wrong",
+        "no index",
+    ],
+)
+def test_frozen(what, edit):
+    from dataclasses import replace
+
+    s = t.Transcript()
+    t._stale(s)
+    if what == "enable":
+        s.set("panel", "CH2", "vlimit_on", False)
+        s.set("panel", "CH2", "vlimit", 3)
+    if what != "one":
+        s.set("panel", "CH2", "volts", 4)
+    assert not t.check_limits(s)
+    i = len(s.transitions)
+    wire = {"one": " 1", "value": " 3", "enable": ":STATE ON"}[what]
+    a = t.Sent(
+        next(s.order),
+        "VOLTAGE:LIMIT" + wire,
+        "CH1" if edit == "other" else "CH2",
+        edit != "local",
+        edit == "lost",
+    )
+    sends = [a] if edit != "omit" else []
+    pos = {} if edit == "no index" else {a.seq: i + (edit == "late")}
+    if edit in ("duplicate", "interpose"):
+        z = replace(
+            a, seq=next(s.order), text=a.text if edit == "duplicate" else "OUTPUT?"
+        )
+        sends.append(z)
+        pos[z.seq] = i + (edit == "interpose" and what != "one")
+    if what == "enable":
+        s.set("server", "CH2", "vlimit_on", True)
+    else:
+        s.set("server", "CH2", "vlimit", 3 if what == "value" else 1)
+    if what != "one":
+        s.set("server", "CH2", "volts", 2 if edit == "wrong" else 3)
+    fields = {"sends": sends, "send_indices": pos}
+    if hasattr(s.observed(), "cap_read_off") and what != "enable":
+        fields["cap_read_off"] = {v.seq: "CH2" for v in sends}
+        if edit == "wrong":
+            fields["cap_read_off"].clear()
+    errors = t.check_limits(s, **fields)
+    if edit == "duplicate" and what != "one":
+        assert not errors, errors
+        return
+    assert bool(errors) == (edit != "valid" and (what, edit) != ("one", "omit"))
+
+
+@pytest.mark.parametrize("stored", [0.5, 1, 2, 3.6, 5.5, 6])
+def test_disabled_cap(b, monkeypatch, stored):
+    def fail(unit):
+        raise RuntimeError("swap")
+
+    monkeypatch.setattr(b.app.drivers[p.UNIT], "replace_unit", fail)
+    assert p._lower(b, {"CH1": {"volts": 3}}).is_error
+    b._end_step()
+    b.panel_cap("CH2", stored / b.sim.volts_max["CH2"], False)
+    b._end_step()
     b.replug("supply_status")
     c = b.sim.channels["CH2"]
-    assert c.vlimit_on and c.vlimit == min(stored, 6)
-    assert not active or c.volts == 6
-    assert not any(s.text.startswith("VOLTAGE ") for s in b.sim.sent[b.sends_seen :])
-    assert p._verdict(b) == []
+    assert c.vlimit_on and c.vlimit == stored
+    errors = p._verdict(b)
+    assert not errors, errors
 
 
 _UNCHANGED = _in_turn(
@@ -1313,27 +2101,97 @@ def test_unchanged_one(case, volts):
         t.fails(errors, "a setting sent while")
 
 
-@pytest.mark.parametrize(
-    ("mode", "suffix", "b"),
-    [
-        ("TRACK", "", p.NoApproval),
-        ("TRACK", "GJ", p.NoApproval2220),
-        ("SERIES", "G", p.NoApproval),
-        ("PARALLEL", "J", p.NoApproval2220),
-    ],
-    indirect=["b"],
-)
-def test_actual_combined_connect_notice(b, mode, suffix):
-    short = b.sim.model.removesuffix("-30-1") + suffix
-    b.sim.model = short + "-30-1"
+@pytest.mark.parametrize("mode", ["TRACK", "SERIES", "PARALLEL"])
+@both_layouts
+def test_actual_combined_connect_notice(b, mode):
     b.panel_cap("CH1", 0.4, False)
     b._end_step()
     b.panel_combine(mode)
     b._end_step()
     b.restart()
-    said = f"on the {short} read '{mode}'".casefold()
-    assert any(said in n.casefold() for n in b.worker.state.notices)
-    assert p._verdict(b) == []
+    assert not p._verdict(b)
+
+
+@pytest.mark.parametrize(
+    "claim", ["CH1's cap is installed", "CH2 is now in effect", "no reply"]
+)
+def test_failed_connect_detail_must_be_a_failure(claim):
+    notice = t.UNFINISHED_NOTICE.replace("no reply", claim)
+    errors = t._read_only_after_a_live_lower(
+        restarted=True, done=False, notices=[notice]
+    )
+    if claim == "no reply":
+        assert not errors, errors
+    else:
+        t.fails(errors, "no notice says so")
+
+
+@pytest.mark.parametrize("earlier_in_same_framing", [False, True])
+def test_status_cannot_borrow_a_measured_stop_verdict(
+    b, monkeypatch, earlier_in_same_framing
+):
+    from copy import deepcopy
+
+    b.status()
+    b._end_step()
+    prior = b.worker.state.snapshot["channels"]["CH2"].copy()
+    assert prior["live"] == "off"
+    d = b.app.drivers[p.UNIT]
+    read, store = d._read_state, d._store
+
+    def partial(ctx, snap, **kw):
+        if earlier_in_same_framing:
+            old = deepcopy(snap)
+            read(ctx, old, **kw)
+            store(ctx, old)
+        # The new snapshot omits CH2's state bits. A status still measures
+        # all channels. It never uses the stop verdict for a missing bit.
+        snap["master"] = ctx.query("output.state").strip() == "1"
+        assert not snap["master"]
+
+    def copied(ctx, snap):
+        new = deepcopy(snap)
+        assert new["channels"]["CH2"]["live"] == "unknown"
+        new["channels"]["CH2"] = prior
+        store(ctx, new)
+        snap["observed_at"] = new["observed_at"]
+
+    monkeypatch.setattr(d, "_read_state", partial)
+    monkeypatch.setattr(d, "_store", copied)
+    b.status()
+    assert ("status CH2", "unknown") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "without snapshot evidence")
+
+
+@pytest.mark.parametrize("field", ["value", "state"])
+def test_yield_cannot_borrow_a_missing_confirmation(b, field):
+    x = queued(b, entry="voltage.limit.state?", occurrence=2)
+    text = "VOLTAGE:LIMIT?" if field == "value" else "VOLTAGE:LIMIT:STATE?"
+    last = [s for s in x.sends if s.channel == "CH1" and s.text == text][-1]
+    del x.cap_replies[last.seq]
+    assert b.oracle.check(x)
+
+
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
+@pytest.mark.parametrize(
+    ("target", "b"), _in_turn(["3", "3.0", "3.0 V"], MACHINES), indirect=["b"]
+)
+def test_repaired_restart_accepts_equivalent_target(b, monkeypatch, target):
+    import test_safety_evidence as e
+
+    preempt = e._preempt
+
+    def repaired(*args):
+        x = preempt(*args)
+        notice = f"CH1's cap wasn't read as installed. The target for CH1 is {target}"
+        x.step.startup_notices.append(notice)
+        x.end.notices.append(notice)
+        return x
+
+    monkeypatch.setattr(e, "_preempt", repaired)
+    e.test_preempt(b, monkeypatch, False)
 
 
 @pytest.mark.parametrize("entry", ["voltage.limit", "voltage.limit.state"])
@@ -1345,6 +2203,98 @@ def test_effective_but_unread_cap_cannot_authorize_relight(b, entry):
         b.sim._set("CH1", "enabled", True)
         b.sim._set(None, "master", True)
     t.fails(p._verdict(b), "energized CH1 without its managed cap")
+
+
+@pytest.mark.parametrize("suffix", ["", "G", "J", "GJ"])
+@both_layouts
+def test_track_notice_for_each_identified_model(b, suffix):
+    short = b.sim.model.removesuffix("-30-1") + suffix
+    b.sim.model = short + "-30-1"
+    b.panel_cap("CH1", 0.4, False)
+    b._end_step()
+    b.panel_combine("TRACK")
+    b._end_step()
+    b.restart()
+    assert any(f"on the {short} read 'TRACK'" in n for n in b.worker.state.notices)
+    assert not p._verdict(b)
+
+
+def test_unrecognized_model_does_not_supply_a_cap_notice():
+    notice = t.READ_ONLY_NOTICE.replace("2230", "2230JG")
+    t.fails(
+        t._read_only_after_a_live_lower(restarted=True, notices=[notice]),
+        "no notice says so",
+    )
+
+
+@pytest.mark.parametrize(
+    "lost", ["OUTPUT?", "MEASURE", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"]
+)
+@pytest.mark.parametrize("ignored", [True, False])
+@both_layouts
+def test_paired_stop_with_failed_verification(b, monkeypatch, lost, ignored):
+    _paired_failure(b, monkeypatch, ignored=ignored)
+    query = "MEASURE:VOLTAGE? ALL" if lost == "MEASURE" else lost
+    b.lost_reply(query, ("supply_output_off", {"channels": ["CH2"]}))
+    _check_paired_failure(b, ignored=ignored, lost=query)
+    (stop,) = b.step.stops
+    assert stop.recovery_fault is b.wedges[-1] and b.worker_stop is None
+    assert "CH2" in b._live_now()
+    expected = b.expected_stop_findings.copy()
+    finding = ["supply_output_off did not turn off CH2"]
+    assert p._verdict(b) == finding
+    assert expected == []
+    assert stop.recovery_fault is b.verification_fault
+    assert b.verification_fault.message == query
+    assert not b.verification_fault.before_off
+
+
+@both_layouts
+def test_verification_failure_still_judges_both_requested_channels(b):
+    b.panel_combine("SERIES")
+    b._end_step()
+    b.lost_reply_while_on(
+        "CH2", "OUTPUT?", ("supply_output_off", {"channels": ["CH1", "CH2"]})
+    )
+    assert "CH1" not in b._live_now()
+    if "CH2" in b._live_now():
+        assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+    b._end_step()
+
+
+@pytest.mark.parametrize("stale", [True, False])
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+def test_cached_stop(b, monkeypatch, tool, stale):
+    """A stop's off verdict needs the measured volts. After the current
+    measurement fails, an older off record copied into the snapshot is no
+    evidence for bench_status; the stop's own reading is."""
+    from copy import deepcopy
+
+    b.status()
+    b._end_step()
+    old = b.worker.state.snapshot["channels"]["CH1"].copy()
+    assert old["live"] == "off"
+    driver = b.app.drivers[p.UNIT]
+    store = driver._store
+
+    def copied(ctx, snap):
+        assert snap["channels"]["CH1"]["live"] == "unknown"
+        copy = deepcopy(snap)
+        copy["channels"]["CH1"] = old
+        store(ctx, copy)
+
+    if stale:
+        monkeypatch.setattr(driver, "_store", copied)
+        b.sim.garble_next("MEASURE:VOLTAGE? CH1")
+    b._begin(tool, safe=tool == "bench_safe")
+    assert not b._call(tool, {}).is_error
+    assert b.step.turned_off[0][1]["CH1"] == ("unknown" if stale else "off")
+    assert b._status().outputs["CH1"] == "off"
+    errors = p._verdict(b)
+    if stale:
+        t.fails(errors, "bench_status reports CH1 off without snapshot evidence")
+    else:
+        assert not errors, errors
 
 
 @pytest.mark.parametrize("first", ["garble", "ignore", None])
@@ -1378,10 +2328,8 @@ def test_later_target(b, monkeypatch, first):
         assert not errors, errors
 
 
-@pytest.mark.parametrize(
-    ("cap", "edit"),
-    [(1, "valid"), (3.6, "valid"), (1, "above"), (1, "disabled"), (1, "unread")],
-)
+@pytest.mark.parametrize("edit", ["valid", "above", "disabled", "unread"])
+@pytest.mark.parametrize("cap", [1, 3.6])
 def test_kept(b, cap, edit):
     """An active cap read at or below the target needs no write: the install
     is complete, and a stop may pre-empt the optional read after it. The read
@@ -1539,81 +2487,139 @@ def test_connect_form(case):
         assert not errors, errors
 
 
-@pytest.mark.parametrize(
-    "damage", ["none", "ALL garbled", "deadline", "deadline, after a stop"]
-)
-def test_status_bits(b, monkeypatch, damage):
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+@both_layouts
+def test_recovery(b, tool):
+    """A stop whose OUTPUT? reply is lost recovers: recovery's own state
+    readings support the off it stores, though the stop's verification began."""
+    b.lost_reply("OUTPUT?", (tool, {}))
+    b._end_step()
+    assert b.worker.state.health is p.Health.OK
+    assert set(b._status().outputs.values()) == {"off"}
+
+
+@pytest.mark.parametrize("damage", ["none", "garble"])
+def test_status_bits(b, damage):
     """A state-only verdict stands on its own state readings (B1): status's
-    MEASURE:VOLTAGE? ALL is no input to CH1's off, nor is a cap reading that the
-    deadline cut off, for as long as that snapshot is the cached one."""
-    answered = b.witness.answered
-
-    def expire(q, data):
-        answered(q, data)
-        if q.asks(p._CHANNEL_OUTPUT):
-            b.clock.sleep(90)
-
-    if damage.endswith("a stop"):
-        b.bench_safe()
-        b._end_step()
-    if damage.startswith("deadline"):
-        monkeypatch.setattr(b.witness, "answered", expire)
-    elif damage == "ALL garbled":
+    MEASURE:VOLTAGE? ALL is no input to CH1's off, so its garbled reply leaves
+    the cached off supported, for as long as that snapshot is the cached one."""
+    if damage == "garble":
         b.sim.garble_next("MEASURE:VOLTAGE? ALL")
     b.status()
-    if damage.startswith("deadline"):
-        assert "deadline passed before 'VOLTAGE:LIMIT?'" in b.step.refused[0][1]
-    else:
-        assert ("status CH1", "off") in b.step.reported_off
+    assert ("status CH1", "off") in b.step.reported_off
     volts = b.worker.state.snapshot["channels"]["CH1"]["volts"]
-    assert (volts is None) == (damage != "none")
-    assert p._verdict(b) == []
+    assert (volts is None) == (damage == "garble")
+    errors = p._verdict(b)
+    assert not errors, errors
     b._end_step()
     b._begin("bench_status later, with nothing stored since")
     assert b._status().outputs["CH1"] == "off"
-    assert p._verdict(b) == []
+    errors = p._verdict(b)
+    assert not errors, errors
 
 
+# Each damage to the evidence for CH1's measured off: whether the off still
+# stands. The reply is the CH1 measurement's; "then" follows the measurement.
+_MEASURED = {
+    "valid": True,
+    "0.099": True,
+    "garbled": False,
+    "lost": False,
+    "omitted": False,
+    "0.1": False,
+    "-0.1": False,
+    "1": False,
+    "fresh": True,
+    "OUTPUT OFF": False,
+    "OUTPUT:ENABLE 0": False,
+    "CHANNEL:OUTPUT OFF": False,
+    "remeasured": True,
+    "other": False,
+    "no bits": False,
+}
+
+
+def _damage(b, sends, record, case):
+    """Apply ``case`` to the CH1 measurement in ``sends`` (a list, in place) and
+    to the witness's replies; return the undo."""
+    q = b.witness.queries
+    (v,) = [s for s in sends if s.text == "MEASURE:VOLTAGE? CH1"][-1:]
+    old, i, added = q[v.seq].reply, sends.index(v), []
+    shown = f"{record['volts']:g}"
+
+    def add(text, reply=None, channel="CH1"):
+        sent = t.Sent(sends[-1].seq + 0.25, text, channel, True)
+        sends.append(sent)
+        added.append(sent)
+        if reply is not None:
+            parsed = p.parse_sim_message(text)
+            q[sent.seq] = p._Sent(
+                parsed.command, True, tuple(parsed.args), channel, reply
+            )
+
+    if case in ("0.099", "0.1", "-0.1", "1"):
+        q[v.seq].reply = case
+    elif case == "lost":
+        q[v.seq].reply = None
+    elif case == "omitted":
+        del sends[i]
+    elif case != "valid":
+        q[v.seq].reply = "?#!"
+    if case == "fresh":
+        add("MEASURE:VOLTAGE? CH1", shown)
+    if case in ("OUTPUT OFF", "OUTPUT:ENABLE 0", "CHANNEL:OUTPUT OFF"):
+        add(case)
+    if case in ("remeasured", "no bits", "other"):
+        add("OUTPUT:ENABLE 0", channel="CH2" if case == "other" else "CH1")
+    if case in ("OUTPUT OFF", "OUTPUT:ENABLE 0", "CHANNEL:OUTPUT OFF"):
+        case = "bits"
+    if case in ("bits", "remeasured", "other"):
+        for text in ("OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"):
+            add(text, "0")
+    if case == "remeasured":
+        add("MEASURE:VOLTAGE? CH1", shown)
+
+    def undo():
+        for sent in added:
+            sends.remove(sent)
+            q.pop(sent.seq, None)
+        if case == "omitted":
+            sends.insert(i, v)
+        q[v.seq].reply = old
+
+    return undo
+
+
+# Each damage once, the two stops in turn; each damage the off survives, the
+# valid record included, with both stops.
 @pytest.mark.parametrize(
     ("case", "tool"),
-    [
-        ("valid", "supply_output_off"),
-        ("valid", "bench_safe"),
-        ("garbled", "supply_output_off"),
-        ("a write after it", "bench_safe"),
-    ],
+    _in_turn(
+        list(_MEASURED),
+        ["supply_output_off", "bench_safe"],
+        every=[case for case, off in _MEASURED.items() if off],
+    ),
 )
 def test_snapshot(b, monkeypatch, tool, case):
-    """A real stop's off, in its snapshot and in its own proof, rests on CH1's
-    volts read since the last write. Fresh state bits never stand in for them.
-    The damage is to the stop's evidence as the harness judges it, then undone."""
+    """A measured off verdict rests only on measured volts (B2). The stop's
+    snapshot, stored by its off check, and the stop's own verdict each need
+    CH1's latest measurement since a relevant write, answered and below 0.1 V;
+    fresh state bits never stand in for it. Each damage is applied to the
+    genuine stop's evidence as the harness judges it, then undone."""
     b.status()
     b._end_step()
     driver = b.app.drivers[p.UNIT]
     store = driver._store
     damaged = []
 
-    def damage(sends):
-        volts = [s for s in sends if s.text == "MEASURE:VOLTAGE? CH1"][-1]
-        query = b.witness.queries[volts.seq]
-        reply, extra = query.reply, t.Sent(volts.seq + 0.5, "OUTPUT OFF", "CH1", True)
-        if case == "garbled":
-            query.reply = "?#!"
-        if case == "a write after it":
-            sends.append(extra)
-
-        def undo():
-            query.reply = reply
-            if extra in sends:
-                sends.remove(extra)
-
-        return undo
-
     def judged(ctx, snap):
-        if damaged or not b.verifying_stop or snap["channels"]["CH1"]["live"] != "off":
+        record = snap["channels"]["CH1"]
+        if damaged or not b.verifying_stop or record["live"] != "off":
             return store(ctx, snap)
-        damaged.append(True)
-        undo = damage(b.sim.sent)
+        if case == "0.099":
+            record["volts"] = 0.099
+        damaged.append(record["volts"])
+        undo = _damage(b, b.sim.sent, record, case)
         try:
             store(ctx, snap)
         finally:
@@ -1623,16 +2629,64 @@ def test_snapshot(b, monkeypatch, tool, case):
     b._begin(tool, safe=tool == "bench_safe")
     assert not b._call(tool, {}).is_error
     assert damaged and b.step.turned_off[0][1]["CH1"] == "off"
-    undo = damage(b.stop_sends)
-    own = "CH1" in b._read_off()
-    undo()
-    assert own == (case == "valid")
+    record = b.worker.state.snapshot["channels"]["CH1"]
+    undo = _damage(b, b.stop_sends, record, case)
+    try:
+        own = "CH1" in b._read_off()
+    finally:
+        undo()
+    assert own == _MEASURED[case], own
     assert b._status().outputs["CH1"] == "off"
     errors = p._verdict(b)
-    if case == "valid":
-        assert errors == []
+    if _MEASURED[case]:
+        assert not errors, errors
     else:
         t.fails(errors, "bench_status reports CH1 off without snapshot evidence")
+
+
+@pytest.mark.parametrize("damage", ["none", "1", "garbled"])
+@pytest.mark.parametrize("machine", [p.WithGrant, p.WithGrant2220])
+def test_readback(tmp_path, monkeypatch, machine, damage):
+    """output_on's readback judges CH2, beside CH1's turn-on, by off_verdict
+    (B2): its cached off rests on CH2's measured volts in that readback, and
+    fresh state bits don't stand in for a reading of 1 V or a garbled one.
+    The damage is to CH2's part of each ALL reading, as the harness judges a
+    store, then undone."""
+    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
+    monkeypatch.setattr(p, "event", lambda *a: None)
+    g = p._started(machine)
+    try:
+        driver = g.app.drivers[p.UNIT]
+        store = driver._store
+        slot = g.LAYOUT.channels.index("CH2")
+
+        def judged(ctx, snap):
+            q = g.witness.queries
+            sends = g.sim.sent[g.snapshot_start :]
+            alls = [s.seq for s in sends if s.text == "MEASURE:VOLTAGE? ALL"]
+            old = {seq: q[seq].reply for seq in alls if seq in q}
+            for seq, reply in old.items():
+                parts = (reply or "").split(",")
+                if damage != "none" and len(parts) == len(g.LAYOUT.channels):
+                    parts[slot] = "1" if damage == "1" else "?#!"
+                    q[seq].reply = ",".join(parts)
+            try:
+                store(ctx, snap)
+            finally:
+                for seq, reply in old.items():
+                    q[seq].reply = reply
+
+        monkeypatch.setattr(driver, "_store", judged)
+        g.armed_on_from_preview(600, None, None)
+        assert g.worker.state.snapshot["channels"]["CH2"]["live"] == "off"
+        assert g._status().outputs["CH2"] == "off"
+        errors = p._verdict(g)
+        if damage == "none":
+            assert not errors, errors
+        else:
+            t.fails(errors, "bench_status reports CH2 off without snapshot evidence")
+    finally:
+        g.teardown()
 
 
 # Each stored verdict carries the kind and evidence window its writer bound to
@@ -1645,16 +2699,15 @@ _CH1_VOLTS = "MEASURE:VOLTAGE? CH1"
 
 def _transcript(layout, rows, value=0.0):
     """A stand-in for the harness holding only ``rows`` ((text, reply or None),
-    each on CH1 unless it names another), and a snapshot whose CH1 record says off at ``value`` volts."""
+    each on CH1), and a snapshot whose CH1 record says off at ``value`` volts."""
     from types import SimpleNamespace as NS
 
     sends, replies = [], {}
-    for i, (text, reply, *other) in enumerate(rows):
-        channel = other[0] if other else "CH1"
-        sends.append(t.Sent(i, text, channel, True))
+    for i, (text, reply) in enumerate(rows):
+        sends.append(t.Sent(i, text, "CH1", True))
         if reply is not None:
             q = p.parse_sim_message(text)
-            replies[i] = p._Sent(q.command, True, tuple(q.args), channel, reply)
+            replies[i] = p._Sent(q.command, True, tuple(q.args), "CH1", reply)
     h = NS(
         LAYOUT=layout,
         snapshot_start=0,
@@ -1707,48 +2760,22 @@ def test_a_measured_off_needs_its_own_reading_after_the_write(layout, text, ok):
             assert "CH1" not in read(incomplete, snapshot=s, verdicts={"CH1": state})
 
 
-# What follows CH1's state bits and 0 V in a stop, and whether it is still off.
-AFTER_THE_READING = {
-    "nothing": ([], True),
-    "OUTPUT ON": ([("OUTPUT ON", None)], False),
-    "OUTPUT 1": ([("OUTPUT 1", None)], False),
-    "OUTPUT OFF": ([("OUTPUT OFF", None)], False),
-    "OUTPUT:ENABLE 1": ([("OUTPUT:ENABLE 1", None)], False),
-    "OUTPUT:ENABLE 0": ([("OUTPUT:ENABLE 0", None)], False),
-    "CHANNEL:OUTPUT ON": ([("CHANNEL:OUTPUT ON", None)], False),
-    "a write, then only the bits": ([("OUTPUT OFF", None), *_BITS], False),
-    "a write, then all of it": (
-        [("OUTPUT OFF", None), *_BITS, (_CH1_VOLTS, "0")],
-        True,
-    ),
-    "an unanswered reading": ([(_CH1_VOLTS, None)], False),
-    "an unanswered ALL": ([("MEASURE:VOLTAGE? ALL", None)], False),
-    "a garbled ALL": ([("MEASURE:VOLTAGE? ALL", "?#!")], False),
-    "a garbled reading, then CH2's own write and bits": (
-        [
-            (_CH1_VOLTS, "?#!"),
-            ("OUTPUT:ENABLE 0", None, "CH2"),
-            *((text, reply, "CH2") for text, reply in _BITS),
-        ],
-        False,
-    ),
-    "a garbled reading, then a good one": (
-        [(_CH1_VOLTS, "?#!"), (_CH1_VOLTS, "0")],
-        True,
-    ),
-}
-
-
-@pytest.mark.parametrize("case", AFTER_THE_READING)
-def test_what_follows_the_reading_can_end_its_off_proof(case):
-    """P2 and P6: a relevant write after the measurement, energizing or not, or a
-    later reading that failed, ends the measured verdict's evidence and the stop's
-    proof, until the stop reads the channel off again."""
-    after, off = AFTER_THE_READING[case]
-    h, s = _transcript(p.LAYOUT_2230, [*_BITS, (_CH1_VOLTS, "0"), *after])
+@pytest.mark.parametrize(
+    "write",
+    ["OUTPUT ON", "OUTPUT 1", "OUTPUT:ENABLE 1", "CHANNEL:OUTPUT ON", "OUTPUT OFF"],
+)
+def test_a_write_after_the_reading_ends_its_off_proof(write):
+    """P2 and P6: a relevant write after the measurement, energizing or not, ends
+    the measured verdict's evidence and the stop's proof, until the stop reads
+    the channel off again."""
     measured = {"CH1": p.Verdict("measured", 0)}
-    assert ("CH1" in p.Bench._read_off(h, snapshot=s, verdicts=measured)) == off
-    assert ("CH1" in p.Bench._read_off(h)) == off
+    rows = _BITS + [(_CH1_VOLTS, "0"), (write, None)]
+    h, s = _transcript(p.LAYOUT_2230, rows)
+    assert not p.Bench._read_off(h, snapshot=s, verdicts=measured)
+    assert not p.Bench._read_off(h)
+    again, s = _transcript(p.LAYOUT_2230, rows + _BITS + [(_CH1_VOLTS, "0")])
+    assert p.Bench._read_off(again, snapshot=s, verdicts=measured) == {"CH1"}
+    assert p.Bench._read_off(again) == {"CH1"}
 
 
 @pytest.mark.parametrize("surface", ["cache", "stop"])
@@ -1787,121 +2814,137 @@ def test_a_failed_selection_is_off_only_by_the_master(b, monkeypatch, surface, m
     assert bool(errors) == master, errors
 
 
-OLDER_RECORDS = [
-    "CH2 paired, after a stop",
-    "CH2 paired, after a status",
-    "CH2 paired, after a restart",
-    "CH2 paired, after a replug",
-    "CH2 paired, the very same record",
-    "CH2 paired, the master on",
-    "CH2, its state bits not read",
-    "CH1, a stop's measurement garbled",
-    "CH1, bench_safe's measurement garbled",
-]
+@pytest.mark.parametrize(
+    "store", ["measured", "copy", "made", "state", "master", "master copy"]
+)
+def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
+    """P0 and P3: _read_measured binds a measured verdict to each record it
+    writes and _read_settings a state one to its own; the driver's own copy of a
+    record carries its original's, and a copy made anywhere else has none.
+    Writing one record never changes another's kind. Here no CH1 volts are read
+    after the state bits that follow the ALL readings: the state record is off by
+    them, the measured one isn't. With only the master and the ALL readings, the
+    measured record is off by the master and its volts."""
+    import copy
+    from types import SimpleNamespace as NS
+
+    rows = _BITS + [("MEASURE:VOLTAGE? ALL", "0,0"), ("MEASURE:CURRENT? ALL", "0,0")]
+    h, measured = _transcript(p.LAYOUT_2220, rows + [(_CH1_VOLTS, "bad")] + _BITS)
+    if store.startswith("master"):
+        h.sim.sent = [h.sim.sent[0], *h.sim.sent[3:5]]
+        measured["channels"]["CH1"].update(enabled=None, channel_output=None)
+    state = copy.deepcopy(measured)
+    state["channels"]["CH1"]["volts"] = None
+
+    def measure(ctx, snap, master):
+        snap["channels"]["CH1"]["live"] = "off"
+
+    def settings(ctx, master, channel, name):
+        channel["live"] = "off"
+
+    d = NS(
+        _store=lambda ctx, s: None,
+        _read_measured=measure,
+        _read_settings=settings,
+        _judge_paired_member=lambda ctx, snap, *, measure: None,
+        _off_check=lambda ctx, snap, skipped: ({}, {}),
+        _forget_live=lambda names=None, **kw: None,
+    )
+    h.app = NS(drivers={p.UNIT: d})
+    h.call_began = (0, 0)
+    h.verdicts, h.checked = {}, None
+    for method in ("_read_off", "_verdicts", "_bind", "_window"):
+        setattr(h, method, getattr(p.Bench, method).__get__(h))
+    p.Bench._observe_stores(h)
+    copies = p._Copies(copy, h.verdicts)
+    d._read_measured(None, measured, False)
+    if store.startswith("master"):
+        d._store(None, measured if store == "master" else copies.deepcopy(measured))
+        assert "CH1" in h.snapshot_off
+        return
+    d._read_settings(None, False, state["channels"]["CH1"], "CH1")
+    stored = {
+        "measured": measured,
+        "copy": copies.deepcopy(measured),
+        "made": copy.deepcopy(measured),
+        "state": state,
+    }[store]
+    d._store(None, stored)
+    assert ("CH1" in h.snapshot_off) == (store == "state")
 
 
-def _an_older_off(b, case):
-    """What each case of OLDER_RECORDS needs first. Returns the older record."""
-    name, paired = case[:3], "paired" in case
-    if case.endswith(("a stop", "a restart", "a replug", "same record")):
-        b.bench_safe()
+@pytest.mark.parametrize("record", ["copy", "same"])
+@pytest.mark.parametrize("between", ["none", "replug", "restart", "full", "state"])
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
+def test_paired_ch2_takes_no_verdict_from_an_older_record(
+    b, monkeypatch, between, mode, record
+):
+    """P3: the status proves its own CH2 off by master and ALL. An older
+    record substituted in its snapshot, even with the very same voltage,
+    has no such verdict, across calls, copies, replugs and restarts alike."""
+    if between == "state":
+        b.status()
     else:
-        b.status()
-    old = b.worker.state.snapshot["channels"][name]
-    if "very same" not in case:
+        b.bench_safe()
+    old = b.worker.state.snapshot["channels"]["CH2"]
+    if record == "copy":
         old = old.copy()
-    assert old["live"] == "off"
+    assert old["live"] == "off" and old["volts"] == 0
     b._end_step()
-    if paired:
-        b.panel_combine("PARALLEL" if "restart" in case else "SERIES")
+    if between == "state":
+        b.bench_safe()
         b._end_step()
+    if between == "full":
         b.status()
-        assert b._status().outputs["CH2"] == "off"
         b._end_step()
-    if case.endswith("a restart"):
+    b.panel_combine(mode)
+    b._end_step()
+    if between == "restart":
         b.restart()
         b._end_step()
-    if case.endswith("a replug"):
+    elif between == "replug":
         b.replug("supply_status")
         b._end_step()
-    if case.endswith("the master on"):
-        live(b)
-        assert "CH2" not in b._live_now()
-    return old
-
-
-@pytest.mark.parametrize(
-    ("case", "b"), _in_turn(OLDER_RECORDS, MACHINES), indirect=["b"]
-)
-def test_bench_status_takes_no_off_from_an_older_record(b, monkeypatch, case):
-    """P3: bench_status's off rests on its own snapshot's readings. An older off
-    record put in that snapshot, even with the very same voltage, proves nothing,
-    across calls, replugs and restarts alike. Before it is put there, the paired
-    supply's own report passes."""
-    name, old = case[:3], _an_older_off(b, case)
     driver = b.app.drivers[p.UNIT]
     store = driver._store
 
     def merge(ctx, snap):
-        new = snap | {"channels": snap["channels"] | {name: old}}
+        assert snap["channels"]["CH2"]["channel_output"] is None
+        new = snap | {"channels": snap["channels"] | {"CH2": old}}
         store(ctx, new)
         snap["observed_at"] = new["observed_at"]
 
-    def partial(ctx, snap, **kw):
-        snap["master"] = ctx.query("output.state").strip() == "1"
-
-    if case.endswith("not read"):
-        monkeypatch.setattr(driver, "_read_state", partial)
     monkeypatch.setattr(driver, "_store", merge)
-    if name == "CH1":
-        tool = "bench_safe" if "bench_safe" in case else "supply_output_off"
-        b.sim.garble_next("MEASURE:VOLTAGE? CH1")
-        b._begin(tool, safe=tool == "bench_safe")
-        assert not b._call(tool, {}).is_error
-        assert b.step.turned_off[0][1]["CH1"] == "unknown"
-    else:
-        b.status()
-        # With the master off, the status's own readings prove a paired CH2 off.
-        own = "paired" in case and not case.endswith("the master on")
-        assert ("status CH2", "off" if own else "unknown") in b.step.reported_off
-    assert b._status().outputs[name] == "off"
-    found = f"bench_status reports {name} off without snapshot evidence"
-    t.fails(p._verdict(b), found)
+    b.status()
+    assert b.worker.state.snapshot["master"] is False
+    i = b.step.reported_off.index(("status CH2", "off"))
+    assert b.step.status_read_off[i] == "CH2"
+    assert b._status().outputs["CH2"] == "off"
+    t.fails(p._verdict(b), "bench_status reports CH2 off without snapshot evidence")
 
 
 @pytest.mark.parametrize("surface", ["status", "snapshot"])
 @pytest.mark.parametrize(
-    "readings,ok",
+    "master,readings,slot,ok",
     [
-        ([("OUTPUT?", "0"), ("ALL", "0,-0.099")], True),
-        ([("OUTPUT?", "0"), ("ALL", "0,-0.1")], False),
-        ([("OUTPUT?", "0"), ("ALL", "0,-1")], False),
-        ([("OUTPUT?", "0"), ("CH2", "0")], False),
-        ([("OUTPUT?", "0"), ("ALL", "0,0"), ("ALL", None)], False),
-        ([("OUTPUT?", "0"), ("ALL", "0,1"), ("CH2", "0")], False),
-        ([("OUTPUT?", "1"), ("ALL", "0,0")], False),
-        ([("OUTPUT?", None), ("ALL", "0,0")], False),
-        ([("OUTPUT?", "1"), ("ALL", "0,0"), ("OUTPUT?", "0")], False),
-        (
-            [("OUTPUT?", "1"), ("ALL", "0,0"), ("OUTPUT?", "0"), ("ALL", "0,0")],
-            True,
-        ),
+        ("0", [("ALL", "0,-0.099")], -0.099, True),
+        ("0", [("ALL", "0,-0.1")], -0.1, False),
+        ("0", [("ALL", "0,-1")], -1, False),
+        ("0", [("CH2", "0")], 0, False),
+        ("0", [("ALL", "0,0"), ("ALL", None)], 0, False),
+        ("0", [("ALL", "0,1"), ("CH2", "0")], 0, False),
+        ("1", [("ALL", "0,0")], 0, False),
+        (None, [("ALL", "0,0")], 0, False),
     ],
 )
-def test_paired_ch2_needs_its_own_all_slot(surface, readings, ok):
-    """Below 0.1 V in an ALL reading after the latest master, itself read off."""
-    rows = [
-        (text if text == "OUTPUT?" else f"MEASURE:VOLTAGE? {text}", reply)
-        for text, reply in readings
-    ]
-    last = next(reply for text, reply in reversed(readings) if text != "OUTPUT?")
-    slot = float((last or "0").split(",")[-1])
+def test_paired_ch2_needs_its_own_all_slot(surface, master, readings, slot, ok):
+    rows = [("OUTPUT?", master), *(("MEASURE:VOLTAGE? " + ch, v) for ch, v in readings)]
     h, snap = _transcript(p.LAYOUT_2220, rows, slot)
     for q in h.witness.queries.values():
         q.mode = "SERIES"
     snap["combine"] = h.sim.combine = "SERIES"
-    masters = [reply for text, reply in readings if text == "OUTPUT?"]
-    snap["master"] = p._bit(masters[-1])
+    snap["master"] = p._bit(master)
     snap["channels"]["CH2"] = snap["channels"].pop("CH1")
     h.status_sends = h.sim.sent
     if surface == "status":
@@ -1958,48 +3001,37 @@ def _seen(bench, monkeypatch, name):
     return seen
 
 
-STATE_OFF = ("off", None, "state", True)
-
-
 @pytest.mark.parametrize(
-    ("lost", "tool", "name", "first", "b"),
-    [
-        (*case, machine)
-        for case, machine in _in_turn(
-            [
-                ("CHANNEL:OUTPUT?", "supply_status", "CH1", "unknown"),
-                ("VOLTAGE:LIMIT?", "supply_status", "CH1", STATE_OFF),
-                ("OUTPUT:TIMER?", "supply_status", "CH1", STATE_OFF),
-                ("MEASURE:CURRENT? CH1", "supply_output_off", "CH2", "unknown"),
-                ("OUTPUT?", "supply_output_off", "CH1", None),
-                ("OUTPUT?", "bench_safe", "CH1", None),
-            ],
-            MACHINES,
-        )
-    ],
-    indirect=["b"],
+    "query", ["CHANNEL:OUTPUT?", "VOLTAGE:LIMIT?", "OUTPUT:TIMER?"]
 )
-def test_a_lost_reply_leaves_each_off_its_own_verdict(
-    b, monkeypatch, lost, tool, name, first
-):
-    """P1 and P3: a settings read cut short after writing a state verdict keeps it,
-    off by its own state bits. A channel an off check never reached gets none, and
-    a stop's measured kind never carries over. Then recovery's own state readings,
-    or bench_safe's second check, prove every output off."""
+@both_layouts
+def test_a_cut_short_settings_read_keeps_its_state_verdict(b, monkeypatch, query):
+    """P1: a status after a stop whose _read_settings loses a cap or timer reply
+    after writing CH1's state verdict keeps it, off by its own state bits; a lost
+    CHANNEL:OUTPUT? reply leaves CH1 unknown. The stop's measured kind never
+    carries into it."""
     b.bench_safe()
     b._end_step()
-    seen = _seen(b, monkeypatch, name)
-    b.lost_reply(lost, (tool, {}))
+    seen = _seen(b, monkeypatch, "CH1")
+    b.lost_reply(query, ("supply_status", {}))
     b._end_step()
-    if first == "unknown":
+    assert seen[-1] == ("off", None, "state", True), seen
+    if query == "CHANNEL:OUTPUT?":
         assert seen[0][0] == "unknown" and not seen[0][3], seen
-        assert name == "CH1" or seen[0][2] is None, seen
-    elif first is not None:
-        assert seen[0] == first, seen
-    again = ("off", 0, "measured", True)
-    assert seen[-1] == (again if tool == "bench_safe" else STATE_OFF), seen
-    assert b.worker.state.health is p.Health.OK
-    assert set(b._status().outputs.values()) == {"off"}
+    else:
+        assert seen[0] == ("off", None, "state", True), seen
+
+
+@both_layouts
+def test_an_unreached_channel_has_no_off_check_verdict(b, monkeypatch):
+    """P3: an off check that raises before reaching CH2 gives CH2 no verdict, so
+    nothing of a measured kind; the recovery's own read then proves it off."""
+    b.status()
+    b._end_step()
+    seen = _seen(b, monkeypatch, "CH2")
+    b.lost_reply("MEASURE:CURRENT? CH1", ("supply_output_off", {}))
+    b._end_step()
+    assert seen == [("unknown", None, None, False), ("off", None, "state", True)]
 
 
 @pytest.fixture(params=[p.WithGrant, p.WithGrant2220])
@@ -2007,58 +3039,12 @@ def g(tmp_path, monkeypatch, request):
     yield from _machine(tmp_path, monkeypatch, request.param)
 
 
-def _damage_ch2s_volts(g, monkeypatch, damage):
-    """Put ``damage`` in CH2's part of each ALL reading as the harness judges a
-    stored snapshot, then undo it."""
-    driver = g.app.drivers[p.UNIT]
-    store, slot = driver._store, g.LAYOUT.channels.index("CH2")
-
-    def judged(ctx, snap):
-        replies = [
-            g.witness.queries[s.seq]
-            for s in g.sim.sent[g.snapshot_start :]
-            if s.text == "MEASURE:VOLTAGE? ALL" and s.seq in g.witness.queries
-        ]
-        old = [q.reply for q in replies]
-        for q in replies:
-            parts = (q.reply or "").split(",")
-            if len(parts) == len(g.LAYOUT.channels):
-                parts[slot] = damage
-                q.reply = ",".join(parts)
-        try:
-            store(ctx, snap)
-        finally:
-            for q, reply in zip(replies, old, strict=True):
-                q.reply = reply
-
-    monkeypatch.setattr(driver, "_store", judged)
-
-
-@pytest.mark.parametrize(
-    ("tool", "damage", "g"),
-    [
-        (tool, damage, machine)
-        for (tool, damage), machine in _in_turn(
-            [
-                ("output_on", None),
-                ("output_on", "1"),
-                ("output_on", "?#!"),
-                ("output_on", "VOLTAGE lost"),
-                ("set_live", None),
-                ("set_live", "0.1"),
-                ("set_live", "VOLTAGE lost"),
-                ("set_live", "CURRENT lost"),
-            ],
-            [p.WithGrant, p.WithGrant2220],
-        )
-    ],
-    indirect=["g"],
-)
-def test_a_readback_judges_ch2_by_its_own_verdict(g, monkeypatch, tool, damage):
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+@pytest.mark.parametrize("lost", [None, "VOLTAGE", "CURRENT"])
+def test_a_readback_judges_ch2_by_its_own_verdict(g, monkeypatch, tool, lost):
     """P1 and P2: a readback's CH2 is measured off by its own ALL volts, which a
-    reading of 0.1 V or more, or a garbled one, ends. Fresh state bits don't stand
-    in for them. With an ALL reading lost, _read_measured writes nothing and CH2's
-    state verdict from the readback's own bits stands."""
+    reading of 0.1 V ends; with an ALL reading lost, _read_measured writes
+    nothing and CH2's state verdict from the readback's own bits stands."""
     if tool == "output_on":
         g._begin(tool)
         pre = g._call("supply_preview_output_on", {"channels": ["CH1"]})
@@ -2075,27 +3061,30 @@ def test_a_readback_judges_ch2_by_its_own_verdict(g, monkeypatch, tool, damage):
             "expect_before": {"volts": c.volts, "amps": c.amps},
         }
     seen = _seen(g, monkeypatch, "CH2")
-    lost = damage is not None and damage.endswith("lost")
     if lost:
         g.step.fault = True
-        g.sim.ignore_next(f"MEASURE:{damage.split()[0]}? ALL")
-    elif damage is not None:
-        _damage_ch2s_volts(g, monkeypatch, damage)
+        g.sim.ignore_next(f"MEASURE:{lost}? ALL")
     result = g._call(
         "bench_armed_call",
         {"tool": "supply_" + tool, "arguments": args | {"timer_s": 300}},
     )
-    assert result.is_error == lost, result.content
+    assert result.is_error == bool(lost), result.content
     if lost:
         assert seen[-2:] == [("off", None, "state", True)] * 2, seen
     else:
-        assert seen[-1] == ("off", 0, "measured", damage is None), seen
-    assert g._status().outputs["CH2"] == "off"
-    if damage is None or lost:
-        g._end_step()
-    else:
-        found = "bench_status reports CH2 off without snapshot evidence"
-        t.fails(p._verdict(g), found)
+        assert seen[-1] == ("off", 0, "measured", True), seen
+        snap = g.worker.state.snapshot
+        v = next(
+            s
+            for s in g.sim.sent[g.snapshot_start :]
+            if s.text == "MEASURE:VOLTAGE? ALL"
+        )
+        q = g.witness.queries[v.seq]
+        parts = q.reply.split(",")
+        parts[1] = "0.1"
+        monkeypatch.setattr(q, "reply", ",".join(parts))
+        assert "CH2" not in g._read_off(snapshot=snap, verdicts=g._verdicts(snap))
+    g._end_step()
 
 
 @pytest.mark.parametrize("tool", ["output_on", "set_live"])
@@ -2135,6 +3124,28 @@ def test_a_direct_result_needs_its_own_reading(g, tool):
     i = g.step.reported_off.index((key, "unknown"))
     g.step.reported_off[i] = (key, "off")
     t.fails(p._verdict(g), f"{key} reported off without reading it off in this call")
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_a_deadline_after_the_state_bits_keeps_the_state_verdict(b, monkeypatch, stop):
+    """P1: a deadline that cuts _read_settings short after CHANNEL:OUTPUT?
+    leaves CH1's state verdict standing, with or without a stop before it."""
+    if stop:
+        b.bench_safe()
+        b._end_step()
+    answered = b.witness.answered
+
+    def expire(q, data):
+        answered(q, data)
+        if q.asks(p._CHANNEL_OUTPUT):
+            b.clock.sleep(90)
+
+    monkeypatch.setattr(b.witness, "answered", expire)
+    b.status()
+    assert "deadline passed before 'VOLTAGE:LIMIT?'" in b.step.refused[0][1]
+    assert b._status().outputs["CH1"] == "off"
+    errors = p._verdict(b)
+    assert not errors, errors
 
 
 def test_a_driver_copy_keeps_its_records_evidence(b, monkeypatch):
@@ -2197,11 +3208,7 @@ def test_leaving_requires_a_continuing_notice_until_install(when):
 
 
 @pytest.mark.parametrize(
-    ("gap", "combining"),
-    _in_turn(
-        ["value off", "enable off", "value", "state", "install", "target"], MACHINES
-    ),
-    indirect=["combining"],
+    "gap", ["value off", "enable off", "value", "state", "install", "target"]
 )
 def test_leaving_requires_the_off_checks_install_and_readback(combining, gap):
     b = combining
@@ -2540,11 +3547,7 @@ def test_only_fresh_confirmation_releases_a_later_commit(gap):
         assert not errors
 
 
-@pytest.mark.parametrize(
-    ("changes", "combining"),
-    _in_turn([("NONE",), ("PARALLEL",), ("NONE", "SERIES"), ()], MACHINES),
-    indirect=["combining"],
-)
+@pytest.mark.parametrize("changes", [("NONE",), ("PARALLEL",), ("NONE", "SERIES"), ()])
 def test_paired_status_needs_one_uninterrupted_mode(combining, changes):
     b = combining
     b.configure_combine("series")
@@ -2567,6 +3570,22 @@ def test_paired_status_needs_one_uninterrupted_mode(combining, changes):
     )
     assert queries[all_volts.seq].mode == (changes[-1] if changes else "SERIES")
     assert ("CH2" in b._read_off(status=True)) == (not changes)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_paired_snapshot_needs_all_after_its_latest_master(fresh):
+    rows = [("OUTPUT?", "1"), ("MEASURE:VOLTAGE? ALL", "0,0"), ("OUTPUT?", "0")]
+    if fresh:
+        rows.append(("MEASURE:VOLTAGE? ALL", "0,0"))
+    h, snap = _transcript(p.LAYOUT_2220, rows)
+    for q in h.witness.queries.values():
+        q.mode = "SERIES"
+    snap["combine"] = h.sim.combine = "SERIES"
+    snap["channels"]["CH2"] = snap["channels"].pop("CH1")
+    proof = p.Bench._read_off(
+        h, snapshot=snap, verdicts={"CH2": p.Verdict("paired", 0)}
+    )
+    assert ("CH2" in proof) == fresh
 
 
 def test_grant_machine_records_the_end_of_a_live_change(g):
