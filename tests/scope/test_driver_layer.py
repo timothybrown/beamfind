@@ -3,13 +3,13 @@ hooks and types, and the services the App lends every driver (``Driver.attach``)
 
 ``ScopeDriver`` has no model, so the loader never loads it alone; a family
 subclasses it, names its model and implements the hooks. The class checks the
-family with ``check_driver``, so a family that would clear the scope, or trust a
-stop it can't tell from a finished Single, never loads."""
+family with ``check_driver``, so one that would poll the status byte, or lacks a
+hook, never loads."""
 
 import dataclasses
 import math
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any, Literal, get_args
 
 import pytest
@@ -35,7 +35,6 @@ from beamfind.scope.driver import (
     ScopeDriver,
     ScopeModelRow,
     TimedScreenImage,
-    Unsupported,
 )
 from beamfind.scope.types import (
     AcquisitionChange,
@@ -70,48 +69,13 @@ ROW = ScopeModelRow(
     record_lengths=(1_000, 10_000),
     seconds_per_div=(1e-9, 10.0),
 )
-# Every flag set the way a Tek-like family sets it: every optional hook present.
 CAPABILITIES = ScopeCapabilities(
-    clear_safe_when_busy=False,
     header_mode="off_command",
-    error_model="queue",
-    single_style="stopafter_sequence",
-    done_check="acq_state",
-    acq_counter=True,
-    counter_resets_on_single=True,
-    force_needs_ready=True,
-    preamble_kind="tek_wfmoutpre",
     probe_convention="gain",
-    record_length_actual_differs=True,
-    max_points_per_read=None,
-    panel_lock="query_and_release",
     sentinels={9.9e37: "infinite", 9.91e37: "not a number"},
     offset_ranges=((0.2, 1.0), (math.inf, 25.0)),
     average_counts=(2, 4, 8, 16),
     bw_limits=("20mhz", "full"),
-    supports_setups=True,
-    supports_screenshots=True,
-)
-# Every optional hook's flag off.
-BARE = dataclasses.replace(
-    CAPABILITIES,
-    error_model="none",
-    panel_lock="unknown",
-    acq_counter=False,
-    counter_resets_on_single=False,
-    done_check="trigger_status",
-    supports_setups=False,
-    supports_screenshots=False,
-)
-OPTIONAL = (
-    "read_errors",
-    "panel_release",
-    "acquisition_counter",
-    "record_triggered",
-    "setup_text",
-    "learn_check",
-    "setup_send",
-    "screen_image",
 )
 PNG = b"\x89PNG\r\n\x1a\n" + b"rest"
 
@@ -130,8 +94,7 @@ def scope_unit(**overrides) -> UnitConfig:
 
 
 class MiniScope(ScopeDriver):
-    """A family for these tests: every required hook, each optional one, plain
-    values, no I/O."""
+    """A family for these tests: every required hook, plain values, no I/O."""
 
     model = "mini_scope"
     models = (ROW,)
@@ -205,8 +168,6 @@ class MiniScope(ScopeDriver):
     def outputs_inventory(self) -> list[str]:
         return ["PROBE COMP"]
 
-    # The optional hooks, each with its flag on in CAPABILITIES.
-
     def read_errors(self, ctx) -> list[str]:
         return []
 
@@ -227,32 +188,6 @@ class MiniScope(ScopeDriver):
 
     def screen_image(self, ctx) -> TimedScreenImage:
         return TimedScreenImage(PNG, {}, True, False, "ready", 0.0)
-
-
-def bare_family() -> type[MiniScope]:
-    """MiniScope with every optional flag off and none of the optional hooks but
-    record_triggered, which a family without a counter needs."""
-    # Built whole, since an abstract class's missing hooks are fixed when it is made.
-    namespace: dict[str, Any] = {
-        name: value
-        for name, value in vars(MiniScope).items()
-        if not name.startswith("__") and name not in OPTIONAL
-    }
-    namespace |= {
-        "model": "bare_scope",
-        "capabilities": BARE,
-        "record_triggered": lambda self, ctx: True,
-    }
-    return type("BareScope", (ScopeDriver,), namespace)
-
-
-def family(**changes) -> type[MiniScope]:
-    """MiniScope with its capabilities changed."""
-    return type(
-        "Changed",
-        (MiniScope,),
-        {"capabilities": dataclasses.replace(CAPABILITIES, **changes)},
-    )
 
 
 class Ctx:
@@ -290,6 +225,14 @@ def test_scope_driver_is_not_loadable_alone(tmp_path):
         check_driver(ScopeDriver)
     with pytest.raises(TypeError):
         ScopeDriver(scope_unit())
+    # One that still sets a field that is gone is sent to the guide that lists them.
+    (tmp_path / "half.py").write_text(
+        "import dataclasses\n"
+        "from beamfind.instruments.tek_mso2000 import TekMSO2000Family\n"
+        "dataclasses.replace(TekMSO2000Family.capabilities, supports_setups=True)\n"
+    )
+    with pytest.raises(ConfigError, match="supports_setups.*DRIVERS.md"):
+        loader.load_drivers(tmp_path)
     # A family that names its model and implements the hooks loads and builds.
     check_driver(MiniScope)
     built = MiniScope(scope_unit())
@@ -331,16 +274,9 @@ def test_a_scope_family_cannot_take_outputs_on():
         check_driver(outputs)
 
 
-def test_class_refuses_clear_safe_when_busy():
-    """The class never clears a scope (Global Constraints): a family whose
-    capabilities say a clear is safe while busy is refused at check_driver, and so
-    is one that would poll the status byte (READ_STB is a class control request
-    too)."""
-    clears = family(clear_safe_when_busy=True)
-    with pytest.raises(TypeError, match="clear_safe_when_busy"):
-        check_driver(clears)
-    with pytest.raises(TypeError, match="clear_safe_when_busy"):
-        clears(scope_unit())
+def test_class_refuses_a_status_byte_poll():
+    """READ_STB is a class control request, as a clear is, and the class sends a
+    scope neither."""
     polls = type("Polls", (MiniScope,), {"stb_mode": StbMode.POLL})
     with pytest.raises(TypeError, match="stb_mode"):
         check_driver(polls)
@@ -351,13 +287,13 @@ def test_a_familys_own_check_class_cannot_skip_the_classs_rules():
     its own, without calling the class's, still meets the class's rules."""
 
     class Lax(MiniScope):
-        capabilities = dataclasses.replace(CAPABILITIES, clear_safe_when_busy=True)
+        stb_mode = StbMode.POLL
 
         @classmethod
         def check_class(cls) -> None:
             pass
 
-    with pytest.raises(TypeError, match="clear_safe_when_busy"):
+    with pytest.raises(TypeError, match="stb_mode"):
         check_driver(Lax)
 
     class Strict(MiniScope):
@@ -408,63 +344,15 @@ def test_every_layers_check_class_is_a_sync_classmethod(body, as_classmethod):
         check_driver(Shadows)
 
 
-def test_absent_counter_requires_trigger_status_done_check():
-    """Without an acquisition counter a finished Single shows only in the trigger
-    status, so the done check must be that; and since a stop at the panel looks the
-    same, the family must also say whether the record held came from a trigger."""
-    with pytest.raises(TypeError, match="done_check"):
-        check_driver(family(acq_counter=False, counter_resets_on_single=False))
-    without_trigger_check = family(
-        acq_counter=False, counter_resets_on_single=False, done_check="trigger_status"
-    )
-    with pytest.raises(TypeError, match="record_triggered"):
-        check_driver(without_trigger_check)
-    check_driver(
-        type(
-            "TellsTriggered",
-            (without_trigger_check,),
-            {"record_triggered": lambda self, ctx: None},
-        )
-    )
-    # With a counter, either done check passes.
-    check_driver(family(done_check="trigger_status", acq_counter=True))
-    check_driver(bare_family())
-
-
-@pytest.mark.parametrize(
-    "hook",
-    [
-        "acquisition_counter",
-        "panel_release",
-        "read_errors",
-        "setup_text",
-        "learn_check",
-        "setup_send",
-        "screen_image",
-    ],
-)
-def test_a_capability_flag_needs_its_hook(hook):
-    """A flag that says a hook is there needs the family's own, not the class's
-    stub that raises Unsupported."""
-    stub = type("Stub", (MiniScope,), {hook: vars(ScopeDriver)[hook]})
-    with pytest.raises(TypeError, match=hook):
-        check_driver(stub)
-
-
-def test_a_family_without_a_counter_cannot_reset_it():
-    no_counter = dataclasses.replace(BARE, counter_resets_on_single=True)
-    impossible = type("Impossible", (bare_family(),), {"capabilities": no_counter})
-    with pytest.raises(TypeError, match="counter_resets_on_single"):
-        check_driver(impossible)
-
-
 def test_capabilities_must_be_given_and_be_scope_capabilities():
     missing = type("NoCaps", (ScopeDriver,), dict(vars(MiniScope)))
     del missing.capabilities
     with pytest.raises(TypeError, match="capabilities"):
         check_driver(missing)
     with pytest.raises(TypeError, match="capabilities"):
-        check_driver(type("Dict", (MiniScope,), {"capabilities": {"acq_counter": 1}}))
+        check_driver(
+            type("Dict", (MiniScope,), {"capabilities": {"header_mode": "none"}})
+        )
 
 
 def test_rows_must_be_scope_rows():
@@ -479,7 +367,19 @@ def test_rows_must_be_scope_rows():
 
 def test_required_hooks_are_abstract():
     """A family that leaves a required hook out never loads, and names it."""
-    for hook in ("channel_get", "waveform_read", "outputs_inventory", "running"):
+    for hook in (
+        "channel_get",
+        "waveform_read",
+        "outputs_inventory",
+        "running",
+        "acquisition_counter",
+        "panel_release",
+        "read_errors",
+        "setup_text",
+        "learn_check",
+        "setup_send",
+        "screen_image",
+    ):
         namespace = {k: v for k, v in vars(MiniScope).items() if k != hook}
         missing = type("Missing", (ScopeDriver,), namespace)
         with pytest.raises(TypeError, match=hook):
@@ -527,7 +427,6 @@ def test_scope_hooks_are_plain_sync_methods_with_their_signatures(hook, body):
     "method",
     [
         "attach",
-        "supports",
         "poll_running",
         "poll_trigger_state",
         "poll_acquisition_counter",
@@ -549,8 +448,7 @@ def test_a_family_does_not_override_the_class_layer(method):
     def override(self, *args, **kwargs):
         return None
 
-    replacement = classmethod(override) if method == "supports" else override
-    bad = type("Bad", (MiniScope,), {method: replacement})
+    bad = type("Bad", (MiniScope,), {method: override})
     with pytest.raises(TypeError, match=method):
         check_driver(bad)
 
@@ -561,57 +459,6 @@ def test_a_family_does_not_override_the_services_property():
 
     with pytest.raises(TypeError, match="services"):
         check_driver(type("Bad", (MiniScope,), {"services": property(override)}))
-
-
-# Optional hooks
-
-
-def test_optional_hook_default_raises_unsupported():
-    bare = bare_family()
-    check_driver(bare)
-    built = bare(scope_unit(driver="bare_scope"))
-    ctx = Ctx()
-    calls: list[Callable[[], object]] = [
-        lambda: built.read_errors(ctx),
-        lambda: built.panel_release(ctx),
-        lambda: built.acquisition_counter(ctx),
-        lambda: built.setup_text(ctx),
-        lambda: built.learn_check("SETUP"),
-        lambda: built.setup_send(ctx, "SETUP"),
-        lambda: built.screen_image(ctx),
-    ]
-    for call in calls:
-        with pytest.raises(Unsupported):
-            call()
-    assert ctx.poisoned == []
-    # Each optional hook's flag says it is absent; the class checks the flag and
-    # never calls an absent hook.
-    for hook in OPTIONAL:
-        expected = hook == "record_triggered"
-        assert bare.supports(hook) is expected, hook
-    # The full family has each but record_triggered (it has a counter), and that
-    # default raises Unsupported too.
-    for hook in OPTIONAL:
-        assert MiniScope.supports(hook) is (hook != "record_triggered"), hook
-    with pytest.raises(Unsupported):
-        MiniScope(scope_unit()).record_triggered(ctx)
-    # Every required hook is supported; a name that is no hook is a mistake.
-    assert MiniScope.supports("channel_get") and bare.supports("waveform_read")
-    with pytest.raises(ValueError, match="no_such_hook"):
-        MiniScope.supports("no_such_hook")
-
-
-def test_the_counter_poll_never_calls_an_absent_hook():
-    called: list[str] = []
-
-    def counter(self, ctx):
-        called.append("acquisition_counter")
-        return 1
-
-    bare = type("Counting", (bare_family(),), {"acquisition_counter": counter})
-    with pytest.raises(Unsupported):
-        bare(scope_unit(driver="bare_scope")).poll_acquisition_counter(Ctx())
-    assert called == []
 
 
 # The wait path (Tasks 21 and 23): a reply in no known form is ambiguous I/O
@@ -1409,17 +1256,8 @@ def test_scope_rows_are_checked():
 @pytest.mark.parametrize(
     ("field", "value"),
     [
-        ("clear_safe_when_busy", 0),
         ("header_mode", "on"),
-        ("error_model", "QUEUE"),
-        ("single_style", "single"),
-        ("done_check", "busy"),
-        ("acq_counter", None),
-        ("preamble_kind", "rigol"),
         ("probe_convention", "ratio"),
-        ("max_points_per_read", 0),
-        ("max_points_per_read", 1.5),
-        ("panel_lock", "lock"),
         ("sentinels", {math.nan: "not a number"}),
         ("sentinels", {9.9e37: ""}),
         ("offset_ranges", ()),
@@ -1431,7 +1269,6 @@ def test_scope_rows_are_checked():
         ("average_counts", (1, 2)),
         ("bw_limits", ("",)),
         ("bw_limits", ("full", "full")),
-        ("supports_setups", "yes"),
     ],
 )
 def test_capabilities_are_checked(field, value):

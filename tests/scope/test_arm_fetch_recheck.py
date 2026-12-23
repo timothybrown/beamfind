@@ -2,12 +2,11 @@
 
 import asyncio
 import threading
-from dataclasses import replace
 
 import pytest
 import test_server as srv
-from scope.test_arm_fetch import MODE, arm, bench, tool
-from scope.test_capture import RUN, STATE, STOP, TRIGGER
+from scope.test_arm_fetch import arm, bench, tool
+from scope.test_capture import STATE, TRIGGER
 from scope.test_capture_timelines import replay
 
 from beamfind.instruments.base import CallContext
@@ -108,20 +107,6 @@ async def test_stamp(bench):
 def test_early():
     s = replay(0.1, False, [(0, "SAV", 0), (0.1, "READY", 0), (0.5, "READY", 0)])
     assert s.ready_shown_at is None or s.ready_shown_at >= 0.5
-
-
-async def test_unpublished(bench):
-    # The mode put-back stays as it is (ruled); the refusal mustn't claim a
-    # stop the run state didn't show.
-    async with bench() as r:
-        r.quiet()
-        r.driver._services = replace(r.driver.services, holds_lease=lambda *_: False)
-        r.tap.drop = lambda c: c == STOP and RUN in r.sent
-        out = await r.client.call_tool("scope_arm", {"channels": ["CH4"]})
-        assert out.is_error
-        text = srv.text(out)
-        assert r.sim.running and MODE in r.sent
-        assert "was stopped" not in text and "still running" in text, text
 
 
 async def test_cancel_after_an_unseen_power_cycle_ends_the_lost_arm(bench):

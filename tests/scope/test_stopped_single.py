@@ -1,4 +1,4 @@
-"""Evidence for the on-screen warning belongs to the current connection."""
+"""Which of Beamfind's stops leave the on-screen warning."""
 
 import pytest
 import test_server as srv
@@ -26,7 +26,7 @@ async def test_configure_stopped_single(bench, lease_kept):
         r.sim.press_single()
         await tool(r, "scope_configure", run=False)
         assert not r.sim.record.complete and not r.sim.running
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
 
 
 @pytest.mark.parametrize("path", ["scope_configure", "scope_setup_restore"])
@@ -47,11 +47,9 @@ async def test_only_an_interrupted_single_sets_warning(bench, path, initial):
         else:
             await tool(r, path, setup_id=snapshot["setup"]["id"])
         assert not r.sim.running
-        generation = r.worker.state.generation
-        assert r.driver.stopped_single(generation) == (initial == "single")
-        assert not r.driver.stopped_single(generation + 1)
+        assert (r.driver.stopped_single_wall is not None) == (initial == "single")
         await r.call(timeout_s=0, if_no_trigger="force")
-        assert not r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is None
 
 
 async def test_configure_ignored_stop_does_not_record_a_stop(bench):
@@ -62,7 +60,7 @@ async def test_configure_ignored_stop_does_not_record_a_stop(bench):
         r.tap.drop = lambda cmd: cmd == STOP
         out = await tool(r, "scope_configure", run=False)
         assert r.sim.running and out["run"]["accepted"] is True
-        assert not r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is None
 
 
 @pytest.mark.parametrize(
@@ -85,7 +83,7 @@ async def test_finished_during_save(bench, path):
         else:
             await tool(r, path, **args)
         assert r.sim.record.complete and not r.events("stop")
-        assert not r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is None
 
 
 @pytest.mark.parametrize(
@@ -106,7 +104,7 @@ async def test_single_started_during_save(bench, path):
         else:
             await tool(r, path, **args)
         assert r.events("stop") and not r.sim.record.complete
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
         stops = [
             i for i, cmd in enumerate(r.sent) if cmd == STOP or cmd.startswith("*RST;")
         ]
