@@ -489,7 +489,7 @@ def test_install_writes_a_starter_bench_file(sandbox, bench_config, monkeypatch)
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
     starter = sandbox.bench.read_text()
-    assert "ask Claude" in starter and "deploy/bench.example.toml" in starter
+    assert "/mcp__beamfind__setup" in starter and "deploy/bench.example.toml" in starter
     assert tomllib.loads(starter) == {"units": {}}
     assert daemon.main(["--check", "--config", str(sandbox.bench)]) == 0
     assert sandbox.systemctl_calls() == [RELOAD, ENABLE]

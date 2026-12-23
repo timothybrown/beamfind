@@ -63,6 +63,8 @@ RULES_DIR = Path("/etc/udev/rules.d")
 # The group form's file, and the group the guide shares instruments through.
 SHARED_FILE = "70-beamfind.rules"
 SHARED_GROUP = "testgear"
+# The oldest Claude Code whose approval prompts we know hold.
+OLDEST = "2.1.246"
 # How long loginctl or claude may take to answer.
 QUICK_S = 10.0
 
@@ -602,8 +604,22 @@ def host_lines(report: Report, runs: bool) -> None:
         )
         return
     version = re.match(r"\d+(?:\.\d+)+", _output(claude, "--version") or "")
-    shown = f" {version[0]}" if version else ""
-    report.ok(f"Claude Code{shown} is on this computer.")
+    if version is None:
+        report.ok(
+            f"Claude Code is on this computer. Check that it's {OLDEST} or newer."
+        )
+    elif _numbers(version[0]) < _numbers(OLDEST):
+        report.fix(
+            f"Claude Code {version[0]} is too old: Beamfind's approval prompts need"
+            f" {OLDEST} or newer. This line updates it:",
+            f"{claude} update",
+        )
+    else:
+        report.ok(f"Claude Code {version[0]} is on this computer.")
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
 
 
 def _output(*command: str) -> str | None:
@@ -687,7 +703,7 @@ def _connect_lines(report: Report) -> None:
         " .local/bin/beamfind-bridge",
     )
     report.note(
-        "Then start Claude Code with this line, and say: set up my bench",
+        "Then start Claude Code with this line, and type: /mcp__beamfind__setup",
         claude or "claude",
     )
 

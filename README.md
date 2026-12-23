@@ -21,7 +21,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
   <em>One waveform of 131,072 points. Claude loaded it into a Tektronix AFG2021 generator and turned the output on through Beamfind, after we approved it in Claude Code's prompt. The screen is an analog Tektronix 2465B, which Beamfind doesn't drive.</em>
 </p>
 
-Your instruments plug in to a Linux computer, the **lab machine**, by USB (a meter through a USB-serial cable). Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh.
+Your instruments plug in to a Linux computer, the **lab machine**, by USB (a meter through a USB-serial cable). Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
 > [!WARNING]
 > **Beamfind can turn on power.**
@@ -42,7 +42,7 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning), and real instruments on any Linux but Arch. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. On the lab machine itself, it has only read the supply so far. Version 0.2.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.2.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
@@ -81,7 +81,7 @@ You need Linux with systemd, git and the `beamfind` folder. If you don't have th
 - **Turn Output Recall off** (Menu > User Settings). With it on, outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up. Check them after every power cycle.
 - **Plug in its USB cable.**
 
-**Connecting a meter instead?** Check its leads first. Never connect both current jacks, and never put a current input across a source. Resistance, continuity and diode tests pass current without your approval: isolate and discharge the circuit before them. Some changes into or out of current measurement need no approval either, and can close or open the circuit.
+**Connecting a meter instead?** Check its leads first. Never connect both current jacks, and never put a current input across a source. Resistance, continuity and diode tests pass current without your approval: isolate and discharge the circuit before them. Some changes into or out of current measurement need no approval either, and can close or open the circuit. The meter's USB-serial cable must report a serial number of its own, as FTDI cables do. The steps are in [guide/install.md](guide/install.md#5-set-up-the-bench-with-claude), and the rest is on [the meter's page](guide/meter.md).
 
 **1. Install the service.** Switch the supply on, then run this in the `beamfind` folder:
 
@@ -98,21 +98,24 @@ claude mcp add --scope user beamfind -- "$HOME/.local/bin/beamfind-bridge"
 claude
 ```
 
-**3. Add the supply.** Run `/mcp__beamfind__setup`, or ask Claude to set up the bench, and answer its questions.
+Start `claude` in the folder you work in, not in `demo`: there, Claude is told to use only the simulated bench.
+
+**3. Add the supply.** Run `/mcp__beamfind__setup` and answer Claude's questions.
 
 - **Compare the serial number that Claude reads from the supply with the one on its label or in its menus.** If they differ, stop: it may be another instrument.
 - **Say nothing is connected,** and choose low limits, such as 5.5 V and 0.5 A. Don't ask for the supply's own voltage cap: with one, even a read can lower the setpoint of a channel that's off.
-- **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file and turns nothing on. Approve nothing else for now.
+- **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file, may restart Beamfind to load the supply, and turns nothing on. Claude Code also asks its ordinary permission for each new tool, such as `bench_scan` and `supply_status`. Those turn nothing on, so allow them. Say no to every other request in [the list below](#before-you-turn-anything-on) for now.
+- **When Claude offers to allow `bench_safe` and `supply_output_off` for good, say yes.** Then a turn-off doesn't wait for a prompt.
 
-**4. Let Claude restart the service.** Beamfind refuses if an output reads anything but off, or if its instrument has gone missing and the output last read on or was being turned on. It also refuses while a call is running, a timer is pending, or anything is reserved or under a grant (explained below). Read the refusal. If it names an output that's on or unknown, or a missing instrument, check at the instrument first. Then have Claude clear what's left, and try again. Then type `/mcp`, pick `beamfind` and choose **Reconnect**: Claude Code doesn't see the new tools until you do.
+**4. Let Claude restart the service,** if it hasn't yet, so that it loads the supply. If Beamfind refuses, it says why. If it names an output that's on or unknown, or a missing instrument, check at the instrument first ([more](guide/install.md#updating)). Then type `/mcp`, pick `beamfind` and choose **Reconnect**: Claude Code doesn't see the new tools until you do.
 
 **5. Ask Claude:** "Show me the supply's status." It worked if Claude gives the supply's model and firmware and says every channel is off, as its display does. It may show REM for a moment. If they disagree, believe the display, approve nothing and [report it](#contributing).
 
-**Stop here.** Read the next section, [safety](guide/safety.md) and [the supply's page](guide/supply.md) before you turn anything on.
+**Stop here.** Before you turn anything on, read the next section, the [bench safety rules](guide/safety.md#bench-safety-rules) and [how to stop the supply](guide/supply.md#read-this-first). The rest of both pages is for when you do more.
 
 ## Before you turn anything on
 
-**What needs your approval.** Claude Code's ordinary permission covers any tool, and you can allow a tool for good. Check [which](guide/install.md) first: some can change a live generator or load, or pass current through a meter. Beamfind's marked tools are different: Claude Code asks every time. They:
+**What needs your approval.** Claude Code's ordinary permission covers any tool, and you can allow a tool for good. Check [which](guide/install.md#6-choose-which-unmarked-tools-to-allow) first: some can change a live generator or load, or pass current through a meter. Beamfind's marked tools are different: Claude Code asks every time. They:
 
 - turn on a supply or generator output, or a load's input
 - change a live supply output, or give a live generator a new range
@@ -123,7 +126,7 @@ claude
 
 **Read the tool name and every value in the prompt.** For a generator or a load, it also says what Claude may change later without asking.
 
-**A grant** is one approval for repeated work, for 1 to 60 minutes. It covers only turning on a supply, generator or load, and changing a live supply or generator, within the values you approve, with [some exceptions](guide/safety.md). **Turning an output off doesn't end it:** Claude could turn it on again without asking.
+**A grant** is one approval for repeated work, for 1 to 60 minutes. It covers only turning on a supply, generator or load, and changing a live supply or generator, within the values you approve, with [some exceptions](guide/safety.md#arming-one-approval-for-a-bounded-envelope). **Turning an output off doesn't end it:** Claude could turn it on again without asking.
 
 **Check the bench.**
 
