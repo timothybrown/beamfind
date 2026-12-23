@@ -129,9 +129,9 @@ def cancelled(request_id: object) -> dict:
 def not_sent(request_id: object, why: str, era: str) -> dict:
     """The answer to a call that was held and never sent."""
     text = (
-        f"{why}, so this call was not sent and did not run. Call it again once"
-        " bench_status answers; a marked tool asks the user by itself. bench_safe and"
-        " the off tools are still passed on."
+        f"{why}, so this call was not sent and did not run. If it's still wanted, call"
+        " it again once bench_status answers; a marked tool asks the user by itself."
+        " bench_safe and the off tools are still passed on."
     )
     fields = {"content": [{"type": "text", "text": text}], "isError": True}
     if era != "handshake":

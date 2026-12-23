@@ -2987,8 +2987,9 @@ class InstrumentWorker:
             return None
         return Refused(
             f"{item.label} waited over {APPROVED_WAIT_S:g} s for {self.unit.name}, so"
-            " it was not sent and did not run: call it again once bench_status shows"
-            f" {self.unit.name} ready; a marked tool asks the user by itself"
+            " it was not sent and did not run. If it's still wanted, call it again once"
+            f" bench_status shows {self.unit.name} ready; a marked tool asks the user"
+            " by itself"
         )
 
     def _check_health(

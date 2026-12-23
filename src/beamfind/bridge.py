@@ -143,8 +143,8 @@ STOPPED = "Beamfind was away and a turn-off came after this call"
 GONE = "Beamfind can't be reached any more"
 FULL = "Beamfind is away and too much is already waiting for it"
 NOT_SENT = (
-    ", so this call was not sent and did not run. Call it again once bench_status"
-    " answers; a marked tool asks the user by itself."
+    ", so this call was not sent and did not run. If it's still wanted, call it again"
+    " once bench_status answers; a marked tool asks the user by itself."
 )
 STILL_OFF = " bench_safe and the off tools are still passed on."
 OFF_NOT_SENT = f"{GONE}, so this turn-off was NOT sent: stop it at the panel"
