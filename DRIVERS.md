@@ -452,6 +452,28 @@ Anything else counts as not plugged in. The port says nothing about what is behi
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
 accepts, so setup can show proposed limits.
 
+### Declare the identity sequence
+
+`identity_sequence` states everything the family sends to learn who an instrument is, so that setup can
+ask one that isn't in the bench file yet. No setup tool uses it so far. With `None`, the default, each
+connection asks `*IDN?` once and setup can't identify the instrument.
+
+- `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
+- `opening` is what opening the link sends by itself, in the words the transport reports it by. For a
+  serial family that's the `clear_byte` in its `line_framing`.
+- `again_after` lists the errors after which `*IDN?` is sent once more. Each must mean that the spoiled
+  reply was read to its end.
+- `error_list` and `read_errors` empty the error list afterwards. Use them only if identifying leaves an
+  error there that the next connection would report. A family whose connection empties an error list for
+  that reason must declare it.
+
+**Setup and an ordinary connection must send the same.** An `identify` or `read_identity` of the family's
+own must ask through `ask_identity`. If the family overrides `open_transport`, override
+`transport_to(node, settings)` too, and build the transport in one function that both call. If it overrides
+`check_identity`, override `found_identity` too, which reads the same reply with no bench file entry.
+`check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
+inherits, so declare it again. Add the family to `tests/test_first_contact.py`.
+
 ### Implement the hooks
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
