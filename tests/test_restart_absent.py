@@ -1,5 +1,7 @@
-"""What the check before a restart makes of an instrument that can't be reached."""
+"""What the check before a restart makes of an instrument that can't be reached, and of
+a generator, which it reads again."""
 
+import math
 import time
 from contextlib import asynccontextmanager
 from functools import partial
@@ -253,3 +255,43 @@ async def test_an_instrument_that_cannot_be_reached_is_let_through_and_named(
         line = f"{name}: hasn't been reached since {found} ({why}). This check doesn't"
         line += f" try again. {outputs}"
         assert restarted.structured_content["unreached"] == [line]
+
+
+@pytest.mark.parametrize(
+    ("happens", "sent", "said"),
+    [
+        ("turned on", ["OUTPut1?"], "afg CH1 last read on: afg_status"),
+        ("one reply lost", ["OUTPut1?", "*IDN?"], "afg CH1 unknown, since it could"),
+        ("no replies", ["OUTPut1?", "*IDN?"], "so only bench_safe turns it off"),
+        ("a stop waits", [], "afg CH1 unknown, since it could"),
+        ("unplugged", [], "afg: hasn't been reached since"),
+    ],
+)
+async def test_a_generator_that_last_read_off_is_read_again(
+    bench, monkeypatch, happens, sent, said
+):
+    async with bench.serving() as b:
+        sim, worker = b.sims["afg"], b.app.workers["afg"]
+        assert worker.state.snapshot["channels"]["CH1"]["live"] == "off"
+        received, handle = [], sim.handle
+        unheard = {"one reply lost": 1, "no replies": math.inf}.get(happens, 0)
+
+        def hear(message):
+            received.append(message.decode().strip())
+            if len(received) > unheard:
+                handle(message)
+
+        monkeypatch.setattr(sim, "handle", hear)
+        if happens == "turned on":
+            b.press_on("afg")
+        elif happens == "a stop waits":
+            monkeypatch.setattr(worker, "_turn_off_waiting", lambda: True)
+        elif happens == "unplugged":
+            sim.gone = True
+        answer = await daemon.idle_answer(b.app, drain=True)
+        monkeypatch.undo()
+        # Nothing was written, and only an unplugged generator is let through.
+        assert received[:2] == sent and all(m.endswith("?") for m in received)
+        assert answer["idle"] is b.app.draining is (happens == "unplugged")
+        lines = answer["unreached"] if answer["idle"] else answer["reasons"]
+        assert said in "\n".join(lines), lines
