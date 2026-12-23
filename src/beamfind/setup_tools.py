@@ -1698,7 +1698,7 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
                 " restarts.",
                 next_step="call bench_restart, then add it",
             )
-        if not loaded[0]:
+        if cls.model not in _claimed_by(app, device.vid, device.pid):
             raise ToolError(
                 f"{UNCHANGED} Beamfind hasn't loaded the {cls.model} driver yet, so it"
                 " can't ask the instrument who it is.",

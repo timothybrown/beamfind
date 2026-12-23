@@ -61,6 +61,16 @@ class Mine(TekMSO2000Family):
     model = "mine"
 """
 
+ASKS_AS_THE_SUPPLY_DOES = """\
+from beamfind.instruments.base import IdentitySequence
+from beamfind.instruments.keithley2230 import Keithley2230
+
+
+class Mine(Keithley2230):
+    model = "mine"
+    identity_sequence = IdentitySequence()
+"""
+
 
 def says(*fields):
     """An instrument that answers ``*IDN?`` with ``fields``. With none it's silent."""
@@ -609,6 +619,13 @@ async def test_an_add_that_isnt_what_the_instrument_says_is_refused(
         await settle(app)
         if asked:
             await identify(client, "2-1")
+        else:  # through a driver that came since the start, for the same USB IDs
+            folder = path.parent / "instruments"
+            folder.mkdir()
+            (folder / "mine.py").write_text(ASKS_AS_THE_SUPPLY_DOES)
+            refused = await edit(client, "supply2", after={**NEW, "driver": "mine"})
+            assert refused.is_error and "bench_restart" in text(refused)
+            assert new.received == []
         three = await table(client, "supply")  # a three-channel model's
         for wrong, *named in (
             ({"instrument_serial": "7000002"}, "'7000002'", "7000001"),
