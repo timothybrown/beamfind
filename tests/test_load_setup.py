@@ -103,7 +103,7 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
             reply = f"OWON,{model},{serial},FV:V1.5.0"
             found = {"driver": "owon_oel", "line": line, "reply": reply, "at": 0.0}
             found |= more
-            record.begin(cable, lambda: None)
+            record.begin(cable, lambda: None, again=True)  # whatever was there
             record.settle(cable, record.entry(cable, "found", **found))
 
         call = (
