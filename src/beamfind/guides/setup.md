@@ -69,7 +69,8 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    - The result's `add` has the driver, cable, line settings and serial number to
      copy into `after`. Have the user compare the serial number with the
      instrument's label. If there was no answer, ask the user to read the baud
-     rate and the other line settings in the instrument's menu again, and call
+     rate and the other line settings in the instrument's menu again, **then close
+     the menu, since an open one can keep it from answering,** and call
      `bench_identify_port` with those. Each call needs another approval. Never try
      a list of speeds. For a load the settings are fixed, so check its panel
      instead.

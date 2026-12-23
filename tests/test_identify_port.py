@@ -304,6 +304,7 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         if outcome == "no_answer":
             advice = "again with the menu's" if meter else "set the instrument to match"
             assert advice in asked["reason"] and asked["add"] is None
+            assert "close its menu" in asked["reason"]
         elif outcome == "not_usable":
             assert "off and on" in asked["reason"] and "type" not in asked["reason"]
         elif change == "OEL8511":

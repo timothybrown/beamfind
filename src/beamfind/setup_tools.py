@@ -1114,7 +1114,8 @@ class _OnPort:
         return (
             "Ask the user whether it's switched on, whether it's on this cable, and what"
             f" its menu gives for the baud rate and the other line settings. {differs}"
-            " Never try a list of speeds: each call needs the user's approval."
+            " If nothing differs, have the user close its menu, since an open one can keep"
+            " it from answering, and ask it again. Never try a list of speeds: each call needs the user's approval."
         )
 
     @property
