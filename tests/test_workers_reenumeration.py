@@ -27,9 +27,10 @@ from beamfind.app import App
 from beamfind.config import load_bench
 from beamfind.instruments.base import Driver, ModelRow, ToolError, check_driver
 from beamfind.instruments.keithley2230 import Keithley2230
-from beamfind.journal import Journal
+from beamfind.journal import Journal, JournalError
 from beamfind.leases import UNUSABLE_FILE
 from beamfind.scope.incident import (
+    HANG_RECOVERY,
     REENUMERATION_NEXT_STEP,
     REENUMERATION_POLL_S,
     REENUMERATION_WAIT_S,
@@ -208,14 +209,15 @@ class Rig:
             usb=SysfsUsb(self.sysfs.root),
         )
 
-    def plug(self, *, devnum: int) -> None:
+    def plug(self, *, devnum: int, usb_path: str = USB_PATH) -> None:
         vid, pid, serial = self.ids
-        self.sysfs.add(0, USB_PATH, vid=vid, pid=pid, serial=serial, devnum=devnum)
+        self.sysfs.add(0, usb_path, vid=vid, pid=pid, serial=serial, devnum=devnum)
 
-    def power_cycle(self, *, devnum: int) -> None:
-        """Off and on again: a new devnum, every old link dead, any hang over."""
+    def power_cycle(self, *, devnum: int, usb_path: str = USB_PATH) -> None:
+        """Off and on again: a new devnum (or a move to ``usb_path``), every old
+        link dead, any hang over."""
         self.sysfs.remove(0, USB_PATH)
-        self.plug(devnum=devnum)
+        self.plug(devnum=devnum, usb_path=usb_path)
         self.scope.link += 1
         self.scope.hung = False
 
@@ -247,6 +249,7 @@ class Rig:
             raise self.fail_opens.pop(0)
         devnum = int(self.sysfs.attribute(node.usb_path, "devnum"))
         link = ScopeLink(self.scope, devnum, self.driver.idn_reply())
+        link.usb_path = node.usb_path
         if self.gone_after_open:
             self.scope.link += 1
         return link
@@ -490,10 +493,15 @@ async def test_power_cycle_after_a_failed_probe_gets_one_probe(make_rig):
     assert "set-up failed" in str(refusal) + "".join(refusal.__notes__)
     await rig.refused()  # ...and devnum 8 isn't probed again
     assert rig.since(mark, "open") == [("open", 7), ("open", 8)]
+    # One notice stands, on the latest probe, until the scope is back.
+    state = rig.worker.state
+    [notice] = [n for n in state.notices if n.startswith(HANG_RECOVERY)]
+    assert "devnum 8" in notice
     # The next power cycle gets its own one probe.
     del rig.driver.hooks["on_connect"]
     rig.power_cycle(devnum=9)
     assert await rig.run(query("source.voltage")) == "5"
+    assert not [n for n in state.notices if n.startswith(HANG_RECOVERY)]
     assert rig.since(mark, "open") == [("open", 7), ("open", 8), ("open", 9)]
     assert rig.writes() == [(USB_PATH, "0"), (USB_PATH, "1")]  # still only once
 
@@ -580,11 +588,19 @@ async def test_startup_takes_the_bench_serial_as_discovery_does(make_rig):
 
 
 @pytest.mark.parametrize(
-    "field, value",
-    [("serial", "C000001"), ("pid", "0399"), ("devnum", 8), ("usb_path", "3-2.9")],
+    "changes, there",
+    [
+        ({"serial": "C000001"}, False),
+        ({"pid": "0399"}, False),
+        ({"devnum": 8}, False),
+        ({"usb_path": "3-2.9"}, False),
+        # The bench file named another scope then, and that one is still plugged in.
+        ({"serial": "C000001", "usb_path": "3-2.9"}, True),
+    ],
+    ids=["serial", "pid", "devnum", "usb_path", "another scope"],
 )
 async def test_startup_leaves_a_device_that_isnt_the_journals_alone(
-    make_rig, field, value
+    make_rig, changes, there
 ):
     rig = make_rig()
     record = {
@@ -594,7 +610,10 @@ async def test_startup_leaves_a_device_that_isnt_the_journals_alone(
         "serial": "C000000",
         "devnum": 7,
     }
-    rig.journal.reauthorize_started("scope", **record | {field: value})
+    record |= changes
+    if there:
+        rig.sysfs.add(1, **record)
+    rig.journal.reauthorize_started("scope", **record)
     await rig.initialize()
     assert rig.writes() == []
     assert rig.journal.reauthorize_pending("scope") is None
@@ -805,9 +824,13 @@ async def test_a_probe_counts_against_the_link_it_opened(make_rig, monkeypatch):
     assert rig.since(mark, "open", "send") == [("open", 9), ("send", "*IDN?")]
 
 
-async def test_a_probe_on_a_link_that_isnt_reset_sends_nothing(make_rig, monkeypatch):
+@pytest.mark.parametrize("read", [True, False], ids=["the hung devnum", "unread"])
+async def test_a_probe_on_a_link_that_isnt_reset_sends_nothing(
+    make_rig, monkeypatch, read
+):
     """A poll sees a reset link, but the link the probe opens reads as the hung
-    connection's devnum: nothing is sent on it, and it isn't counted as probed."""
+    connection's devnum, or can't be read: nothing is sent on it, and it isn't
+    counted as probed."""
     rig = make_rig()
     rig.refuse_writes = True
     await rig.initialize()
@@ -819,7 +842,9 @@ async def test_a_probe_on_a_link_that_isnt_reset_sends_nothing(make_rig, monkeyp
         patch.setattr(
             SysfsUsb,
             "device_at",
-            lambda usb, usb_path: replace(real(usb, usb_path), devnum=7),
+            lambda usb, usb_path: (
+                replace(real(usb, usb_path), devnum=7) if read else None
+            ),
         )
         await rig.refused()
     assert rig.since(mark, "send") == [("send", "VOLTAGE?")]
@@ -876,15 +901,18 @@ async def test_a_failed_scan_without_a_baseline_never_counts_as_a_reset_link(
     """The connection's link couldn't be read as it opened, and the incident's scan
     of the USB devices fails (which ``Path.glob`` reads as no devices at all):
     nothing is re-authorized, and the device a later poll finds is taken as the
-    dead link, not a reset one. A power cycle still ends the quarantine."""
+    dead link, not a reset one, though an earlier connection was on another devnum.
+    A power cycle still ends the quarantine."""
     rig = make_rig()
+    await rig.initialize()
+    rig.power_cycle(devnum=8)
     with monkeypatch.context() as patch:
 
         def unreadable(usb, usb_path):
             raise OSError(errno.EIO, "a sysfs read failed")
 
         patch.setattr(SysfsUsb, "device_at", unreadable)
-        await rig.initialize()
+        assert await rig.run(query("source.voltage")) == "5"
     devices = rig.sysfs.root / "bus" / "usb" / "devices"
     scandir = os.scandir
 
@@ -901,14 +929,21 @@ async def test_a_failed_scan_without_a_baseline_never_counts_as_a_reset_link(
     assert rig.since(mark, "open", "send") == [("send", "VOLTAGE?")]
     await rig.refused()
     assert rig.since(mark, "open", "send") == [("send", "VOLTAGE?")]
-    rig.power_cycle(devnum=8)
+    rig.power_cycle(devnum=9)
     assert await rig.run(query("source.voltage")) == "5"
 
 
-async def test_a_different_device_on_the_node_gets_nothing_sent(make_rig, monkeypatch):
-    """The node the probe opens turns out to belong to another instrument (a 2230
-    plugged in where the scope was): its IDs and serial aren't the scope's, so
-    nothing is sent to it."""
+@pytest.mark.parametrize(
+    "vid, pid, serial",
+    [("05e6", "2230", "1234567"), ("0699", "03a4", "C000001")],
+    ids=["a 2230", "another scope"],
+)
+async def test_a_different_device_on_the_node_gets_nothing_sent(
+    make_rig, monkeypatch, vid, pid, serial
+):
+    """The node the probe opens turns out to belong to another instrument, plugged in
+    where the scope was: its IDs or its serial aren't the scope's, so nothing is sent
+    to it, and it isn't kept open."""
     rig = make_rig()
     rig.refuse_writes = True
     await rig.initialize()
@@ -920,13 +955,64 @@ async def test_a_different_device_on_the_node_gets_nothing_sent(make_rig, monkey
     def another_device_on_the_node():
         assert open_transport().devnum == 8
         rig.sysfs.remove(0, USB_PATH)
-        rig.sysfs.add(0, USB_PATH, vid="05e6", pid="2230", serial="1234567", devnum=9)
-        return ScopeLink(other, 9, "KEITHLEY,MODEL 2230,1234567,1.0")
+        rig.sysfs.add(0, USB_PATH, vid=vid, pid=pid, serial=serial, devnum=9)
+        return ScopeLink(other, 9, "its *IDN? is never asked")
 
     monkeypatch.setattr(rig.worker, "_open_transport", another_device_on_the_node)
     refusal = await rig.refused()
-    assert [event for event in other.events if event[0] == "send"] == []
-    assert "05e6:2230" in str(refusal)
+    assert other.events == [("open", 9), ("close",)]
+    assert f"{vid}:{pid}, serial '{serial}'" in str(refusal)
+
+
+@pytest.mark.parametrize(
+    "usb_path, devnum",
+    [(USB_PATH, 8), ("1-4", 7)],
+    ids=["power-cycled", "moved to another bus"],
+)
+async def test_a_link_already_reset_is_probed_without_reauthorizing(
+    make_rig, usb_path, devnum
+):
+    """The scope hangs, and is power-cycled or moved to another bus, where devnums
+    are counted apart, before the incident looks for it. Its link is a reset one
+    already, so nothing is written to the device, and the link gets its probe."""
+    rig = make_rig()
+    await rig.initialize()
+    recover = rig.driver.recover
+
+    def reset_first(ctx, error):
+        rig.power_cycle(devnum=devnum, usb_path=usb_path)
+        return recover(ctx, error)
+
+    rig.driver.recover = reset_first
+    mark = len(rig.events)
+    error = await rig.hang()
+    assert rig.writes() == []
+    assert rig.since(mark, "open") == [("open", devnum)]
+    assert rig.worker.state.health is Health.OK
+    assert "it has re-enumerated since" in error.fault.tried
+
+
+@pytest.mark.parametrize("record", ["reauthorize_started", "reauthorize_finished"])
+async def test_a_journal_that_fails_leaves_the_scope_a_way_back(
+    make_rig, monkeypatch, record
+):
+    """The journal can't record a re-authorization's start, so nothing is written to
+    the device: a run that died half-way would leave it deauthorized with no record.
+    Or it can't record the end. Either way the incident goes on, and a power cycle
+    ends it."""
+    rig = make_rig()
+    rig.scope.recovers = False
+    await rig.initialize()
+
+    def fails(*args, **kwargs):
+        raise JournalError("the disk is full")
+
+    monkeypatch.setattr(rig.journal, record, fails)
+    await rig.hang()
+    written = [(USB_PATH, "0"), (USB_PATH, "1")]
+    assert rig.writes() == ([] if record == "reauthorize_started" else written)
+    rig.power_cycle(devnum=8)
+    assert await rig.run(query("source.voltage")) == "5"
 
 
 @pytest.mark.parametrize("inline", [True, False], ids=["inline", "later-call"])

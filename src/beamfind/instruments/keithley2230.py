@@ -5788,12 +5788,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return "; ".join(parts)
 
     def _prepare_cap(
-        self, ctx: SequenceContext, name: str, channel: dict[str, Any]
+        self, ctx: SequenceContext, name: str, snap: dict[str, Any]
     ) -> None:
         """output_on's managed cap on ``name``, as at connect (brief step 6): written only
         where none is installed, so never loosened, then read back; a readback that
         differs refuses (ToolError). A cap installed before is kept. The cap is the
         bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
+        channel = snap["channels"][name]
         bench, _ = self._limit(name)
         limit = cap_volts(bench)
         cap, cap_on = channel["vlimit"], channel["vlimit_on"]
@@ -5801,7 +5802,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return
         self._select(ctx, name)
         master = _bit(ctx.query("output.state"))
-        live = channel["live"] = self._channel_live(ctx, master)
+        live = self._channel_live(ctx, master)
+        self._read_again(snap, name, live, master)
         if live != "off":
             raise ToolError(
                 f"{name}'s cap wasn't written because the channel reads {live}",
@@ -5809,7 +5811,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 command="VOLTAGE:LIMIT",
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
-        self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
+        try:
+            self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
+        except _CapEnableRefused as e:
+            self._read_again(snap, name, e.live, e.master)
+            raise
         self._notice(
             ctx,
             f"{name} cap {_cap_text(cap, cap_on)} → {_cap_text(channel['vlimit'], True)}",
@@ -6014,7 +6020,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     # Paired members' caps aren't Beamfind's (design §7).
                     for name in self._outputs(self._combine):
                         if self._managed(name):
-                            self._prepare_cap(ctx, name, snap["channels"][name])
+                            self._prepare_cap(ctx, name, snap)
                     snap = self._mark_unknown(ctx, snap, carriers)
                     for name in self.layout.channels:
                         if name in carriers:
