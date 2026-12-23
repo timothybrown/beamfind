@@ -295,9 +295,10 @@ class ScannedDevice(ScannedNode):
 
 class CableToAsk(ToolInput):
     """A USB-serial cable as bench_scan gives it. bench_identify_port refuses it once any
-    of this has changed, so the prompt names the cable that is opened."""
+    of this has changed, so the prompt names the cable that is opened. Its name comes
+    last, where a small window shows it: it's what tells a user that this is something
+    else, such as a microcontroller board."""
 
-    name: StrictStr = Field(description="What the cable calls itself over USB")
     vid: UsbId
     pid: UsbId
     usb_serial: Annotated[StrictStr, AfterValidator(_one_line)] | None = Field(
@@ -305,6 +306,7 @@ class CableToAsk(ToolInput):
     )
     usb_path: UsbPort
     devnum: StrictInt = Field(ge=1, description="It changes when it's plugged in again")
+    name: StrictStr = Field(description="What the cable calls itself over USB")
 
 
 @dataclass(frozen=True)
