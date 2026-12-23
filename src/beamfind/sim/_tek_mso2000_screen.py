@@ -11,7 +11,7 @@ from collections.abc import Mapping
 import numpy as np
 
 SIZE = (480, 234)  # the display's resolution (bench 2026-12-13 13:33Z)
-LEFT, TOP, WIDE, HIGH = 26, 18, 440, 192  # the graticule: 10 by 8 divisions
+LEFT, TOP, WIDE, HIGH = 20, 18, 440, 192  # the graticule: 10 by 8 divisions
 DIVISION = HIGH // 8
 BACKGROUND, GRID = (12, 14, 20), (52, 56, 66)
 AXIS, TEXT = (92, 98, 112), (170, 176, 190)
@@ -21,45 +21,15 @@ COLOURS = {
     "CH3": (255, 104, 196),
     "CH4": (104, 226, 128),
 }
-LINE = (168, 148, 255)
-# Each character's seven rows of five dots, the leftmost dot the high bit.
-FONT = {
-    key: tuple(int(row, 32) for row in rows)
-    for key, rows in {
-        "0": "ehjlphe",
-        "1": "4c4444e",
-        "2": "eh1248v",
-        "3": "v2421he",
-        "4": "26aiv22",
-        "5": "vgu11he",
-        "6": "68guhhe",
-        "7": "v124888",
-        "8": "ehhehhe",
-        "9": "ehhf12c",
-        ".": "00000cc",
-        "/": "01248g0",
-        "A": "ehhvhhh",
-        "C": "ehggghe",
-        "D": "shhhhhs",
-        "E": "vgguggv",
-        "H": "hhhvhhh",
-        "I": "e44444e",
-        "L": "ggggggv",
-        "M": "hrllhhh",
-        "S": "fgge11u",
-        "T": "v444444",
-        "U": "hhhhhhe",
-        "V": "hhhhha4",
-        "d": "11djhhf",
-        "i": "40c444e",
-        "m": "00qllhh",
-        "n": "00mphhh",
-        "s": "00fge1u",
-        "u": "00hhhjd",
-        "v": "00hhha4",
-        " ": "0000000",
-    }.items()
-}
+# Each character, then its seven rows of five dots in base 32, the leftmost dot the
+# high bit.
+GLYPHS = (
+    "0ehjlphe 14c4444e 2eh1248v 3v2421he 426aiv22 5vgu11he 668guhhe 7v124888 "
+    "8ehhehhe 9ehhf12c .00000cc /01248g0 Aehhvhhh Cehggghe Dshhhhhs Evgguggv "
+    "Hhhhvhhh Ie44444e Lggggggv Mhrllhhh Sfgge11u Tv444444 Uhhhhhhe Vhhhhha4 "
+    "d11djhhf i40c444e m00qllhh n00mphhh s00fge1u u00hhhjd v00hhha4"
+)
+FONT = {g[0]: [int(row, 32) for row in g[1:]] for g in GLYPHS.split()} | {" ": []}
 
 
 def png(width: int, height: int, rgb: bytes) -> bytes:
@@ -90,32 +60,22 @@ def _write(pixels: np.ndarray, x: int, y: int, text: str, colour: tuple) -> int:
     return x
 
 
-def _trace(
-    pixels: np.ndarray, samples: np.ndarray, zero: float, scale: float, colour: tuple
-) -> None:
-    """Each column from the lowest to the highest of its samples, joined to the one
-    before. ``zero`` is the row of a sample of 0, and ``scale`` rows a unit."""
-    starts = np.arange(WIDE) * samples.size // WIDE
-    lows = np.minimum.reduceat(samples, starts).astype(float)
-    highs = np.maximum.reduceat(samples, starts).astype(float)
-    before = slice(None, -1)
-    joined_low = np.minimum(lows[1:], highs[before])
-    joined_high = np.maximum(highs[1:], lows[before])
-    lows[1:], highs[1:] = joined_low, joined_high
-    for x, (low, high) in enumerate(zip(lows, highs, strict=True), LEFT):
-        top, bottom = round(zero - high * scale), round(zero - low * scale)
+def _trace(pixels: np.ndarray, codes: np.ndarray, levels: int, colour: tuple) -> None:
+    """Each column from its lowest code to its highest, ``levels`` a division up from
+    the centre. The code it shares with the next column joins the two."""
+    edges = np.arange(WIDE + 1) * (codes.size - 1) // WIDE
+    zero, scale = TOP + HIGH / 2, DIVISION / levels
+    for x in range(WIDE):
+        part = codes[edges[x] : edges[x + 1] + 1]
+        top, bottom = round(zero - part.max() * scale), round(zero - part.min() * scale)
         if bottom >= TOP and top <= TOP + HIGH:  # else it is off the screen
-            pixels[max(top, TOP) : min(bottom, TOP + HIGH) + 1, x] = colour
+            pixels[max(top, TOP) : min(bottom, TOP + HIGH) + 1, LEFT + x] = colour
 
 
 def draw(
-    traces: Mapping[str, tuple[np.ndarray, str]],
-    lines: Mapping[str, np.ndarray],
-    time_text: str,
-    levels: int,
+    traces: Mapping[str, tuple[np.ndarray, str]], time_text: str, levels: int
 ) -> bytes:
-    """``traces``: each channel's codes, ``levels`` a division up from the centre, and
-    its scale. ``lines``: each digital line's 0s and 1s. An empty screen has neither."""
+    """``traces``: each channel's codes, ``levels`` a division, and its scale."""
     width, height = SIZE
     pixels = np.empty((height, width, 3), dtype=np.uint8)
     pixels[:] = BACKGROUND
@@ -127,13 +87,9 @@ def draw(
     pixels[TOP + HIGH // 2, LEFT : right + 1 : 2] = AXIS
     pixels[TOP : bottom + 1 : 2, LEFT + WIDE // 2] = AXIS
     _write(pixels, LEFT, 5, "SIMULATED", TEXT)
+    _write(pixels, right - 6 * len(time_text), 5, time_text, TEXT)
     x = LEFT
     for name, (codes, scale) in traces.items():
-        _trace(pixels, codes, TOP + HIGH / 2, DIVISION / levels, COLOURS[name])
+        _trace(pixels, codes, levels, COLOURS[name])
         x = _write(pixels, x, bottom + 10, f"{name} {scale}/div", COLOURS[name]) + 12
-    for i, (name, bits) in enumerate(reversed(lines.items())):
-        zero = bottom - 3 - 12 * i
-        _trace(pixels, bits, zero, 7, LINE)
-        _write(pixels, 4, zero - 7, name, LINE)
-    _write(pixels, right - 6 * len(time_text), 5, time_text, TEXT)
     return png(width, height, pixels.tobytes())

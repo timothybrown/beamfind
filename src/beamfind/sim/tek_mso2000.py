@@ -485,9 +485,9 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Screenshot details: the PNG is the sim's own drawing, not the scope's"
-        " layout: a graticule, the channels and lines that are on, as the record on"
-        " screen holds them, and their scales. Nothing else that the scope shows is"
-        " on it. HARDCopy START in"
+        " layout: a graticule and the channels that are on, as the record on screen"
+        " holds them, with their scales. Nothing else that the scope shows is on it,"
+        " digital lines included. HARDCopy START in"
         " BMP or TIFF isn't modelled: the sim raises SimNotModelled. Not yet settled"
         " on the bench."
     ),
@@ -1224,7 +1224,7 @@ def _plain(value: float, unit: str) -> str:
     """A scale as a person writes it, such as 500 mV, in ASCII."""
     for size, prefix in ((1, ""), (1e-3, "m"), (1e-6, "u")):
         if value >= size * (1 - 1e-9):
-            return f"{value / size:.4g} {prefix}{unit}"
+            return f"{value / size:.6g} {prefix}{unit}"
     return f"{value / 1e-9:.4g} n{unit}"
 
 
@@ -3326,14 +3326,12 @@ class SimMSO2000(SimDevice):
         call.keyword("START")
         if self.image_format != "PNG":
             raise self._not_modelled(f"HARDCopy START in {self.image_format}")
-        self.last_screen = self._draw_screen()
-        return self.last_screen
+        return self._draw_screen()
 
     def _draw_screen(self) -> bytes:
         """The record on screen, as acquired: ten divisions about its centre."""
         record, tdiv = self.record, self.time_scale
         traces: dict[str, tuple[np.ndarray, str]] = {}
-        lines: dict[str, np.ndarray] = {}
         if record is not None and record.complete:
             tdiv = record.time_scale
             half = PRE_DIVS * tdiv
@@ -3344,18 +3342,7 @@ class SimMSO2000(SimDevice):
                     cut = round(codes.size * beyond / 2)
                     scale = _plain(record.settings[name].scale, "V")
                     traces[name] = codes[cut : codes.size - cut], scale
-            if (digital := record.digital) is not None:
-                words = np.frombuffer(self._record_codes(record, "DIG"), ">u4")
-                start = (record.delay - half - digital.xzero) / digital.dt
-                stop = start + 2 * half / digital.dt
-                shown = words[max(0, round(start)) : max(0, round(stop))]
-                if shown.size:
-                    lines = {
-                        name: (shown >> int(name[1:]) & 1).astype(np.int8)
-                        for name, line in self.lines.items()
-                        if line.on
-                    }
-        return draw(traces, lines, f"{_plain(tdiv, 's')}/div", LEVELS_PER_DIV[1])
+        return draw(traces, f"{_plain(tdiv, 's')}/div", LEVELS_PER_DIV[1])
 
 
 def simulator(

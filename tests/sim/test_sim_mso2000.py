@@ -900,11 +900,12 @@ def test_a_screenshot_shows_the_record_of_each_channel_thats_on(scope):
     """A newcomer's first picture is the demo's: it mustn't show another signal."""
     for name, position in (("CH1", 2.0), ("CH2", -2.0), ("CH3", 0.0)):
         state = scope.sim.channels[name]
-        state.on, state.scale, state.offset = name != "CH3", 0.5, 0.0
+        state.on, state.scale, state.offset = True, 0.5, 0.0
         state.position = position
         scope.sim.signals[name] = Signal("sine", 0.5, 25.0)  # one division up and down
     scope.sim.channels["CH4"].on = False
     scope.sim.acquire()
+    scope.sim.channels["CH3"].on = False
     scope.sim.signals["CH1"] = Signal()  # after the record: not in the picture
     scope.send("HARDCopy START")
     chunks = png_chunks(scope.read()[:-1])

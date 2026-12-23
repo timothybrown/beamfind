@@ -239,8 +239,8 @@ async def test_screenshot_image_content(bench):
         assert image.type == "image" and image.mime_type == "image/png"
         png = base64.b64decode(image.data, validate=True)
         assert png.startswith(PNG_SIGNATURE)
-        assert png == r.sim.last_screen
-        assert result.structured_content["bytes"] == len(r.sim.last_screen)
+        assert png == r.sim._draw_screen()
+        assert result.structured_content["bytes"] == len(png)
 
 
 async def test_capture_tools_over_mcp(bench):

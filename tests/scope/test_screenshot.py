@@ -46,9 +46,9 @@ async def screenshot(r, *, refusal=None):
         for k in ("taken_wall", "running", "trigger_state", "put_back")
     )
     assert image.type == "image" and image.mime_type == "image/png"
-    assert base64.b64decode(image.data, validate=True) == r.sim.last_screen
+    assert base64.b64decode(image.data, validate=True) == r.sim._draw_screen()
     data = result.structured_content
-    assert data["bytes"] == len(r.sim.last_screen)
+    assert data["bytes"] == len(base64.b64decode(image.data))
     return data
 
 
