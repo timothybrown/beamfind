@@ -1929,6 +1929,42 @@ def test_settle_waits_for_a_poll_due_during_generator_io(machine, monkeypatch):
     assert arm.watch.done_wall is not None
 
 
+def pending_count(machine, change):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    draw(machine, "roll_mode", 0.001)
+    draw(machine, "scope_screenshot")
+    assert machine.sim.numacq == 0 and any(a.complete for a in machine.sim.acquisitions)
+    if change in ("enable", "wait_before_stop"):
+        if change == "enable":
+            draw(machine, "scope_configure", {"run": False})
+        return "scope_configure", {"channels": {"CH2": {"enabled": True}}}
+    if change == "coupling":
+        return "command_set", "CH4:COUPLING AC"
+    return "scope_configure", {"run": True}
+
+
+@pytest.mark.parametrize("change", ["enable", "coupling", "run"])
+def test_change_before_the_first_count(machine, change):
+    name, arg = pending_count(machine, change)
+    draw(machine, name, arg)
+    if change != "enable":
+        draw(machine, "scope_configure", {"run": False})
+    check_extra_warning(machine, 0)
+
+
+@pytest.mark.parametrize("change", ["enable", "coupling", "run", "wait_before_stop"])
+def test_change_after_the_first_count(machine, change):
+    name, arg = pending_count(machine, change)
+    draw(machine, "advance", 1)
+    assert machine.sim.numacq > 0
+    if change == "wait_before_stop":
+        draw(machine, "scope_configure", {"run": False})
+    draw(machine, name, arg)
+    if change in ("coupling", "run"):
+        draw(machine, "scope_configure", {"run": False})
+    check_extra_warning(machine, 0)
+
+
 @pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
 def test_continuous_run_after_interrupting_a_panel_single(machine):
     draw(machine, "single_after_done")
@@ -1943,6 +1979,30 @@ def test_continuous_run_after_interrupting_a_panel_single(machine):
     (result,) = machine.observer.history.results
     machine.safety()
     assert result.count == 3 and result.warnings == ()
+
+
+@pytest.mark.parametrize("change", ["enable", "coupling", "run", "quiet"])
+def test_count_after_a_settled_zero_at_lease_end(machine, change):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "advance", 181)
+    assert machine.driver.stopped_single_wall is not None
+    if change == "quiet":
+        draw(
+            machine, "scope_configure", {"trigger": {"mode": "normal", "source": "CH4"}}
+        )
+    draw(machine, "scope_configure", {"run": True})
+    draw(machine, "advance", 4)
+    assert machine.sim.numacq == (0 if change == "quiet" else 1)
+    if change == "enable":
+        draw(machine, "scope_configure", {"run": False})
+        draw(machine, "scope_configure", {"channels": {"CH2": {"enabled": True}}})
+    else:
+        if change == "run":
+            draw(machine, "scope_configure", {"run": True})
+        else:
+            draw(machine, "command_set", "CH4:COUPLING AC")
+        draw(machine, "scope_configure", {"run": False})
+    check_extra_warning(machine, 0)
 
 
 def test_partial_panel_average_has_no_continuous_run_reset(machine):
@@ -1965,6 +2025,61 @@ def test_partial_panel_average_has_no_continuous_run_reset(machine):
     assert count in (1, 2)
     draw(machine, "scope_configure", {"acquisition": {"averages": 2}})
     check_extra_warning(machine, count)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "direct",
+        "configure",
+        "after_stop",
+        "run_again",
+        "quiet",
+        "observed",
+        "unchanged",
+        "restore",
+    ],
+)
+def test_completion_before_a_setting_change(machine, case):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    assert machine.driver.stopped_single_wall is not None
+    if case == "quiet":
+        draw(
+            machine, "scope_configure", {"trigger": {"mode": "normal", "source": "CH4"}}
+        )
+    draw(machine, "scope_configure", {"run": True})
+    draw(machine, "advance", 4)
+    assert machine.sim.running
+    assert any(a.complete for a in machine.sim.acquisitions) == (case != "quiet")
+    if case == "observed":
+        draw(machine, "scope_status")
+    if case in ("after_stop", "restore"):
+        draw(machine, "scope_configure", {"run": False})
+        assert not machine.sim.running and machine.sim.numacq == 1
+    mark = len(machine.tap.received)
+    if case == "configure":
+        draw(machine, "scope_configure", {"channels": {"CH2": {"enabled": True}}})
+    elif case == "run_again":
+        draw(machine, "scope_configure", {"run": True})
+    elif case == "after_stop":
+        draw(machine, "scope_configure", {"timebase": {"seconds_per_div": 0.001}})
+    elif case == "restore":
+        draw(machine, "scope_setup_restore")
+    elif case != "unchanged":
+        draw(machine, "command_set", "CH1:SCALE 0.5")
+    if case not in ("after_stop", "restore"):
+        draw(machine, "scope_configure", {"run": False})
+    # No setting looks for a completion first. A restore reads its status.
+    asked = machine.tap.received[mark:].count("ACQuire:NUMACq?")
+    assert (asked > 0) == (case == "restore")
+    if case != "unchanged":
+        # Only the read of the screen judges the count: too late, or equal.
+        check_extra_warning(machine, 1 if case == "restore" else 0)
+        return
+    machine.on_screen()
+    (result,) = machine.observer.history.results
+    machine.safety()
+    assert result.count == 1 and result.warnings == ()
 
 
 @pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
@@ -2012,12 +2127,43 @@ def test_lease_end_during_an_unfinished_single(machine, mode):
     draw(machine, "advance", 181)
     assert machine.driver.pending_arm is None
     assert not machine.sim.record.complete
+    assert any(a.complete for a in machine.sim.acquisitions) == (mode == "partial")
     draw(machine, "advance", 4)
     assert eligible(machine, "on_screen")
     machine.on_screen()
     (result,) = machine.observer.history.results
     assert result.warnings == (STOPPED_WARNING, COUNT_ZERO_WARNING)
     machine.safety()
+
+
+@pytest.mark.parametrize("machine", [ScopeNoTrouble, ScopeWithHangs], indirect=True)
+@pytest.mark.parametrize("case", ["signal", "quiet", "panel", "cut"])
+def test_watch_count_after_rearming(machine, case):
+    """The watch never asks for the count, though an earlier stop's warning stands."""
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "scope_configure", {"run": False})
+    draw(machine, "advance", 1)
+    old = machine.driver.stopped_single_wall
+    assert old is not None
+    draw(machine, "scope_arm", ["CH4"])
+    assert machine.driver.stopped_single_wall == old
+    if case == "signal":
+        draw(machine, "signal", True)
+    if case in ("panel", "cut"):
+        # Directed interruptions, including during post-trigger filling.
+        if case == "cut":
+            machine.signal(True)
+            machine.clock.sleep(0.1)
+        machine.sim.press_stop()
+        assert (machine.sim.record.trigger_t is not None) == (case == "cut")
+        machine.safety()
+    mark = len(machine.tap.received)
+    draw(machine, "advance", 181)
+    assert "ACQuire:NUMACq?" not in machine.tap.received[mark:]
+    assert machine.driver.pending_arm is None
+    assert machine.sim.record.complete == (case == "signal")
+    assert (machine.driver.stopped_single_wall == old) == (case != "quiet")
+    check_extra_warning(machine, 0)
 
 
 def test_watch_observes_a_completion_during_a_long_advance(machine):
@@ -2372,7 +2518,7 @@ def test_delayed_screen_after_completed_single_at_lease_end(machine, source):
     assert result.warnings == (COUNT_ZERO_WARNING,)
 
 
-@pytest.mark.parametrize("read", ["screen", None])
+@pytest.mark.parametrize("read", ["status", "screen", None])
 def test_panel_single_after_arm_cancellation(machine, read):
     machine.scope_arm(["CH4"])
     machine.safety()
@@ -2384,15 +2530,19 @@ def test_panel_single_after_arm_cancellation(machine, read):
     machine.advance(4)
     machine.safety()
     assert machine.sim.record.complete and machine.sim.numacq == 1
-    if read is None:
-        machine.panel_auto()  # the count drops to 0 before any read
+    if read == "status":
+        machine.scope_status()  # it shows the count, but doesn't judge it
+        machine.safety()
+        assert machine.driver.stopped_single_wall is not None
+    if read != "screen":
+        machine.panel_auto()  # the count drops to 0 before the screen is read
         machine.safety()
     assert eligible(machine, "on_screen")
     machine.on_screen()
     (result,) = machine.observer.history.results
     assert result.count == (1 if read == "screen" else 0)
     machine.safety()
-    assert (STOPPED_WARNING in result.warnings) == (read is None)
+    assert (STOPPED_WARNING in result.warnings) == (read != "screen")
 
 
 def check_extra_warning(machine, count):
@@ -2403,6 +2553,16 @@ def check_extra_warning(machine, count):
     zero = (COUNT_ZERO_WARNING,) * (count == 0)
     assert result.warnings == (STOPPED_WARNING, *zero)
     machine.safety()
+
+
+def test_unobserved_completion_before_a_panel_stop(machine):
+    draw(machine, "scope_capture", ["CH4"], 0, "error")
+    draw(machine, "roll_mode", 0.001)
+    draw(machine, "scope_screenshot")
+    draw(machine, "command_set", "CH1:SCALE 0.5")
+    draw(machine, "panel", "press_run")
+    assert [a.complete for a in machine.sim.acquisitions] == [False, True, False]
+    check_extra_warning(machine, 0)
 
 
 @pytest.mark.parametrize("auto", [False, True])
@@ -2538,7 +2698,7 @@ def test_restart_keeps_the_screen_and_opens_a_new_connection(machine):
 
 
 @pytest.mark.parametrize("link", ["replug", "hang"])
-def test_running_single_across_a_link_reset(link):
+def test_running_single_across_usb_replug(link):
     bench = ScopeWithHangs()
     try:
         bench.start()

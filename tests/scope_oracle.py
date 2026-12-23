@@ -18,7 +18,7 @@
 16. Transfer and restore byte requests are covered by a synced busy marker, cleared afterwards unless the process died.
 17. A pending arm admits only its own sequence, its fetch, exact cancel, lease-end cleanup, framing and screenshot settings.
 18. After a short or timed-out read, further I/O requires a reset connection.
-19. Fresh results require supported acquisition and trigger modes, and reused results warn of an unfinished Single stopped by Beamfind. The warning may outlast a later whole record, until a fresh capture.
+19. Fresh results require supported acquisition and trigger modes, and reused results warn of an unfinished Single stopped by Beamfind, across a replug too. The warning may outlast a later whole record, until a fresh capture.
 """
 
 import re
@@ -2280,28 +2280,38 @@ class _Transcript:
             )
 
     def _stopped_single(self, count_read: _Command) -> tuple[bool, bool]:
-        """Whether the last acquisition on this link is a Single Beamfind cut short on
-        it, which needs the warning, and whether the warning may stand: it can outlast
-        a later whole record or a reconnection, until a fresh capture. A Single runs
-        on through a link reset, but not a power cycle."""
+        """Whether the last acquisition is a Single Beamfind cut short, which needs the
+        warning, and whether the warning may stand: it can outlast a later whole
+        record, until a fresh capture. A Single runs on through a link reset or a
+        replug, and the need for the warning outlasts one once Beamfind has read the
+        scope stopped. A power cycle ends the Single and the need for the warning, but
+        the warning may still stand."""
         fresh = self._fresh_records()
         single = needed = allowed = False
+        cut = None  # the link of the last Single cut short
         for index, connection, event in self.events:
             if index >= count_read.index:
                 break
             here = connection == count_read.connection
             if event.kind == "run":
                 single = event.detail["single"]
-            elif event.kind == "power_cycle":
-                single = False
+            elif event.kind in {"power_cycle", "reset"}:
+                single = needed = False
+                cut = None
             elif event.kind == "stop" and event.detail["origin"] == "remote":
                 record = self.records.get(event.detail["record"])
                 if single and record is not None and not record.complete:
                     needed |= here
                     allowed = True
+                    cut = connection
             elif event.kind == "acquisition" and event.detail["complete"]:
-                needed &= not here
+                needed = False
+                cut = None
                 allowed &= event.detail["id"] not in fresh
+            elif event.kind == "command" and connection == cut:
+                command = self.commands[event.detail["seq"]]
+                if command.has("ACQUIRE:STATE?") and not command.lost:
+                    needed |= _value(self.replies.get(command.seq)) == "0"
         return needed, allowed
 
     def _fresh_records(self) -> set[int]:

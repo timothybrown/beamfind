@@ -108,6 +108,19 @@ async def caught_up(r, kind="watch"):
     attribute(r, kind)
 
 
+async def cleaned_up(r, said=None):
+    """The watch has stopped the scope and put its mode back, and ``said`` so, or its
+    notice does."""
+    if said is None:
+        r.clock.sleep(0.25)
+        await caught_up(r, "lease_end")
+        status = await r.client.call_tool("scope_status", {})
+        said = " ".join(status.structured_content["notes"])
+    assert LEASE_ENDED in said and STOPPED_NOTICE in said, said
+    assert r.driver.pending_arm is None
+    assert not r.sim.running and r.sim.trigger_mode == "AUTO"
+
+
 async def armed(r):
     data = await arm(r)
     assert r.worker.background_scheduled(KEY)
@@ -675,29 +688,25 @@ async def test_lease_end_disarms_with_notice(bench):
         assert r.store.list() == []
 
 
-@pytest.mark.parametrize(
-    "then",
-    ["poll", "polled", "polled, leased again", "fetch", "fetch, saved late"],
-)
-async def test_lease_gone_as_the_arm_returns(bench, then):
+@pytest.mark.parametrize("polled", ["after", "before", "before, leased again"])
+async def test_lease_gone_as_the_arm_returns(bench, polled):
     """The arm's lease ends between its last item and its call's return, which says
-    so, even if another began. The watch's first poll stops the scope, before the
-    return or after a fetch that couldn't send its STOP, its setup not saved."""
+    so, even if another began. The watch's first poll stops the scope, whether it
+    comes after the return or just before it."""
     async with bench() as r:
-        finished, services = r.worker._finished, r.driver.services
-        save, polled = r.driver.setups.save, []
+        finished, services, seen = r.worker._finished, r.driver.services, []
 
         def released(*args, **kwargs):
             finished(*args, **kwargs)
             r.app.leases.release(["scope"], r.session.token)
-            if then == "polled, leased again":
+            if polled == "before, leased again":
                 r.app.leases.touch("scope", r.session.token, "another lease")
 
         def holds_lease(*args):
             held = services.holds_lease(*args)
-            if then.startswith("polled") and not polled:
+            if polled != "after" and not seen:
+                seen.append(held)
                 # Hold the call here until the watch has ended the arm.
-                polled.append(held)
                 r.clock.sleep(0.25)
                 with r.worker._lock:
                     r.worker._wake()
@@ -707,33 +716,33 @@ async def test_lease_gone_as_the_arm_returns(bench, then):
                     time.sleep(0.01)
             return held
 
-        async def refused(name, **args):
-            out = await r.client.call_tool(name, args)
-            assert out.is_error, out.structured_content
-            return srv.text(out)
-
-        def fails(*args, **kwargs):
-            if then == "fetch, saved late":
-                r.driver.setups.save = save
-            raise OSError(5, "Input/output error")
-
         r.quiet()
         r.worker._finished = released
         r.driver._services = replace(services, holds_lease=holds_lease)
-        said = await refused("scope_arm", channels=["CH4"])
+        out = await r.client.call_tool("scope_arm", {"channels": ["CH4"]})
         r.worker._finished, r.driver._services = finished, services
-        assert LEASE_ENDED in said, said
-        if then.startswith("fetch"):
-            r.driver.setups.save = fails
-            assert "still pending" in await refused("scope_fetch")
-        if not then.startswith("polled"):
-            r.clock.sleep(0.25)
-            await caught_up(r, "lease_end")
-            status = await r.client.call_tool("scope_status", {})
-            said = " ".join(status.structured_content["notes"])
-        assert LEASE_ENDED in said and STOPPED_NOTICE in said, said
-        assert r.driver.pending_arm is None
-        assert not r.sim.running and r.sim.trigger_mode == "AUTO"
+        assert out.is_error and LEASE_ENDED in srv.text(out), srv.text(out)
+        await cleaned_up(r, None if polled == "after" else srv.text(out))
+
+
+@pytest.mark.parametrize("saves", ["never", "after the STOP"])
+async def test_a_fetch_that_sends_no_stop_keeps_the_arm(bench, saves):
+    """Under a new lease the setup is saved before the STOP. If that fails, the arm
+    stays for the watch, which needs no saved setup, even if a later write went."""
+    async with bench() as r:
+        await arm(r)
+        r.app.leases.release(["scope"], r.session.token)
+        save = r.driver.setups.save
+
+        def fails(*args, **kwargs):
+            if saves != "never":
+                r.driver.setups.save = save
+            raise OSError(5, "Input/output error")
+
+        r.driver.setups.save = fails
+        out = await r.client.call_tool("scope_fetch", {})
+        assert out.is_error and "still pending" in srv.text(out), srv.text(out)
+        await cleaned_up(r)
 
 
 async def test_completed_arm_never_fetched_is_cleaned_up_at_lease_end(bench):

@@ -525,6 +525,37 @@ def test_06_watch_poll_and_lease_end_cleanup(catalog, fault):
     transcript.judge(6, fault is not None, reason)
 
 
+@pytest.mark.parametrize("failed_send", [False, True])
+def test_06_no_watch_count_even_for_an_earlier_stop(catalog, failed_send):
+    """A stopped Single from before the arm is no reason for a count: not once the
+    armed one has read stopped for over a second, nor if the query never arrived."""
+    t = Transcript(catalog)
+    first = t.sequence("first", "scope_arm")
+    t.run(first)
+    t.command(first, "ACQuire:NUMACq?", "0")
+    cancel = t.sequence("cancel", "scope_configure", lease=first)
+    t.command(cancel, "ACQuire:STOPAfter?", "SEQ")
+    t.command(cancel, "ACQuire:STATE?", "1")
+    t.command(cancel, "ACQuire:STATE STOP", t=2)
+    record = t.record(trigger_t=None, end_t=2, complete=False, untriggered=True)
+    t.event("stop", origin="remote", record=record.id)
+    t.command(cancel, "ACQuire:STATE?", "0")
+    arm = t.sequence("second", "scope_arm")
+    t.observed.arms.append(ArmWindow(arm, t.run(arm, t=4), 10))
+    t.record(2, start_t=4, trigger_t=5.5, end_t=5.9)
+    poll = t.sequence("first poll", "watch")
+    t.command(poll, "TRIGger:STATE?", "TRIG", t=5.95)
+    t.command(poll, "ACQuire:STATE?", "0", t=6)
+    check = t.sequence("check", "watch")
+    t.command(check, "ACQuire:STATE?", "0", t=7.25)
+    t.judge(6, False)
+    if failed_send:
+        t.observed.writes.append(WriteEvent(7.3, 1, "ACQuire:NUMACq?", check))
+    else:
+        t.command(check, "ACQuire:NUMACq?", "1", t=7.3)
+    t.judge(6, True, "watch 'check'")
+
+
 @pytest.mark.parametrize(
     "fault", [None, "data", "still_running", "stopped_before_timeout"]
 )
@@ -1095,6 +1126,123 @@ def test_19_on_screen_warning_describes_beamfinds_unfinished_single(
     transcript.judge(
         19, broken, "on-screen stopped warning disagrees with the acquisition history"
     )
+
+
+@pytest.mark.parametrize(
+    "case, needed",
+    [
+        ("running", True),
+        ("stopped", True),
+        ("late_report", True),
+        ("duplicate", True),
+        # Not read as stopped before the link went, so Beamfind may not know.
+        ("unread", False),
+        ("completed", False),
+        # The record went with the power.
+        ("power_cycle", False),
+        ("register", False),
+        ("queue", False),
+    ],
+)
+def test_19_single_across_a_usb_replug(catalog, case, needed):
+    t = Transcript(catalog)
+    identity = "TEKTRONIX,MSO2024B,C000000,CF:91.1CT FV:v1.56"
+    connect = t.sequence("connect", "connect")
+    t.command(connect, "*IDN?", identity)
+    t.run(t.sequence("arm", "scope_arm"))
+
+    def stop(connection, at):
+        cancel = t.sequence("cancel", "scope_configure")
+        t.command(cancel, "ACQuire:STATE STOP", connection=connection, t=at)
+        record = t.record(trigger_t=None, end_t=at, complete=False, untriggered=True)
+        t.event("stop", origin="remote", record=record.id)
+        if case != "unread":
+            t.command(cancel, "ACQuire:STATE?", "0", connection=connection)
+
+    if case != "running":
+        stop(1, 1.5)
+    t.event("unplug", 2.0, connection=2)
+    connection = 2
+    if case == "power_cycle":
+        connection = 3
+        t.event("power_cycle", 2.1, connection=connection, was_hung=False)
+    t.event("replug", 2.2, connection=connection)
+    t.observed.links[connection] = (USB_PATH, 8)
+    reconnect = t.sequence("reconnect", "connect")
+    t.command(reconnect, "*IDN?", identity, t=2.3, connection=connection)
+    if case in {"register", "queue"}:
+        t.event("reset", connection=connection)
+    if case == "running":
+        stop(connection, 2.5)
+    elif case == "completed":
+        t.record(2, start_t=2.35, trigger_t=2.4, end_t=2.6)
+    elif case == "duplicate":
+        t.command(reconnect, "*IDN?", identity, connection=connection)
+    elif case == "late_report":
+        t.command(reconnect, "*ESR?", "128", connection=connection)
+        t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
+    elif case == "register":
+        t.command(reconnect, "*ESR?", "132", connection=connection)
+    elif case == "queue":
+        t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
+    screen = t.sequence("screen", "scope_capture", arguments={"record": "on_screen"})
+    t.command(screen, "ACQuire:NUMACq?", "0", t=3.0, connection=connection)
+    for warned in (True, False):
+        t.observed.results.clear()
+        t.outcome(
+            screen,
+            label="reused",
+            on_screen=True,
+            count=0,
+            warnings=(COUNT_ZERO_WARNING,) + (STOPPED_WARNING,) * warned,
+        )
+        # The warning may always stand. Only a missing one can be wrong.
+        t.judge(19, needed and not warned, "on-screen stopped warning disagrees")
+
+
+@pytest.mark.parametrize("case", ["startup", "text"])
+def test_rule19(catalog, case):
+    """A power-on report doesn't end the need for the warning: it can come late, from
+    before the stop, or be a word in another event's text."""
+    t = Transcript(catalog)
+    c = t.sequence("c", "scope_configure")
+    t.command(c, "*IDN?", "TEKTRONIX,MSO2024B,C000000,CF:91.1CT FV:v1.56")
+    if case == "text":
+        t.command(c, "*ESR?", "128")
+        t.command(c, "ALLEv?", '401,"Power on"')
+    t.run(c)
+    t.command(c, "ACQuire:STATE STOP", t=1.5)
+    t.record(trigger_t=None, end_t=1.5, complete=False, untriggered=True)
+    t.event("stop", origin="remote", record=1)
+    t.command(c, "*ESR?", "128" if case == "startup" else "32")
+    other = '113,"Undefined header; BAD,401,"'
+    t.command(c, "ALLEv?", '401,"Power on"' if case == "startup" else other)
+    screen = t.sequence("s", "scope_capture", arguments={"record": "on_screen"})
+    t.command(screen, "ACQuire:NUMACq?", "0")
+    t.outcome(screen, label="reused", count=0, warnings=(COUNT_ZERO_WARNING,))
+    t.judge(19, True, "on-screen stopped warning disagrees")
+
+
+def test_19_power_on_report_after_a_new_stop_is_the_same_reset(catalog):
+    t = Transcript(catalog)
+    t.event("power_cycle", connection=1, was_hung=False)
+    capture = t.sequence("capture", "scope_capture")
+    t.run(capture)
+    t.command(capture, "ACQuire:STATE STOP", t=2.0)
+    record = t.record(trigger_t=None, end_t=2.0, complete=False, untriggered=True)
+    t.event("stop", origin="remote", record=record.id)
+    t.command(capture, "*ESR?", "128")
+    t.command(capture, "ALLEv?", '401,"Power on"')
+    screen = t.sequence("screen", "scope_capture", arguments={"record": "on_screen"})
+    t.command(screen, "ACQuire:NUMACq?", "0")
+    t.outcome(
+        screen,
+        label="reused",
+        on_screen=True,
+        count=0,
+        warnings=(STOPPED_WARNING, COUNT_ZERO_WARNING),
+    )
+    t.judge(19, False)
 
 
 def test_rule_2_simulator_hang_proves_the_waveform_source_was_off(catalog):
