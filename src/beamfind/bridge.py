@@ -33,8 +33,8 @@ JSON object with a ``beamfind_hello``, ``beamfind_bye`` or ``beamfind_control`` 
 is dropped: only the bridge speaks for the session.
 
 **Tracking.** Each client request (a JSON-RPC request the service would read as one)
-is ``unsent`` until its write starts, ``possibly sent`` from then, and ``answered``
-(no longer tracked) when the service's response passes. The client's ``initialize``
+is tracked from the start of its write, when it may have been sent, until the
+service's response passes. The client's ``initialize``
 and ``server/discover`` requests and its ``notifications/initialized`` line are
 recorded, and the last of each request that got a result is the one replayed (an
 ``initialize`` with its protocol version). The session is in the handshake era once
@@ -70,7 +70,7 @@ happen and reached for the wiring mustn't have it come on then:
 1. Nothing more is forwarded, and the client's lines are held. (A write that fails
    leaves the socket shut down; lines the service sent before its end still pass, and
    its end is the reader's EOF.)
-2. Each ``possibly sent`` request gets exactly one response and is never forwarded
+2. Each tracked request gets exactly one response and is never forwarded
    again: a ``tools/call`` a tool error saying the call may or may not have run
    (with ``"resultType": "complete"`` on the 2026-07-28 era), anything else an
    internal error. A later cancellation of one of them is dropped.
@@ -164,11 +164,6 @@ HELD_BYTES = 2 * (MAX_LINE + 1)
 # turn_off_suffix, which check_driver keeps to this.
 SAFE_TOOL = "bench_safe"
 OFF_ENDING = "_off"
-
-# A request's states (module docstring: tracking).
-UNSENT = "unsent"
-POSSIBLY_SENT = "possibly sent"
-ANSWERED = "answered"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -374,7 +369,6 @@ class _Request:
 
     id: int | str
     method: str
-    state: str = UNSENT
 
 
 @dataclass(frozen=True)
@@ -430,7 +424,7 @@ class _Bridge:
         # The client's lines that wait for the service, in order.
         self._held: deque[_Held] = deque()
         # Tracking (module docstring).
-        self._requests: dict[tuple[str, int | str], _Request] = {}
+        self._requests: dict[tuple[str, int | str], _Request] = {}  # may be sent
         self._resolved: set[tuple[str, int | str]] = set()  # given a synthetic reply
         self._handshake = False  # the client sent initialize
         # Each initialize and server/discover in flight, and the last that got a result.
@@ -719,7 +713,6 @@ class _Bridge:
                 self._handshake = True
             if request.method in ("initialize", "server/discover"):
                 self._openings[key] = message
-            request.state = POSSIBLY_SENT  # from the moment its write starts
         elif _is_notification(message, "notifications/initialized"):
             self._initialized = line
         if not self._write(line):
@@ -740,8 +733,6 @@ class _Bridge:
                     # Answered already (never a second response), or a replay's
                     # (never the client's).
                     return
-                if request is not None:
-                    request.state = ANSWERED
                 opening = self._openings.pop(key, None)
                 answer = message.get("result")
                 if (
@@ -759,16 +750,10 @@ class _Bridge:
     def _lost(self) -> None:
         """The connection has ended: answer what may have reached it, once each."""
         self._drop()
-        in_flight = [
-            (key, request)
-            for key, request in self._requests.items()
-            if request.state == POSSIBLY_SENT
-        ]
+        in_flight = list(self._requests.values())
+        self._resolved.update(self._requests)
         self._requests.clear()
         self._openings.clear()
-        for key, request in in_flight:
-            request.state = ANSWERED
-            self._resolved.add(key)
         _say(
             "lost the connection to the service; reconnecting"
             + (
@@ -777,7 +762,7 @@ class _Bridge:
                 else ""
             )
         )
-        for _, request in in_flight:
+        for request in in_flight:
             self._emit(_restarted(request, self._legacy()))
 
     def _legacy(self) -> bool:
