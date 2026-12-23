@@ -146,7 +146,7 @@ A record that needs more than 250,000 rows gets no change list. `changes.state` 
 
 **Lining up with an analog channel.** Match samples by time, never by sample number: the two records can differ in length and sample interval. In the same manifest, `channels.CH1.preamble` has that channel's start time (`XZERO`) and sample interval (`XINCR`), as text in seconds. Its sample *i* is at `XZERO + i × XINCR`.
 
-**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. That is worked out from the format, not measured. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step.
+**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. On the bench (2026-12-23), at 1 ms/div, the edge that triggered sat 8 ns before time 0 with no delay, and 32 ns after and 44 ns before it with two delays of about 1.2 ms. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step.
 
 The probes add a little more. On the bench, D0 trailed the same signal on a channel by a steady 8 ns, put down to the logic probe's lead against a BNC cable. Beside that rounding and one sample interval of each record, allow about 10 ns between a line and a channel.
 
@@ -197,7 +197,7 @@ scope_arm(channels=["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
 scope_fetch()
 ```
 
-- **No trigger?** A state trigger has fired on the bench, but not yet on a GPIB bus. If `scope_fetch` reports no trigger, that arm has ended. Call `scope_configure` with `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, arm again and repeat the transfer. This edge trigger takes the first byte of any kind.
+- **No trigger?** On the bench (2026-12-23) this state trigger caught the first command byte of a GPIB transfer. With ATN `"high"` it caught the first data byte. If `scope_fetch` reports no trigger, that arm has ended. Call `scope_configure` with `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, arm again and repeat the transfer. This edge trigger takes the first byte of any kind.
 - **Transfer cut short?** The record ends 5 ms after the trigger. If the last byte printed below isn't marked `last byte`, the transfer may have run past it. Use a longer `seconds_per_div`. The samples are then further apart.
 
 **Copy the capture's folder** from the machine running Beamfind. It is the folder that holds `digital.bin` in the result's paths. Copy it soon: Beamfind deletes captures after 7 days, or sooner when they pass 2 GiB in total.

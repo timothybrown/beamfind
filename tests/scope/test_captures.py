@@ -523,7 +523,7 @@ def test_reload_clips_above_average_rail(tmp_path):
             filter_hz=None,
         )
         record = publish(stage, clock)
-    info = _info(store, record.id).channels["CH1"]
+    info = _info(store, record.id, preview=True).channels["CH1"]
     assert info.summary.clipped == 1 and info.summary.sentinels == 0
     assert info.summary.max == 32511
     assert info.preview.min == [None, 32511]

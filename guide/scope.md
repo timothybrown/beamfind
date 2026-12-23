@@ -1,6 +1,6 @@
 # Using the scope
 
-For a steady signal, start it and confirm it's running before calling `scope_capture(channels=["CH1"])`. The result includes a capture ID, voltage statistics and a preview. Use `capture_window` for a closer look at the saved samples.
+For a steady signal, start it and confirm it's running before calling `scope_capture(channels=["CH1"])`. The result includes a capture ID and voltage statistics. Use `capture_window` for the saved samples, or `capture_info` with `preview=true` for the outline of the whole record.
 
 | Tool | Effect | What it does |
 |---|---|---|
@@ -27,5 +27,5 @@ The panel stays live. The fixed PROBE COMP signal stays on even after `bench_saf
 | Tool | Effect | What it does |
 |---|---|---|
 | `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
-| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each analog channel, and its digital lines' statistics, first 16 changes and file paths |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics for each analog channel (with `preview=true`, the signal's outline too), and its digital lines' statistics, first 16 changes and file paths |
 | `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows, or the changes on digital lines |

@@ -496,7 +496,7 @@ async def test_remove_needs_outputs_read_off(tmp_path):
         assert "CH1 reads on" in text(lit)
         off = await client.call_tool("supply_output_off")
         assert not off.is_error, text(off)
-        app.sims["supply"].garble_next("MEASURE:VOLTAGE? ALL")
+        app.sims["supply"].garble_next("OUTPUT?")
         unreadable = await edit(client, "supply", before=whole)
         assert unreadable.is_error
         assert "CH1 reads unknown" in text(unreadable)
@@ -672,6 +672,8 @@ async def test_removed_unit_only_reads_and_turns_off(tmp_path):
     async with served(path) as (app, client):
         await settle(app)
         whole = await table(client, "supply")
+        # Every switch reads off, so voltage left on an output doesn't stop it.
+        app.sims["supply"].leave_voltage("CH1", 3.7)
         edited(await edit(client, "supply", before=whole))
         assert app.retiring == {"supply"}
         configured = await client.call_tool(

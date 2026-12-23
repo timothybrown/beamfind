@@ -187,6 +187,7 @@ async def test_raise_moves_a_managed_cap(bench, capped):
         assert cap(sim, capped) == (3.6, True)
         original = path.read_bytes()
         before, after = proposal(app, {capped: {"volts": 5.0}})
+        sim.leave_voltage(capped, 3.7)  # it reads off by its switches all the same
         mark = len(sim.sent)
         result = await call_raise(client, before, after)
         assert not result.is_error, text(result)
@@ -221,7 +222,7 @@ async def test_raise_moves_a_managed_cap(bench, capped):
 
 @pytest.mark.parametrize(
     "case",
-    ["live", "unmeasured", "state unread", "live at recheck", "unknown at recheck"],
+    ["live", "master unread", "state unread", "live at recheck", "unknown at recheck"],
 )
 async def test_raise_refused_on_live_or_unknown(bench, capped, case):
     async with bench() as (app, sim, path, client):
@@ -229,8 +230,8 @@ async def test_raise_refused_on_live_or_unknown(bench, capped, case):
         at_recheck = case.endswith("at recheck")
         if case == "live":
             panel_on(sim, capped)
-        elif case == "unmeasured":
-            sim.garble_next("MEASURE:VOLTAGE?")
+        elif case == "master unread":
+            sim.garble_next("OUTPUT?")
         elif case == "state unread":
             # With the master on (another channel live), both of the channel's own
             # state readings lost: off can't be shown. (Master off is off.)
@@ -245,7 +246,7 @@ async def test_raise_refused_on_live_or_unknown(bench, capped, case):
                 if case == "live at recheck":
                     panel_on(sim, capped)
                 else:
-                    sim.garble_next("MEASURE:VOLTAGE?")
+                    sim.garble_next("OUTPUT?")
                 return op_id
 
             app.journal.intent = then_change
