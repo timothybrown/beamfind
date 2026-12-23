@@ -913,7 +913,9 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_safe": st.just({}),
     "bench_scan": st.just({}),
     "bench_status": st.just({}),
-    "capture_info": st.fixed_dictionaries({"capture_id": CAPTURE_ID}),
+    "capture_info": st.fixed_dictionaries(
+        {"capture_id": CAPTURE_ID}, optional={"preview": st.booleans()}
+    ),
     "capture_list": st.just({}),
     "capture_window": st.fixed_dictionaries(
         {

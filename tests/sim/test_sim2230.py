@@ -2890,6 +2890,7 @@ SETTLED_BY = {
     "APPLy selects": None,
     "Combined mode readbacks:": "2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z",
     "Live SERIES stop:": "2026-12-17 09:58–09:59Z",
+    "Live pair, master OUTPUT OFF:": "2026-12-23 15:06–15:07Z",
     "SERIES with the master off:": "2026-12-17 14:01Z",
     "Remote combine commands:": "2026-12-17 14:01Z",
     "Combined setpoints:": "2026-12-17 14:01Z",

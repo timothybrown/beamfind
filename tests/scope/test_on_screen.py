@@ -19,8 +19,9 @@ pytestmark = pytest.mark.anyio
 bench = test_capture.bench
 
 REUSED = (
-    "Beamfind didn't take this acquisition, so how it was triggered (a real "
-    "trigger, Auto or a force) is unknown. The stored settings were read now "
+    "This recording was already on the scope when it was read, so how it was "
+    "triggered (a real trigger, Auto or a force) is unknown. The stored settings "
+    "were read now "
     "and may differ from the record's; the record's own scaling describes it "
     "as acquired."
 )
@@ -122,7 +123,6 @@ async def test_on_screen_after_panel_single_reused(bench):
         assert r.sim.record is record
         assert data["settings"]["trigger"]["mode"] == "auto"
         assert data["summaries"]["CH4"]["points"] == record.length
-        assert len(data["previews"]["CH4"]["max"]) == 100
         assert 'record="on_screen"' in r.app.registry.get("scope_capture").description
 
 
