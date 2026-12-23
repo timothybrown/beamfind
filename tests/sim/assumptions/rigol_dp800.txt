@@ -2,8 +2,8 @@
 # list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
 # the bench has settled it. A line break reads as a space. The pages are those of the
 # DP800 Programming Guide, PGH03109-1110, as it prints them (DP800 PG). What the guide
-# doesn't say is marked as a guess. It's the one that's harder for a driver, except where
-# the entry calls it the easier.
+# doesn't say is marked as a guess. It's the one that's harder for a driver, except
+# where the entry says otherwise.
 
 Identity: *IDN? gives the maker, the model, the serial number and the digital board's
 version, with commas between (DP800 PG p. 2-24). Guess: the maker reads RIGOL
@@ -16,8 +16,8 @@ guide covers them too (DP800 PG p. 2-8). Not yet settled on the bench.
 
 Options: *OPT? gives six places in a fixed order, each with an option's name or 0, as in
 the guide's example, and an A model has all six (DP800 PG p. 2-25). Guess: with nothing
-fitted it gives six zeros. The text there can also mean a single 0. Not yet settled on
-the bench.
+fitted it gives six zeros. The text there can also mean a single 0. Neither is clearly
+the harder. Not yet settled on the bench.
 
 High resolution: with DP8-ACCURACY, a model without the A has the ranges, defaults and
 steps of the one with it (DP800 PG pp. 2-8, 2-52, 2-84, 2-91). Not yet settled on the
@@ -94,7 +94,8 @@ says. Not yet settled on the bench.
 
 Selection: :INSTrument:NSELect sets and gives the selected channel (DP800 PG p. 2-32),
 CH1 from the factory (p. 5-7). Guess: naming a channel in another command doesn't select
-it. A person can select another at any moment. Not yet settled on the bench.
+it, and neither is clearly the harder. A person can select another at any moment. Not
+yet settled on the bench.
 
 Switch words: the output takes and gives ON and OFF (DP800 PG p. 2-63). Page 1-4 puts 1
 and 0 beside them, but only the key lock's syntax lists digits (p. 2-119). Guess: the
@@ -107,7 +108,8 @@ DP832's CH3, whose trip level and preset voltages are positive (pp. 2-52, 2-67).
 
 A value out of range: the guide counts it as an execution error (DP800 PG p. 1-12) and
 doesn't say what the setting becomes. Guess: it stays as it was, and -222 is queued. The
-value is judged before it's rounded. Not yet settled on the bench.
+value is judged before it's rounded. A supply that took its limit instead, with no
+error, would be harder on a driver. Not yet settled on the bench.
 
 Setpoint steps: guess: the default steps for UP and DOWN (DP800 PG pp. 2-84, 2-91),
 which match the decimals in table 2-1 (p. 2-8). A value between two steps goes to the
@@ -157,8 +159,8 @@ shut_off() plays it. Guess: no reply then says why. Not yet settled on the bench
 
 Trips: with its protection on, an output that exceeds the level goes off (DP800 PG pp.
 2-54, 2-56, 2-58, 2-60). At the level it stays on. Guess: the output is off, and reads
-off, at once. No accuracy, delay or overshoot is modelled, since the guide gives none.
-Not yet settled on the bench.
+off, at once. No tolerance, delay or overshoot is modelled, since the guide gives none,
+and that's the easier guess. Not yet settled on the bench.
 
 A setpoint above the trip level: guess: the supply takes it without an error, and the
 output trips if it's on. Not yet settled on the bench.
@@ -192,8 +194,8 @@ output, though a new setpoint moves a live one (p. 2-8). Guess: a live partner's
 moves. Not yet settled on the bench.
 
 When tracking copies: the guide says when the setting changes (DP800 PG p. 2-66). Guess:
-writing the value it already has copies it too. Turning tracking on copies nothing. Not
-yet settled on the bench.
+writing the value it already has copies it too. Turning tracking on copies nothing,
+which is the easier guess. Not yet settled on the bench.
 
 On/off sync: it follows the switch of the channels that can track (DP800 PG p. 2-122).
 Guess: without tracking on, both ways, and whatever switched the output: a command, a
@@ -225,9 +227,10 @@ reading shows the timer's levels. A setpoint written while it runs is kept for l
 Its levels can trip the output. Not yet settled on the bench.
 
 Start and end of the timer: it ends with the output off or at the last group (DP800 PG
-p. 2-130). Guess: each ON starts at the first group. After its last group, or if it's
-turned off halfway, the output keeps those levels until a setpoint is written or the
-output goes off. The timer then reads OFF. Not yet settled on the bench.
+p. 2-130). Guess: each ON starts at the first group, though going on from where it was
+is no easier. After its last group, or if it's turned off halfway, the output keeps
+those levels until a setpoint is written or the output goes off. The timer then reads
+OFF. Not yet settled on the bench.
 
 Timer or delayer: never both on (DP800 PG pp. 2-16, 2-133). Guess: that holds for one
 channel, and the second is refused with -221. Each channel has its own two, and several
@@ -244,8 +247,9 @@ yet settled on the bench.
 
 A trigger level that stays: an input can wait for a high or a low level (DP800 PG p.
 2-149). Guess: while the level is there it goes on acting, so an OFF is undone at once,
-or an ON is. Turning such an input on acts too. A wire with nothing on it counts as low.
-An input that toggles acts once. Not yet settled on the bench.
+or an ON is. Turning such an input on acts too. A wire with nothing on it counts as low,
+though it may be pulled high. An input that toggles acts once. Not yet settled on the
+bench.
 
 Bus trigger: *TRG after :INITiate, or :INITiate alone, moves the selected channel and
 those coupled with it to their trigger volts and amps, 0 V and 0.1 A from the factory
