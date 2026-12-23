@@ -847,8 +847,8 @@ def test_invalid_bench_on_reinstall_at_current_commit_does_not_rebuild(sandbox):
 
 
 def test_install_without_uv_stops_and_says_so(sandbox):
-    """L559: with no uv on PATH, install.sh stops at once with a message, having
-    changed nothing."""
+    """L559: with no uv, install.sh stops at once, having changed nothing, and says how
+    to get it. It then finds uv where uv's installer puts it, off PATH."""
     tools = sandbox.home / "no uv"
     tools.mkdir()
     (tools / "dirname").symlink_to(shutil.which("dirname"))
@@ -856,9 +856,15 @@ def test_install_without_uv_stops_and_says_so(sandbox):
         "/bin/sh", sandbox.checkout / "deploy/install.sh", PATH=str(tools)
     )
     assert done.returncode != 0
-    assert "uv isn't on PATH" in done.stderr
+    assert "\n  curl -LsSf https://astral.sh/uv/install.sh | sh\n" in done.stderr
+    assert done.stderr.endswith(f"\n  sh {sandbox.checkout}/deploy/install.sh\n")
     assert not sandbox.base.exists()
     assert not sandbox.log.exists()
+
+    sandbox.bin.mkdir(parents=True)
+    (sandbox.stubs / "uv").rename(sandbox.bin / "uv")
+    done = sandbox.install(PATH=f"{sandbox.stubs}{os.pathsep}{os.defpath}")
+    assert done.returncode == 0, done.stderr
 
 
 def test_new_release_reports_invalid_bench_without_completing(sandbox):

@@ -8,9 +8,34 @@ cd "$deploy/.."
 base="$HOME/.local/share/beamfind"
 current="$base/current"
 bench="$HOME/.config/beamfind/bench.toml"
+bin="$HOME/.local/bin"
+
+# $1 as it can be pasted into a shell: in quotes only if it needs them.
+pasted() {
+    case $1 in
+        *[!A-Za-z0-9_./@%+=:,-]*)
+            printf "'%s'" "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")"
+            ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+again="sh $(pasted "$deploy/install.sh")"
+
 if ! uv=$(command -v uv); then
-    printf '%s\n' "uv isn't on PATH: install it, or put its directory on PATH, then rerun install.sh" >&2
-    exit 1
+    # uv's own installer puts it here. A shell that was open already may not look here.
+    uv="$bin/uv"
+    if [ ! -x "$uv" ]; then
+        get='curl -LsSf'
+        if ! command -v curl >/dev/null && command -v wget >/dev/null; then
+            get='wget -qO-'
+        fi
+        printf '%s\n' "Beamfind needs uv, which isn't on this computer or isn't on PATH." \
+            "This line from uv's makers installs it for your account, without sudo:" '' \
+            "  $get https://astral.sh/uv/install.sh | sh" '' 'Then run this again:' '' "  $again" >&2
+        exit 1
+    fi
+    PATH="$PATH:$bin"
+    export PATH
 fi
 uv_dir=$(dirname "$uv")
 
@@ -39,7 +64,6 @@ fi
 cp "$release/deploy/lib.sh" "$base/lib.sh.new"
 mv -T "$base/lib.sh.new" "$base/lib.sh"
 
-bin="$HOME/.local/bin"
 mkdir -p "$bin"
 cat > "$bin/beamfind-bridge.new" <<'EOF'
 #!/bin/sh
@@ -82,6 +106,6 @@ fi
 if "$current/.venv/bin/beamfindd" --check --config "$bench"; then
     systemctl --user enable --now beamfind.socket
 else
-    printf '%s failed its check (above), so beamfind.socket was not enabled: fix it, then rerun install.sh\n' "$bench" >&2
+    printf '%s failed its check (above), so beamfind.socket was not enabled. Fix it, then run: %s\n' "$bench" "$again" >&2
     exit 1
 fi
