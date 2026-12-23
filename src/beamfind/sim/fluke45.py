@@ -522,9 +522,9 @@ class SimDMM4020:
 
     def turn(self, setting: str, value: Any) -> None:
         """Turn a panel key in local: ``function``, ``secondary`` (None to clear it),
-        ``range``, ``autorange``, ``rate``, ``trigger``, ``format``,
-        ``hold_threshold``, ``db_ref``, ``wires``, ``print_rate``, ``echo`` or
-        ``line_settings``. Raises PanelLocked in remote, and ValueError for what the
+        ``range``, ``autorange``, ``rate``, ``trigger``, ``format``, ``modifier``
+        (``REL``, ``HOLD``, or either with ``CLR``), ``hold_threshold``, ``db_ref``,
+        ``wires``, ``print_rate``, ``echo`` or ``line_settings``. Raises PanelLocked in remote, and ValueError for what the
         matching command would refuse."""
         with self._acting("panel", path=False) as now:
             self._unlocked()
@@ -685,6 +685,8 @@ class SimDMM4020:
             return f"{value}2"
         if setting == "autorange":
             return "AUTO" if value else "FIXED"
+        if setting == "modifier" and value in ("REL", "RELCLR", "HOLD", "HOLDCLR"):
+            return value
         headers = {
             "range": "RANGE ",
             "rate": "RATE ",
