@@ -253,6 +253,10 @@ class ModelRow:
     name_seen: bool
     bench_checked: frozenset[str]
 
+    def channel_names(self) -> tuple[str, ...]:
+        """The model's channels, which setup offers with it. The base names none."""
+        return ()
+
 
 @dataclass(frozen=True)
 class Identity:
@@ -267,6 +271,11 @@ class Identity:
     def bench_checked(self) -> bool:
         """Whether the driver was checked on a bench with this model and firmware."""
         return self.firmware in self.row.bench_checked
+
+    @property
+    def notes(self) -> list[str]:
+        """What to tell the user about how this identity was read. The base has none."""
+        return []
 
 
 def status_identity(identity: Identity | None) -> tuple[str | None, str | None]:

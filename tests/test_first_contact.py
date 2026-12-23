@@ -496,6 +496,11 @@ async def test_an_instrument_setup_identified_connects_cleanly(
         assert state.identity == found.identity
         # A resync's leftover interruption (-410), had setup left one, would be here.
         assert not [note for note in state.connection_notes if "-410" in note]
+        # Both say when a digit was left out.
+        assert found.identity.notes == (
+            [fluke45.SERIAL_NOTE] if unit == "meter" else []
+        )
+        assert set(found.identity.notes) <= set(state.connection_notes)
 
 
 def another_query(catalog, idn):

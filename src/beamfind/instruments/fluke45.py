@@ -251,6 +251,10 @@ SERIAL_NOTE = (
 class _ExtendedSerial(Identity):
     """The accepted label serial had trailing characters in the reply."""
 
+    @property
+    def notes(self) -> list[str]:
+        return [SERIAL_NOTE]
+
 
 def stream_line(line: str) -> bool:
     """Whether ``line`` reads as a reading the meter sent on its own (``PRINT``),
@@ -469,7 +473,7 @@ class Fluke45Family(MeterDriver):
         return _ExtendedSerial(found.row, found.serial, found.firmware)
 
     def connection_notes(self, identity: Identity) -> list[str]:
-        return [SERIAL_NOTE] if isinstance(identity, _ExtendedSerial) else []
+        return identity.notes
 
     @classmethod
     def untested(cls, identity: Identity) -> str | None:

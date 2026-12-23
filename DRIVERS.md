@@ -409,6 +409,7 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   until you have evidence for that model.
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
   analog channel count, bandwidth and record lengths.
+- Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.
 
 **When you add a model to a family Beamfind has,** change these with it:
 
@@ -450,8 +451,8 @@ accepts, so setup can show proposed limits.
 ### Declare the identity sequence
 
 `identity_sequence` states everything the family sends to learn who an instrument is, so that setup can
-ask one that isn't in the bench file yet. No setup tool uses it so far. With `None`, the default, each
-connection asks `*IDN?` once and setup can't identify the instrument.
+ask one that isn't in the bench file yet. `bench_identify` sends it to a USBTMC instrument. With `None`,
+the default, each connection asks `*IDN?` once and setup can't identify the instrument.
 
 - `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
 - `opening` is what opening the link sends by itself, in the words the transport reports it by. For a

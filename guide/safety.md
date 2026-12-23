@@ -31,7 +31,7 @@ Every tool, and every form of every instrument command, has one effect class. It
 
 ### The trust boundary: Claude Code's approval prompt
 
-Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. Eight of the 28 tools are marked with the supply alone. They are `bench_arm`, `bench_file_edit`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`. The example bench has 60 tools and 15 marks. The additional marked tools are `meter_current_path`, `afg_output_on`, `afg_set_live`, `afg_limits_raise`, `afg_arb_save`, `load_input_on` and `load_limits_raise`.
+Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. Eight of the 29 tools are marked with the supply alone. They are `bench_arm`, `bench_file_edit`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`. The example bench has 61 tools and 15 marks. The additional marked tools are `meter_current_path`, `afg_output_on`, `afg_set_live`, `afg_limits_raise`, `afg_arb_save`, `load_input_on` and `load_limits_raise`.
 
 For a marked tool, Claude Code's documentation says it:
 - shows the permission prompt on every call, even in the `acceptEdits`, `auto` and `bypassPermissions` modes;

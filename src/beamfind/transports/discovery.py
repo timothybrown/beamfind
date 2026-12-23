@@ -84,6 +84,7 @@ class ScannedNode:
     usb_serial: str
     manufacturer: str
     product: str
+    devnum: int | None  # as in UsbDevice; None if it couldn't be read
 
 
 _SCAN_ATTRIBUTES = {
@@ -92,6 +93,7 @@ _SCAN_ATTRIBUTES = {
     "serial": "USB serial number",
     "manufacturer": "manufacturer",
     "product": "product name",
+    "devnum": "device number",
 }
 
 
@@ -117,6 +119,7 @@ def _scan_attributes(device: Path, node: str, notes: list[str]) -> ScannedNode |
         usb_serial=values["serial"],
         manufacturer=values["manufacturer"],
         product=values["product"],
+        devnum=int(values["devnum"]) if values["devnum"].isdecimal() else None,
     )
 
 
@@ -368,6 +371,31 @@ def find_usb_device(
             f" {usb_serial!r}: {found}"
         )
     return matches[0] if matches else None
+
+
+def usbtmc_on(
+    device: UsbDevice, *, sysfs_root: Path = Path("/sys"), dev_root: Path = Path("/dev")
+) -> DeviceNode:
+    """The usbtmc node of ``device`` itself. DeviceGone if it isn't what's at its USB path
+    now (its IDs, serial and devnum) or it has no node, and DiscoveryError if it has more
+    than one. The device is read last, so a node found first was its own."""
+    names = [
+        entry.name
+        for entry in _usbtmc_entries(sysfs_root)
+        if (entry / "device").resolve().parent.name == device.usb_path
+    ]
+    if _read_usb_device(_usb_directory(sysfs_root, device)) != device or not names:
+        raise DeviceGone(
+            f"USB path {device.usb_path} no longer has device {device.devnum} and its"
+            " USBTMC node"
+        )
+    if len(names) > 1:
+        raise DiscoveryError(
+            f"the device at {device.usb_path} has {len(names)} USBTMC nodes"
+        )
+    return DeviceNode(
+        dev_root / names[0], device.usb_path, device.vid, device.pid, device.serial
+    )
 
 
 def reauthorize(

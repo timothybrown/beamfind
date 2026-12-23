@@ -293,6 +293,9 @@ class ScopeModelRow(ModelRow):
             )
         object.__setattr__(self, "seconds_per_div", (float(span[0]), float(span[1])))
 
+    def channel_names(self) -> tuple[str, ...]:
+        return tuple(f"CH{n}" for n in range(1, self.analog_channels + 1))
+
     def source_number(self, source: Source) -> int | None:
         """A physical input on this model. The collection has no single number."""
         if source in get_args(Channel):

@@ -51,6 +51,9 @@ class GeneratorModelRow(ModelRow):
         if self.load_range[0] > self.load_range[1]:
             raise TypeError("give the minimum and maximum load in order")
 
+    def channel_names(self) -> tuple[str, ...]:
+        return self.channels
+
     def load_problem(self, load: float) -> str | None:
         """A family may restrict which in-range resistances the display retains."""
         return None

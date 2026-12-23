@@ -387,6 +387,9 @@ class SupplyRow(ModelRow):
 
     layout: Layout
 
+    def channel_names(self) -> tuple[str, ...]:
+        return self.layout.channels
+
 
 # The family's models (the programmer manual, p. iii; the user manual, pp. 3-4).
 # Names seen on a real unit: the bench's 2230-30-1, and a 2230G-30-1 (on firmware

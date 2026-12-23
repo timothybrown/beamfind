@@ -1,0 +1,310 @@
+"""bench_identify: which instruments setup asks who they are, and which get nothing.
+
+Each instrument is simulated and plugged in to a fake sysfs beside the bench's own, and
+reached through the family's real transport. The simulated port stands in for the node.
+"""
+
+import asyncio
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.sim.usb import FIRST_DEVNUM, SIM_USB_PATH
+from beamfind.transports import discovery, tek_afg
+from beamfind.transports.base import TransportError
+from tests.conftest import FakeSysfs, ScriptedDevice
+from tests.test_benchfile_units import example_path
+from tests.test_server import (
+    WAIT_S,
+    connected,
+    new_session,
+    settle,
+    wait_for,
+)
+from tests.test_setup_tools import SUPPLY2, edit, edited, served, table
+
+pytestmark = pytest.mark.anyio
+
+SCOPE = {"vid": "0699", "pid": "03a4", "product": "MSO2024B"}
+AFG = {"vid": "0699", "pid": "0349", "product": "AFG2021"}
+SHARES_THE_SCOPES_IDS = """\
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+
+
+class Mine(TekMSO2000Family):
+    model = "mine"
+"""
+
+
+def says(*fields):
+    """An instrument that answers ``*IDN?`` with ``fields``. With none it's silent."""
+    reply = [(", ".join(fields).encode() + b"\n", True)] if fields else []
+    return ScriptedDevice({b"*IDN?\n": reply})
+
+
+def supply(model="2230-30-1", serial="7000001", firmware="1.15-1.03"):
+    return says("Keithley instruments", model, serial, firmware)
+
+
+class Bus(FakeSysfs):
+    """A fake sysfs with a simulated instrument behind each node."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        super().__init__(tmp_path / "sys")
+        self.behind = {}
+        self.as_it_opens = lambda: None
+        monkeypatch.setattr(discovery, "FdKernelPort", self.open)
+        # The one wait that takes real time: for a reply an AFG may still owe.
+        monkeypatch.setattr(tek_afg, "_SLOWEST_MS", 100)
+
+    def open(self, node):
+        self.as_it_opens()
+        sim = self.behind[node]
+        sleep = time.sleep if isinstance(sim, SimTekAFG) else None
+        return SimKernelPort(sim, sleep=sleep)
+
+    def plug(self, minor, usb_path, sim, **ids):
+        self.add(minor, usb_path, **ids)
+        self.behind[Path(f"/dev/usbtmc{minor}")] = sim
+        return sim
+
+
+@pytest.fixture
+def bus(tmp_path, monkeypatch):
+    return Bus(tmp_path, monkeypatch)
+
+
+async def identify(client, *usb_paths):
+    """bench_identify on what bench_scan finds at ``usb_paths``: each one's answer."""
+    scanned = edited(await client.call_tool("bench_scan"))["devices"]
+    named = [
+        {"usb_path": found["usb_path"], "devnum": found["devnum"]}
+        for path in usb_paths
+        for found in scanned
+        if found["usb_path"] == path
+    ]
+    result = await client.call_tool("bench_identify", {"devices": named})
+    return edited(result)["devices"]
+
+
+async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus):
+    path = example_path(tmp_path)
+    folder = path.parent / "instruments"
+    folder.mkdir()
+    (folder / "mine.py").write_text(SHARES_THE_SCOPES_IDS)
+    new = bus.plug(
+        0, "2-1", supply("2220-30-1", firmware="1.01-1.20"), pid="2220", serial="A1"
+    )
+    # The bench's supply has this USB serial too, under other USB IDs.
+    afg = SimTekAFG(serial="C000001")
+    afg.handle(b"NONSENSE\n")
+    bus.plug(1, "2-2", afg, serial="1234567", **AFG)
+    silent = {
+        "2-3": bus.plug(2, "2-3", supply(), serial="A2"),  # not named
+        "2-4": bus.plug(3, "2-4", supply()),  # the bench file's supply
+        "2-5": bus.plug(4, "2-5", supply(), serial="7654321"),  # filed since the start
+        "2-6": bus.plug(5, "2-6", supply(), vid="ffff", serial="A3"),
+        "2-7": bus.plug(6, "2-7", supply(), serial="A4", **SCOPE),
+    }
+    async with served(path) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        edited(await edit(client, "supply2", after=SUPPLY2))
+        found, generator, *others = await identify(
+            client, "2-1", "2-2", "2-4", "2-5", "2-6", "2-7"
+        )
+        assert new.received == [b"*IDN?\n"]
+        assert (found["outcome"], found["model"]) == ("identified", "2220-30-1")
+        assert (found["tried_on_bench"], found["channels"]) == (False, ["CH1", "CH2"])
+        assert found["suggested_name"] == "supply3"
+        assert found["add"] == {
+            "driver": "keithley2230",
+            "usb_serial": "A1",
+            "instrument_serial": "7000001",
+        }
+        assert generator["outcome"] == "identified", generator["reason"]
+        [error] = generator["errors_read_and_removed"]
+        assert error.startswith("-113") and generator["channels"] == ["CH1"]
+        assert not [name for name, sim in silent.items() if sim.received]
+        assert {other["outcome"] for other in others} == {"not_asked"}
+        for other, why in zip(
+            others,
+            ("supply in the", "supply2 in the", "ffff:2230", "tek_mso2000 and mine"),
+            strict=True,
+        ):
+            assert why in other["reason"]
+        audited = [r for r in app.journal.recent_audit(200) if r.get("unit") == "2-1"]
+        assert [r["command"] for r in audited] == ["*IDN?"]
+        assert audited[0]["session_id"] is not None
+
+
+async def test_identify_never_asks_a_workers_device(tmp_path, bus):
+    """A removed entry's worker runs until the restart. And a worker's device is known by
+    its USB device, whatever serial its entry gives."""
+    removed = bus.plug(0, "2-1", supply())
+    # Where the simulated scope is, for its worker, but under another USB serial.
+    ids = {**SCOPE, "serial": "A1", "devnum": FIRST_DEVNUM}
+    opened = bus.plug(1, SIM_USB_PATH, supply(), **ids)
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        before = await table(client, "supply")
+        edited(await edit(client, "supply", before=before))
+        answers = await identify(client, "2-1", SIM_USB_PATH)
+        assert [answer["outcome"] for answer in answers] == ["not_asked"] * 2
+        assert "supply until Beamfind restarts" in answers[0]["reason"]
+        assert "scope" in answers[1]["reason"]
+        assert removed.received == opened.received == []
+
+
+async def test_two_sessions_ask_a_silent_instrument_once(tmp_path, bus):
+    """The second waits for the first and then finds it isn't asked again. Meanwhile
+    nothing else waits: not a stop, and not the reconnect of another instrument."""
+    asked, release = threading.Event(), threading.Event()
+    silent = bus.plug(0, "2-1", says(), serial="A1")
+    handle = silent.handle
+
+    def hold(message):
+        asked.set()
+        assert release.wait(2 * WAIT_S)
+        handle(message)
+
+    silent.handle = hold
+    other = new_session("session B")
+    async with (
+        served(example_path(tmp_path)) as (app, client),
+        connected(app, "legacy", other) as second,
+    ):
+        app.scan_root = bus.root
+        await settle(app)
+        calls = []
+        try:
+            calls.append(asyncio.create_task(identify(client, "2-1")))
+            await wait_for(asked.is_set)
+            calls.append(asyncio.create_task(identify(second, "2-1")))
+            await wait_for(lambda: app.calls["bench_identify"] == 2)
+            generation = app.workers["scope"].state.generation
+            app.sims["scope"].gone = True
+            app.sims["scope"].gone = False
+            for name in ("scope_status", "scope_status", "bench_safe"):
+                await asyncio.wait_for(client.call_tool(name), WAIT_S)
+            assert app.workers["scope"].state.generation > generation
+            assert not any(call.done() for call in calls)
+        finally:
+            release.set()
+        outcomes = [answer["outcome"] for call in calls for answer in await call]
+        assert outcomes == ["no_answer", "not_asked"]
+        assert silent.received == [b"*IDN?\n"]
+
+
+@pytest.mark.parametrize(
+    ("when", "port"),
+    [("since the scan", "2-1"), ("as it opens", "2-2"), ("in use", "2-1")],
+)
+async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
+    """Its node goes to the next instrument plugged in, on that port or another. When
+    nothing was sent, for that reason or another, it may be asked at once."""
+    ours = bus.plug(0, "2-1", supply(), serial="A1", devnum=5)
+    other = supply(serial="7000002")
+
+    def meanwhile():
+        bus.as_it_opens = lambda: None
+        if when == "in use":
+            raise TransportError("/dev/usbtmc0 is in use by another process")
+        bus.remove(0, "2-1")
+        bus.plug(0, port, other, serial="A2", devnum=6)
+
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        if when == "since the scan":
+            meanwhile()
+        else:
+            bus.as_it_opens = meanwhile
+        named = {"devices": [{"usb_path": "2-1", "devnum": 5}]}
+        result = edited(await client.call_tool("bench_identify", named))
+        assert result["devices"][0]["outcome"] == "not_asked"
+        assert ours.received == other.received == []
+        [answer] = await identify(client, port)
+        assert answer["serial"] == ("7000001" if when == "in use" else "7000002")
+
+
+async def test_an_instrument_that_gave_no_full_answer_is_left_alone(tmp_path, bus):
+    """Also after a restart, and one whose answer can't be used. It loses the record of
+    who it was. Nothing is asked while the record can't be read."""
+    path = example_path(tmp_path)
+    ids = {**SCOPE, "serial": "A1"}
+    scope = bus.plug(0, "2-1", says("TEKTRONIX", "MSO2024B", "C1", "FV:v1.56"), **ids)
+    unknown = bus.plug(1, "2-2", supply("2231A-30-3"), serial="A2")
+    outcomes = []
+
+    async def ask(client, *usb_paths):
+        answers = await identify(client, *usb_paths)
+        outcomes.append([answer["outcome"] for answer in answers])
+        return answers
+
+    async with served(path) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        record = app.setup_record.path
+
+        def recorded(*_):
+            seen.append(json.loads(record.read_text())["devices"]["2-1"])
+
+        seen = []
+        await ask(client, "2-1")
+        recorded()
+        scope.handle = recorded  # and no reply from now on
+        _, refused = await ask(client, "2-1", "2-2")
+        await ask(client, "2-1", "2-2")
+        # On record before the first byte, in place of who it was.
+        assert [entry["outcome"] for entry in seen] == ["found", "unanswered"]
+        assert "C1" in seen[0]["reply"] and seen[1]["reply"] is None
+        assert (refused["model"], refused["firmware"]) == ("2231A-30-3", "1.15-1.03")
+        assert refused["serial"] is None and "7000001" not in str(refused)
+    async with served(path) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        await ask(client, "2-1", "2-2")
+        bus.remove(1, "2-2")
+        bus.plug(1, "2-2", unknown, serial="A2", devnum=99)
+        await ask(client, "2-2")
+        kept, _ = record.read_text(), record.write_text("{")
+        bus.remove(1, "2-2")
+        bus.plug(1, "2-2", supply(), serial="A2", devnum=100)
+        [answer] = await ask(client, "2-2")
+        assert str(record) in answer["reason"]
+        record.write_text(kept)
+        await ask(client, "2-2")
+    assert outcomes == [
+        ["identified"],
+        ["no_answer", "refused"],
+        ["not_asked", "not_asked"],
+        ["not_asked", "not_asked"],
+        ["refused"],
+        ["not_asked"],
+        ["identified"],
+    ]
+    assert len(seen) == 2 and unknown.received == [b"*IDN?\n"] * 2
+
+
+@pytest.mark.parametrize("usb_serial", [None, "A1"])
+async def test_instruments_with_one_usb_serial_are_kept_apart(
+    usb_serial, tmp_path, bus
+):
+    silent = bus.plug(0, "2-1", says(), serial=usb_serial)
+    bus.plug(1, "2-2", supply(), serial=usb_serial)
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        for expected in ("no_answer", "not_asked"):
+            first, second = await identify(client, "2-1", "2-2")
+            assert (first["outcome"], second["serial"]) == (expected, "7000001")
+            # The bench file finds an instrument by its USB serial.
+            assert second["add"] is None and "can't be added" in second["notes"][-1]
+        assert silent.received == [b"*IDN?\n"]

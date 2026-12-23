@@ -184,7 +184,7 @@ from beamfind.service_timer import (
     run_timer,
     suspend_counting_clock,
 )
-from beamfind.setup_record import DeviceLocks
+from beamfind.setup_record import DeviceLocks, SetupRecord
 from beamfind.setup_tools import (
     EDIT_RUNNING,
     EDIT_WAITING,
@@ -369,7 +369,12 @@ class App:
         # thread, which a turn-off needs (a lease check, a new connection).
         self.disk_read_limiter = anyio.CapacityLimiter(4)
         self.setup_limiter = anyio.CapacityLimiter(1)
-        self.device_locks = DeviceLocks()  # shared by setup and the workers' opens
+        # Setup's first contacts (bench_identify), each of which may wait for its
+        # instrument: apart from the setup tools' one thread. The locks they share with
+        # the workers' opens, and the record of what was asked.
+        self.identify_limiter = anyio.CapacityLimiter(4)
+        self.device_locks = DeviceLocks()
+        self.setup_record = SetupRecord(config.state_dir)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
