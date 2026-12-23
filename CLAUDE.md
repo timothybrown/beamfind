@@ -4,7 +4,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 
 ## Layout
 
-- `src/beamfind/`: the service (`daemon.py`, `app.py`, `server.py`, `registry.py`, `workers.py`, `leases.py`, `arming.py`, `journal.py`, `connection.py`), the bench and direct-command tools (`bench_tools.py`, `command_tools.py`), the bench file (`config.py`), effect classes (`effects.py`), the bridge (`bridge.py`, standard library only) and the `beamfind` CLI (`cli.py`, `client.py`).
+- `src/beamfind/`: the service (`daemon.py`, `app.py`, `server.py`, `registry.py`, `workers.py`, `leases.py`, `arming.py`, `journal.py`, `connection.py`), the bench and direct-command tools (`bench_tools.py`, `command_tools.py`), the bench file (`config.py`), effect classes (`effects.py`), the bridge (`bridge.py`, standard library only) and the `beamfind` CLI (`cli.py`, `client.py`, and `doctor.py`, which checks the install and writes the udev rule).
 - `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py`.
 - `src/beamfind/generator/` holds `GeneratorDriver`, the family hooks, signed limits, live changes and service timers.
 - `src/beamfind/meter/`: the meter class (`MeterDriver`), the current-path effect table (`effects.py`), the wiring-mismatch record (`mismatch.py`) and readings (`readings.py`).
@@ -16,7 +16,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
 - `catalogs/`: each family's hand-written catalog and its generated or hand-built index.
-- `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the udev rule, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
+- `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
 - `bench-sheets/`: short tests that a person and their Claude run on a real instrument, and the form for the result.
 - `tests/`: the suite. The safety oracle is `tests/safety_oracle.py`; the property test is `tests/test_safety_property.py`; `tests/e2e/` runs real processes.
 - `tools/`: the mutation check, the coverage matrix, the index builder and the 2230 bench probe.
