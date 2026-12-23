@@ -997,7 +997,8 @@ class AskedDevice(BaseModel):
         parts = [*filter(None, (head, self.taken_out())), *self.notes]
         if self.add is not None:
             parts.append(
-                "To add it, ask the user for its"
+                "To add it, first have the user compare the serial number with the"
+                " instrument's label or menus. If they differ, stop. Then ask for its"
                 f" {', '.join(self.add_also_needs)}, and put them in after beside the"
                 " values in add."
             )
