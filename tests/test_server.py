@@ -68,6 +68,7 @@ from beamfind.server import (
     INSTRUCTIONS_LIMIT,
     INSTRUCTIONS_NEUTRAL_LIMIT,
     INSTRUCTIONS_PARAGRAPH_LIMIT,
+    SETUP_GUIDE,
     build_server,
     current_session,
     instructions_for,
@@ -797,7 +798,6 @@ async def test_setup_prompt_text(app, session):
         assert isinstance(message.content, TextContent)
         guide = message.content.text
         assert "bench_file_edit" in guide
-        assert "Give the instrument's name in `instrument`" in guide
         assert "bench_restart" in guide
         assert "never treat the chat as approval" in guide.lower()
         for cue in (
@@ -813,6 +813,40 @@ async def test_setup_prompt_text(app, session):
             assert cue in guide
         with pytest.raises(MCPError, match="unknown prompt"):
             await client.get_prompt("missing")
+
+
+def test_the_guide_and_instructions_name_only_real_tools_and_arguments(tmp_path):
+    """On a bench with every kind of instrument: each snake_case word is a tool, a
+    driver, or a field or value of a tool's arguments or result."""
+    config = load_bench(ROOT / "deploy" / "bench.example.toml")
+    app = App(config.model_copy(update={"state_dir": tmp_path}))
+    specs = {spec.name: spec for spec in app.registry.specs()}
+    known = {*specs, *load_drivers(None)}
+
+    def learn(schema: object) -> None:
+        if isinstance(schema, dict):
+            known.update(schema.get("properties", ()))
+            known.update(v for v in schema.get("enum", ()) if isinstance(v, str))
+            schema = list(schema.values())
+        for part in schema if isinstance(schema, list) else ():
+            learn(part)
+
+    for spec in specs.values():
+        learn(spec.input_model.model_json_schema())
+        learn(spec.output_model.model_json_schema())
+    for unit in config.units.values():
+        known.update(*unit.limits.values())  # their schema doesn't name the fields
+    blocks = re.findall(r"```json\n(.*?)```", SETUP_GUIDE, re.DOTALL)
+    rules, *previews = map(json.loads, blocks)
+    stops = ["bench_safe", "supply_output_off"]
+    assert rules["permissions"]["allow"] == [f"mcp__beamfind__{s}" for s in stops]
+    assert len(previews) == 2
+    for preview in previews:
+        specs["bench_file_read"].input_model.model_validate(preview)
+    said = f"{SETUP_GUIDE}\n{INSTRUCTIONS}".replace("mcp__beamfind__", "")
+    words = set(re.findall(r"(?<!\w)[a-z0-9]+(?:_[a-z0-9]+)+(?!\w)", said))
+    assert {"bench_identify", "bench_identify_port", "bench_arm"} <= words
+    assert words <= known, sorted(words - known)
 
 
 def test_example_checks_and_warns_about_unlimited_channel(

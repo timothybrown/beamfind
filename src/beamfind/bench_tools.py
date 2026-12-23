@@ -453,8 +453,8 @@ class BenchStatus(ToolResult):
         None,
         exclude_if=lambda line: line is None,
         description=(
-            "USB instruments that are plugged in and aren't in the bench file, or that"
-            " Beamfind couldn't look. They were sent nothing"
+            "USB instruments that are plugged in and aren't in the bench file, that"
+            " Beamfind couldn't look, or that nothing is set up yet. Nothing was sent"
         ),
     )
 
@@ -750,7 +750,8 @@ async def _read[T](
 
 
 async def _not_set_up(app: App) -> str | None:
-    """The line on what's plugged in and not set up, or that it couldn't be read."""
+    """The line on what's plugged in and not set up, that it couldn't be read, or that
+    the bench file has no instrument yet."""
     from beamfind.setup_tools import found_not_set_up  # it imports this module
 
     problems: list[str] = []
@@ -762,6 +763,9 @@ async def _not_set_up(app: App) -> str | None:
     )
     if problems:
         return f"Beamfind can't tell what else is plugged in by USB: {problems[0]}."
+    # An instrument taken out of the file runs until the restart.
+    if line is None and not app.file_config.units and not app.workers:
+        return "No instruments are set up yet. Ask Claude to set up the bench."
     return line
 
 
