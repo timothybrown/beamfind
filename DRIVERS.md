@@ -77,6 +77,8 @@ run the check before each restart.
 ### The checks at the bench
 
 A person does these checks at the instrument, asking Claude for each call and answering every prompt.
+The [bench sheets](bench-sheets/README.md) go through most of them step by step, though not check 3, for the
+families we support. For another family, check a sheet's values against the instrument first.
 
 **If a check fails, or an output's state is unknown, treat the output as on.** Stop it at the panel,
 isolate it from its circuit and see that it's off. Only then look for the cause. Don't go on to the
