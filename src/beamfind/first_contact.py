@@ -41,7 +41,7 @@ from beamfind.transports.base import (
     ReplyKind,
     Transport,
 )
-from beamfind.transports.serial import LineSettings
+from beamfind.transports.serial import NO_ANSWER, LineSettings
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode, _without_class_requests
 from beamfind.workers import IDN_ENTRY, PREPARE_S
@@ -236,6 +236,8 @@ def _nothing_sent(error: Exception) -> str:
 def _no_full_answer(error: Exception, sent: list[str]) -> str:
     if isinstance(error, ToolError):
         return error.what
+    if str(error) == NO_ANSWER:  # whose advice is for a meter in the bench file
+        return "It was sent Ctrl-C and didn't answer."
     # An AFG's opening asks *IDN? too, among what the audit log names in full.
     last = next((text for text in sent[-1:] if "*IDN?" not in text), "*IDN?")
     return f"It was sent `{last}` and gave no full answer in time ({_in_words(error)})."

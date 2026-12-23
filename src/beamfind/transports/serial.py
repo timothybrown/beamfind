@@ -45,6 +45,7 @@ from beamfind.transports.base import (
     DeadlineExceeded,
     DeviceGone,
     InstrumentRefused,
+    NoAccess,
     ReplyContract,
     ReplyKind,
     Transport,
@@ -208,7 +209,7 @@ def _open_failure(path: Path, error: OSError) -> TransportError:
     if error.errno in _IN_USE_ERRNOS or "exclusively lock" in str(error):
         return TransportError("the serial port is in use by another program")
     if error.errno == errno.EACCES:
-        return TransportError(_no_access(path))
+        return NoAccess(_no_access(path))
     return TransportError(f"couldn't open {path}: {_describe(error)}")
 
 

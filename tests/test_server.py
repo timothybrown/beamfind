@@ -98,6 +98,25 @@ DRAIN_S = 10.0
 REQUIRES = "anthropic/requiresUserInteraction"
 ALWAYS = "anthropic/alwaysLoad"
 INTERNAL = "internal error (see the service log)"
+IDENTIFY_PORT = {
+    "note": "",
+    "sends": "",
+    "cable": {
+        "name": "FTDI FT232R USB UART",
+        "vid": "0403",
+        "pid": "6001",
+        "usb_serial": None,
+        "usb_path": "1-1",
+        "devnum": 2,
+    },
+    "flow_control": "none",
+    "stop_bits": 1,
+    "parity": "none",
+    "data_bits": 8,
+    "baud": 9600,
+    "driver": "dmm4020",
+    "port": "/dev/ttyUSB0",
+}
 RESTARTING = "Beamfind is restarting; call again in a few seconds"
 
 
@@ -481,6 +500,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     assert {n for n, t in on_meter.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
+        "bench_identify_port",
         "bench_reclaim",
         "command_live",
         "meter_current_path",
@@ -488,6 +508,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     assert {n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
+        "bench_identify_port",
         "bench_reclaim",
         "command_live",
         "supply_limits_raise",
@@ -1221,6 +1242,9 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         results["bench_scan"] = await c.call_tool("bench_scan")
         results["bench_identify"] = await c.call_tool(
             "bench_identify", {"devices": [{"usb_path": "1-1", "devnum": 2}]}
+        )
+        results["bench_identify_port"] = await c.call_tool(
+            "bench_identify_port", IDENTIFY_PORT
         )
         # Last of the writes: the limits tools refuse once an edit waits.
         results["bench_file_edit"] = await c.call_tool(
