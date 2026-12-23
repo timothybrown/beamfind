@@ -20,6 +20,13 @@ SIGTERM.
   ``BEAMFIND_TEST_STALL_AFTER`` reach the simulators; without it they're ignored.
 - ``--drain-s SECONDS`` (default 60) bounds a stop's wait for running sequences.
 
+**New tools in open sessions.** With ``BEAMFIND_TOOL_LIST_NOTICE=1`` in its
+environment, and only then, the service lets each open session know that the tools may
+have changed whenever it has restarted, so Claude Code lists them again by itself
+(``build_server``). It isn't in the bench file, where an older release would refuse it.
+After several restarts close together Claude Code can stop listening, and says nothing:
+choosing Reconnect in ``/mcp`` gives that session the new list.
+
 **Exit codes:** 0, stopped with every committed sequence finished; 1, a unit's work
 didn't finish within the drain (``App.unfinished`` says what, and whether its outcome
 is journaled), or the socket failed while serving; 2, it couldn't start (a bad
@@ -157,6 +164,8 @@ DRAIN_S = 60.0
 RELEASE_FILE = CATALOG_DIR.parent / "RELEASE"
 KILL_AFTER_ENV = "BEAMFIND_TEST_KILL_AFTER"
 STALL_AFTER_ENV = "BEAMFIND_TEST_STALL_AFTER"
+# The switch for the notice after a restart (module docstring).
+TOOL_LIST_NOTICE_ENV = "BEAMFIND_TOOL_LIST_NOTICE"
 # systemd's first passed descriptor (SD_LISTEN_FDS_START), and its variables.
 LISTEN_FD = 3
 ACTIVATION_VARIABLES = ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES")
@@ -643,7 +652,9 @@ async def serve_until_stopped(
         reason = f"{type(e).__name__}: {e}"
         log.exception("couldn't start: %s", reason)
         return EXIT_START
-    server = build_server(app)
+    server = build_server(
+        app, tool_list_notice=os.environ.get(TOOL_LIST_NOTICE_ENV) == "1"
+    )
     failed = finished = False
 
     async def serving(control: Control) -> None:
