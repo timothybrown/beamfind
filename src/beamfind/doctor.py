@@ -679,12 +679,17 @@ def _connect_lines(report: Report) -> None:
     report.note(
         f"{where} Run both lines there. The first tests the connection. Instead of"
         " lab-host, use the name that computer knows this one by, or an alias from its"
-        " ~/.ssh/config.",
+        " ~/.ssh/config. ssh must log in with a key, without asking anything. If it"
+        " doesn't yet, run `ssh-copy-id lab-host` there first. That needs a key, which"
+        " `ssh-keygen` makes.",
         "ssh -o BatchMode=yes lab-host .local/bin/beamfind status",
         f"claude {add} ssh -T -o BatchMode=yes -o ServerAliveInterval=15 lab-host"
         " .local/bin/beamfind-bridge",
     )
-    report.note(f"Then start {claude or 'claude'} and say: set up my bench")
+    report.note(
+        "Then start Claude Code with this line, and say: set up my bench",
+        claude or "claude",
+    )
 
 
 _REPLUG = "Unplug its USB cable and plug it in again."
