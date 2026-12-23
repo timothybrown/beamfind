@@ -238,7 +238,7 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
 - **If a load is in another USB port,** suggest moving it back. To keep the new one,
   first have the user check at the panel that its input is off. Scan, call
   `bench_identify_port`, compare the serial number and change `usb_port` with
-  `bench_file_edit`.  **Right before the restart, have them check the input again.** If
+  `bench_file_edit`. **Right before the restart, have them check the input again.** If
   only the load keeps Beamfind from restarting, finish other calls and run `bench_safe`.
   Verify that every grant ended and every other output reads off, and have every session
   release its holds. Only then, the user checks the input again and runs
