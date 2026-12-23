@@ -1096,6 +1096,7 @@ def test_types_default_to_not_read():
         "enabled",
         "volts_per_div",
         "offset_v",
+        "position_div",
         "coupling",
         "probe_ratio",
         "probe_type",

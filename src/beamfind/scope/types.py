@@ -120,6 +120,7 @@ _CHANNEL = {
     "enabled": "flag",
     "volts_per_div": "positive",
     "offset_v": "number",
+    "position_div": "number",
     "coupling": "word",
     "probe_ratio": "positive",
     "probe_type": "word",
@@ -177,7 +178,7 @@ class OffsetBasis:
 @dataclass(frozen=True)
 class ChannelSettings:
     """A channel as read: on or off, volts per division and offset in volts (at the
-    probe tip), coupling, the probe's attenuation ratio (10 for a 10× probe,
+    probe tip), vertical position in divisions above the screen's centre, coupling, the probe's attenuation ratio (10 for a 10× probe,
     whatever the family's own convention), the probe's type as the scope names it,
     and the bandwidth limit (one of the family's ``bw_limits`` words, or the
     frequency read when it is none of them)."""
@@ -185,6 +186,7 @@ class ChannelSettings:
     enabled: bool | None = None
     volts_per_div: float | None = None
     offset_v: float | None = None
+    position_div: float | None = None
     coupling: str | None = None
     probe_ratio: float | None = None
     probe_type: str | None = None
@@ -254,6 +256,7 @@ class ChannelChange:
     enabled: bool | None = None
     volts_per_div: float | None = None
     offset_v: float | None = None
+    position_div: float | None = None
     coupling: str | None = None
     probe_ratio: float | None = None
     probe_type: str | None = None

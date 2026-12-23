@@ -945,6 +945,7 @@ class TekMSO2000Family(ScopeDriver):
             enabled=enabled,
             volts_per_div=scale,
             offset_v=offset,
+            position_div=_setting_number(self._q(ctx, "channel.position", n)),
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_gain=gain,
             gain_bounds=gain_bounds,
@@ -1006,6 +1007,8 @@ class TekMSO2000Family(ScopeDriver):
         if change.offset_v is not None:
             self._check_live_offset(ctx, ch, change.offset_v)
             ctx.send("channel.offset", {"x": n, "volts": change.offset_v})
+        if change.position_div is not None:
+            ctx.send("channel.position", {"x": n, "divisions": change.position_div})
         if change.coupling is not None:
             ctx.send(
                 "channel.coupling", {"x": n, "coupling": _SET_COUPLING[change.coupling]}

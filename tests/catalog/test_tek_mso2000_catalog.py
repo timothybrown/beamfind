@@ -97,7 +97,7 @@ DRIVER_TABLE: dict[str, tuple[str | None, str | None]] = {
     "select": ("SELECT:CH{X}", "SELECT:CH{X}?"),
     "channel.scale": ("CH{X}:SCALE", "CH{X}:SCALE?"),
     "channel.offset": ("CH{X}:OFFSET", "CH{X}:OFFSET?"),
-    "channel.position": (None, "CH{X}:POSITION?"),
+    "channel.position": ("CH{X}:POSITION", "CH{X}:POSITION?"),
     "channel.coupling": ("CH{X}:COUPLING", "CH{X}:COUPLING?"),
     "channel.gain": ("CH{X}:PROBE:GAIN", "CH{X}:PROBE:GAIN?"),
     "channel.probe_type": (None, "CH{X}:PROBE:ID:TYPE?"),
@@ -171,6 +171,7 @@ NUMBERS: dict[str, tuple[str | None, float | None, float | None]] = {
     "trigger.holdoff": ("s", 20e-9, 8.0),  # Prog 2-315
     "channel.scale": ("V", None, None),
     "channel.offset": ("V", None, None),
+    "channel.position": (None, -4, 4),  # Prog 2-103
     "channel.gain": (None, None, None),
     "horizontal.scale": ("s", None, None),
     "horizontal.delay": ("s", None, None),
@@ -195,7 +196,6 @@ SPECIAL_REPLIES = {
 OPEN = {
     ("common.idn", "query"),
     ("data.encoding", "query"),
-    ("channel.position", "query"),
     *((entry_id, "query") for entry_id in DIGITAL_HORIZONTAL),
     *(
         (entry_id, kind)
@@ -212,6 +212,7 @@ OPEN = {
             "select",
             "channel.scale",
             "channel.offset",
+            "channel.position",
             "channel.coupling",
             "channel.gain",
             "channel.bandwidth",

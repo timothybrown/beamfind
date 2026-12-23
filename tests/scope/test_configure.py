@@ -45,6 +45,7 @@ CHANNEL = {
     "enabled": True,
     "volts_per_div": 0.1234,
     "offset_v": -0.1,
+    "position_div": 1.5,
     "coupling": "ac",
     "probe_ratio": 10,
     "bandwidth_limit": "20mhz",
@@ -105,7 +106,7 @@ async def test_configure_round_trip_reports_requested_and_accepted(bench):
         assert tap.received[-2:] == ["*ESR?", "ALLEv?"]
         writes = settings(tap.received)
         assert [w.split(":")[0] for w in writes] == (
-            ["CH1"] * 5
+            ["CH1"] * 6
             + ["SELect"]
             + ["HORizontal"] * 3
             + ["TRIGger"] * 6
@@ -114,6 +115,50 @@ async def test_configure_round_trip_reports_requested_and_accepted(bench):
         assert writes[-2:] == ["ACQuire:STOPAfter RUNSTOP", "ACQuire:STATE RUN"]
         [unit] = (await read(client, "bench_status"))["units"]
         assert unit["snapshot"] is unit["observed_at"] is None
+
+
+async def test_a_moved_trace_says_if_its_trigger_level_moved(bench):
+    """The scope holds an analog level to about the screen, which moves with the
+    trace. A level asked for in the same call goes after the move."""
+    async with bench() as (client, sim, tap, _, _):
+        sim.channels["CH1"].scale, sim.trigger_source = 1.0, "CH1"
+        await configure(client, trigger={"source": "CH1", "level_v": 3})
+        result = await configure(client, channels={"CH1": {"position_div": 4}})
+        assert result["channels"]["CH1"]["position_div"]["accepted"] == 4
+        [note] = result["notes"]
+        assert "CH1's trigger level changed from 3 V to 0.92 V" in note
+        # The scale comes first and shifts the level by itself: not the move's doing.
+        result = await configure(
+            client, channels={"CH1": {"volts_per_div": 0.1, "position_div": 0}}
+        )
+        [note] = result["notes"]
+        assert "changed from 0.92 V to 0.092 V with these settings" in note
+        # A source chosen in the same call brings a level nobody read before.
+        sim.channels["CH2"].scale, sim.channels["CH2"].trigger_level = 1.0, 3.0
+        result = await configure(
+            client,
+            channels={"CH2": {"position_div": 4}},
+            trigger={"source": "CH2"},
+        )
+        assert result["notes"] == ["CH2's trigger level is 0.92 V after the move."]
+        await configure(client, trigger={"source": "CH1"})
+        sim.channels["CH1"].scale = 1.0
+        tap.received.clear()
+        result = await configure(
+            client,
+            channels={"CH1": {"position_div": -4}},
+            trigger={"level_v": 3},
+        )
+        assert result["trigger"]["level_v"]["accepted"] == 3 and not result["notes"]
+        assert [w.split(" ")[0] for w in settings(tap.received)] == [
+            "CH1:POSition",
+            "TRIGger:A:TYPe",
+            "TRIGger:A:LEVel:CH1",
+        ]
+        status = await read(client)
+        assert status["channels"]["CH1"]["position_div"] == -4
+        text = await refused(client, channels={"CH1": {"position_div": 4.1}})
+        assert "position_div" in text
 
 
 @pytest.mark.parametrize(
