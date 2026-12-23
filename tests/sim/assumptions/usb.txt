@@ -1,6 +1,6 @@
 # What the simulator in src/beamfind/sim/usb.py assumes. Its comments call this
-# list SIM_ASSUMPTIONS. Each paragraph is one entry, and says whether the bench has
-# settled it. A line break reads as a space, and lines that start with "#" aren't read.
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space.
 
 Where it sits: the simulated device is at USB path 1-1, with the driver's vendor ID, the
 product ID of its model's row and the bench file's USB serial. Not yet settled on the

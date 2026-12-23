@@ -1,13 +1,13 @@
 """The Tektronix MSO/DPO2000 scope family, simulated.
 
-``SimMSO2000`` is the scope every scope test runs against: the driver's, the tools'
-and the safety property's. Its fidelity is a safety property, so it follows the
-bench where the bench has spoken (``docs/Instruments.md``, the scope's 2026-12-13
-entries, from an MSO2024B on firmware v1.56) and the programmer manual
-(077-0738-00) only where it must. ``SIM_ASSUMPTIONS`` is its list of assumptions, in
-``tests/sim/assumptions/tek_mso2000.txt``: each says whether the bench has settled it. Where it has to guess, it guesses the
-stricter way: it never answers what the scope might leave unanswered, and never
-recovers where the scope might not.
+``SimMSO2000`` is the scope every scope test runs against: the driver's, the tools' and
+the safety property's. Its fidelity is a safety property, so it follows the bench where
+the bench has spoken (``docs/Instruments.md``, the scope's 2026-12-13 entries, from an
+MSO2024B on firmware v1.56) and the programmer manual (077-0738-00) only where it must.
+``SIM_ASSUMPTIONS`` is its list of assumptions, in
+``tests/sim/assumptions/tek_mso2000.txt``: each says whether the bench has settled it.
+Where it has to guess, it guesses the stricter way: it never answers what the scope
+might leave unanswered, and never recovers where the scope might not.
 
 What it models:
 - **Recognition** from its own command table (in ``_tek_mso2000_wire``, with the

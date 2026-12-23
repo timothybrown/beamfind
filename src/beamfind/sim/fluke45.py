@@ -2,15 +2,15 @@
 a command set with.
 
 ``SimDMM4020`` is the meter the meter tests run against, over RS-232 through
-``SimSerialPort`` (``beamfind.sim.serial_port``). Its fidelity is a safety property,
-so it follows the bench where the bench has spoken (the DMM4020 runs of 2026-12-13)
-and the DMM4020 Users Manual (077-0364-02) elsewhere; page numbers below are that
-manual's, whose chapter 4 and appendix A match the Fluke 8808A Users Manual's page
-for page, and "F45" pages are the Fluke 45 Users Manual's. ``SIM_ASSUMPTIONS`` is its
-list of guesses and bench facts, in ``tests/sim/assumptions/fluke45.txt``: each says
-whether the bench has settled it. Where it has to
-guess, it guesses the stricter way: it never accepts what the meter might refuse.
-Its tables and timings are in ``beamfind.sim._fluke45_tables``.
+``SimSerialPort`` (``beamfind.sim.serial_port``). Its fidelity is a safety property, so
+it follows the bench where the bench has spoken (the DMM4020 runs of 2026-12-13) and the
+DMM4020 Users Manual (077-0364-02) elsewhere; page numbers below are that manual's,
+whose chapter 4 and appendix A match the Fluke 8808A Users Manual's page for page, and
+"F45" pages are the Fluke 45 Users Manual's. ``SIM_ASSUMPTIONS`` is its list of guesses
+and bench facts, in ``tests/sim/assumptions/fluke45.txt``: each says whether the bench
+has settled it. Where it has to guess, it guesses the stricter way: it never accepts
+what the meter might refuse. Its tables and timings are in
+``beamfind.sim._fluke45_tables``.
 
 ``model`` picks the meter: a DMM4020, an 8808A (the same meter under Fluke's name) or
 a Fluke 45, which has its own manual's tables.

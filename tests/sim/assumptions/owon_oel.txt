@@ -1,6 +1,6 @@
 # What the simulator in src/beamfind/sim/owon_oel.py assumes. Its comments call this
-# list SIM_ASSUMPTIONS. Each paragraph is one entry, and says whether the bench has
-# settled it. A line break reads as a space, and lines that start with "#" aren't read.
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space.
 
 115200 8N1 without flow control. LF, CR LF and CR end commands. Lower case works.
 Replies end in LF, with no echo. Even a read two seconds late got the whole reply.

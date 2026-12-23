@@ -1,6 +1,6 @@
 # What the simulator in src/beamfind/sim/tek_afg.py assumes. Its comments call this
-# list SIM_ASSUMPTIONS. Each paragraph is one entry, and says whether the bench has
-# settled it. A line break reads as a space, and lines that start with "#" aren't read.
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space.
 
 Identity: *IDN? reads TEKTRONIX,AFG2021,<serial>,SCPI:99.0 FV:<firmware> with no space
 before its LF; at power-up *ESR? reads 128 and the error queue holds -500,"Power on".

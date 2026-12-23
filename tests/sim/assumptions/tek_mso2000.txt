@@ -1,6 +1,6 @@
 # What the simulator in src/beamfind/sim/tek_mso2000.py assumes. Its comments call this
-# list SIM_ASSUMPTIONS. Each paragraph is one entry, and says whether the bench has
-# settled it. A line break reads as a space, and lines that start with "#" aren't read.
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space.
 
 Identity: *IDN? reads TEKTRONIX,<model>,<serial>,CF:91.1CT FV:<firmware>, with a space
 before its LF, as the MSO2024B's reply had. Settled on the bench (2026-12-13 12:52Z).

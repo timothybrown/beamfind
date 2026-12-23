@@ -1,12 +1,13 @@
 """The Keithley 2220 and 2230 supplies, simulated (Design 15; plan Task 14).
 
 ``Sim2230`` is the instrument every later 2230 test runs against: the driver's, the
-tools' and the safety property's. Its fidelity is a safety property, so it follows
-the bench where the bench has spoken (``docs/Instruments.md``, the 2230 section) and
-the programmer manual (Series 2200 Programming Technical Reference, 2220S-907-01
-Rev B) elsewhere. ``SIM_ASSUMPTIONS`` is its list of assumptions, in
-``tests/sim/assumptions/keithley2230.txt``: each says whether the bench has settled it. Where it has to guess, it guesses the stricter way: it never
-accepts what the supply might refuse, and never protects what the supply might not.
+tools' and the safety property's. Its fidelity is a safety property, so it follows the
+bench where the bench has spoken (``docs/Instruments.md``, the 2230 section) and the
+programmer manual (Series 2200 Programming Technical Reference, 2220S-907-01 Rev B)
+elsewhere. ``SIM_ASSUMPTIONS`` is its list of assumptions, in
+``tests/sim/assumptions/keithley2230.txt``: each says whether the bench has settled it.
+Where it has to guess, it guesses the stricter way: it never accepts what the supply
+might refuse, and never protects what the supply might not.
 
 What it models:
 - **Models:** any 2220 or 2230 model name, on any firmware string, as its

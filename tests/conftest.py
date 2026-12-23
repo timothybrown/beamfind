@@ -262,11 +262,16 @@ ASSUMPTIONS = Path(__file__).parent / "sim/assumptions"
 
 
 def sim_assumptions(simulator: str) -> list[str]:
-    """The entries of ``ASSUMPTIONS/<simulator>.txt``: its paragraphs, each on one
-    line. What the simulator of that name assumes, for its tests to check."""
+    """The entries of ``ASSUMPTIONS/<simulator>.txt``: its paragraphs after the first,
+    each on one line. What the simulator of that name assumes, for its tests to
+    check. Each must say once whether the bench settled it, so a stray blank line or
+    a missing one is noticed."""
     text = (ASSUMPTIONS / f"{simulator}.txt").read_text(encoding="utf-8")
-    kept = "\n".join(line for line in text.split("\n") if not line.startswith("#"))
-    return [" ".join(entry.split()) for entry in kept.split("\n\n") if entry.strip()]
+    entries = [" ".join(part.split()) for part in re.split(r"\n\s*\n", text)[1:]]
+    for entry in entries:
+        said = re.findall("Not yet settled|Settled on the bench", entry)
+        assert len(said) == 1, f"{simulator}.txt, {entry[:60]!r}: {said}"
+    return entries
 
 
 # What a public text, such as a simulator's SIM_ASSUMPTIONS entry, can't name: a plan,

@@ -1,14 +1,14 @@
 """The Tektronix AFG2021 generator, simulated.
 
-``SimTekAFG`` is the generator every later AFG test runs against. It follows the
-bench where the bench has spoken (runs 1 to 4 of 2026-12-13, the exploration of
-2026-12-09, and Beamfind driving one on firmware 1.1.9 on 2026-12-21;
-docs/Instruments.md, the AFG2021 section) and the programmer manual
-(077-0587-01) and Quick Start manual (071-2926-00) only where it must.
-``SIM_ASSUMPTIONS`` is its list of assumptions, in
-``tests/sim/assumptions/tek_afg.txt``: each says whether the bench has settled it. Where it has to guess, it guesses the stricter way: it never answers what the
-generator might leave unanswered, never accepts what it might refuse, and never
-recovers where it might not.
+``SimTekAFG`` is the generator every later AFG test runs against. It follows the bench
+where the bench has spoken (runs 1 to 4 of 2026-12-13, the exploration of 2026-12-09,
+and Beamfind driving one on firmware 1.1.9 on 2026-12-21; docs/Instruments.md, the
+AFG2021 section) and the programmer manual (077-0587-01) and Quick Start manual
+(071-2926-00) only where it must. ``SIM_ASSUMPTIONS`` is its list of assumptions, in
+``tests/sim/assumptions/tek_afg.txt``: each says whether the bench has settled it. Where
+it has to guess, it guesses the stricter way: it never answers what the generator might
+leave unanswered, never accepts what it might refuse, and never recovers where it might
+not.
 
 What it models:
 - **Recognition** from its own command table, written from the manual's headers and

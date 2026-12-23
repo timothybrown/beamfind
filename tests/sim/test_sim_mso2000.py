@@ -28,7 +28,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import INTERNAL, FakeClock, sim_assumptions
+from conftest import ASSUMPTIONS, INTERNAL, FakeClock, sim_assumptions
 
 from beamfind.sim import tek_mso2000
 from beamfind.sim._tek_mso2000_screen import COLOURS, DIVISION, HIGH, TOP
@@ -2363,6 +2363,7 @@ def test_no_real_serial_anywhere():
         Path(__file__),
         sim / "tek_mso2000.py",
         sim / "_tek_mso2000_wire.py",
+        ASSUMPTIONS / "tek_mso2000.txt",
     ):
         assert not re.search(r"C0(?!00000)\d{5}", path.read_text()), path
 
