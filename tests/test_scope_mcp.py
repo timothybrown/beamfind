@@ -101,8 +101,12 @@ async def test_arm_supply_on_fetch(bench):
         await poll(r)
         assert r.sim.trigger_state == "READY"
         await seen_triggered(r)
+        # Switched off again before the fetch, as one does to protect a board.
+        await supply_call(r, "supply_output_off")
+        assert r.app.sims["supply"].live() == set()
         data = await tool(r, "scope_fetch")
         assert data["trigger"] == "triggered"
+        assert "supply_output_off at" in " ".join(data["notes"])
         assert r.store.get(data["capture_id"]).label == "triggered"
         unit, s, label = data["stimulus"]
         assert (unit, label) == ("supply", "supply_output_on")
@@ -114,16 +118,15 @@ async def test_arm_supply_on_fetch(bench):
         assert data["summaries"]["CH4"]["points"] == r.sim.record.length
         assert r.driver.pending_arm is None
         assert not r.sim.running and r.sim.trigger_mode == "AUTO"
-        await supply_call(r, "supply_output_off")
-        assert r.app.sims["supply"].live() == set()
 
 
 async def test_stray_trigger_before_supply_on_refused(bench):
     async with bench(supply=True) as r:
+        # Before the arm: sent after it, the configure would be a stimulus too.
+        await supply_call(r, "supply_configure", CH1)
         await armed(r)
         await poll(r)
-        await supply_call(r, "supply_configure", CH1)
-        # A stray trigger between the configure and the turn-on.
+        # A stray trigger between the arm and the turn-on.
         await seen_triggered(r)
         stray = trigger_wall(r)
         await poll(r, 4)
