@@ -317,6 +317,7 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         ("replugged before the open", "no longer has device 5"),
         ("another node", "is on "),
         ("added", "of `load`, which is in the bench file"),
+        ("stopping", "Beamfind is restarting"),
         ("in use", "sent to it: the serial port is in use by another program."),
         ("no access", "run `~/.local/bin/beamfind doctor`"),
     ],
@@ -344,6 +345,8 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
             filed = UnitConfig(name="load", **entry)
             units = {**app.file_config.units, "load": filed}
             app.file_config = app.file_config.model_copy(update={"units": units})
+        elif when == "stopping":
+            app.draining = True
         elif when == "in use":
             raise OSError(errno.EAGAIN, "Could not exclusively lock port")
         else:
@@ -366,6 +369,7 @@ async def test_the_cable_is_looked_at_again_with_the_port_open(
         else:
             cables.as_it_opens = meanwhile
         asked = await ask(client, "1-2", driver)
+        app.draining = False
         assert asked["outcome"] == "not_asked" and why in asked["reason"]
         assert cables.log == opened
         assert "found" not in app.setup_record.path.read_text()

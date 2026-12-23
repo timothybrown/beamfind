@@ -1238,10 +1238,14 @@ def _ask(
         )
     usb_path, devnum = asking.named.usb_path, asking.named.devnum
     afresh = asking.line is not None
-    asking.may_be_asked(asking.find()[0])
-    with app.device_locks.held(usb_path, devnum):
+
+    def not_stopping() -> None:
         if app.draining:
             raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
+
+    asking.may_be_asked(asking.find()[0])
+    with app.device_locks.held(usb_path, devnum):
+        not_stopping()
         device, node = asking.find()
         drivers = asking.may_be_asked(device)
         if not afresh and (before := _said_before(app, device, drivers)) is not None:
@@ -1261,6 +1265,7 @@ def _ask(
             raise NothingSent(_BEFORE[before.outcome])
 
         def still_the_one() -> None:
+            not_stopping()
             if asking.find() != (device, node):
                 raise DeviceGone(f"{node.path} is no longer the device at {usb_path}")
             asking.may_be_asked(device)  # an edit may have added it meanwhile
