@@ -102,6 +102,7 @@ async def test_an_edit_on_a_busy_bench_is_saved_and_says_what_to_finish(
             assert text(results["edit"]).startswith(SAVED), text(results["edit"])
             done = edited(results["edit"])
             assert reason in "\n".join(done["reasons"])
+            assert busy != "a hold" or len(done["reasons"]) > 1  # every one of them
             assert "unreached" not in done  # what wasn't checked isn't "none"
             assert "Then call bench_restart" in done["next"]
             assert ("bench_release" in done["next"]) == (busy == "its own hold")
