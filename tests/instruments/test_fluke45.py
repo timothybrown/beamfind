@@ -1154,6 +1154,32 @@ async def test_a_failed_recovery_while_held_is_a_takeover(tmp_path):
         assert set(_setters(lines)) <= {"LOCS"}, lines
 
 
+async def test_a_setting_unread_after_a_lost_answer_ends_the_hold(tmp_path):
+    # Held; the user takes the panel back and sets Touch Hold, a read loses its
+    # answer, and the meter refuses MOD? when recovery compares the settings.
+    # Unread isn't unchanged.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        modifiers = rig.sim._queries["MOD?"]
+
+        def refuse(t):
+            rig.sim._queries["MOD?"] = modifiers  # once
+            raise sim_module._execution_error()
+
+        def at_the_panel(count):
+            if count == 1:
+                PANEL.take_back(rig.sim)
+                PANEL.press_modifier(rig.sim)
+                rig.sim._queries["MOD?"] = refuse
+                PANEL.drop_line(rig.sim)
+
+        rig.after_reply("common.esr", at_the_panel)
+        with pytest.raises(AmbiguousIO):
+            await rig.query("FUNC1?")
+        assert rig.worker.takeovers() == 1
+
+
 async def test_a_reconnect_while_held_keeps_the_baseline(tmp_path):
     # Held; the cable unplugged (no recovery: the device went away), a setting
     # changed at the panel meanwhile: the link opened again compares with what

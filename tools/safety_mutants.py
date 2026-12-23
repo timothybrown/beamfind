@@ -2887,15 +2887,15 @@ MUTANTS = (
         'assert failed and "ADC" not in sent, (said, sent)',
     ),
     Mutant(
-        "METER_LOST_ANSWER_FORGETS",
-        "after a lost answer the meter's next change goes without a comparison, so a"
-        " setting changed at the panel isn't noticed",
+        "METER_LOST_ANSWER_UNCHECKED",
+        "after a lost answer a session's hold on the meter stays with no look at its"
+        " settings, though someone may be at the panel",
         None,
         (
             (
                 _FLUKE45,
-                "            self._lost_one = True\n",
-                "            self._lost_one = True\n            self.forget()\n",
+                "        self._lost_one = True\n",
+                "        self._lost_one = True\n        return None\n",
             ),
         ),
         (
@@ -2904,7 +2904,7 @@ MUTANTS = (
                 "names_the_menu]"
             ),
         ),
-        'assert panel.other_setting not in rig.since(count), "not compared first"',
+        'assert rig.worker.takeovers() == 1, "settings not compared at once"',
     ),
     Mutant(
         "METER_FLUKE45_RANGE",
