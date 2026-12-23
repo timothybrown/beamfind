@@ -17,7 +17,8 @@ from dataclasses import dataclass
 
 from beamfind.app import _without_class_requests
 from beamfind.catalog.model import Catalog, load_catalog
-from beamfind.catalog.scpi import render
+from beamfind.catalog.scpi import CommandRefused, render
+from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     Driver,
@@ -34,6 +35,8 @@ from beamfind.transports.base import (
     ReplyKind,
     Transport,
 )
+from beamfind.transports.serial import LineSettings
+from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import IDN_ENTRY, PREPARE_S
 
 log = logging.getLogger(__name__)
@@ -61,16 +64,20 @@ def first_contact(
 ) -> FirstContact:
     """Ask the instrument at the end of ``open_transport``'s unopened transport who it
     is, through driver ``cls``. ``clock`` is the transport's. ToolError, with nothing
-    opened, for a driver that declares no sequence of its own, or whose catalog can't
-    send it. A scope's transport is barred from class requests before it opens, as the
-    App bars a scope's in the bench file."""
+    opened, for a driver that declares no sequence of its own, a catalog that can't
+    send it, or a transport that shows it would send something else. A scope's transport
+    is barred from class requests before it opens, as the App bars a scope's in the
+    bench file."""
     sequence = declared_sequence(cls)
     if sequence is None:
         raise ToolError(
             f"Setup can't ask this instrument who it is: the {cls.model} driver"
             " declares no identity sequence."
         )
-    catalog = load_catalog(cls.catalog_path())
+    try:
+        catalog = load_catalog(cls.catalog_path())
+    except ConfigError as error:
+        raise ToolError(str(error)) from error
     identify = _question(catalog, IDN_ENTRY, Effect.PASSIVE)
     errors = None
     if sequence.error_list is not None:  # reading it removes what it holds
@@ -81,6 +88,7 @@ def first_contact(
         )
     deadline = clock() + PREPARE_S  # for all of it, as a connection has
     transport = open_transport()
+    _check_link(cls, transport)
 
     def ask(question: tuple[str, ReplyContract]) -> str:
         text, contract = question
@@ -114,21 +122,43 @@ def first_contact(
 def _question(
     catalog: Catalog, entry_id: str, most: Effect
 ) -> tuple[str, ReplyContract]:
-    """The verified text of a query with no more than effect ``most``, and the reply it
-    gets."""
-    form = catalog.entry(entry_id).query
-    if form is None or form.effect > most:
-        raise ToolError(f"{entry_id} isn't a query that setup may send.")
-    text = render(form, {})
-    any_profile = entry_id == IDN_ENTRY  # no profile is known yet
-    if problem := catalog.unverified(form, text, any_profile=any_profile):
-        raise ToolError(problem)
+    """The text of a query with no more than effect ``most``, and the reply it gets.
+    ToolError unless the bench has verified it, whatever the catalog asks of a
+    connection's queries, and unless the identity query is ``*IDN?`` itself."""
+    try:
+        form = catalog.entry(entry_id).query
+        text = "" if form is None else render(form, {})
+    except (KeyError, ValueError, CommandRefused) as error:
+        raise ToolError(f"Setup can't send {entry_id}: {_describe(error)}") from error
+    identity = entry_id == IDN_ENTRY
+    if form is None or form.effect > most or (identity and text != "*IDN?"):
+        raise ToolError(f"Setup can't send {entry_id} as its catalog has it: {text!r}")
+    checked = catalog.model_copy(update={"queries_require_verification": True})
+    # No profile is known before the identity.
+    if checked.unverified(form, text, any_profile=identity) is not None:
+        raise ToolError(f"Setup can't send {text}: the bench hasn't verified it.")
     return text, ReplyContract(form.reply, form.max_bytes, form.deadline_s)
+
+
+def _check_link(cls: type[Driver], transport: Transport) -> None:
+    """Refuse, unopened, a link that already shows it would send what ``cls`` doesn't
+    declare: another framing than the family's, whose clear byte goes out on opening,
+    or a poll of the status byte."""
+    settings = getattr(transport, "settings", None)
+    framing = settings.framing if isinstance(settings, LineSettings) else None
+    problem = None
+    if framing is not None and framing != cls.line_framing:
+        problem = "it doesn't frame its lines as the driver does"
+    elif getattr(transport, "stb_mode", StbMode.NONE) is not StbMode.NONE:
+        problem = "it polls the status byte"
+    if problem is not None:
+        raise ToolError(f"Setup didn't open the {cls.family_label} link: {problem}.")
 
 
 def _open(transport: Transport, declared: str | None, audit: Audit) -> None:
     """Open the link and audit what opening it sent, which must be what the driver
-    declares: if it isn't, nothing more is sent."""
+    declares: if it isn't, nothing more is sent. Not every link can say beforehand
+    what its ``open`` sends (``_check_link``)."""
     try:
         transport.open()
     finally:

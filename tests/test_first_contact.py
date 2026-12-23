@@ -5,6 +5,8 @@ the code at 12ba7679. Each line gives the time, what reached the port and the ti
 in force, so a changed byte, order or wait shows.
 """
 
+import json
+from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -21,7 +23,7 @@ from beamfind.transports import discovery, owon_oel
 from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.owon_oel import SpoiledReply
-from beamfind.transports.serial import LineSettings
+from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health
 from tests.test_generator_grants import SleepingClock
@@ -361,9 +363,18 @@ def bench(tmp_path, clock, unit, *, sim=None, **changes) -> App:
     )
 
 
-def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None):
+def polls(link):
+    link.stb_mode = StbMode.POLL
+
+
+def clears_another_way(link):
+    framing = LineFraming(clear_byte=b"\x04", stream_line=fluke45.stream_line)
+    link.settings = replace(link.settings, framing=framing)
+
+
+def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None, alter=None):
     """Setup's first contact with ``sim``, through the family's real transport, on a
-    simulated port and clock."""
+    simulated port and clock. ``alter`` changes the transport first."""
 
     def usb(path):
         assert path == NODE.path
@@ -385,7 +396,9 @@ def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None):
         transport = cls.transport_to(NODE, settings)
         transport._clock, transport._sleep = clock.monotonic, clock.sleep
         if cls.model == "tek_mso2000":
-            transport.stb_mode = StbMode.POLL  # barred, it polls no status byte
+            polls(transport)  # barred, it polls no status byte
+        if alter is not None:
+            alter(transport)
         return transport
 
     return first_contact(cls, found, audit=audit, clock=clock.monotonic)
@@ -455,26 +468,75 @@ async def test_an_instrument_setup_identified_connects_cleanly(
         assert not [note for note in state.connection_notes if "-410" in note]
 
 
-@pytest.mark.parametrize(
-    ("unit", "declared", "sent"),
-    [
-        # Inherited: a subclass may reach its instrument another way, and use any name
-        # for that.
-        ("supply", {"transport_to": classmethod(lambda cls, serial: None)}, []),
-        # The resync isn't declared, so nothing follows it.
-        (
-            "afg",
-            {"identity_sequence": IdentitySequence()},
-            [*RESYNC[:-2], "6.35 close"],
-        ),
-    ],
-)
+def another_query(catalog, idn):
+    idn.update(header="*OPT?", pattern="*OPT")
+    idn["query"]["wire"] = "*OPT?"
+
+
+def unverified(catalog, idn):
+    catalog["queries_require_verification"] = False
+    del idn["query"]["verified_on_bench"]
+
+
+class Refusal(NamedTuple):
+    unit: str
+    why: str
+    declared: dict | None = None  # what a subclass declares: None for its family's own
+    catalog: object = None  # what is done to the subclass's catalog
+    alter: object = None  # and to its transport
+    sent: tuple[str, ...] = ()
+
+
+REFUSED = {
+    # A subclass may reach its instrument another way, and use any name for that.
+    "inherited": Refusal(
+        "supply",
+        "declares no identity sequence",
+        {"transport_to": classmethod(lambda cls, serial: None)},
+    ),
+    "resync not declared": Refusal(
+        "afg",
+        "declares nothing",
+        {"identity_sequence": IdentitySequence()},
+        sent=(*RESYNC[:-2], "6.35 close"),
+    ),
+    "second try not declared": Refusal(
+        "load",
+        "spoiled the reply",
+        {"identity_sequence": IdentitySequence()},
+        sent=(*SPOILED[:6], "0.31 close"),
+    ),
+    "status poll": Refusal("supply", "polls the status byte", alter=polls),
+    "another clear": Refusal("meter", "frame its lines", alter=clears_another_way),
+    "another query": Refusal("supply", r"\*OPT\?", catalog=another_query),
+    "not verified": Refusal("supply", "hasn't verified", catalog=unverified),
+    "no such entry": Refusal(
+        "supply",
+        "common.idn",
+        catalog=lambda catalog, idn: catalog["entries"].remove(idn),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", REFUSED)
 def test_setup_goes_by_what_the_driver_itself_declares(
-    unit, declared, sent, tmp_path, clock, link, monkeypatch
+    name, tmp_path, clock, link, monkeypatch
 ):
-    app = bench(tmp_path, clock, unit)
-    cls = type("Changed", (type(app.drivers[unit]),), declared)
+    case = REFUSED[name]
+    app = bench(tmp_path, clock, case.unit)
+    family, sim = type(app.drivers[case.unit]), app.sims[case.unit]
+    declared = case.declared or {"identity_sequence": family.identity_sequence}
+    if case.catalog is not None:
+        catalog = json.loads(family.catalog_path().read_text())
+        [idn] = [entry for entry in catalog["entries"] if entry["id"] == "common.idn"]
+        case.catalog(catalog, idn)
+        path = tmp_path / family.catalog_file
+        path.write_text(json.dumps(catalog))
+        declared |= {"catalog_path": classmethod(lambda cls: path)}
+    cls = type("Changed", (family,), declared)
     check_driver(cls)  # it loads, whatever setup makes of it
-    with pytest.raises(ToolError, match="declares"):
-        ask(cls, app.sims[unit], clock, monkeypatch)
-    assert link == sent
+    if case.unit == "load":
+        spoil(1)(sim)
+    with pytest.raises((ToolError, SpoiledReply), match=case.why):
+        ask(cls, sim, clock, monkeypatch, alter=case.alter)
+    assert link == list(case.sent)

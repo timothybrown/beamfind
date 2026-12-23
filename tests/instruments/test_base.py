@@ -2193,14 +2193,20 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         bad = type("Bad", (SerialMeter,), {"model": "bad", attribute: value})
         with pytest.raises(TypeError, match=attribute):
             check_driver(bad)
-    # A sequence for setup: its framing sends Ctrl-C, and it overrides open_transport.
-    for opening, wanted in (
-        (None, "must declare opening='<clear byte 0x03>'"),
-        ("<clear byte 0x03>", "must override transport_to with open_transport$"),
+    # A sequence for setup says what the driver sends, and setup opens the link alike.
+    ctrl_c = IdentitySequence(opening="<clear byte 0x03>")
+    no_entry = IdentitySequence(error_list="no.such", read_errors=lambda ask: [])
+    opener = classmethod(lambda cls, node, settings: None)
+    for cls, sequence, others, wanted in (
+        (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
+        (SerialMeter, ctrl_c, {}, "override open_transport and transport_to together$"),
+        (Psu, IdentitySequence(), {"transport_to": opener}, "open_transport and trans"),
+        (Psu, IdentitySequence(), {"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
+        (Psu, no_entry, {}, "have a query 'no.such' in its catalog"),
     ):
-        sequence = {"identity_sequence": IdentitySequence(opening=opening)}
+        attributes = {"model": "bad", "identity_sequence": sequence, **others}
         with pytest.raises(TypeError, match=wanted):
-            check_driver(type("Bad", (SerialMeter,), {"model": "bad", **sequence}))
+            check_driver(type("Bad", (cls,), attributes))
     with pytest.raises(TypeError, match="line_framing must be None"):
         check_driver(
             type("Bad", (Psu,), {"model": "bad", "line_framing": LineFraming()})

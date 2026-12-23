@@ -459,10 +459,12 @@ connection asks `*IDN?` once and setup can't identify the instrument.
 - `again_after` lists the errors after which `*IDN?` is sent once more. Each must mean that the spoiled
   reply was read to its end.
 - `error_list` and `read_errors` empty the error list afterwards. Use them only if identifying leaves an
-  error there that the next connection would report.
+  error there that the next connection would report. A family whose connection empties an error list for
+  that reason must declare it.
 
-**Setup and an ordinary connection must send the same.** If the family overrides `open_transport`,
-build the transport in `transport_to(node, settings)` and call that from it. If it overrides
+**Setup and an ordinary connection must send the same.** An `identify` or `read_identity` of the family's
+own must ask through `ask_identity`. If the family overrides `open_transport`, override
+`transport_to(node, settings)` too, and build the transport in one function that both call. If it overrides
 `check_identity`, override `found_identity` too, which reads the same reply with no bench file entry.
 `check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
 inherits, so declare it again. Add the family to `tests/test_first_contact.py`.

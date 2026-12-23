@@ -47,7 +47,7 @@ from annotationlib import Format
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -56,7 +56,7 @@ from mcp_types import ImageContent
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from beamfind.arming import LevelRange
-from beamfind.catalog.model import Form
+from beamfind.catalog.model import Form, load_catalog
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
     IDN_FIELD,
@@ -810,10 +810,9 @@ class Driver:
     def transport_to(cls, node: DeviceNode, settings: LineSettings | None) -> Transport:
         """For setup: the transport ``open_transport`` makes, unopened, to a device
         already found, so one that isn't in the bench file is reached the same way.
-        ``settings`` is a serial line's, and None for USBTMC. A family that overrides
-        ``open_transport`` and declares an ``identity_sequence`` overrides both.
-        ``open_transport`` never calls this one, since a driver that declares none may
-        use its name."""
+        ``settings`` is a serial line's, and None for USBTMC. A family that declares an
+        ``identity_sequence`` overrides both or neither. ``open_transport`` never calls
+        this one, since a driver that declares none may use its name."""
         if cls.transport_kind == "serial":
             raise NotImplementedError(f"the {cls.model} driver opens its own transport")
         return usbtmc_transport(node, cls.stb_mode)
@@ -1485,10 +1484,9 @@ def _check_transport(cls: type[Driver], name: str) -> None:
 
 
 def _check_identity_sequence(cls: type[Driver], name: str) -> None:
-    """A driver that declares its own ``identity_sequence`` reaches an instrument that
-    isn't in the bench file the same way as one that is: it declares what its serial
-    framing sends on opening, and each override of a method for a unit comes with one
-    of the method setup calls in its place."""
+    """What a driver that declares its own ``identity_sequence`` must be, so that setup
+    reaches and reads an instrument as a connection does, and sends what is declared.
+    A driver that declares none may use the names of setup's methods for its own."""
     sequence = declared_sequence(cls)
     if sequence is None:
         return
@@ -1499,18 +1497,31 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
         sent = None if byte is None else _clear_name(byte)
         if sequence.opening != sent:
             problems.append(f"declare opening={sent!r}, what its line_framing sends")
-    for for_unit, for_setup in (
-        ("open_transport", "transport_to"),
-        ("check_identity", "found_identity"),
-    ):
-        # The first class to define either one must define setup's.
-        first = next(c for c in cls.__mro__ if {for_unit, for_setup} & vars(c).keys())
-        if for_setup not in vars(first):
-            problems.append(f"override {for_setup} with {for_unit}")
+    if cls.stb_mode is not StbMode.NONE:
+        problems.append("use StbMode.NONE: a sequence has no status-byte request")
+    if len(_first_defined(cls, "open_transport", "transport_to")) == 1:
+        problems.append("override open_transport and transport_to together")
+    if _first_defined(cls, "check_identity", "found_identity") == {"check_identity"}:
+        problems.append("override found_identity with check_identity")
+    entry_id = sequence.error_list
+    if entry_id is not None and entry_id not in _queries(cls.catalog_path()):
+        problems.append(f"have a query {entry_id!r} in its catalog, its error_list")
     if problems:
         raise TypeError(
             f"{name} declares an identity_sequence, so it must {'; '.join(problems)}"
         )
+
+
+def _first_defined(cls: type[Driver], *names: str) -> set[str]:
+    """Which of ``names`` the nearest class that defines any of them defines."""
+    return next(found for c in cls.__mro__ if (found := vars(c).keys() & set(names)))
+
+
+@cache
+def _queries(catalog: Path) -> frozenset[str]:
+    """The entries that a catalog file has a query for. Read once: a driver is checked
+    each time one is built."""
+    return frozenset(e.id for e in load_catalog(catalog).entries if e.query is not None)
 
 
 def _opens_a_unit(opener: object) -> bool:
