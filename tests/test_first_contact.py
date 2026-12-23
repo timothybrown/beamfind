@@ -478,6 +478,11 @@ def needs_a_value(catalog, idn):
     idn["query"]["wire"] = "X{x}?"
 
 
+def no_error_list(catalog, idn):
+    [errors] = [e for e in catalog["entries"] if e["id"] == "system.error"]
+    catalog["entries"].remove(errors)
+
+
 def unverified(catalog, idn):
     catalog["queries_require_verification"] = False
     del idn["query"]["verified_on_bench"]
@@ -519,6 +524,7 @@ REFUSED = {
     "another query": Refusal("supply", r"\*OPT\?", catalog=another_query),
     "not verified": Refusal("supply", "hasn't verified", catalog=unverified),
     "needs a value": Refusal("supply", "infix x", catalog=needs_a_value),
+    "no error list": Refusal("afg", "system.error", catalog=no_error_list),
     "no such entry": Refusal(
         "supply",
         "common.idn",

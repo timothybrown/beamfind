@@ -2195,14 +2195,12 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
             check_driver(bad)
     # A sequence for setup says what the driver sends, and setup opens the link alike.
     ctrl_c = IdentitySequence(opening="<clear byte 0x03>")
-    no_entry = IdentitySequence(error_list="no.such", read_errors=lambda ask: [])
     opener = classmethod(lambda cls, node, settings: None)
     for cls, sequence, others, wanted in (
         (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
         (SerialMeter, ctrl_c, {}, "override open_transport and transport_to together$"),
         (Psu, IdentitySequence(), {"transport_to": opener}, "open_transport and trans"),
         (Psu, IdentitySequence(), {"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
-        (Psu, no_entry, {}, "have a query 'no.such' in its catalog"),
     ):
         attributes = {"model": "bad", "identity_sequence": sequence, **others}
         with pytest.raises(TypeError, match=wanted):

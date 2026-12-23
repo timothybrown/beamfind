@@ -47,7 +47,7 @@ from annotationlib import Format
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import cache, partial
+from functools import partial
 from pathlib import Path
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -56,7 +56,7 @@ from mcp_types import ImageContent
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from beamfind.arming import LevelRange
-from beamfind.catalog.model import Form, load_catalog
+from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
     IDN_FIELD,
@@ -1503,9 +1503,6 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
         problems.append("override open_transport and transport_to together")
     if _first_defined(cls, "check_identity", "found_identity") == {"check_identity"}:
         problems.append("override found_identity with check_identity")
-    entry_id = sequence.error_list
-    if entry_id is not None and entry_id not in _queries(cls.catalog_path()):
-        problems.append(f"have a query {entry_id!r} in its catalog, its error_list")
     if problems:
         raise TypeError(
             f"{name} declares an identity_sequence, so it must {'; '.join(problems)}"
@@ -1515,13 +1512,6 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
 def _first_defined(cls: type[Driver], *names: str) -> set[str]:
     """Which of ``names`` the nearest class that defines any of them defines."""
     return next(found for c in cls.__mro__ if (found := vars(c).keys() & set(names)))
-
-
-@cache
-def _queries(catalog: Path) -> frozenset[str]:
-    """The entries that a catalog file has a query for. Read once: a driver is checked
-    each time one is built."""
-    return frozenset(e.id for e in load_catalog(catalog).entries if e.query is not None)
 
 
 def _opens_a_unit(opener: object) -> bool:
