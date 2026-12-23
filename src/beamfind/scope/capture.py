@@ -90,8 +90,9 @@ PANEL_NOTE = (
     "the same as this trigger."
 )
 REUSED_NOTE = (
-    "Beamfind didn't take this acquisition, so how it was triggered (a real "
-    "trigger, Auto or a force) is unknown. The stored settings were read now "
+    "This recording was already on the scope when it was read, so how it was "
+    "triggered (a real trigger, Auto or a force) is unknown. The stored settings "
+    "were read now "
     "and may differ from the record's; the record's own scaling describes it "
     "as acquired."
 )
