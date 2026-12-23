@@ -581,11 +581,20 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 - Output-bearing drivers must also implement both write hooks, `snapshot`, `busy_reasons` and
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.
-- Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
-  uses it to name the tool in a refusal. The server recognizes those two names alone as an
-  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`. The driver's
-  `stops_on_safe_route` says which of its calls go past a lease or a restart, as `bench_safe` does.
-- Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it
+- Give the driver its own turn-off: a CONFIGURE tool named by `turn_off_suffix`, which is `output_off`
+  unless you set it. A load's is `input_off`. `check_driver` refuses a driver with outputs that has
+  none, or a marked one. The server and setup know the tool by that name.
+- Run it with `own_stop`, which nothing refuses: it goes past leases, a restart and a fault, makes
+  earlier calls on the instrument stale and finishes if its caller leaves. Pass it the names asked
+  for, the outputs the instrument has and a function that turns off the ones it is given, or all of
+  them for `None`. When `ctx.identity_delegated` is true, that function must clear the link and check
+  the identity before it sends anything, as `emergency_off` does. If an output doesn't read off, note
+  `stop_failed()`.
+- Wrap a sequence that only takes energy away, such as putting back the enables of a refused turn-on,
+  in `ctx.taking_energy_away()`. The worker refuses the other writes of a call once a stop has
+  overtaken it.
+- Implement `panel_stop()` to return the stop action at the panel. Every failed stop shows it, and
+  `bench_safe` does when it
   can't reach the instrument.
 
 Meters have `output_bearing=False`. They have no output-off tool and `bench_safe` skips them.

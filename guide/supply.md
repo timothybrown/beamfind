@@ -9,7 +9,7 @@
 **2.** With the outputs off, every channel's display shows **OFF** (Keithley Series 2200 user manual, p. 16).<br>
 **3.** Press **Output** once, but only if some channel's display shows readings rather than **OFF**. The key turns every enabled channel on or off together (p. 7), so it toggles: pressed with the outputs off, as after a timer runs out or Beamfind turns them off, it turns every enabled channel on.
 
-**To stop it through Claude,** ask for `supply_output_off` or `bench_safe`. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
+**To stop it through Claude,** ask for `supply_output_off` or `bench_safe`. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow). Both work while another session holds the supply.
 
 **Keep Output Recall off, and check the outputs after every power-up.** With it on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut (Keithley Series 2200 user manual, p. 20).
 

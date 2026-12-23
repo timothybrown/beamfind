@@ -71,7 +71,7 @@ A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-
 6. About a second later, call `load_status`. The load can shut off just after `load_input_on` returns.
 7. When you've finished, call `load_input_off` and check that it reads off. Then turn the source off and release the load.
 
-**If a turn-on fails partway or the input reads unknown, treat it as on.** Beamfind doesn't undo it at once. Don't wait for a timer. Call `load_input_off` now, or `bench_safe` if that's refused. If you still can't confirm off, [stop it at the panel](#read-this-first) or disconnect the source.
+**If a turn-on fails partway or the input reads unknown, treat it as on.** Beamfind doesn't undo it at once. Don't wait for a timer. Call `load_input_off` now. If you still can't confirm off, [stop it at the panel](#read-this-first) or disconnect the source.
 
 **Turning the source off doesn't turn the load off.** The input stays on, and draws again as soon as the source comes back.
 
@@ -98,7 +98,7 @@ For example, `load_configure(setpoint=0.05)` halves the target above. The result
 
 `load_status` shows the approval as `cover`. It ends when:
 - the input reads off or unknown, or a read of it fails;
-- Beamfind starts to turn the input off, or runs `bench_safe`;
+- Beamfind accepts `load_input_off`, starts any other turn-off, or runs `bench_safe`;
 - the timer's deadline passes, or the grant behind the approval ends;
 - the panel is taken back, the load reconnects, an identity check fails or the service restarts;
 - any reading shows that the load shut itself off, even if the input still reads on;
@@ -151,7 +151,7 @@ The load answers readings only under remote control, which locks its keys. **Eac
 Follow the first line that fits what Beamfind reports. If another problem shows up, come back to this list.
 
 - **Not answering:** this blocks a restart only if the input last read on, was being turned on or changed, or has a timer pending. Check whether the load is switched on. If it's off, switch it on and call `load_status`. If it's on, treat its input as on and [stop it at the panel](#read-this-first).
-- **Set aside after a fault:** run `bench_safe` and verify off.
+- **Set aside after a fault:** call `load_input_off` and verify off.
 - **The panel has control or was taken back:** approve `bench_reclaim` when you're ready to give control back. A power cycle can look the same to Beamfind.
 - **On, or a timer pending:** call `load_input_off` and verify off.
 
