@@ -380,9 +380,12 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
         await settle(app)
         # The whole table, as a change that could be written would give it.
         limits = (await table(client, "supply"))["limits"]
-        higher = {**limits, "CH1": {**limits["CH1"], "volts": 6}}
+        lower, higher = (
+            {**limits, "CH1": {**limits["CH1"], "volts": volts}} for volts in (5, 6)
+        )
         assert limits["CH1"]["volts"] == 5.5
         cases = [
+            ({"limits": limits}, {"limits": lower}, LIMITS_REFUSAL),
             ({"limits": limits}, {"limits": higher}, LIMITS_REFUSAL),
             ({"usb_serial": "1234567"}, {"usb_serial": "7654321"}, SERIALS_REFUSAL),
             (
