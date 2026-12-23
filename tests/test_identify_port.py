@@ -416,7 +416,8 @@ async def test_each_speed_approved_is_tried_once_until_one_answers(
     """On one opening of the port, and what's on record is the speed that answered."""
     monkeypatch.setattr(serial, "OPEN_CLEAR_S", 0.1)
     sim = cables.plug("ttyUSB0", "1-3", SimDMM4020(echo=True), **FTDI)
-    at = LineSettings(meter_at or 9600, 8, "none", 1, "none", LineFraming())
+    lines = (8, "none") if speeds is SPEEDS else (7, "even")
+    at = LineSettings(meter_at or 9600, *lines, 1, "none", LineFraming())
     sim.turn("line_settings", at)
     sim.mute(meter_at is None)
 
@@ -434,6 +435,7 @@ async def test_each_speed_approved_is_tried_once_until_one_answers(
     async with served(write_bench(tmp_path)) as (app, client):
         app.scan_root = cables.root
         line = {"baud": speeds[0], "other_speeds": speeds[1:]}
+        line |= dict(zip(("data_bits", "parity"), lines, strict=True))
         assert (await approved(client, "1-3", "dmm4020", **line))["sends"] == AT_EACH
         if when is not None:
             setattr(cables, f"as_its_{when}", once)

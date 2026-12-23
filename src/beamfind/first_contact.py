@@ -73,7 +73,7 @@ class FirstContact:
 # Eight readable characters in a row are a device talking. What a meter at another speed
 # makes of a byte, and a prompt of its own such as ?>, are shorter.
 _READABLE = re.compile(rb"[ -~]{8,}")
-SHOWN_BYTES = 80  # the most that's shown of what came back
+SHOWN_BYTES = 32  # the most that's shown of what came back
 
 
 @dataclass
