@@ -73,8 +73,11 @@ class Refused(Exception):
 
 # The rule
 
-# An account's or group's name, where chown or chgrp can't read it as an option.
-_NAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
+# An account's name goes into its file's name and comment. A directory service's may be
+# like an email address.
+_ACCOUNT = re.compile(r"[A-Za-z0-9_.@][A-Za-z0-9_.@-]*")
+# A group's name goes to chgrp, which mustn't read it as an option.
+_GROUP = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 _USB_ID = re.compile(r"[0-9a-f]{4}")
 _USB_PORT = re.compile(r"[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*")
 _SERIAL = re.compile(r"[A-Za-z0-9_.*-]*[A-Za-z0-9][A-Za-z0-9_.*-]*")
@@ -90,9 +93,10 @@ _ACCOUNT_COMMENT = (
     _MARK
     + """ for the account {account}, written by `beamfind udev-rule`.
 #
-# It makes {account} the owner of each USB instrument that Beamfind's drivers know, and
-# of a scope's "authorized" file, through which Beamfind resets the scope's USB link.
-# Groups and modes stay as they are. It belongs in {file}.
+# It makes {account}, account number {uid}, the owner of each USB instrument that
+# Beamfind's drivers know, and of a scope's "authorized" file, through which Beamfind
+# resets the scope's USB link. Groups and modes stay as they are. It belongs in
+# {file}.
 #
 # A line with SUBSYSTEM=="tty" is for one serial cable, named with --cable. A new file
 # keeps the ones in the installed file. To drop one, delete its line there, run
@@ -127,7 +131,7 @@ class _Cable:
     serial: str | None
     port: str | None
 
-    def line(self, account: str) -> str:
+    def line(self) -> str:
         match = _ids("ATTRS", self.vid, self.pid)
         if self.serial is not None:
             serial = _checked(_SERIAL, self.serial, "the USB serial number")
@@ -135,7 +139,7 @@ class _Cable:
         else:
             port = _checked(_USB_PORT, self.port or "", "the USB port")
             match += f', KERNELS=="{port}"'
-        return f"{_CABLE}{match}, {_chown(account)}"
+        return f"{_CABLE}{match}, {_chown()}"
 
 
 def _ids(key: str, vid: str, pid: str) -> str:
@@ -144,9 +148,10 @@ def _ids(key: str, vid: str, pid: str) -> str:
     return f'{key}{{idVendor}}=="{vid}", {key}{{idProduct}}=="{pid}"'
 
 
-def _chown(account: str, what: str = "$env{DEVNAME}") -> str:
-    account = _checked(_NAME, account, "the account name")
-    return f'RUN+="/bin/chown {account} {what}"'
+def _chown(what: str = "$env{DEVNAME}") -> str:
+    """Names this account by its number. At boot, udev runs this before a directory
+    service such as sssd can look up a name."""
+    return f'RUN+="/bin/chown {os.getuid():d} {what}"'
 
 
 def write_rule(
@@ -180,7 +185,7 @@ def _account_rule(drivers_dir: Path, cables: Sequence[str]) -> str:
         account = pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
         raise Refused("this account has no name in the password database") from None
-    if not _NAME.fullmatch(account):
+    if not _ACCOUNT.fullmatch(account):
         raise Refused(
             f"the account name {account!r} can't go into a udev rule. Give the"
             f" instruments to a group instead: `beamfind udev-rule --group {SHARED_GROUP}`"
@@ -195,13 +200,13 @@ def _account_rule(drivers_dir: Path, cables: Sequence[str]) -> str:
         )
     lines = []
     for (vid, pid), reset in _claims(drivers_dir).items():
-        lines.append(f"{_NODE}{_ids('ATTRS', vid, pid)}, {_chown(account)}")
+        lines.append(f"{_NODE}{_ids('ATTRS', vid, pid)}, {_chown()}")
         if reset:
-            chown = _chown(account, "/sys%p/authorized")
+            chown = _chown("/sys%p/authorized")
             lines.append(f"{_DEVICE}{_ids('ATTR', vid, pid)}, {chown}")
-    lines += _named_earlier(installed, account)
-    lines += [_plugged_in(name).line(account) for name in cables]
-    comment = _ACCOUNT_COMMENT.format(account=account, file=installed)
+    lines += _named_earlier(installed)
+    lines += [_plugged_in(name).line() for name in cables]
+    comment = _ACCOUNT_COMMENT.format(account=account, uid=os.getuid(), file=installed)
     return comment + "".join(f"{line}\n" for line in dict.fromkeys(lines))
 
 
@@ -212,7 +217,7 @@ def _group_rule(drivers_dir: Path, cables: Sequence[str], group: str) -> str:
             " distribution's, often dialout, or uucp on Arch. Add each account to that"
             " one instead. `ls -l` on the port shows its group"
         )
-    _checked(_NAME, group, "the group name")
+    _checked(_GROUP, group, "the group name")
     try:
         grp.getgrnam(group)
     except KeyError:
@@ -277,7 +282,7 @@ _CABLE_LINE = re.compile(
 )
 
 
-def _named_earlier(installed: Path, account: str) -> list[str]:
+def _named_earlier(installed: Path) -> list[str]:
     """The cable lines in the account's installed file, which the new one replaces. Only
     a line that Beamfind would write itself, letter for letter, is kept."""
     try:
@@ -292,7 +297,7 @@ def _named_earlier(installed: Path, account: str) -> list[str]:
     for line in text.split("\n"):
         if found := _CABLE_LINE.fullmatch(line):
             with suppress(Refused):
-                if _Cable(**found.groupdict()).line(account) == line:
+                if _Cable(**found.groupdict()).line() == line:
                     kept.append(line)
     return kept
 
@@ -741,7 +746,7 @@ def _way_in(
     ``cables``: a sentence before it, the lines and a sentence after."""
     user = pwd.getpwuid(os.getuid())
     others = _other_accounts(user.pw_name)
-    if _NAME.fullmatch(user.pw_name) and not others:
+    if _ACCOUNT.fullmatch(user.pw_name) and not others:
         named = [f"--cable {Path(cable['node']).name}" for cable in cables]
         ports = "".join(f"{cable['node']} and " for cable in cables)
         before = (

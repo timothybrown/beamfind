@@ -169,7 +169,7 @@ def run(capsys, *argv):
     return code, *capsys.readouterr()
 
 
-def cable_line(match, account="you"):
+def cable_line(match, account=1000):
     return (
         'ACTION=="add|change", SUBSYSTEM=="tty", KERNEL=="ttyUSB*|ttyACM*",'
         ' ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6001",'
@@ -201,17 +201,18 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
     earlier = cable_line('ATTRS{serial}=="EARLIER"')
     loose = [
         cable_line('ATTRS{serial}=="*"'),
-        cable_line('ATTRS{serial}=="E1"', "bob"),
+        cable_line('ATTRS{serial}=="E1"', 1001),
         cable_line('ATTRS{serial}=="E2"') + ', RUN+="/x"',
         cable_line('ATTRS{serial}=="E3", RUN+="/x"'),
     ]
-    file = machine.rules / "70-beamfind-you.rules"
+    machine.account = "carol@example.com"
+    file = machine.rules / "70-beamfind-carol@example.com.rules"
     file.write_text("\n".join([*loose, earlier, ""]))
     form = ["--group", group] if group else ["--cable", "/dev/ttyUSB0"]
     code, out, _ = run(capsys, "udev-rule", *form)
     assert code == 0
-    node = 'RUN+="/bin/chown you $env{DEVNAME}"'
-    reset = 'RUN+="/bin/chown you /sys%p/authorized"'
+    node = 'RUN+="/bin/chown 1000 $env{DEVNAME}"'
+    reset = 'RUN+="/bin/chown 1000 /sys%p/authorized"'
     if group:
         node = 'GROUP="testgear", MODE="0660"'
         reset = (
