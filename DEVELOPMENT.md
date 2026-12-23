@@ -60,7 +60,7 @@ explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 
 ### On GitHub
 
-Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. The demo's test also runs on macOS, in a workflow of its own (`demo-macos.yml`): GitHub sometimes has no Mac free and cancels it. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
+Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. On pull requests, and by hand before a release, the demo's test also runs on macOS, in a workflow of its own (`demo-macos.yml`): GitHub sometimes has no Mac free and cancels it. Run it again then. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
 
 ### Checking a meter change
 
@@ -151,7 +151,7 @@ A release is a version tag on `main` that passed all four checks at full.
 
 1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py` and `README.md`, under "Is my instrument supported?", then run `uv lock`.
 2. If you want to say something about the release, write it in `.github/release-notes/v0.2.0.md`, named for the tag. It goes above GitHub's generated notes, which list only merged pull requests.
-3. Merge to `main`, push it, and wait for its checks to pass.
+3. Merge to `main`, push it, and wait for its checks to pass. Start the demo's test on macOS too, and wait for it: `gh workflow run demo-macos.yml --ref main`.
 4. Tag that commit and push the tag:
 
    ```sh
