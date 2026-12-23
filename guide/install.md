@@ -120,7 +120,7 @@ For an **OWON OEL load**, read the model on its front panel first. Beamfind supp
 
 Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
-When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. Run `/mcp` in each Claude Code session to refresh its tool list. Ask Claude to show the instrument's status and offer the permission settings for its unmarked tools.
+When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. In each Claude Code session, type `/mcp`, pick `beamfind` and choose **Reconnect**, since the tool list stays the old one until then. Ask Claude to show the instrument's status and offer the permission settings for its unmarked tools.
 
 To set up by hand instead, start from the small example for each instrument you have: [supply](../deploy/examples/supply.toml), [scope](../deploy/examples/scope.toml), [meter](../deploy/examples/meter.toml), [generator](../deploy/examples/generator.toml) or [load](../deploy/examples/load.toml). Copy them into one bench file using the [hand-edit steps](bench-file.md#editing-the-file-by-hand). Replace the serials and wiring, and choose safe limits for every supply and generator channel and for a load. For a 2220 remove CH3 from both tables.
 

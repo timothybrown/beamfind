@@ -108,13 +108,13 @@ claude mcp add --scope user beamfind -- "$HOME/.local/bin/beamfind-bridge"
 claude
 ```
 
-**4. Add the supply.** Run `/mcp__beamfind__setup` and answer its questions.
+**4. Add the supply.** Run `/mcp__beamfind__setup`, or ask Claude to set up the bench, and answer its questions.
 
 - **Give the supply's own serial number,** from its label or menus. Claude finds the USB one. Check it now: a wrong one is [easy to correct](guide/bench-file.md#changing-the-bench-with-claude) only until Beamfind has used the supply.
 - **Say nothing is connected,** and choose low limits, such as 5.5 V and 0.5 A. Don't ask for the supply's own voltage cap: with one, even a read can lower the setpoint of a channel that's off.
 - **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file and turns nothing on. Approve nothing else for now.
 
-**5. Let Claude restart the service.** Beamfind refuses if an output reads anything but off, or if its instrument has gone missing and the output last read on or was being turned on. It also refuses while a call is running, a timer is pending, or anything is reserved or under a grant (explained below). Read the refusal. If it names an output that's on or unknown, or a missing instrument, check at the instrument first. Then have Claude clear what's left, and try again. Run `/mcp` to refresh the tools.
+**5. Let Claude restart the service.** Beamfind refuses if an output reads anything but off, or if its instrument has gone missing and the output last read on or was being turned on. It also refuses while a call is running, a timer is pending, or anything is reserved or under a grant (explained below). Read the refusal. If it names an output that's on or unknown, or a missing instrument, check at the instrument first. Then have Claude clear what's left, and try again. Then type `/mcp`, pick `beamfind` and choose **Reconnect**: Claude Code doesn't see the new tools until you do.
 
 **6. Ask Claude:** "Show me the supply's status." It worked if Claude gives the supply's model and firmware and says every channel is off, as its display does. It may show REM for a moment. If they disagree, believe the display, approve nothing and [report it](#contributing).
 
