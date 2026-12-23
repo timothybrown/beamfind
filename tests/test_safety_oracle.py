@@ -1266,6 +1266,18 @@ CLEARS = {  # the evidence, whether CH1 is live, whether bench_safe ran, allowed
         False,
     ),
     "another caller": (recover_clear(caller="make_safe"), True, True, False),
+    "another caller, bench_safe's route": (
+        recover_clear(caller="make_safe", safe_route=True),
+        True,
+        True,
+        False,
+    ),
+    "not bench_safe's route": (
+        recover_clear(**EMERGENCY | {"safe_route": False}, combine=None),
+        True,
+        True,
+        False,
+    ),
     "unknown": (
         recover_clear(caller=None, identity=None, combine=None),
         True,
@@ -1284,9 +1296,9 @@ CLEARS = {  # the evidence, whether CH1 is live, whether bench_safe ran, allowed
 def test_8_a_clear_with_an_output_live(case):
     """What each clear needs, with CH1 live or not. With nothing live, but the
     outputs never read off in its framing, a clear from recover needs R67's evidence
-    as much as one with CH1 live. Every output
-    read off there licenses one with nothing live, and nothing more. A *IDN?
-    reply the table refused is recorded as no identity."""
+    as much as one with CH1 live. Every output read off there licenses one with
+    nothing live, and nothing more. A *IDN? reply the table refused is recorded as
+    no identity."""
     evidence, live, safe, allowed = CLEARS[case]
     step = Transcript(master=live, CH1={"enabled": live})
     step.step.safe = safe
@@ -4348,8 +4360,6 @@ RAISE_LIFETIME = {
 }
 
 
-# The layouts alternate (``alternated``): each script runs once with a move and
-# once with a drop, the two on different layouts.
 # The layouts alternate (``alternated``): each script runs once with a move and
 # once with a drop, the two on different layouts.
 @pytest.mark.parametrize(
