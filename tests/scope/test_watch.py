@@ -278,6 +278,8 @@ async def test_garbled_reply_quarantines_before_any_send(bench, query):
         await srv.wait_for(
             lambda: r.worker.state.generation > previous and srv.idle(r.app)
         )
+        # The worker is idle just before it reports the watch it dropped.
+        await srv.wait_for(lambda: r.driver.pending_arm is None)
         r.tap.rewrite = None
         on_old = [
             e.detail["text"]
@@ -287,7 +289,6 @@ async def test_garbled_reply_quarantines_before_any_send(bench, query):
         assert r.tap.received[mark] == TRIGGER
         # Nothing went on the quarantined connection after the unknown reply.
         assert on_old[-1] == query
-        assert r.driver.pending_arm is None
         status = await tool(r, "scope_status")
         notes = " ".join(status["notes"])
         assert MAY_BE_ARMED in notes and "nothing more was sent" in notes
@@ -304,8 +305,8 @@ async def test_watch_timeout_quarantines(bench):
         await srv.wait_for(
             lambda: r.worker.state.generation > previous and srv.idle(r.app)
         )
+        await srv.wait_for(lambda: r.driver.pending_arm is None)
         r.sim.reply_delay_s["TRIGGER:STATE"] = 0
-        assert r.driver.pending_arm is None
         assert STOP not in r.tap.received[r.mark :]
         status = await tool(r, "scope_status")
         assert MAY_BE_ARMED in " ".join(status["notes"])
