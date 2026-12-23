@@ -98,10 +98,11 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
         app.scan_root = cables.root
         record = app.setup_record
 
-        def said(port="1-2", devnum=5, serial="1234567", driver="owon_oel", line=line):
+        def said(port="1-2", devnum=5, model="OEL1520", serial="1234567", **more):
             cable = UsbDevice(port, "1a86", "7523", "", devnum)
-            reply = f"OWON,OEL1520,{serial},FV:V1.5.0"
-            found = {"driver": driver, "reply": reply, "at": 0.0, "line": line}
+            reply = f"OWON,{model},{serial},FV:V1.5.0"
+            found = {"driver": "owon_oel", "line": line, "reply": reply, "at": 0.0}
+            found |= more
             record.begin(cable, lambda: None)
             record.settle(cable, record.entry(cable, "found", **found))
 
@@ -115,11 +116,13 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
             ({"driver": "fluke45"}, "Nothing has"),
             *(({"line": line | {name: 9}}, "Nothing has") for name in LINE_FIELDS),
             ({"serial": "7654321"}, "expected '1234567', found '7654321'"),
+            ({"model": "OEL8511"}, "doesn't support the OEL8511 yet"),
         ):
             said(**other)
             result = await client.call_tool("bench_file_edit", add)
             assert result.is_error and why in text(result), other
-            assert call in text(result), other  # the one step that puts it right
+            # The one step that puts it right, unless nothing can.
+            assert (call in text(result)) is ("model" not in other), other
         said()
         lose_reply(cables.behind[f"{cables.dev}/ttyUSB0"])
         assert (await ask(client, "1-2", "owon_oel"))["outcome"] == "no_answer"

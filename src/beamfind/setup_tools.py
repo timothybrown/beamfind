@@ -145,6 +145,7 @@ from beamfind.instruments._supply_limits import SupplyLimitsTools
 from beamfind.instruments.base import (
     CallContext,
     Driver,
+    Identity,
     ToolError,
     ToolInput,
     ToolResult,
@@ -927,6 +928,7 @@ class NewSerialEntry(BaseModel):
     instrument_serial: str
 
 
+UNSUPPORTED = "Beamfind doesn't support the {} yet."
 COPY_INTO_AFTER = (
     "Copy these into after in bench_file_edit. It also needs what add_also_needs names,"
     " or it's refused."
@@ -1550,7 +1552,7 @@ def _cant_be_added(
     the instrument, or None."""
     app, model = asking.app, found.identity.row
     if not model.supported:
-        return f"It can't be added: Beamfind doesn't support the {model.idn_model} yet."
+        return f"It can't be added: {UNSUPPORTED.format(model.idn_model)}"
     serial = entry.usb_serial
     if serial == "":
         return (
@@ -2192,7 +2194,12 @@ def _check_port(app: App, driver: Driver, root: Path) -> None:
             next_step=f"{restart}have the user switch the instrument on, then call {ask},"
             " and try again",
         )
-    _check_reply(driver, said.reply, cable.usb_path, ask=ask)
+    row = _check_reply(driver, said.reply, cable.usb_path, ask=ask).row
+    if not row.supported:  # though its connection would take it, to turn it off
+        raise ToolError(
+            f"{UNCHANGED} {UNSUPPORTED.format(row.idn_model)}",
+            next_step=f"the user can ask for support at {SUPPORT_FORM}",
+        )
 
 
 def _loaded_for(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
@@ -2201,11 +2208,11 @@ def _loaded_for(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
     return tuple(dict.fromkeys(_claimed_by(app, device.vid, device.pid).values()))
 
 
-def _check_reply(driver: Driver, reply: str, usb_path: str, *, ask: str) -> None:
+def _check_reply(driver: Driver, reply: str, usb_path: str, *, ask: str) -> Identity:
     """Refuse the entry unless its own driver takes ``reply``, as on a connection. ``ask``
     is the call that gives the right values."""
     try:
-        driver.check_identity(reply)
+        return driver.check_identity(reply)
     except Exception as e:  # any failure of the check counts, as it does there
         why = e.what if isinstance(e, ToolError) else describe_error(e)
         why = why.removeprefix(f"{not_this_unit(driver.unit.name)}: ")  # it isn't there
