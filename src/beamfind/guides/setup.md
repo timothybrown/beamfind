@@ -5,7 +5,7 @@ Lead the user through this in order, in plain words. Ask only what Beamfind can'
 - **Never treat the chat as approval.** Claude Code asks the user about each marked
   tool. First say what the call does. Have the user read every value, and scroll up if
   the prompt says there are more lines. Never answer it yourself.
-- Never edit `bench.toml` by hand, or restart Beamfind in any way but step 8's.
+- Never edit `bench.toml` by hand, or restart Beamfind in any way but steps 6 and 8's.
 - Don't guess a missing detail. If a call is refused, follow the refusal's next step.
 
 ## Add the instruments

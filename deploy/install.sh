@@ -103,7 +103,8 @@ if [ ! -e "$bench" ] && [ ! -L "$bench" ]; then
         mkdir -p "$(dirname "$bench")"
         set -C
         cat > "$bench" <<'EOF'
-# To set up the bench, ask Claude or copy and adapt deploy/bench.example.toml.
+# To set up the bench, run /mcp__beamfind__setup in Claude Code, or copy and adapt
+# deploy/bench.example.toml.
 [units]
 EOF
     )

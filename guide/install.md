@@ -136,7 +136,7 @@ claude mcp add --scope user beamfind -- ssh -T -o BatchMode=yes -o ServerAliveIn
 
 ## 5. Set up the bench with Claude
 
-Run `/mcp__beamfind__setup` in Claude Code or ask Claude to set up the bench. Have the instruments in front of you. Claude checks the bench file and lists connected USB instruments without sending them commands. Tell it whether another program is using any of them. Claude then asks each new instrument that it can use who it is. If one answers, Claude gives you its model and serial number. **Compare the serial number with the instrument's label or menus. If they differ, stop:** it may be another instrument. See [supported instruments](../INSTRUMENTS.md) if a model is missing.
+Run `/mcp__beamfind__setup` in Claude Code. Have the instruments in front of you. Claude checks the bench file and lists connected USB instruments without sending them commands. Tell it whether another program is using any of them. Claude then asks each new instrument that it can use who it is. If one answers, Claude gives you its model and serial number. **Compare the serial number with the instrument's label or menus. If they differ, stop:** it may be another instrument. See [supported instruments](../INSTRUMENTS.md) if a model is missing.
 
 For a **Tektronix AFG2021**, trace both CH1 and Trigger Out. Check the [load and peak limits](bench-file.md#generator-wiring-and-limits) before approving them. Make sure [`doctor`](#3-give-your-account-access) says that the service keeps running after you log out so that the generator's timer does too.
 

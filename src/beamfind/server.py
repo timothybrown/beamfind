@@ -138,7 +138,7 @@ approved in that prompt, sets bounds for up to 1 h. bench_armed_call runs an \
 energizing tool in it, timer_s ≤ the grant's seconds left. Approval never comes \
 from the chat. Never ask for typed approval.
 - Change the bench file only with bench_file_edit or limits tools.
-- Apply bench_file_edit with bench_restart and report file errors to the user.
+- Apply bench_file_edit with restart or bench_restart, and report file errors.
 - Never edit bench.toml or restart the service another way.
 - With no instruments, offer /mcp__beamfind__setup.
 - If anything looks wrong, call bench_safe before any status check. It tries to \
