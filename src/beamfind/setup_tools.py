@@ -691,7 +691,9 @@ def _no_access(node: Path, group: str | None) -> str:
         return f"Beamfind couldn't read {node}, so it can't tell who may open it."
     return (
         f"The service's user can't open {node}: it needs the port's group, {group}."
-        " Add the user to it, then reboot, or log out fully if lingering is off."
+        " Add the user to it, then reboot, or log out fully if lingering is off. Or have"
+        " the user run `~/.local/bin/beamfind doctor` on the lab machine, which says"
+        " what to paste."
     )
 
 
