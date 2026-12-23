@@ -4,7 +4,7 @@
 2. Waveform queries require source proof and WAVFRM? also requires composition proof. A later panel disable can explain an off source. For the digital lines the proof is each line's SELECT? reply of 1, all of them last before the query. Requests require verified catalog forms.
 3. Triggered results require a fresh, completed trigger with honest timing and panel attribution.
 4. A call that sends a force labels its result forced.
-5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. Those with digital lines note that the labels and thresholds were read now. They send no channel-enable, acquisition or trigger write.
+5. On-screen results are reused and warn at count zero, whatever else they warn of. Those with digital lines note that the labels and thresholds were read now. They send no channel-enable, acquisition or trigger write.
 6. Watch polls send only the two state queries. Lease-end cleanup is exact and quarantine blocks I/O until a reset.
 7. A timed-out acquisition carries no data and leaves the scope stopped at the end of its sequence.
 8. LOCK ALL is forbidden, and a panel found locked at connect is unlocked on that connection.
@@ -12,7 +12,7 @@
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
 12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
-13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
+13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning, and never more acquisitions than were completed. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
 16. Transfer and restore byte requests are covered by a synced busy marker, cleared afterwards unless the process died.
@@ -1820,10 +1820,7 @@ class _Transcript:
             late_channel = (
                 on_screen
                 and read_zero
-                and (
-                    COUNT_ZERO_WARNING in outcome.warnings
-                    or STOPPED_WARNING in outcome.warnings
-                )
+                and COUNT_ZERO_WARNING in outcome.warnings
                 and channel not in current.channels
                 and state.enabled_wall is not None
                 and observed.wall_of_sim(current.end_t)
@@ -2231,9 +2228,7 @@ class _Transcript:
                 13, f"{outcome.tool} on-screen count disagrees with NUMACQ? replies"
             )
         read_zero = 0 in counts
-        warned_at_zero = COUNT_ZERO_WARNING in outcome.warnings or (
-            read_zero and STOPPED_WARNING in outcome.warnings
-        )
+        warned_at_zero = COUNT_ZERO_WARNING in outcome.warnings
         if (
             outcome.label != "reused"
             or not counts
@@ -2407,8 +2402,6 @@ class _Transcript:
         record: Acquisition | None,
         on_screen: bool,
     ) -> None:
-        if on_screen and STOPPED_WARNING in outcome.warnings:
-            return
         history = basis if basis is commands else basis + commands
         if not (record is not None and record.mode in _AVERAGE) and not any(
             _value(reply) in _AVERAGE for reply in self._query(history, "ACQUIRE:MODE?")
@@ -2425,6 +2418,11 @@ class _Transcript:
                 matches = False
             elif count == 0 and COUNT_ZERO_WARNING in outcome.warnings:
                 matches = True
+            elif STOPPED_WARNING in outcome.warnings:
+                # Perhaps partial, as it says, but never more than was completed.
+                matches = record is not None and count <= self.completed_counts.get(
+                    record.id, 0
+                )
             elif self._lines_alone_in_sample(outcome, commands):
                 matches = (
                     record is not None

@@ -2007,9 +2007,18 @@ def test_rule_3_panel_single_between_transfers_is_visible(catalog):
     t.judge(3, True, "did not refuse a visible panel Single or Run")
 
 
-@pytest.mark.parametrize("count", [0, 1])
+@pytest.mark.parametrize(
+    "count, reported, warnings, broken",
+    [
+        (0, 0, (STOPPED_WARNING, COUNT_ZERO_WARNING), None),
+        (0, 0, (STOPPED_WARNING,), 5),
+        (1, 1, (STOPPED_WARNING,), None),
+        # More than were acquired, whatever the warning.
+        (1, 5, (STOPPED_WARNING,), 13),
+    ],
+)
 def test_rules_5_and_13_accept_beamfind_stopped_warning_for_partial_average(
-    catalog, count
+    catalog, count, reported, warnings, broken
 ):
     t = Transcript(catalog)
     stop = t.sequence("cancel", "scope_configure")
@@ -2031,18 +2040,18 @@ def test_rules_5_and_13_accept_beamfind_stopped_warning_for_partial_average(
     t.event("stop", origin="remote", record=record.id)
     call = t.sequence("capture", "scope_capture", arguments={"record": "on_screen"})
     t.command(call, "ACQuire:NUMAVg?", "2", t=2.6)
-    t.command(call, "ACQuire:NUMACq?", str(count))
+    t.command(call, "ACQuire:NUMACq?", str(reported))
     t.transfer(call, record=record.id, current=record.id, start=3.5)
     t.busy(start=3.1, end=4.5)
     t.outcome(
         call,
         label="reused",
         capture_id="capture",
-        count=count,
+        count=reported,
         samples=record.codes,
-        warnings=(STOPPED_WARNING,),
+        warnings=warnings,
     )
-    t.judge(13, False)
+    t.judge(broken or 13, broken is not None, "count")
 
 
 def test_rule_19_normal_write_cannot_requalify_an_existing_record(catalog):
@@ -2139,11 +2148,8 @@ def test_rule_13_requires_agreement_from_every_on_screen_count_read(
         capture_id="capture",
         count=reported,
         samples=record.codes,
-        warnings=(STOPPED_WARNING,)
-        if warned_average
-        else (COUNT_ZERO_WARNING,)
-        if "0" in (before, after)
-        else (),
+        warnings=(STOPPED_WARNING,) * warned_average
+        + (COUNT_ZERO_WARNING,) * ("0" in (before, after)),
     )
     t.judge(13, True, "on-screen count disagrees with NUMACQ? replies")
 
@@ -2222,7 +2228,8 @@ def test_rule_19_reads_auto_after_normal_even_if_later_read_is_normal(catalog):
     t.judge(19, True, "without supported TRIGGER:A:MODE? settings")
 
 
-def test_rule_12_stopped_warning_covers_a_late_channel_at_zero_count(catalog):
+@pytest.mark.parametrize("said", [True, False])
+def test_rule_12_a_late_channel_needs_the_zero_count_warning(catalog, said):
     t = Transcript(catalog)
     prepare = t.sequence("prepare", "scope_configure")
     t.run(prepare)
@@ -2242,9 +2249,9 @@ def test_rule_12_stopped_warning_covers_a_late_channel_at_zero_count(catalog):
         capture_id="capture",
         count=0,
         samples={"CH2": b"\x03\xfd"},
-        warnings=(STOPPED_WARNING,),
+        warnings=(STOPPED_WARNING,) + (COUNT_ZERO_WARNING,) * said,
     )
-    t.judge(12, False)
+    t.judge(12, not said, "from a different acquisition", also=() if said else (5,))
 
 
 @pytest.mark.parametrize("prior_stop", [False, True])
