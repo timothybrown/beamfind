@@ -1137,7 +1137,7 @@ def test_eof_during_backoff_exits_0(service, start_bridge):
 @pytest.mark.parametrize("answered", [True, False], ids=["lost", "never there"])
 def test_gives_up_after_the_limit(short_socket_path, start_bridge, answered):
     """A service that went away, or was never there, ends the bridge once the limit
-    has passed, and not before."""
+    has passed, and not before. The calls it held are answered first."""
     if answered:
         service = FakeService(short_socket_path)
         client = start_bridge("--reconnect-limit", "1")
@@ -1149,6 +1149,12 @@ def test_gives_up_after_the_limit(short_socket_path, start_bridge, answered):
     else:
         began = time.monotonic()
         client = start_bridge("--reconnect-limit", "1")
+    time.sleep(0.3)  # the bridge has seen it go
+    client.send(call(1, "supply_output_off"))
+    client.send(call(2, "supply_output_on"))
+    off, on = (client.message()["result"]["content"][0]["text"] for _ in range(2))
+    assert "this turn-off was NOT sent: stop it at the panel" in off
+    assert "this call was not sent and did not run" in on
     assert client.wait() == 1
     assert 0.8 < time.monotonic() - began < 5.0
     assert "gave up" in client.stderr

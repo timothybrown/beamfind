@@ -88,7 +88,8 @@ happen and reached for the wiring mustn't have it come on then:
    request on that era names its own version. With neither on record, forwarding
    resumes at once.
 7. Forwarding resumes, the held lines first.
-8. Past the limit: exit 1.
+8. Past the limit: every held call is answered as not sent, a turn-off with where to
+   stop the output instead, and exit 1.
 
 **Exit.** On stdin EOF (or a client that stops reading stdout) the bridge says
 goodbye, ``{"beamfind_bye": {"session_token": <uuid4>}}``, if it has a working
@@ -139,12 +140,17 @@ RESTARTED = "Beamfind restarted"
 # Why a tools/call was never sent, and what every such answer goes on to say.
 LATE = "Beamfind didn't answer for {:g} s"
 STOPPED = "Beamfind was away and a turn-off came after this call"
+GONE = "Beamfind can't be reached any more"
 FULL = "Beamfind is away and too much is already waiting for it"
 NOT_SENT = (
     ", so this call was not sent and did not run. Call it again once bench_status"
     " answers; a marked tool asks the user by itself."
 )
 STILL_OFF = " bench_safe and the off tools are still passed on."
+OFF_NOT_SENT = (
+    f"{GONE}, so this turn-off was NOT sent: stop it at the panel, or run beamfind safe"
+    " on the lab machine"
+)
 INTERNAL_ERROR = -32603
 INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
 
@@ -783,7 +789,15 @@ class _Bridge:
         return self._leave(0)
 
     def _leave(self, status: int) -> int:
-        """Exit with ``status``, saying goodbye first if the connection works."""
+        """Exit with ``status``, saying goodbye first if the connection works. A client
+        that is still there hears what became of each call held: never sent."""
+        if status:
+            self._hold_what_was_read()
+            for held in self._held:
+                if held.is_call:
+                    off = held.request.turns_off
+                    text = OFF_NOT_SENT if off else GONE + NOT_SENT
+                    self._emit(_tool_error(held.request, text, self._legacy()))
         if self._sock is not None and not self._broken:
             self._write(self._bye)
             self._shutdown(self._sock)
