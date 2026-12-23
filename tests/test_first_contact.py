@@ -63,6 +63,13 @@ def spoil(times):
     return change
 
 
+def serial_reads(serial, model="DMM4020"):
+    def change(sim):
+        sim.model, sim.serial = model, serial
+
+    return change
+
+
 class Case(NamedTuple):
     unit: str
     change: object  # what is done to the simulated instrument first
@@ -211,6 +218,33 @@ BEFORE = {
         ],
         ["2.05 close"],
         AmbiguousIO,
+    ),
+    # One digit more than its label's can't be told from another meter's serial.
+    "meter, a long 8808A serial": Case(
+        "meter",
+        serial_reads("12345678", "8808A"),
+        [
+            *CTRL_C,
+            "0.05 read 4 0.05",
+            r"0.05 write b'*IDN?\r\n'",
+            "0.05 read 38 0.05",
+        ],
+        [r"0.05 write b'*ESR?\r\n'"],
+        ["0.05 close"],
+        ToolError,
+    ),
+    "meter, no serial set": Case(
+        "meter",
+        serial_reads("NOT-SET"),
+        [
+            *CTRL_C,
+            "0.05 read 4 0.05",
+            r"0.05 write b'*IDN?\r\n'",
+            "0.05 read 43 0.05",
+        ],
+        ["0.05 close"],
+        ["0.05 close"],
+        ToolError,
     ),
     "load": Case(
         "load",
@@ -365,7 +399,7 @@ def test_setup_sends_the_same_and_nothing_else(
     assert link == case.asked + case.setup
 
 
-@pytest.mark.parametrize("unit", ["afg", "meter"])
+@pytest.mark.parametrize("unit", EXAMPLE.units)
 async def test_an_instrument_setup_identified_connects_cleanly(
     unit, tmp_path, clock, monkeypatch
 ):
@@ -374,13 +408,14 @@ async def test_an_instrument_setup_identified_connects_cleanly(
     if unit == "meter":
         sim.set_extra_serial_digit(4)
     found = ask(cls, sim, clock, monkeypatch)
-    # The seven digits on a DMM4020's label, whatever it added to them.
-    assert found.identity.serial == "1234567"
+    # For the DMM4020, the seven digits on its label without the one it added.
+    assert found.identity.serial == EXAMPLE.units[unit].instrument_serial
     app = bench(tmp_path, clock, unit, sim=sim, instrument_serial=found.identity.serial)
     async with running(app):
         await settle(app)
         state = app.workers[unit].state
         assert state.health is Health.OK
+        assert state.identity == found.identity
         # A resync's leftover interruption (-410), had setup left one, would be here.
         assert not [note for note in state.connection_notes if "-410" in note]
 

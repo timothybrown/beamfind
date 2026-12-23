@@ -431,8 +431,10 @@ class Fluke45Family(MeterDriver):
 
     @classmethod
     def found_identity(cls, reply: str) -> Identity:
-        """With a DMM4020's serial cut to the seven digits on its label, the only
-        serial ``check_identity`` accepts for one."""
+        """On the DMM4020's profile, only a serial that is surely the label's: seven
+        digits, or a DMM4020's with the one digit the bench saw it add. With nothing to
+        compare it with, ``check_identity``'s first seven characters could be another
+        meter's too."""
         line = _identity_line(reply)
         if line is None:
             raise ToolError(
@@ -440,16 +442,22 @@ class Fluke45Family(MeterDriver):
                 " serial and firmware",
                 command="*IDN?",
             )
-        found = super().found_identity(line)
-        if found.row.profile != DMM4020_PROFILE or len(found.serial) == 7:
-            return found
-        if len(found.serial) < 7:
+        fields = [field.strip(cls.idn_padding) for field in line.split(",")]
+        row = cls.row_for(*fields[:2]) if len(fields) == 4 else None
+        if row is None or row.profile != DMM4020_PROFILE:
+            return super().found_identity(line)
+        maker, model, serial, firmware = fields
+        if re.fullmatch("[0-9]{7}", serial):
+            return super().found_identity(line)
+        if model != "DMM4020" or not re.fullmatch("[0-9]{8}", serial):
             raise ToolError(
-                f"the DMM4020 gave its serial as {found.serial!r}, not the seven digits"
-                " on its label (DMM4020 Users Manual, p. 4-16)",
+                f"The meter is a {maker} {model}, but it gave its serial as {serial!r},"
+                " not seven digits (DMM4020 Users Manual, p. 4-16).",
                 command="*IDN?",
+                next_step="type the serial from the meter's label",
             )
-        return _ExtendedSerial(found.row, found.serial[:7], found.firmware)
+        found = super().found_identity(f"{maker},{model},{serial[:7]},{firmware}")
+        return _ExtendedSerial(found.row, found.serial, found.firmware)
 
     def connection_notes(self, identity: Identity) -> list[str]:
         return [SERIAL_NOTE] if isinstance(identity, _ExtendedSerial) else []
