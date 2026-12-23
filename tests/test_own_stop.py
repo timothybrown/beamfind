@@ -75,8 +75,7 @@ async def test_a_stop_goes_past_another_sessions_lease_and_leaves_it(bench, name
     assert outputs(result) == {"off"} and not on(bench, name)
     assert leases.snapshot() == before
     assert still_allowed(result) == [
-        f"{name} can be turned on again: session B ({other.public_id}) holds it. "
-        + "bench_safe ends every grant."
+        f"{name} can be turned on again: session B ({other.public_id}) holds it."
     ]
     # Nobody holds it now, and no grant covers it, so nothing says so.
     await bench.app.lease_call(leases.release, [name], other.token)
@@ -261,6 +260,7 @@ async def test_a_stop_tries_once_more_when_the_link_comes_back(bench, name):
     result = await bench.call(STOPS[name], **asked)
     assert outputs(result) == {"off"} and not on(bench, name)
     assert len(tries) == 2 and "started again on a new connection" in text(result)
+    assert "Every grant for it has ended" in text(result)
 
 
 async def test_a_stop_goes_on_if_its_caller_leaves(bench):

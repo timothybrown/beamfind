@@ -84,8 +84,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   gone, or can't be opened or identified, is ABSENT, and the next call opens it again.
   After ambiguous I/O the sequence stops, and the only further I/O is
   ``driver.recover``, whose answer is the health: OK, QUARANTINED (every call is
-  refused but bench_safe's, until a bench_safe verifies every output off or a later
-  recover says OK) or WEDGED (each call gets one reopen attempt). Each change to
+  refused but a stop, until one verifies every output off or a later recover says
+  OK) or WEDGED (each call gets one reopen attempt). Each change to
   ABSENT, QUARANTINED or WEDGED is announced to ``on_unreachable``.
 - **A unit without outputs** (its driver's ``quarantine_exit`` is
   ``"reenumeration"``) leaves a quarantine another way, since bench_safe never
@@ -3723,7 +3723,7 @@ class InstrumentWorker:
         self._close()
         tried += "; closed the transport"
         if health is Health.WEDGED and current is Health.QUARANTINED:
-            # Only OK from recover, or bench_safe verifying off, ends a quarantine.
+            # Only OK from recover, or a stop verifying all off, ends a quarantine.
             self._notice(
                 f"{self.unit.name} wedged again ({reason}) while quarantined; it stays"
                 " quarantined"
@@ -3734,15 +3734,15 @@ class InstrumentWorker:
 
     def _unreachable(self, reason: str) -> None:
         """The unit couldn't be opened or identified: ABSENT, unless it is quarantined
-        or wedged, which only recovery or bench_safe ends."""
+        or wedged, which only recovery or a stop that reads every output off ends."""
         with self._lock:
             if self.state.health in (Health.QUARANTINED, Health.WEDGED):
                 return
         self._set_health(Health.ABSENT, reason)
 
     def _end_quarantine_if_verified(self, item: _Item) -> None:
-        """End a quarantine or wedge after bench_safe confirms that every
-        switchable output is off without a fault."""
+        """End a quarantine or wedge after a stop, bench_safe's or the instrument's own,
+        confirms that every switchable output is off without a fault."""
         if item.authority.route != "safe" or not self.state.off_verified:
             return
         transport = self._transport

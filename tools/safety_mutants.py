@@ -2273,6 +2273,24 @@ MUTANTS = (
         'assert said == "a stop ran after this call was made, so nothing was sent"',
     ),
     Mutant(
+        "STOP_HOLDS_UP_THE_PUT_BACK",
+        "a stop refuses the put-back of a turn-on that it overtook, so its enable stays",
+        None,
+        (
+            (
+                _WORKERS,
+                "            or (entry_id in self._taking_away and args and not any(args.values()))\n",
+                "",
+            ),
+        ),
+        tuple(
+            f"{_ENERGIZE}::test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back"
+            f"[{stopped}]"
+            for stopped in ("enabling", "committed")
+        ),
+        'assert put_back(rig, "CH1")',
+    ),
+    Mutant(
         "SETUP_ARMABLE_IGNORED",
         "arming: armable ignored",
         None,

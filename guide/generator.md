@@ -50,7 +50,7 @@ Pass a range such as `grant={"CH1": {"low": -0.5, "high": 1}}` to either preview
 
 Sleep counts toward the deadline, but Beamfind cannot switch off CH1 while the lab machine sleeps, the service is stopped or the USB link is lost. **CH1 can stay on past the deadline.** Beamfind tries an overdue stop when it can run again. If it cannot confirm off, it retries after 10 seconds or on reconnection. After a restart it reconstructs pending timers from the journal and saved turn-off records using the recorded wall-clock deadlines. A clock change can affect the restored time. Check for notices if those records could not be read. If the timer itself stops unexpectedly, a notice says so, and Beamfind refuses every turn-on and `afg_set_live`, even with `"none"`, until `bench_restart`. `afg_output_off` and `bench_safe` still work.
 
-Changing settings at the panel, even switching CH1 off and back on, leaves the timer pending. Reading off alone doesn't cancel it. Beamfind must send a turn-off and read back off. A successful new turn-on or `afg_set_live` replaces the previous timer. If the outcome is uncertain, the earliest pending deadline applies.
+Changing settings at the panel, even switching CH1 off and back on, leaves the timer pending. Reading off alone doesn't cancel it. Beamfind must send a turn-off and read back off. A successful new turn-on or `afg_set_live` replaces the previous timer. If the outcome is uncertain, the earliest pending deadline applies. If the timer runs out while a call is changing the generator, that call sends no further setting and says so. Call it again if you still want it.
 
 ## Use an arbitrary waveform
 

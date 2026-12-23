@@ -1139,8 +1139,9 @@ class Driver:
             report = stop(ctx, None if whole else named)
             if again:
                 ctx.note(
-                    f"the link to {unit} was lost during this stop, which started again"
-                    f" on a new connection and covered every output{only}"
+                    f"the link to {unit} was down, so this stop started again on a new"
+                    f" connection and covered every output{only}. Every grant for it has"
+                    " ended"
                 )
             if ctx.identity_delegated:
                 ctx.note(
@@ -1202,20 +1203,20 @@ class Driver:
             raise raised from error
         report.notes.extend(missing)
         try:
-            ways = await self._ways_back_on(call)
+            holds, grants = await self._ways_back_on(call)
         except Exception:  # the stop's own report stands
             log.exception("%s: couldn't tell who may turn it on again", unit)
         else:
-            if ways:
+            if holds or grants:
                 report.notes.append(
-                    f"{unit} can be turned on again: {listed(ways)}."
-                    " bench_safe ends every grant."
+                    f"{unit} can be turned on again: {listed([*holds, *grants])}."
+                    + (" bench_safe ends every grant." if grants else "")
                 )
         return report
 
-    async def _ways_back_on(self, call: CallContext) -> list[str]:
+    async def _ways_back_on(self, call: CallContext) -> tuple[list[str], list[str]]:
         """What an own stop leaves standing: another session's hold on the instrument,
-        and every grant that covers it. It waits only briefly for the leases, whose
+        and then every grant that covers it. It waits only briefly for the leases, whose
         lock can wait on the disk."""
         unit = self.unit.name
         leases = getattr(call.app, "leases", None)
@@ -1229,19 +1230,20 @@ class Driver:
                 held = await anyio.to_thread.run_sync(
                     leases.snapshot, abandon_on_cancel=True
                 )
-        ways = [
+        holds = [
             f"{lease['label']} ({lease['holder_id']}) holds it"
             for lease in held or ()
             if lease["unit"] == unit and lease["holder_id"] != me
         ]
         if held is None:
-            ways.append("another session may hold it, which couldn't be checked")
+            holds.append("another session may hold it, which couldn't be checked")
+        grants = []
         for grant in [] if arming is None else arming.snapshot():
             if unit in grant["envelope"]:
                 own = grant["session_id"] == me
                 whose = f"{grant['label']} ({grant['session_id']})"
-                ways.append(f"{'this session' if own else whose} has a grant for it")
-        return ways
+                grants.append(f"{'this session' if own else whose} has a grant for it")
+        return holds, grants
 
     def _no_limits(self) -> str:
         return f"the {self.model} driver's instruments have no limits"
