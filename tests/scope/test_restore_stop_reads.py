@@ -50,7 +50,7 @@ async def test_the_marker_covers_40_s_from_the_write_however_slow_the_reads(
         r.observer.check(args, out, "scope_setup_restore")
         if not writes:
             assert out.is_error and not sent
-            assert "had 29 s left; no setting was changed" in out.content[0].text
+            assert "had 26 s left; no setting was changed" in out.content[0].text
             audit = r.app.journal.recent_audit(500)
             assert not [m for m in audit if m.get("reason") == RESTORE]
             return

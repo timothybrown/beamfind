@@ -2282,7 +2282,7 @@ SETTLED_BY = {
     "No recording:": "2026-12-22",
     "No recording, guesses:": None,
     "USB replug:": "2026-12-19",
-    "Records as acquired:": "2026-12-13 13:29Z and 13:41Z",
+    "Records as acquired:": "2026-12-13 13:29Z and 13:41Z, and 2026-12-23",
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",
     "Acquisition timing:": None,
     "Triggering:": None,

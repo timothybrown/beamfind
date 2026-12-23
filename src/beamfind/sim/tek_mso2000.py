@@ -692,7 +692,10 @@ SIM_ASSUMPTIONS: list[str] = [
         "Records as acquired: after V/div or time/div changed while stopped,"
         " WAVFrm? returned the same data and the same preamble as before; a channel"
         " turned on after the record answers with a preamble of its settings now."
-        " Settled on the bench (2026-12-13 13:29Z and 13:41Z)."
+        " The same after CH1's position moved from 0 to 2 divisions, by a restored"
+        " setup: YOFf stayed 0 and the volts the same, though the trace on the"
+        " screen moved. A new record there had YOFf 50, and its volts were right."
+        " Settled on the bench (2026-12-13 13:29Z and 13:41Z, and 2026-12-23)."
     ),
     (
         "Panel presses: Force Trig while waiting in READY is a remote force (the"
