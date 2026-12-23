@@ -254,10 +254,19 @@ ONCE_MORE = (
 )
 
 
+UNUSUAL = {"baud": 4800, "data_bits": 7, "parity": "even", "stop_bits": 2}
+
+
+def unusual(sim):
+    """A meter at other line settings, that adds a digit to its serial."""
+    sim.turn("line_settings", LineSettings(*UNUSUAL.values(), "none", LineFraming()))
+    sim.set_extra_serial_digit(4)
+
+
 @pytest.mark.parametrize(
     ("driver", "change", "outcome", "sent"),
     [
-        ("dmm4020", None, "identified", [b"\x03", b"*IDN?\r\n"]),
+        ("dmm4020", unusual, "identified", [b"\x03", b"*IDN?\r\n"]),
         ("dmm4020", lambda sim: sim.mute(True), "no_answer", [b"\x03"]),
         ("owon_oel", None, "identified", [b"*IDN?\n"]),
         ("owon_oel", lose_reply, "no_answer", [b"*IDN?\n"]),
@@ -283,11 +292,12 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
     cables.plug("ttyUSB0", "1-3", sim, **(FTDI if meter else CH340))
     async with served(write_bench(tmp_path)) as (app, client):
         app.scan_root = cables.root
-        call = await approved(client, "1-3", driver)
+        line = UNUSUAL if change is unusual else {}
+        call = await approved(client, "1-3", driver, **line)
         assert (call["sends"], call["note"]) == (
             (CTRL_C, RAISES) if meter else (ONCE_MORE, LOWERS)
         )
-        asked = await ask(client, "1-3", driver)
+        asked = await ask(client, "1-3", driver, **line)
         assert asked["outcome"] == outcome
         opened = "open, raised" if meter else "open, low"
         assert cables.log == [opened, *sent, "close"]
@@ -296,7 +306,7 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
             assert advice in asked["reason"] and asked["add"] is None
         elif outcome == "not_usable":
             assert "off and on" in asked["reason"] and "type" not in asked["reason"]
-        elif change is not None:
+        elif change == "OEL8511":
             [unsupported] = asked["notes"]
             assert asked["add"] is None and "OEL8511 yet" in unsupported
         else:
@@ -312,8 +322,14 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
             needs = ["wiring", "wiring_date", "current_jack" if meter else "limits"]
             assert asked["add_also_needs"] == needs
             # Asked afresh each time, unlike a USB instrument.
-            await ask(client, "1-3", driver)
+            await ask(client, "1-3", driver, **line)
             assert cables.log == [opened, *sent, "close"] * 2
+            if meter:  # a load's is saved in test_load_setup.py
+                rest = {"wiring_date": "2026-12-20", "current_jack": "none"}
+                wired = dict.fromkeys(("volts", "current", "connector"), "nothing")
+                after = {**asked["add"], **rest, "wiring": wired}
+                edited(await edit(client, "meter", after=after))
+                assert (await table(client, "meter")).items() >= asked["add"].items()
         log = edited(await client.call_tool("bench_log", {"limit": 200}))["records"]
         audited = [record["command"] for record in log if record.get("unit") == "1-3"]
         assert len(audited) == cables.log.count("close") * len(sent)
