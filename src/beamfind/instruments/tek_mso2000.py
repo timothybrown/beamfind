@@ -324,6 +324,16 @@ BUSY_FACTOR = 3
 # against the known counts above.
 DIGITAL_BYTES = 4
 DIGITAL_MAX_POINTS = max(_NOMINAL_BY_ACTUAL)
+# With no recording, WAVFrm? sends a placeholder, whose times are the same whatever
+# the settings (bench 2026-12-22). The lines' samples are 0.4 ns apart, and the
+# scope takes none closer than 1 ns: 1 GS/s is its most (Prog p. 2-59), and what it
+# read for the lines at 10 ns to 100 us/div (bench 2026-12-21).
+NO_RECORDING_BELOW_S = 0.9e-9
+# A channel's placeholder has this many points, interval and first time, and every
+# sample off the scale. A real record can have all of these (its times are those of
+# a centred one at 10 us/div or faster), so they aren't proof.
+_PLACEHOLDER_POINTS = 100_000
+_PLACEHOLDER_TIMES = (1e-9, -50e-6)
 _NR1 = re.compile(r"\+?[0-9]+")
 
 # What the user can do about a quarantine: the worker's incident has already tried
@@ -1878,6 +1888,13 @@ class TekMSO2000Family(ScopeDriver):
             },
         )
 
+    def may_be_placeholder(self, waveform: Waveform) -> bool:
+        return (
+            waveform.codes.size == _PLACEHOLDER_POINTS
+            and (waveform.dt, waveform.t0) == _PLACEHOLDER_TIMES
+            and not waveform.valid.any()
+        )
+
     # Digital record
 
     def _lines_still_on(
@@ -2017,6 +2034,14 @@ class TekMSO2000Family(ScopeDriver):
         interval = _positive(_number(p.get("XINCR", "")))
         if interval is None:
             raise refuse("XINCR", "isn't a time above 0")
+        if interval < NO_RECORDING_BELOW_S:
+            raise ToolError(
+                "the scope has no recording: it was stopped before an acquisition was"
+                " complete",
+                unit=self.unit.name,
+                next_step="take a new capture, with a longer timeout or a trigger that"
+                " comes",
+            )
         start = _number(p.get("XZERO", ""))
         if start is None:
             raise refuse("XZERO", "isn't a time")

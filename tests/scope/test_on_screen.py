@@ -14,7 +14,7 @@ from scope.test_capture import COUNT, PANEL, RUN, STATE, STOP, WAVE
 from scope.xfails import stopped_xfail
 from scope_oracle import COUNT_ZERO_WARNING, STOPPED_WARNING
 
-from beamfind.sim.tek_mso2000 import LINE
+from beamfind.sim.tek_mso2000 import LINE, Signal
 
 pytestmark = pytest.mark.anyio
 bench = test_capture.bench
@@ -27,9 +27,9 @@ REUSED = (
 )
 ZERO = (
     "The scope's acquisition count reads 0: settings changed after this record "
-    "was taken, or nothing has been acquired since power-on. A channel turned "
-    "on since then returns data that isn't from this record, and the scope "
-    "gives no sign of it."
+    "was taken, a Single was stopped early, or nothing has been acquired since "
+    "power-on. A channel turned on since then returns data that isn't from this "
+    "record, and the scope gives no sign of it."
 )
 STOPPED = (
     "Beamfind stopped an unfinished Single at {}, and nothing has completed "
@@ -256,15 +256,91 @@ async def test_immediate_fetch_after_beamfind_capture(bench):
         )
 
 
+NO_RECORDING = (
+    "the scope has no recording: it was stopped before an acquisition was complete"
+)
+EITHER = "either the scope has no recording, or CH1 was off the scale throughout"
+RECORDED = (
+    "the scope has a recording, but CH1 is off the scale throughout in it, or isn't"
+    " part of it"
+)
+
+
+# Bench, 2026-12-22. A placeholder's times never follow the settings. The records
+# that look like one (off the scale, count 0, 1 ns a sample) must still be read.
+@pytest.mark.parametrize(
+    ("how", "sources", "refusal"),
+    [
+        ("panel", ["D0"], NO_RECORDING),
+        ("panel", ["CH1"], EITHER),
+        ("panel", ["CH1", "D0"], NO_RECORDING),
+        ("cancel", ["D0"], NO_RECORDING),
+        ("cancel", ["CH1"], EITHER),
+        ("cancel", ["CH1", "D0"], NO_RECORDING),
+        ("cancel, singular", ["CH1"], "COMPOSITE_YT"),
+        ("lookalike", ["CH1", "D0"], RECORDED),
+        ("lookalike", ["CH1", "CH4"], EITHER),
+        ("changed", ["CH1", "D0"], None),
+        ("fastest", ["CH1", "D0"], None),
+        ("delayed", ["CH1", "D0"], None),
+        ("counted", ["CH1", "D0"], None),
+    ],
+    ids=lambda value: " ".join(value) if isinstance(value, list) else None,
+)
+async def test_the_placeholder_is_refused_and_a_real_record_read(
+    bench, how, sources, refusal
+):
+    async with bench(keep_ready_record=False) as r:
+        r.sim.channels["CH1"].on = r.sim.lines["D0"].on = True
+        r.sim.acquire()
+        if how == "panel":
+            r.sim.time_scale, r.sim.trigger_mode = 2, "NORM"
+            r.sim.press_single()
+            r.clock.sleep(15)
+            r.sim.press_stop()
+        elif how.startswith("cancel"):
+            if how != "cancel":
+                r.sim.placeholder_composition = "SINGULAR_YT"
+            await arm(r)
+            await tool(r, "scope_configure", run=False)
+        else:
+            volts = 0.1 if how == "fastest" else 50
+            r.sim.signals["CH1"] = Signal("dc", amplitude_v=volts)
+            r.sim.time_scale = {"changed": 1e-3, "fastest": 2e-9}.get(how, 10e-6)
+            if how == "delayed":
+                r.sim.delay_mode, r.sim.delay_time = True, 200e-6
+            r.sim.acquire()
+            if how != "counted":
+                r.sim.turn("CH1:SCALE", "2")
+        r.clock.sleep(2)
+        assert r.sim.numacq == (how == "counted")
+        if refusal is not None:
+            message = await screen(r, *sources, refusal=refusal)
+            assert ("either" in message) == (refusal == EITHER)
+            if how == "lookalike":  # a new capture would replace the rest
+                assert "read it again without CH1" in message
+            else:
+                assert "take a new capture" in message or how == "cancel, singular"
+            assert not r.store.list()
+            return
+        data = await screen(r, *sources)
+        assert (ZERO in data["warnings"]) == (how != "counted")
+        clipped = data["summaries"]["CH1"]["clipped"]
+        assert clipped == (0 if how == "fastest" else r.sim.record.length)
+
+
 def stop_warning(r):
     stopped = WALL_START + r.events("stop")[-1].t
     return STOPPED.format(datetime.fromtimestamp(stopped, UTC).strftime("%H:%M:%S"))
 
 
 async def interrupted(r):
+    """A Single that Beamfind stopped, with an earlier recording still on screen."""
+    if r.sim.record is None:
+        r.sim.acquire()
     r.quiet()
     await r.call(timeout_s=0, refusal="no trigger")
-    assert not r.sim.running and not r.sim.record.complete
+    assert not r.sim.running and not r.sim.acquisitions[-1].complete
 
 
 # A restore that stops a Single keeps its record too, but refuses every
@@ -274,6 +350,7 @@ async def test_after_beamfind_stopped_an_unfinished_single_the_warning_says_so(
     bench, path
 ):
     async with bench() as r:
+        r.sim.acquire()
         if path == "capture":
             await interrupted(r)
         elif path == "cancel":
@@ -288,7 +365,7 @@ async def test_after_beamfind_stopped_an_unfinished_single_the_warning_says_so(
                 await tool(r, "scope_configure", run=False)
             else:
                 await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
-        assert not r.sim.running and not r.sim.record.complete
+        assert not r.sim.running and not r.sim.acquisitions[-1].complete
         warning = stop_warning(r)
         for _ in range(2):
             r.clock.sleep(5)
@@ -302,7 +379,6 @@ async def test_failed_arm_after_two_timeouts(bench, completed):
         await tool(r, "scope_configure", trigger={"source": "CH4"})
         await interrupted(r)
         await interrupted(r)
-        warning = stop_warning(r)
         await tool(
             r,
             "scope_configure",
@@ -315,16 +391,12 @@ async def test_failed_arm_after_two_timeouts(bench, completed):
             r.after(RUN, r.sim.press_stop)
         await tool(r, "scope_arm", channels=["CH4"], refusal=TRIGGERING)
         assert r.sim.record.complete is completed
-        assert not any(record.complete for record in r.sim.acquisitions[:-1])
+        assert not any(record.complete for record in r.sim.acquisitions[1:-1])
         assert r.driver.stopped_single(r.worker.state.generation) is not completed
-        data = await screen(r)
         if completed:
-            assert data["warnings"] == [ZERO]
+            assert (await screen(r))["warnings"] == [ZERO]
         else:
-            assert data["warnings"] == [
-                warning,
-                f"CH4 has {r.sim.record.length} clipped samples",
-            ]
+            await screen(r, refusal=EITHER.replace("CH1", "CH4"))
 
 
 @pytest.mark.parametrize("seen", ["fetch", "status", "before_restore", "during_save"])
@@ -580,9 +652,13 @@ async def test_immediate_status_can_still_read_the_pre_stop_count(bench, average
             assert r.sim.record.complete and r.sim.numacq == 1
         else:
             panel_single(r)
+            # Wait in READY before the count drops, so that the record stays.
+            r.quiet()
+            r.sim.trigger_mode, r.sim.fill_s = "NORM", 0.04
             r.sim.press_single()
+            r.clock.sleep(0.3)
         await tool(r, "scope_configure", run=False)
-        assert not r.sim.record.complete
+        assert not r.sim.acquisitions[-1].complete
         status = await tool(r, "scope_status")
         assert status["acquisition"]["numacq"] == 1
         data = await screen(r)
@@ -641,7 +717,7 @@ async def test_stopped_warning_at_reconnection(bench, same_scope):
         r.sim.gone = False
         await tool(r, "scope_status")
         assert r.worker.state.generation > generation
-        assert not r.sim.record.complete
+        assert not r.sim.acquisitions[-1].complete
         warnings = (await screen(r))["warnings"]
         if same_scope:
             assert warning in warnings and ZERO not in warnings
@@ -671,10 +747,10 @@ async def test_reported_reset_ends_the_stopped_warning(bench, query, reply):
     async with bench() as r:
         await interrupted(r)
         # Log the reset independently of the report being tested. Leave
-        # another incomplete record on screen, stopped at the panel.
+        # another record on screen, and a count of 0, which retires nothing.
         r.sim.power_cycle()
-        r.sim.press_single()
-        r.sim.press_stop()
+        r.sim.acquire()
+        r.sim.numacq = 0
         reports = {"*ESR?": b"0", "ALLEv?": b'0,"No events"'}
         reports[query] = reply
         r.tap.rewrite = lambda text: (
@@ -1242,6 +1318,10 @@ async def test_configure_stop_keeps_the_target_before_its_acquisition_changes(
         record = r.sim.record
         assert not r.sim.running and not record.complete
         assert r.sim.numacq == (0 if "mode" in change else 2)
+        if "mode" in change:  # it started the Single again, and none completed
+            await screen(r, "CH4", refusal=EITHER.replace("CH1", "CH4"))
+            assert r.driver.stopped_single(r.worker.state.generation)
+            return
         data = await screen(r, "CH4")
         assert r.sim.record is record
         assert stop_warning(r) in data["warnings"]
