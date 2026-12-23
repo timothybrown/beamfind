@@ -1430,6 +1430,11 @@ def check_driver(cls: type) -> None:
             _spec(found, "instrument", None)
         except (TypeError, ValueError) as e:
             raise TypeError(f"{found.where}: {e}") from e
+    if cls.output_bearing and cls.turn_off_suffix not in tool_effects(cls):
+        raise TypeError(
+            f"{cls.__qualname__} is output-bearing, so it must have the turn-off its"
+            f" turn_off_suffix names, a tool {cls.turn_off_suffix!r}"
+        )
 
 
 def _check_framework(cls: type[Driver]) -> None:

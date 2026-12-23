@@ -148,6 +148,11 @@ class Framed(Psu):
     model = "framed"
     output_bearing = True
 
+    @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
+    async def output_off(self, call: CallContext, args: NoArgs) -> Reading:
+        """Turns the output off."""
+        return Reading()
+
     def begin_write(self, ctx, *, turning_off: bool = False) -> list[str]:
         ctx.send("system.remote")
         return [f"turning_off={turning_off}"]
@@ -1549,6 +1554,9 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
     ):
         assert hook in str(caught.value)
     check_driver(Framed)
+    # And the off tool it names: the bridge, setup and the worker go by that name.
+    with pytest.raises(TypeError, match="'input_off'"):
+        check_driver(type("NoOff", (Framed,), {"turn_off_suffix": "input_off"}))
 
 
 def test_an_output_bearing_driver_keeps_the_base_before_write():
