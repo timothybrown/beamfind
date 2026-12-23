@@ -4,7 +4,7 @@ Each test runs a daemon as a process of its own on a simulated 2230 whose state
 outlives it, the real bridge over real stdio, and the SDK's client. The kill test runs
 in both protocol eras, so it covers the bridge's reconnection in each. After a kill, or
 a client lost mid-call, the journal, the instrument and ``bench_status`` must tell the
-same story. After a restart by tool, the new daemon must run on the edited bench file.
+same story. After a restart by either tool, the new daemon must run on the edited bench file.
 No session token may reach any output.
 """
 
@@ -526,3 +526,32 @@ async def test_restart_tool_then_reconnect(
     assert event["session_id"] in OPENED.findall(first.stderr())
     assert AGAIN in bridges.stderr(0)
     assert_no_token(tmp_path, {event["session_id"]}, replies)
+
+
+async def test_an_edit_restarts_by_itself_with_another_session_connected(
+    activated, tmp_path, bridges: Bridges
+):
+    """The approved edit alone: supply2 is saved, and the daemon stops and exits 0.
+    On the next one another session, connected all along, sees supply2 after its
+    bridge has reconnected by itself."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    with anyio.fail_after(TEST_S):
+        first = await activated(state, sim_dir)
+        async with bridges.client(MODERN) as client, bridges.client(MODERN) as other:
+            await settled(other, read, "the supply read after start-up")
+            added = await client.call_tool(
+                "bench_file_edit", ADD_SUPPLY2 | {"restart": True}
+            )
+            assert not added.is_error, text(added)
+            assert text(added).startswith('{"saved":"supply2 is saved in the bench')
+            done = added.structured_content
+            assert done["restarting"] is True and done["unreached"] == []
+            [waiting] = done["waiting_for_restart"]
+            assert waiting == f"supply2 added (op {done['op_id']})"
+            assert done["next"].startswith("Beamfind is restarting")
+            assert await first.exited() == 0, first.stderr()
+
+            await activated(state, sim_dir, keep_bench=True)
+            after = await status(other)
+            assert [unit["name"] for unit in after["units"]] == ["supply", "supply2"]
+        assert AGAIN in bridges.stderr(1)
