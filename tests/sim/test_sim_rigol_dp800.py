@@ -261,6 +261,51 @@ def test_tracking_copies_the_volts_and_sync_the_switch():
     assert without.error_after(":SYST:ONOFFS?") == UNKNOWN
 
 
+@pytest.mark.parametrize("end,ends_on", [("ON", True), ("OFF", False), ("LAST", True)])
+def test_a_delayer_and_a_timer_go_on_by_themselves(end, ends_on):
+    supply = Supply()
+    sim, clock = supply.sim, supply.clock
+    sim.reply_delay_s = 0
+    sim.panel_set_program("CH1", "delayer", True, [(False, 2), (True, 3)], cycles=None)
+    supply.send(":INST:NSEL 1", ":OUTP CH1,ON", ":OUTP CH1,OFF")
+    assert supply.ask(":DELAY?") == "ON" and supply.on() == []
+    clock.sleep(2)
+    assert supply.on() == ["CH1"]  # after an OFF
+    supply.send(":OUTP CH1,OFF")
+    clock.sleep(100_000)
+    assert supply.changes("output")[-2:] == [
+        ("supply", "CH1", False),
+        ("supply", "CH1", True),
+    ]
+    assert supply.error_after(":TIME ON") == CONFLICT
+    supply.send(":DELAY OFF", ":OUTP CH1,OFF")
+    sim.panel_set_program("CH1", "delayer", False, [(False, 1), (True, 1)], end=end)
+    supply.send(":DELAY ON")
+    clock.sleep(1.5)
+    assert supply.on() == ["CH1"]
+    clock.sleep(10)
+    assert supply.on() == ["CH1"] * ends_on and supply.ask(":DELAY?") == "OFF"
+
+    groups = [("5", "1", 2), ("9", "1", 3)]
+    last = "OFF" if end == "OFF" else "LAST"
+    sim.panel_set_program("CH2", "timer", True, groups, end=last)
+    assert supply.ask(":TIME?") == "OFF"  # CH1's, which is still selected
+    supply.send(":INST:NSEL 2", ":SOUR2:VOLT 1")
+    assert supply.ask(":TIME?") == "ON" and sim.measured("CH2")[0] == 0
+    supply.send(":OUTP CH2,ON")
+    assert supply.ask(":SOUR2:VOLT?") == "1.00" and sim.measured("CH2")[0] == 5
+    clock.sleep(2)
+    supply.send(":SOUR2:VOLT 3")
+    assert sim.measured("CH2")[0] == 9
+    supply.send(":OUTP CH2,OFF", ":OUTP CH2,ON")
+    assert sim.measured("CH2")[0] == 5  # from the first group again
+    clock.sleep(5)
+    assert supply.ask(":TIME?") == "OFF" and supply.ask(":SOUR2:VOLT?") == "3.00"
+    assert sim.measured("CH2")[0] == (0 if last == "OFF" else 9)
+    supply.send(":SOUR2:VOLT 3", ":OUTP CH2,ON")
+    assert sim.measured("CH2")[0] == 3
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -313,8 +358,9 @@ def test_a_query_it_does_not_know_costs_the_link(text):
 def test_a_replug_keeps_everything_and_a_power_cycle_what_the_setting_says(last):
     supply = Supply()
     sim, clock = supply.sim, supply.clock
-    supply.send(":SOUR1:VOLT 5", ":OUTP:OVP:VAL CH1,4")
-    supply.send(":SOUR2:VOLT 2", ":INST:NSEL 2", ":OUTP CH2,ON", ":OUTP CH3,ON")
+    supply.send(":SOUR1:VOLT 5", ":OUTP:OVP:VAL CH1,4", ":OUTP:OVP CH1,ON")
+    supply.send(":SOUR2:VOLT 2", ":INST:NSEL 2", ":OUTP CH1,ON", ":OUTP CH3,ON")
+    sim.panel_set_program("CH2", "delayer", True, [(False, 5), (True, 60)], cycles=None)
     sim.panel_set_power_on(last=last)
     old = supply.port
     supply.write(":OUTP? CH1")
@@ -337,11 +383,14 @@ def test_a_replug_keeps_everything_and_a_power_cycle_what_the_setting_says(last)
         ("power", "CH3", False),
     ]
     assert supply.ask(":SYST:ERR?") == NO_ERROR
-    expected = ["5.00", "4.00", "2"]
+    expected = ["5.00", "4.00", "ON", "YES", "2", "ON"]
     if not last:
-        expected = ["0.00", "33.00", "1"]
-    asked = (":SOUR1:VOLT?", ":OUTP:OVP:VAL? CH1", ":INST:NSEL?")
+        expected = ["0.00", "33.00", "OFF", "NO", "1", "OFF"]
+    asked = (":SOUR1:VOLT?", ":OUTP:OVP:VAL? CH1", ":OUTP:OVP? CH1")
+    asked += (":OUTP:OVP:QUES? CH1", ":INST:NSEL?", ":DELAY?")
     assert [supply.ask(query) for query in asked] == expected
+    clock.sleep(6)
+    assert supply.on() == ["CH2"] * last  # nobody turned it on
 
 
 # The guide's pages, by chapter.

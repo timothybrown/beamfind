@@ -9,7 +9,8 @@ is the list of them, each with its page, in ``tests/sim/assumptions/rigol_dp800.
 DP811 and DP813 answer ``*IDN?`` and nothing else.
 
 Several things here move an output with no command from the server: tracking, on/off
-sync, a trip and the panel. The ``log`` says for each change who caused it.
+sync, the supply's timer and delayer, a trip and the panel. The ``log`` says for each
+change who caused it.
 """
 
 import errno
@@ -17,9 +18,9 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_HALF_UP, Decimal
 from math import inf
 from typing import Any, Literal
@@ -119,6 +120,18 @@ _VOLTS_STEP = ("0.001", "0.01")
 
 
 @dataclass
+class _Program:
+    """The timer's or the delayer's groups on one channel, and where it is in them.
+    A timer's group is (volts, amps, seconds), a delayer's (on, seconds)."""
+
+    steps: tuple[tuple, ...]
+    cycles: int | None = 1  # None: without end
+    end: str = "OFF"
+    index: int = 0  # groups finished
+    due: float | None = None  # when the group running now ends
+
+
+@dataclass
 class _Channel:
     volts: Decimal
     amps: Decimal
@@ -130,6 +143,16 @@ class _Channel:
     tripped: frozenset[str] = frozenset()  # what QUES? answers YES to
     latched: bool = False  # the trip itself, which blocks an ON
     track: bool = False
+    timer: bool = False
+    delayer: bool = False
+    # What the output carries in place of its setpoints: the timer's levels.
+    levels: tuple[Decimal, Decimal] | None = None
+    programs: dict[str, _Program] = field(
+        default_factory=lambda: {
+            "timer": _Program(((Decimal(1), Decimal(1), 1),)),
+            "delayer": _Program(((False, 1),)),
+        }
+    )
 
 
 class _Refused(Exception):
@@ -186,6 +209,8 @@ _COMMANDS = tuple(
         (":OUTPut:TRACk", ("_s_track",), ("_q_track",)),
         (":SYSTem:ONOFFSync", ("_s_sync",), ("_q_sync",)),
         (":SYSTem:TRACKMode", ("_s_track_mode",), ("_q_track_mode",)),
+        (":TIMEr[:STATe]", ("_s_program", "timer"), ("_q_program", "timer")),
+        (":DELAY[:STATe]", ("_s_program", "delayer"), ("_q_program", "delayer")),
         (":SYSTem:ERRor", None, ("_q_error",)),
         (":SYSTem:LOCal", ("_s_remote", False), None),
         (":SYSTem:REMote", ("_s_remote", True), None),
@@ -278,26 +303,32 @@ class SimRigolDP800:
     @property
     def log(self) -> list[SimEvent]:
         with self._lock:
+            self._advance()
             return self._log
 
     def channel(self, name: str) -> _Channel:
         """A copy of the channel's state now."""
         with self._lock:
+            self._advance()
             return replace(self._channels[name])
 
     def measured(self, name: str) -> tuple[float, float]:
         """The volts and amps at the terminals now."""
         with self._lock:
+            self._advance()
             return self._output(name)[:2]
 
     # --- Time, and who acts -----------------------------------------------------
 
     @contextmanager
-    def _acting(self, origin: Origin) -> Iterator[None]:
-        """What changes inside is ``origin``'s doing. What the supply
+    def _acting(self, origin: Origin, t: float | None = None) -> Iterator[None]:
+        """What changes inside is ``origin``'s doing, at ``t`` or now. What the supply
         does about it by itself follows."""
         with self._lock:
-            self._origin, self._t = origin, self.clock()
+            if t is None:
+                self._advance()
+                t = self.clock()
+            self._origin, self._t = origin, t
             yield
             if self._powered:
                 self._origin = "supply"
@@ -316,13 +347,29 @@ class SimRigolDP800:
                 SimEvent(self._t, self._origin, "change", setting, name, old, value)
             )
 
+    def _advance(self) -> None:
+        """Run what came due by itself, each at its own time and in order."""
+        now = self.clock()
+        while self._powered:
+            due = [
+                (program.due, name, which)
+                for name, channel in self._channels.items()
+                for which, program in channel.programs.items()
+                if program.due is not None
+            ]
+            if not due or min(due)[0] > now:
+                return
+            t, name, which = min(due)
+            with self._acting("supply", t):
+                self._next_group(name, which)
+
     # --- Outputs ----------------------------------------------------------------
 
     def _output(self, name: str) -> tuple[float, float, str]:
         channel = self._channels[name]
         if not channel.output:
             return 0.0, 0.0, "CV"
-        return self._into_load(name, channel.volts, channel.amps)
+        return self._into_load(name, *(channel.levels or (channel.volts, channel.amps)))
 
     def _into_load(
         self, name: str, volts: Decimal, amps: Decimal
@@ -369,6 +416,11 @@ class SimRigolDP800:
         if channel.output == on or (on and channel.latched):
             return
         self._set(name, "output", on)
+        if not on:
+            channel.programs["timer"].due = None
+            self._set(name, "levels", None)
+        elif channel.timer:
+            self._start(name, "timer")
 
     def _set_volts(self, name: str, volts: Decimal) -> None:
         """Set one channel's volts, and its partner's if this one is tracked."""
@@ -376,10 +428,56 @@ class SimRigolDP800:
         copied = partner is not None and self._channels[name].track
         for each in (name, partner) if copied else (name,):
             self._set(each, "volts", volts)
+            self._back_to_setpoints(each)
+
+    def _back_to_setpoints(self, name: str) -> None:
+        if self._channels[name].programs["timer"].due is None:
+            self._set(name, "levels", None)
 
     def _set_track(self, name: str, on: bool) -> None:
         for each in self._row.pair if self.track_together else (name,):
             self._set(each, "track", on)
+
+    # --- The timer and the delayer ----------------------------------------------
+
+    def _set_program(self, name: str, which: str, on: bool) -> bool:
+        """Turn a channel's timer or delayer on or off. Never both on at once."""
+        channel = self._channels[name]
+        other = "delayer" if which == "timer" else "timer"
+        if on and getattr(channel, other):
+            return False
+        if getattr(channel, which) != on:
+            self._set(name, which, on)
+            channel.programs[which].due = None
+            if on and (which == "delayer" or channel.output):
+                self._start(name, which)
+        return True
+
+    def _start(self, name: str, which: str) -> None:
+        self._channels[name].programs[which].index = 0
+        self._run_group(name, which)
+
+    def _run_group(self, name: str, which: str) -> None:
+        program = self._channels[name].programs[which]
+        *levels, seconds = program.steps[program.index % len(program.steps)]
+        program.due = self._t + seconds
+        if which == "timer":
+            self._set(name, "levels", tuple(levels))
+        else:
+            self._switch(name, levels[0])
+
+    def _next_group(self, name: str, which: str) -> None:
+        program = self._channels[name].programs[which]
+        program.index += 1
+        if program.cycles is None or program.index < program.cycles * len(
+            program.steps
+        ):
+            self._run_group(name, which)
+            return
+        program.due = None
+        self._set(name, which, False)
+        if program.end != "LAST":
+            self._switch(name, program.end == "ON")
 
     # --- The link (SimDevice) ---------------------------------------------------
 
@@ -572,6 +670,7 @@ class SimRigolDP800:
             self._set_volts(name, value)
         else:
             self._set(name, "amps", value)
+            self._back_to_setpoints(name)
 
     def _q_setpoint(self, args: list[str], quantity: str) -> str:
         return self._q_level(args, quantity)
@@ -634,8 +733,10 @@ class SimRigolDP800:
         name = self._name(args)
         self._end(args)
         channel = self._channels[name]
-        output = self._into_load(name, channel.volts, channel.amps)
-        if which in self._over(name, *output[:2]):
+        levels = channel.volts, channel.amps
+        if channel.timer:
+            levels = channel.programs["timer"].steps[0][:2]
+        if which in self._over(name, *self._into_load(name, *levels)[:2]):
             raise _Refused(-221)
         self._clear_label(name, which)
         self._switch(name, True)
@@ -673,6 +774,15 @@ class SimRigolDP800:
         self._end(args)
         return "SYNC" if self.track_together else "INDE"
 
+    def _s_program(self, args: list[str], which: str) -> None:
+        on = _SWITCH[self._last(args, _SWITCH)]
+        if not self._set_program(self.selected, which, on):
+            raise _Refused(-221)
+
+    def _q_program(self, args: list[str], which: str) -> str:
+        self._end(args)
+        return "ON" if getattr(self._channels[self.selected], which) else "OFF"
+
     # --- The panel, the loads and the power switch --------------------------------
 
     def _press(self, key: str) -> None:
@@ -704,6 +814,7 @@ class SimRigolDP800:
         with self._panel(f"{name} setpoint"):
             if amps is not None:
                 self._set(name, "amps", self._checked(name, "amps", Decimal(amps)))
+                self._back_to_setpoints(name)
             if volts is not None:
                 self._set_volts(name, self._checked(name, "volts", Decimal(volts)))
 
@@ -747,6 +858,39 @@ class SimRigolDP800:
             if track_together is not None:
                 self._set(None, "track_together", track_together)
 
+    def panel_set_program(
+        self,
+        name: str,
+        which: Literal["timer", "delayer"],
+        on: bool,
+        steps: Sequence[tuple] = (),
+        *,
+        cycles: int | None = 1,
+        end: str = "OFF",
+    ) -> bool:
+        """Give a channel's timer (volts, amps, seconds) groups or its delayer
+        (on, seconds) groups, then turn it on or off. None is cycles without end."""
+        if end not in (("OFF", "LAST") if which == "timer" else ("ON", "OFF", "LAST")):
+            raise ValueError(f"the {which} doesn't end in {end}")
+        if which == "timer":
+            steps = [
+                (
+                    self._checked(name, "volts", Decimal(volts)),
+                    self._checked(name, "amps", Decimal(amps)),
+                    seconds,
+                )
+                for volts, amps, seconds in steps
+            ]
+        if any(step[-1] < 1 for step in steps):
+            raise ValueError("a group lasts at least a second")
+        with self._panel(f"{name} {which}"):
+            channel = self._channels[name]
+            if steps:
+                if getattr(channel, which):
+                    return False
+                channel.programs[which] = _Program(tuple(steps), cycles, end)
+            return self._set_program(name, which, on)
+
     def panel_set_power_on(self, *, last: bool) -> None:
         with self._panel("power-on"):
             self._set(None, "power_on_last", last)
@@ -771,14 +915,18 @@ class SimRigolDP800:
             if not self._powered:
                 return
             self._event("power", "off")
-            for name in self.names:
+            for name, channel in self._channels.items():
                 self._set(name, "output", False)
+                self._set(name, "levels", None)
+                for program in channel.programs.values():
+                    program.due = None
             if not self._unplugged:
                 self._disconnect()
             self._powered = False
 
     def switch_on(self) -> None:
-        """Power up with the outputs off, in the state the power-on setting picks."""
+        """Power up with the outputs off, in the state the power-on setting picks. What
+        was running then starts again by itself."""
         with self._acting("power"):
             if self._powered:
                 return
@@ -788,6 +936,10 @@ class SimRigolDP800:
             self.errors = []
             if not self.power_on_last:
                 self._factory()
+            self._origin = "supply"
+            for name, channel in self._channels.items():
+                if channel.delayer:
+                    self._start(name, "delayer")
 
     def power_cycle(self) -> None:
         self.switch_off()

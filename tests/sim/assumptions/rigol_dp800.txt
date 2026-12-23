@@ -204,10 +204,45 @@ Models with no pair: guess: they don't know :SYSTem:ONOFFSync? and :SYSTem:TRACK
 which the guide describes for models that track (DP800 PG pp. 2-122, 2-126). Not yet
 settled on the bench.
 
+Delayer: it switches one channel through its groups of a state and a time, for a number
+of cycles or without end (DP800 PG pp. 2-12 to 2-16). Guess: it starts with its first
+group at once. An OFF, a key or a trip doesn't stop it, so its next ON group turns the
+output on again, unless a trip blocks it. Its stop condition isn't modelled (p. 2-17).
+Not yet settled on the bench.
+
+End of the delayer: it leaves the output on, off or as the last group had it (DP800 PG
+p. 2-13). An end state of ON turns it on. Guess: the delayer then reads OFF. Not yet
+settled on the bench.
+
+Timer: it runs its own volts and amps, group by group, while it and the output are both
+on (DP800 PG pp. 2-65, 2-133). The same pages warn that turning it on changes the
+output's state. Guess: it never turns an output on, so nothing shows until the next ON
+brings its levels and not the setpoints. Not yet settled on the bench.
+
+What the timer hides: guess: the setpoint queries go on giving the setpoints, so only a
+reading shows the timer's levels. A setpoint written while it runs is kept for later.
+Its levels can trip the output. Not yet settled on the bench.
+
+Start and end of the timer: it ends with the output off or at the last group (DP800 PG
+p. 2-130). Guess: each ON starts at the first group. After its last group, or if it's
+turned off halfway, the output keeps those levels until a setpoint is written or the
+output goes off. The timer then reads OFF. Not yet settled on the bench.
+
+Timer or delayer: never both on (DP800 PG pp. 2-16, 2-133). Guess: that holds for one
+channel, and the second is refused with -221. Each channel has its own two, and several
+channels can run at once. Not yet settled on the bench.
+
+Asking about them: :TIMEr? and :DELAY? speak of the selected channel only (DP800 PG pp.
+2-16, 2-133). :OUTPut:TIMEr:STATe? names a channel, but only by a DP831's voltage names
+(p. 2-65). Guess: the other models don't know it. Not yet settled on the bench.
+
 Power-up: the outputs come up off. With DEFault every setting but the marked ones is the
 factory's, protection off included. With LAST everything but the outputs' switches comes
 back (DP800 PG pp. 2-123, 5-7 to 5-11). Not yet settled on the bench.
 
+Power-up with LAST: guess: a delayer that was on starts again at its first group and
+turns the output on, with nobody at the panel. So does a trigger level that's there. A
+trip is still there as well. Not yet settled on the bench.
 
 After any power-up: guess: the error queue is empty and the supply is in local. It
 answers at once, which is the easier guess. Not yet settled on the bench.
