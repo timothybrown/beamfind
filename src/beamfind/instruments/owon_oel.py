@@ -258,14 +258,18 @@ class OwonOELFamily(LoadDriver):
         return OwonOELTransport.for_node(node, settings, check)
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
+        return self.line_problem({name: getattr(unit, name) for name in _PORT | _LINE})
+
+    @classmethod
+    def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
         """None for the front port with the verified line settings."""
-        ids = {name: str(getattr(unit, name)).lower() for name in _PORT}
+        ids = {name: str(fields[name]).lower() for name in _PORT}
         if ids != _PORT:
             return (
                 "the rear port isn't supported yet. Use the load's own USB port,"
                 f" {_PORT['usb_vid']}:{_PORT['usb_pid']}"
             )
-        wrong = [name for name, value in _LINE.items() if getattr(unit, name) != value]
+        wrong = [name for name, value in _LINE.items() if fields[name] != value]
         if wrong:
             return (
                 f"the load's USB port needs {_LINE['baud']} baud, 8 data bits, no"
