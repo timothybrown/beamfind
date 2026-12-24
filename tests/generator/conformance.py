@@ -1896,6 +1896,7 @@ async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):
     ch = r.channel
     first, _ = await _turn_on(r)
     live = await _live_preview(r, {"amplitude": 1.08, "offset": 0.04}, timer_s=300)
+    assert live["change"] == {"amplitude": 1.08, "offset": 0.04}  # and nothing else
     assert live["envelope"]["low"] == -0.5 and 0.58 < live["envelope"]["high"] <= 1
     mark = len(r.tap.received)
     result = _ok(await _call(r, "wave_set_live", live))
