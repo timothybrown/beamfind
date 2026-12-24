@@ -1148,7 +1148,6 @@ class SupplyDriver(SupplyHooks, Driver):
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> SupplyLimitsResult | FailedRaise:
         unit, identity = self.unit.name, ctx.unit.identity
-        touched = []
 
         def check(before: Policies, after: Policies) -> CheckedRaise:
             change = change_line(unit, before, after)
@@ -1156,8 +1155,6 @@ class SupplyDriver(SupplyHooks, Driver):
                 raise ToolError(
                     f"Copy the change line exactly from {unit}_status. Expected {change}"
                 )
-            changed = [o for o in after if before[o] != after[o]]
-            touched.extend(t[o] for o in changed for t in (before, after))
 
             def recheck() -> str | None:
                 with self._reading(ctx, "limits change"):
@@ -1175,8 +1172,11 @@ class SupplyDriver(SupplyHooks, Driver):
         result = raise_limits(
             self, ctx, call, tables, LIMITS_WORDS, check, result=SupplyLimitsResult
         )
-        caps = any(t["supply_volts_cap"] or t["supply_amps_cap"] for t in touched)
-        if caps and not isinstance(result, FailedRaise):
+        if isinstance(result, FailedRaise):
+            return result
+        both = result.before, result.after
+        raised = [t[o] for o in both[0] if both[0][o] != both[1][o] for t in both]
+        if any(t["supply_volts_cap"] or t["supply_amps_cap"] for t in raised):
             ctx.note(
                 "A shutoff that's already on at the supply stays as it is. To raise one"
                 f" there: press {self.local_key}, select the output, press OVP or OCP."

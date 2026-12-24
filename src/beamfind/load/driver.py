@@ -41,7 +41,6 @@ from beamfind.limit_changes import (
     lower_policies,
     raise_limits,
     settled,
-    yield_to_turn_off,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.load.approval import (
@@ -2340,7 +2339,6 @@ class LoadDriver(LoadHooks, Driver):
 
             return CheckedRaise(change, recheck)
 
-        yield_to_turn_off(ctx)
         self._check_limits_access(ctx)
         return raise_limits(
             self,

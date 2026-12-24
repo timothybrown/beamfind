@@ -405,9 +405,10 @@ The generator and load classes use five shared modules. Use them for a new class
   envelope, records a cover when an approved turn-on reads on, and ends it on any reading that
   isn't on, a failed read or the start of a turn-off. The shared code then checks for a reconnect,
   `bench_safe`, the deadline and the grant's end.
-- **`src/beamfind/limit_changes.py`** reads a request to lower or raise limits, prepares the bench
-  file change and publishes it. The class supplies its wording, its checks of the instrument and its
-  gate.
+- **`src/beamfind/limit_changes.py`** holds the steps of every limits change, in `lower_limits` and
+  `raise_limits`: giving way to a turn-off, the approval gate, the bench file and the journal. The
+  class supplies its wording, its checks of the instrument, before a raise's commit too, and whether
+  a raise ends the grants.
 
 ### Fill the model table
 
