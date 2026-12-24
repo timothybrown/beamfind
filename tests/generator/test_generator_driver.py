@@ -1,6 +1,7 @@
 """The equipment class owns the tool surface and the write sequences."""
 
 from contextlib import nullcontext
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -11,8 +12,7 @@ from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.generator.levels import GENERATOR_LIMITS, Levels, resolve_limits
-from beamfind.generator.live import approval_notes, describe
-from beamfind.generator.timer import TimerBook
+from beamfind.generator.live import TimerBook, approval_notes, describe
 from beamfind.generator.types import ChannelStatus, OutputOnArgs
 from beamfind.instruments.base import Driver, ToolError, check_driver, tool_effects
 from beamfind.limits import FieldKind, LimitsError
@@ -349,32 +349,33 @@ class TurnOnContext:
         self.notes.append(text)
 
 
-def _on_family(unit_config, tmp_path):
+def _on_family(unit_config, tmp_path, family=OnFamily, channels=("CH1",)):
     unit = unit_config(
         driver=ExampleFamily.model,
         name="wave",
         wiring={"TRIGGER_OUT": "scope CH3"},
-        limits={"CH1": {"high": 1, "low": -1, "load": "high_z"}},
+        limits={ch: {"high": 1, "low": -1, "load": "high_z"} for ch in channels},
     )
-    driver = OnFamily(unit)
+    driver = family(unit)
     clock = FakeClock()
     driver.timer = TimerBook(
-        "wave", "1234567", ["CH1"], tmp_path, clock=clock.monotonic, wall=clock.wall
+        "wave", "1234567", channels, tmp_path, clock=clock.monotonic, wall=clock.wall
     )
     return driver, clock
 
 
-def _on_args(envelope=(-0.5, 0.55), timer_s=600):
+def _on_args(envelope=(-0.5, 0.55), timer_s=600, channels=("CH1",)):
     low, high = envelope
+    shown = describe(ROW, SIGNAL, Levels(-0.5, 0.5), "high_z")
     return OutputOnArgs(
-        channels=["CH1"],
-        envelope={"CH1": LevelRange(high=high, low=low)},
+        channels=list(channels),
+        envelope={ch: LevelRange(high=high, low=low) for ch in channels},
         timer_s=timer_s,
-        expect={"CH1": describe(ROW, SIGNAL, Levels(-0.5, 0.5), "high_z")},
+        expect=dict.fromkeys(channels, shown),
         notes=approval_notes(
             ROW,
-            {"CH1": Levels(low, high)},
-            {"CH1": "high_z"},
+            dict.fromkeys(channels, Levels(low, high)),
+            dict.fromkeys(channels, "high_z"),
             timer_s,
             ["Trigger Out (to scope CH3) is always live"],
         ),
@@ -462,3 +463,25 @@ async def test_commit_values_are_the_signed_envelope(unit_config, tmp_path):
     with pytest.raises(ToolError, match="timer"):
         driver._output_on(TurnOnContext(driver.events), _on_args())
     assert driver.events == []
+
+
+def test_a_timer_loop_that_stops_after_one_on_keeps_the_next_from_going_out(
+    unit_config, tmp_path
+):
+    both = ("CH1", "CH2")  # no family has two outputs yet
+
+    class TwoOutputs(OnFamily):
+        models = (replace(ROW, channels=both),)
+
+        def send_on(self, ctx, channel):
+            super().send_on(ctx, channel)
+            self.timer.stopped()
+
+        def read_output(self, ctx, channel):
+            return "on" if ("on", channel, ctx.op_id) in self.events else "off"
+
+    driver, _ = _on_family(unit_config, tmp_path, TwoOutputs, both)
+    ctx = TurnOnContext(driver.events)
+    result = driver._output_on(ctx, _on_args(channels=both))
+    assert result.outputs == {"CH1": "on", "CH2": "off"} and ctx.outcome == "unknown"
+    assert ctx.notes == ["CH2 wasn't turned on: the service timer stopped first"]

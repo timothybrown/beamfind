@@ -38,6 +38,7 @@ from beamfind.generator.live import (
     COVER_REASONS,
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
+    TimerBook,
     approval_notes,
     clock_text,
     describe,
@@ -47,7 +48,6 @@ from beamfind.generator.live import (
     predict,
     proposed_envelope,
 )
-from beamfind.generator.timer import TimerBook
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -102,6 +102,7 @@ from beamfind.limit_changes import (
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.output import readings as output_readings
+from beamfind.output.approved import ApprovedChange
 from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.words import listed
@@ -1356,12 +1357,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             return f"{error.what} {error.next_step}"
         return None
 
-    def _plan(
-        self, book: TimerBook, channels: list[str], timer_s: float | str
-    ) -> TimerPlan:
+    def _plan(self, channels: list[str], timer_s: float | str) -> TimerPlan:
         """The commit's timer, refused once the timer loop has stopped."""
         try:
-            return book.plan(channels, timer_s)
+            return self.timer.plan(channels, timer_s)
         except TimerStopped:
             raise self._timer_stopped() from None
 
@@ -1776,165 +1775,127 @@ class GeneratorDriver(GeneratorHooks, Driver):
         signal, check the envelope and the server's text, commit, record the
         timer and the unknown state, then send ON and read it back. Nothing the
         call asks for is sent before the commit."""
-        book = self._book()
         row = self._configured_row(self.unit)
         unit = self.unit.name
         channels = list(args.channels)
-        op_id: str | None = None
-        status = "unknown"
-        try:
-            with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
-                currents: dict[str, ChannelStatus] = {}
-                for channel in channels:
-                    current = self._channel(ctx, channel)
-                    self.require_off(channel, current.output)
-                    current = self.display_basis(ctx, channel, current)
-                    self.require_off(channel, current.output)
-                    self.require_basis(current)
-                    self._require_no_external(channel, current)
-                    currents[channel] = current
-                self._check_errors(ctx)
-                envelopes = {
-                    ch: Levels(args.envelope[ch].low, args.envelope[ch].high)
-                    for ch in channels
-                }
-                problems = [
-                    problem
-                    for ch in channels
-                    if (
-                        problem := self._envelope_problem(
-                            ch, currents[ch], envelopes[ch]
-                        )
-                    )
-                ]
-                if problems:
-                    raise ToolError(
-                        f"{'; '.join(problems)}. Nothing was turned on.",
+        change = ApprovedChange(ctx, self._book())
+        with change, ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+            currents: dict[str, ChannelStatus] = {}
+            for channel in channels:
+                current = self._channel(ctx, channel)
+                self.require_off(channel, current.output)
+                current = self.display_basis(ctx, channel, current)
+                self.require_off(channel, current.output)
+                self.require_basis(current)
+                self._require_no_external(channel, current)
+                currents[channel] = current
+            self._check_errors(ctx)
+            envelopes = {
+                ch: Levels(args.envelope[ch].low, args.envelope[ch].high)
+                for ch in channels
+            }
+            problems = [
+                problem
+                for ch in channels
+                if (problem := self._envelope_problem(ch, currents[ch], envelopes[ch]))
+            ]
+            if problems:
+                raise ToolError(
+                    f"{'; '.join(problems)}. Nothing was turned on.",
+                    unit=unit,
+                    next_step=(
+                        f"Use {unit}_preview_output_on without envelope to check"
+                        " the peaks against the bench limits."
+                    ),
+                )
+            loads = {ch: currents[ch].declared_load for ch in channels}
+            expect = {
+                ch: describe(
+                    row,
+                    currents[ch].settings,
+                    currents[ch].nominal_peaks,
+                    loads[ch],
+                )
+                for ch in channels
+            }
+            given = [args.expect.get(ch, "") for ch in channels]
+            self._check_copied(
+                given,
+                [expect[ch] for ch in channels],
+                "expect",
+                "preview_output_on",
+            )
+            notes = approval_notes(
+                row, envelopes, loads, args.timer_s, self.always_live()
+            )
+            self._check_copied(args.notes, notes, "notes", "preview_output_on")
+            identity = ctx.unit.identity
+            assert identity is not None
+            # The one clock reading: the obligation's deadline, the cover's
+            # and the stop line before ON.
+            plan = self._plan(channels, args.timer_s)
+            detail = {
+                "channels": channels,
+                "envelope": {
+                    ch: {"high": e.high, "low": e.low} for ch, e in envelopes.items()
+                },
+                "load": loads,
+                "expect": expect,
+                "timer_s": args.timer_s,
+                "serial": identity.serial,
+            }
+            values = {
+                ch: LevelRange(high=e.high, low=e.low) for ch, e in envelopes.items()
+            }
+            change.commit(plan, detail, values)
+            # Until read on, each channel is unknown.
+            self._record(ctx, dict.fromkeys(channels, "unknown"))
+            sent = []
+            for channel in channels:
+                if stop := change.stop_line(
+                    "the timer's deadline passed", "the service timer stopped"
+                ):
+                    break
+                self._send_on(ctx, channel)
+                sent.append(channel)
+            if not sent:
+                reason = f"{stop} before ON was sent"
+                change.outcome("failed", {"reason": reason})
+                return FailedRaise(
+                    ToolError(
+                        f"{reason.capitalize()}, so nothing was turned on.",
                         unit=unit,
-                        next_step=(
-                            f"Use {unit}_preview_output_on without envelope to check"
-                            " the peaks against the bench limits."
-                        ),
+                        next_step=self._timer_stopped().next_step
+                        if self.timer.is_stopped()
+                        else f"{unit}_preview_output_on proposes a new call.",
                     )
-                loads = {ch: currents[ch].declared_load for ch in channels}
-                expect = {
-                    ch: describe(
-                        row,
-                        currents[ch].settings,
-                        currents[ch].nominal_peaks,
-                        loads[ch],
+                )
+            readings = {ch: self.output_now(ctx, ch) for ch in channels}
+            on = [ch for ch in channels if readings[ch] == "on"]
+            status = "done" if on == channels else "unknown"
+            change.outcome(status, {"outputs": readings})
+            for channel in on:
+                self._covers()[channel] = change.cover(channel, envelopes[channel])
+            ctx.unit.turned_on_by = {
+                **ctx.unit.turned_on_by,
+                **dict.fromkeys(on, change.op_id),
+            }
+            for channel in channels:
+                if channel not in sent:
+                    ctx.note(f"{channel} wasn't turned on: {stop} first")
+                elif readings[channel] != "on":
+                    ctx.note(
+                        f"{channel} reads {readings[channel]} after ON;"
+                        f" {self.stop_failed()}"
                     )
-                    for ch in channels
-                }
-                given = [args.expect.get(ch, "") for ch in channels]
-                self._check_copied(
-                    given,
-                    [expect[ch] for ch in channels],
-                    "expect",
-                    "preview_output_on",
-                )
-                notes = approval_notes(
-                    row, envelopes, loads, args.timer_s, self.always_live()
-                )
-                self._check_copied(args.notes, notes, "notes", "preview_output_on")
-                identity = ctx.unit.identity
-                assert identity is not None
-                # The one clock reading: the obligation's deadline, the cover's
-                # and the stop line before ON.
-                plan = self._plan(book, channels, args.timer_s)
-                detail = {
-                    "channels": channels,
-                    "envelope": {
-                        ch: {"high": e.high, "low": e.low}
-                        for ch, e in envelopes.items()
-                    },
-                    "load": loads,
-                    "expect": expect,
-                    "timer_s": args.timer_s,
-                    "serial": identity.serial,
-                    **plan.detail(),
-                }
-                values = {
-                    ch: LevelRange(high=e.high, low=e.low)
-                    for ch, e in envelopes.items()
-                }
-                op_id = ctx.commit(
-                    Effect.ENERGIZE, detail, values, timer_s=args.timer_s
-                )
-                book.begin(op_id, plan)
-                # Until read on, each channel is unknown.
-                self._record(ctx, dict.fromkeys(channels, "unknown"))
-                sent = []
-                stop = ""
-                for channel in channels:
-                    # The stop line: the deadline, and a timer loop that has
-                    # stopped since the plan, checked again before each ON.
-                    if book.expired(plan):
-                        stop = "the timer's deadline passed"
-                    elif book.is_stopped():
-                        stop = "the service timer stopped"
-                    if stop:
-                        break
-                    self._send_on(ctx, channel)
-                    sent.append(channel)
-                if not sent:
-                    status = "failed"
-                    reason = f"{stop} before ON was sent"
-                    ctx.set_outcome("failed", {"reason": reason})
-                    return FailedRaise(
-                        ToolError(
-                            f"{reason.capitalize()}, so nothing was turned on.",
-                            unit=unit,
-                            next_step=self._timer_stopped().next_step
-                            if book.is_stopped()
-                            else f"{unit}_preview_output_on proposes a new call.",
-                        )
-                    )
-                readings = {ch: self.output_now(ctx, ch) for ch in channels}
-                on = [ch for ch in channels if readings[ch] == "on"]
-                status = "done" if on == channels else "unknown"
-                ctx.set_outcome(status, {"outputs": readings})
-                grant_id = (
-                    ctx.authority.grant_id if ctx.authority.route == "arming" else None
-                )
-                for channel in on:
-                    self._covers()[channel] = Cover(
-                        channel=channel,
-                        session=ctx.authority.session,
-                        op_id=op_id,
-                        generation=ctx.unit.generation,
-                        safe_epoch=ctx.safe_epoch,
-                        deadline=plan.deadline,
-                        envelope=envelopes[channel],
-                        grant_id=grant_id,
-                    )
-                ctx.unit.turned_on_by = {
-                    **ctx.unit.turned_on_by,
-                    **dict.fromkeys(on, op_id),
-                }
-                for channel in channels:
-                    if channel not in sent:
-                        ctx.note(f"{channel} wasn't turned on: {stop} first")
-                    elif readings[channel] != "on":
-                        ctx.note(
-                            f"{channel} reads {readings[channel]} after ON;"
-                            f" {self.stop_failed()}"
-                        )
-                result = OutputOnResult(
-                    op_id=op_id,
-                    outputs=readings,
-                    envelope=args.envelope,
-                    timer_s=args.timer_s,
-                    deadline=clock_text(plan.deadline_wall),
-                    notes=list(found),
-                )
-            return result
-        except BaseException:
-            status = "failed" if ctx.unsent else "unknown"  # as the worker journals it
-            raise
-        finally:
-            if op_id is not None:
-                book.settle(op_id, status)
+            return OutputOnResult(
+                op_id=change.op_id,
+                outputs=readings,
+                envelope=args.envelope,
+                timer_s=args.timer_s,
+                deadline=clock_text(plan.deadline_wall),
+                notes=list(found),
+            )
 
     @tool(
         name="output_on",
@@ -2292,15 +2253,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Read the channel on, set the display basis back, check ``before``, the
         notes and the new envelope, choose an order, commit, record the new
         timer, then write each setting and read it back. Never sends ON."""
-        book = self._book()
+        approved = ApprovedChange(ctx, self._book())
         row = self._configured_row(self.unit)
         unit = self.unit.name
-        op_id: str | None = None
-        status = "unknown"
-        settled = False
         sent: list[str] = []
         try:
-            with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+            with (
+                approved,
+                ctx.report_writes_on_error(),
+                self.write_sequence(ctx) as found,
+            ):
                 before = self._channel(ctx, channel)
                 self._require_on(channel, before.output)
                 current = self._live_start(ctx, channel, before)
@@ -2341,7 +2303,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._check_errors(ctx)
                 identity = ctx.unit.identity
                 assert identity is not None
-                plan = self._plan(book, [channel], args.timer_s)
+                plan = self._plan([channel], args.timer_s)
                 detail = {
                     "channels": [channel],
                     "before": text,
@@ -2350,22 +2312,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     "load": {channel: load},
                     "timer_s": args.timer_s,
                     "serial": identity.serial,
-                    **plan.detail(),
                 }
-                op_id = ctx.commit(
-                    Effect.ENERGIZE,
-                    detail,
-                    {channel: LevelRange(high=envelope.high, low=envelope.low)},
-                    timer_s=args.timer_s,
-                )
-                book.begin(op_id, plan)
+                values = {channel: LevelRange(high=envelope.high, low=envelope.low)}
+                approved.commit(plan, detail, values)
 
-                def stop() -> str | None:
-                    if book.expired(plan):
-                        return "the change's timer deadline has passed"
-                    if book.is_stopped():
-                        return "the service timer has stopped"
-                    return None
+                def stop() -> str:
+                    return approved.stop_line(
+                        "the change's timer deadline has passed",
+                        "the service timer has stopped",
+                    )
 
                 try:
                     after, _ = self._live_writes(
@@ -2376,8 +2331,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         raise
                     # Nothing of the change went out: it changed nothing, and any
                     # cover stands as it was.
-                    status = "failed"
-                    ctx.set_outcome("failed", {"reason": str(error)})
+                    approved.outcome("failed", {"reason": str(error)})
                     return FailedRaise(error)
                 if not after.within(row, envelope):
                     # The hull can include a starting peak outside the new
@@ -2387,24 +2341,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         f" {self._show(channel, envelope)} after sending {', '.join(sent)}."
                         " The result is uncertain."
                     )
-                    ctx.set_outcome("unknown", {"reason": reason, "sent": sent})
+                    approved.outcome("unknown", {"reason": reason, "sent": sent})
                     return FailedRaise(
                         ToolError(reason, unit=unit, next_step=f"Check {unit}_status.")
                     )
-                status = "done"
-                ctx.set_outcome("done", {"sent": sent})
-                self._covers()[channel] = Cover(
-                    channel=channel,
-                    session=ctx.authority.session,
-                    op_id=op_id,
-                    generation=ctx.unit.generation,
-                    safe_epoch=ctx.safe_epoch,
-                    deadline=plan.deadline,
-                    envelope=envelope,
-                    grant_id=ctx.authority.grant_id
-                    if ctx.authority.route == "arming"
-                    else None,
-                )
+                approved.outcome("done", {"sent": sent})
+                self._covers()[channel] = approved.cover(channel, envelope)
+                op_id = approved.op_id
                 ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, channel: op_id}
                 result = SetLiveResult(
                     op_id=op_id,
@@ -2417,29 +2360,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     after=after,
                     notes=list(found),
                 )
-            # The timer this change replaces stands until the change settles.
-            # Settle it now, so the result shows the timer as it stands after:
-            # the new deadline, or none, not the earlier one it replaced.
-            book.settle(op_id, status)
-            settled = True
+            # The timer this change replaces stood until the change settled, just now.
+            # So the result shows the timer as it stands after: the new deadline, or
+            # none, not the earlier one it replaced.
+            timer = self.timer.view(channel)
             return result.model_copy(
-                update={
-                    "after": result.after.model_copy(
-                        update={"timer": book.view(channel)}
-                    )
-                }
+                update={"after": result.after.model_copy(update={"timer": timer})}
             )
         except BaseException:
-            if op_id is not None:
-                status = "failed" if ctx.unsent else "unknown"
-                if sent:
-                    # What was sent isn't established: no unmarked live
-                    # authority until a read does.
-                    self._end_covers([channel])
+            if sent:
+                # What was sent isn't established: no unmarked live
+                # authority until a read does.
+                self._end_covers([channel])
             raise
-        finally:
-            if op_id is not None and not settled:
-                book.settle(op_id, status)
 
     @tool(
         name="set_live",

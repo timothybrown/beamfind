@@ -572,6 +572,8 @@ _HELD_TAKEOVER = (
 )
 
 # The generator's guards.
+_APPROVED = "src/beamfind/output/approved.py"
+_BEGIN = "        self.timer.begin(self.op_id, plan)\n"
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
 _GEN_TIMER = "src/beamfind/service_timer.py"
@@ -585,10 +587,7 @@ _GEN_AFG_TESTS = "tests/instruments/test_tek_afg.py"
 _GEN_COVER_ENDS = (
     f"{_GEN_AFG_TESTS}::test_a_cover_ends_on_any_stop_or_a_reconnect_alone"
 )
-_GEN_COMMIT = (
-    "                op_id = ctx.commit(\n"
-    "                    Effect.ENERGIZE, detail, values, timer_s=args.timer_s\n"
-)
+_GEN_COMMIT = "            change.commit(plan, detail, values)\n"
 _GEN_SEND_ON = (
     "        if ctx.op_id is None:\n"
     '            raise Refused("The output is turned on only after the call\'s commit.")\n'
@@ -638,10 +637,7 @@ _LOAD_STOP = (
     "            return report\n"
     "        finally:\n"
 )
-_LOAD_COMMIT = (
-    "                op_id = ctx.commit(\n"
-    "                    Effect.ENERGIZE, detail, {INPUT: envelope}, timer_s=args.timer_s\n"
-)
+_LOAD_COMMIT = "            change.commit(on.plan, detail, {INPUT: envelope})\n"
 _LOAD_COMMITTED = (
     "        if ctx.op_id is None:\n"
     '            raise Refused(f"{what} can be sent only after this call\'s commit")\n'
@@ -3104,8 +3100,8 @@ MUTANTS = (
             (
                 _GEN_DRIVER,
                 _GEN_COMMIT,
-                "                for channel in channels:\n"
-                "                    self.send_on(ctx, channel)\n" + _GEN_COMMIT,
+                "            for channel in channels:\n"
+                "                self.send_on(ctx, channel)\n" + _GEN_COMMIT,
             ),
             (
                 _TEK_AFG,
@@ -3602,8 +3598,8 @@ MUTANTS = (
             (
                 _LOAD_DRIVER,
                 _LOAD_COMMIT,
-                '                with self._energizing(ctx, "input"):\n'
-                "                    self.send_on(ctx)\n" + _LOAD_COMMIT,
+                '            with self._energizing(ctx, "input"):\n'
+                "                self.send_on(ctx)\n" + _LOAD_COMMIT,
             ),
             (_LOAD_DRIVER, _LOAD_COMMITTED, ""),
             (_OWON_OEL, _LOAD_FAMILY_COMMITTED, ""),
@@ -3689,9 +3685,9 @@ MUTANTS = (
         None,
         (
             (
-                _LOAD_DRIVER,
-                "                self.timer.begin(op_id, on.plan)\n",
-                "",
+                _APPROVED,
+                _BEGIN,
+                '        if self.timer.instrument != "load":\n    ' + _BEGIN,
             ),
         ),
         _load_check(

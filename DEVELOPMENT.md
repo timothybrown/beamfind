@@ -79,7 +79,7 @@ Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` 
 
 ### Checking a load change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_example_bench.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover and the limits frame are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_example_bench.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover, the limits frame and `src/beamfind/output/` are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_output_readings.py`, `tests/test_approved.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
 
 With `--simulate` and the example bench, `load` is a `SimOwonOEL` from `src/beamfind/sim/owon_oel.py`: an OEL1520 on firmware V1.5.0. The worker uses `OwonOELTransport` over a simulated serial port. The load starts fresh with each daemon, even with `--sim-state`, in local with its input off and nothing connected.
 
