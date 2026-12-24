@@ -1206,13 +1206,13 @@ async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
 async def an_output_is_on_only_if_it_reads_on(r):
     a = r.adapter
     r.set_up()
-    meanwhile = []  # what bench_status says as the ON goes out
+    meanwhile = []  # what bench_status says as each command of the call goes out
     r.tap.after = lambda text: (
-        text == fill(a.on) and meanwhile.append(live_in(r.state.snapshot, "CH1"))
+        r.sets([text]) and meanwhile.append(live_in(r.state.snapshot, "CH1"))
     )
     found = await r.turn_on("CH1")
     r.tap.after = None
-    assert meanwhile == ["unknown"]
+    assert len(meanwhile) == 5 and {*meanwhile} == {"unknown"}
     assert found.data["outputs"] == {"CH1": "on", "CH2": "off", "CH3": "off"}
     assert found.data["measured"]["CH1"]["regulation"] == "CV"
     assert not found.data["notes"] and r.outcome() == "done" and r.timed() == ["CH1"]
