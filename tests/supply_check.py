@@ -439,8 +439,9 @@ class _Checker:
         """S6, and S8's last word."""
         tool = detail["tool"].removeprefix(self.unit)
         key, call = (detail["session"], tool), self.call
-        self.asked.pop(key, None)  # it can have been refused before it began
-        ended = self.ended.pop(key, _Call())
+        # It can have been refused before it began.
+        refused = self.asked.pop(key, {"arguments": {}})
+        ended = self.ended.pop(key, _Call(asked=refused["arguments"]))
         if (call.session, call.tool) != key:  # else its end is still to come
             call = ended
         # What came after its end can have asked again.

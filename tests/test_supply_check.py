@@ -148,6 +148,11 @@ class Story:
             if isinstance(own, list):
                 self.call("status", *own)
 
+    def refused(self, *channels):
+        """A stop that never ran."""
+        self.log.asking("A", "psu_output_off", {"channels": [*channels]})
+        self.log.answered("A", "psu_output_off", None)
+
     def queued(self):
         """A turn-on that was asked for before a stop, and runs after it."""
         self.log.asking("A", "psu_output_on", ASKED)
@@ -437,6 +442,8 @@ BROKEN = [
     ("S8", "sent CH1 no OFF", lambda s: s.stop(*EVERY, says={"outputs": OFFS})),
     ("S8", "sent CH1 no OFF", lambda s: s.stop(tool="bench_safe")),
     ("S8", "sent CH2 no OFF", lambda s: s.stop(OFF, STATE, only=["CH2"])),
+    ("S8", "sent CH1 no OFF", lambda s: s.refused("CH1", "CH4")),
+    (None, "", lambda s: s.refused("CH4")),
     ("S8", "sent CH1 no OFF", lambda s: s.stop(STATE, "lost", only=["CH1"])),
     ("S8", "sent CH1 no OFF", lambda s: s.stop(*AGAIN, STATE, only=["CH1"])),
     ("S8", "sent CH2 no OFF", lambda s: s.stop(OFF, "lost", *AGAIN[1:], OFF, *EVERY)),
