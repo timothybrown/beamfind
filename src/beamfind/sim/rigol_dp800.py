@@ -64,8 +64,8 @@ class SimEvent:
     moves), the ``supply`` by itself or the ``power`` switch.
 
     Kinds: ``write`` and ``query`` (a command as received, before it acts),
-    ``refused`` (the last one did nothing, with the error's code), ``key``, ``clear``
-    and ``power``. A ``change`` names the setting in ``detail``, with its channel if
+    ``refused`` (the last one did nothing, with the error's code), ``error`` (a query
+    error's code), ``key``, ``clear`` and ``power``. A ``change`` names the setting in ``detail``, with its channel if
     it has one and its ``old`` and ``new`` values.
     """
 
@@ -627,9 +627,9 @@ class SimRigolDP800:
             return bool(self._replies) and self._replies[0][0] > self.clock()
 
     def on_unanswered_read(self) -> None:
-        with self._lock:
+        with self._acting("server"):
             self.stalled = True
-            self._queue(-420)
+            self._link_error(-420)
 
     def clear(self) -> bool:
         """Returns False if it did nothing, so that a late reply stays late."""
@@ -649,10 +649,14 @@ class SimRigolDP800:
                 return
             for line in message.decode("latin-1").removesuffix("\n").split("\n"):
                 if line:
-                    if self._replies:
-                        self._queue(-410)
                     with self._acting("server"):
+                        if self._replies:
+                            self._link_error(-410)
                         self._command(line)
+
+    def _link_error(self, code: int) -> None:
+        self._queue(code)
+        self._event("error", str(code))
 
     def _queue(self, code: int) -> None:
         if len(self.errors) < ERROR_QUEUE_SIZE:
