@@ -186,4 +186,4 @@ Use `supply_output_off()` with no channels in this part, even after a timer has 
 4. If the person left series, parallel or tracking in step 2, they can set it again at the panel.
 5. `supply_status()`: everything is off, and the settings match step 2, apart from the timer.
 6. `bench_release(instruments=["supply"])`.
-7. Fill in [result.md](result.md) and give it to the person to send.
+7. Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.

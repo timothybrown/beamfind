@@ -19,7 +19,7 @@ Beamfind includes the following note in the first result on each supply connecti
 
 ## The tools
 
-This table lists the 30 tools you have with the supply alone. The example bench adds [twelve for the generator](generator.md#using-the-generator), [nine for the scope](scope.md#using-the-scope), [four for the meter](meter.md#using-the-meter) and [seven for the load](load.md#using-the-load). The three `capture_` tools read saved captures even when no scope is configured.
+This table lists the 31 tools you have with the supply alone. The example bench adds [twelve for the generator](generator.md#using-the-generator), [nine for the scope](scope.md#using-the-scope), [four for the meter](meter.md#using-the-meter) and [seven for the load](load.md#using-the-load). The three `capture_` tools read saved captures even when no scope is configured.
 
 | Tool | Effect | What it does |
 |---|---|---|
@@ -31,6 +31,7 @@ This table lists the 30 tools you have with the supply alone. The example bench 
 | `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. A new USB instrument's entry is refused if it isn't what the instrument says it is, and so is a serial one's until `bench_identify_port` has had its answer. With `restart: true`, Beamfind then restarts if the bench is idle. |
 | `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. The bench must be idle. Names each instrument it couldn't reach. |
 | `bench_log` | PASSIVE | The newest audit records |
+| `bench_report` | PASSIVE | Put together the report of a [bench sheet](../bench-sheets/README.md), with the serial numbers and names it knows blanked, and a link to the form on GitHub. Sends nothing |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |
 | `bench_release` | CONFIGURE | Give them back, and hand the panel back |
 | `bench_safe` | CONFIGURE | Request a stop on switchable outputs. Needs no approval of Beamfind's. Skips the meter |

@@ -1170,6 +1170,17 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         tools = {t.name: t for t in (await c.list_tools()).tools}
         results = {
             "bench_status": await c.call_tool("bench_status"),
+            "bench_report": await c.call_tool(
+                "bench_report",
+                {
+                    "instrument": "supply",
+                    "began": "2026-12-23T10:00:00+01:00",
+                    "parts": "1",
+                    "mismatch": "None",
+                    "result": "matched",
+                    "safety_problem": False,
+                },
+            ),
             "capture_list": await c.call_tool("capture_list"),
             "capture_info": await c.call_tool(
                 "capture_info", {"capture_id": record.id}

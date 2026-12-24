@@ -6,7 +6,9 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 
 - `src/beamfind/`: the service (`daemon.py`, `app.py`, `server.py`, `registry.py`, `workers.py`, `leases.py`, `arming.py`, `journal.py`, `connection.py`), the bench and direct-command tools (`bench_tools.py`, `command_tools.py`), the bench file (`config.py`), effect classes (`effects.py`), the bridge (`bridge.py`, standard library only) and the `beamfind` CLI (`cli.py`, `client.py`, and `doctor.py`, which checks the install and writes the udev rule).
 - `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py`.
-- `src/beamfind/generator/` holds `GeneratorDriver`, the family hooks, signed limits, live changes and service timers.
+- `src/beamfind/generator/` holds `GeneratorDriver`, the family hooks, signed limits and live changes.
+- `src/beamfind/output/`: what the classes with outputs share: what each output last read (`readings.py`) and the frame of an approved change (`approved.py`).
+- `src/beamfind/supply/`: the supply class (`SupplyDriver`), the family hooks (`hooks.py`), its limits and what it says about voltage. `instruments/_rigol_dp.py` is its first family, which the loader doesn't offer yet, and `sim/rigol_dp800.py` its simulator.
 - `src/beamfind/meter/`: the meter class (`MeterDriver`), the current-path effect table (`effects.py`), the wiring-mismatch record (`mismatch.py`) and readings (`readings.py`).
 - `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). `instruments/owon_oel.py` is its family, `transports/owon_oel.py` its serial link and `sim/owon_oel.py` its simulator.
 - `src/beamfind/service_timer.py`, `cover.py` and `limit_changes.py`: what the generator and load classes share, which is the timer Beamfind runs, a session's approval to make live changes, and the steps of a limits change.

@@ -834,6 +834,8 @@ class Driver:
     local_key: ClassVar[str | None] = None
     predicates: ClassVar[frozenset[str]] = frozenset()
     instructions_paragraph: ClassVar[str] = ""
+    # The bench sheet for the family, by its file's name in bench-sheets/ without .md.
+    bench_sheet: ClassVar[str | None] = None
     # Builder's number: two snapshots of about thirty queries each (the 2230's), the
     # checks and the command fit well within it.
     direct_sequence_s: ClassVar[float] = 30.0
@@ -2123,6 +2125,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "instructions_paragraph": (
         "text: the family's paragraph in the server's instructions, or empty",
         lambda v: isinstance(v, str),
+    ),
+    "bench_sheet": (
+        "None or the name of a file in bench-sheets, without .md",
+        lambda v: v is None or (isinstance(v, str) and bool(MODEL_NAME.fullmatch(v))),
     ),
     "direct_sequence_s": (
         "a positive, finite number of seconds",

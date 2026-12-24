@@ -212,4 +212,4 @@ At currents this low, a reading can be tens of milliamps off on a 30 A model and
 4. If Beamfind refuses a setting because it's over a bench limit, ask the person to set that one at the panel too.
 5. If the person turned off remote sense or a test program in step 2, tell them, so they can set it again if they want it.
 6. `load_status()`: the input is off, and the mode and setpoints match step 2. Then `bench_release(instruments=["load"])`.
-7. Fill in [result.md](result.md) and give it to the person to send.
+7. Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.
