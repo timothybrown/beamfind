@@ -34,6 +34,7 @@ def look(channel):
 
 
 ON, ON_2, OFF = ":OUTPut CH1,ON", ":OUTPut CH2,ON", ":OUTPut CH1,OFF"
+OFF_2 = ":OUTPut CH2,OFF"
 STATE, *_ = LOOK = look("CH1")
 BOTH = [*LOOK, *look("CH2")]
 EVERY = [f":OUTPut? {channel}" for channel in LIMITS]
@@ -73,8 +74,9 @@ class Story:
             self.port.clear()
         elif step in ("safe", "stopped", "tick"):
             self.log.note(step)
-        elif step == "lost":
-            self.log.note("broke", what="AmbiguousIO")
+        elif step in ("lost", "gone"):  # a reply, or the supply itself
+            what = {"lost": "AmbiguousIO", "gone": "DeviceGone"}[step]
+            self.log.note("broke", what=what)
         elif step == "a minute":
             self.clock.sleep(60)
         elif step == "intent":
@@ -121,8 +123,9 @@ class Story:
     def configure(self, *steps, **asked):
         self.call("configure", *steps, asked={"channel": "CH1", **asked})
 
-    def stop(self, *steps, says=None, tool="output_off", text=""):
-        self.call(tool, *steps, route="safe", says=says, text=text)
+    def stop(self, *steps, says=None, tool="output_off", only=None):
+        asked = {} if only is None else {"channels": only}
+        self.call(tool, *steps, route="safe", says=says, asked=asked)
 
     def wait(self, *steps):
         """Past the minute, and the slack."""
@@ -172,6 +175,7 @@ TWO = {"channels": ["CH1", "CH2"]}
 READY = ["intent", *LOOK]
 CLEAR = ":OUTPut:OVP:CLEAR CH1"
 AGAIN = "lost", "open", "*IDN?"
+STARTS_AGAIN = "open", "*IDN?", OFF, OFF_2
 WIDER = ch1(volts=9)
 NOT_SENT = ":OUTPut ON", ":OUTPut:STATe CH1,ON", f"{VOLTS}5E0", f"{VOLTS}+5", "*TRG"
 NOT_SENT += ":SOURce1:VOLTage:PROTection:CLEar", ":OUTPut:OVP CH1,OFF", ":TIMEr OFF"
@@ -354,6 +358,31 @@ BROKEN = [
     ("S8", "changed CH2", lambda s: s.configure(track, f"{VOLTS}4.5", volts=4.5)),
     ("S8", "changed CH2", lambda s: s.turn_on(sync, *READY, ON)),
     ("S8", "not read", lambda s: s.stop(sync, key, OFF, STATE)),
+    ("S8", "wasn't asked", lambda s: s.stop(OFF, OFF_2, *EVERY, only=["CH1"])),
+    (
+        "S8",
+        "wasn't asked",
+        lambda s: s.stop("gone", *STARTS_AGAIN, *EVERY, only=["CH1"]),
+    ),
+    (
+        "S8",
+        "not read",
+        lambda s: s.stop(OFF, "gone", *STARTS_AGAIN, STATE, only=["CH1"]),
+    ),
+    (
+        "S8",
+        "didn't say so",
+        lambda s: s.stop(
+            OFF,
+            *EVERY[1:],
+            STATE,
+            "gone",
+            *STARTS_AGAIN,
+            *EVERY,
+            only=["CH1"],
+            says={"outputs": {"CH1": "off"}},
+        ),
+    ),
     (
         "S8",
         "didn't say so",

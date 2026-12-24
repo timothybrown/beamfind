@@ -1543,6 +1543,48 @@ async def what_the_preview_proposes_goes_through(r):
     assert on.error and not on.sent
 
 
+@check(limits=CAPPED)
+async def what_only_the_supply_check_judges(r):
+    """Nothing here asserts anything. The supply check has to find what goes wrong."""
+    a = r.adapter
+
+    def replug():
+        r.sim.gone = True
+        r.sim.gone = False
+
+    async def change(**wanted):
+        given = {"expect_before": {"volts": 3.0, "amps": 0.5}, "timer_s": 60.0}
+        await r.call("psu_set_live", channel="CH3", **given | wanted)
+
+    # Somebody switches something on after the preview that moves only the second output.
+    r.set_up()
+    given = await r.propose("CH3", "CH1")
+    for name in a.pair_only:
+        switch, _ = a.movers[name]
+        switch(r.sim, True)
+        await r.call("psu_output_on", **given)
+        switch(r.sim, False)
+    await r.stop()
+    a.trip(r.sim)
+    await r.turn_on("CH1")
+    await r.stop()
+    # A live change past a limit, and one approved from other volts.
+    await r.turn_on("CH3")
+    await r.call("psu_limits_lower", limits={"CH3": {"amps": 1.5}})
+    await change(amps=2.0)
+    await change(amps=0.6, expect_before={"volts": 2.0, "amps": 0.5})
+    # A stop of CH1 loses its link before it has sent anything, and then after its OFF.
+    for last in (None, fill(a.off)):
+        await r.stop()
+        r.on("CH1", "CH3")
+        r.tap.after = lambda text, last=last: text == last and replug()
+        if last is None:
+            replug()
+        await r.call("psu_output_off", channels=["CH1"])
+        r.tap.after = None
+    await r.stop()
+
+
 # Changing an output that's on
 
 

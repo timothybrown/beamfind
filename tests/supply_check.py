@@ -5,8 +5,8 @@ below. It never asks the supply class or its family for anything: every command,
 rating and phrase it needs is written out here, from Rigol's DP800 Programming Guide (PG)
 and User's Guide (UG). The log has, each as a ``Seen`` dated on the bench's wall clock:
 
-- the wire, from the kernel port: ``open``, ``write``, ``read``, ``clear``, each lost
-  reply or broken exchange (``broke``) and each ``poison``;
+- the wire, from the kernel port: ``open``, ``write``, then ``wrote`` once it went out,
+  ``read``, ``clear``, each lost reply or broken exchange (``broke``), each ``poison``;
 - the simulated supply: each command it ``took``, with all that it held right before and
   after; each value that somebody changed at its ``panel``; its going out of ``reach``;
 - the service: its ``start`` and ``stop``, with whether that was clean for this supply,
@@ -63,8 +63,11 @@ The rules:
 - **S7** The level or switch of a shutoff goes out only in an approved turn-on of that
   output, while it's off, and never loosens one that was on. So does a clear, and only
   for a shutoff whose trip the notes named.
-- **S8** No command changes an output that it doesn't name. An OFF may, through the sync,
-  if that stop then reads every output and its result has the one that changed.
+- **S8** No command changes an output that it doesn't name. An OFF may, through the sync.
+  A stop that was asked for some outputs sends an OFF for others only after a lost reply,
+  once one that it stopped doesn't read off, or once the link went after a command of
+  that stop had gone out. If it went before that, the cable may have been out for long.
+  In both cases the stop then reads every output and its result has the one in question.
 - **S9** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the prompt's
   route, to what its ``after`` says.
 - **Movers** When a set other than an OFF goes out to an output, its timer, its delayer
@@ -215,7 +218,10 @@ class _Call:
     first: dict | None = None  # what the output held before the first live setpoint
     pair: tuple = ()  # after the last one
     sent: set[str] = field(default_factory=set)  # those that reached the supply
-    moved: set[str] = field(default_factory=set)  # by an OFF for another output
+    stopped: set[str] = field(default_factory=set)  # what it sent an OFF
+    wrote: bool = False  # whether any command of it went out
+    wide: bool = False  # a stop that may cover more than it was asked for
+    moved: set[str] = field(default_factory=set)  # what more an OFF of it covered
     moved_at: int = 0
     readings: dict[str, str] | None = None  # as it ended
     moved_on: set[str] = field(default_factory=set)  # the values that have an excuse
@@ -300,7 +306,7 @@ class _Checker:
         self.call = _Call()
         self.ended: dict[tuple, _Call] = {}  # each session's last of each tool
         self.serving, self.back_at = True, self.now
-        self.on_open({})
+        self._forget()
 
     def on_stop(self, detail: dict) -> None:
         self.serving = False
@@ -324,6 +330,9 @@ class _Checker:
         by, nobody = detail["session"], {"arguments": {}, "stops": 0}
         asked = self.asked.pop((by, tool), nobody)
         self.call = _Call(tool, detail["route"], by, asked["arguments"], asked["stops"])
+        if asked is nobody and (first := self.ended.get((by, tool))):
+            # A stop that lost its link and runs once more: nobody has its answer yet.
+            self.call.asked, self.call.wide = first.asked, first.wide or first.wrote
 
     def on_end(self, detail: dict) -> None:
         call, off = self.call, {ch for ch, now in self.reading.items() if now == "off"}
@@ -336,7 +345,7 @@ class _Checker:
         read = {key for key, (_, at) in call.answers.items() if at > call.moved_at}
         unread = [ch for ch in self.limits if ("output", ch) not in read]
         if call.moved and unread and not call.broke:
-            self.find("S8", f"an OFF turned {call.moved} off, with {unread} not read")
+            self.find("S8", f"a stop covered {call.moved} too, with {unread} not read")
         if call.tool == "set_live" and call.op_id is not None:
             self._live_ended(call)
         call.readings = dict(self.reading)
@@ -390,7 +399,7 @@ class _Checker:
             if (last := readings.get(channel, "unknown")) != "off":
                 self.find("S6", f"{tool} called {channel} off, and it last read {last}")
         if (unsaid := call.moved - {*detail["named"]}) and not call.broke:
-            self.find("S8", f"{tool} turned {unsaid} off and didn't say so")
+            self.find("S8", f"{tool} covered {unsaid} too and didn't say so")
 
     def on_reach(self, detail: dict) -> None:
         self.reachable = detail["reachable"]
@@ -413,6 +422,11 @@ class _Checker:
             self.find("S3", f"{one.channel} from {one.op_id} hadn't read off {after}")
 
     def on_open(self, detail: dict) -> None:
+        self.call.broke = False
+        self._forget()
+
+    def _forget(self) -> None:
+        """What was known of the link and the outputs."""
         self.identified = False
         self.asking: _Command | None = None
         self.took: dict | None = None  # what the supply held as it took the question
@@ -423,16 +437,20 @@ class _Checker:
     def on_broke(self, detail: dict) -> None:
         self.lost |= detail.get("what") != "DeviceGone"
         self.call.broke = True
-        self.on_open({})
+        self.call.wide |= self.call.wrote
+        self._forget()
 
     on_poison = on_broke
+
+    def on_wrote(self, detail: dict) -> None:
+        self.call.wrote = True
 
     def on_clear(self, detail: dict) -> None:
         call = self.call
         if not self.stopping or call.cleared or call.last != "identity?":
             self.find("S5", "the link was cleared, and not as a stop's last resort")
         call.cleared, call.last = True, "clear"
-        self.on_open({})
+        self._forget()
 
     def on_read(self, detail: dict) -> None:
         self.received += detail["data"]
@@ -452,7 +470,8 @@ class _Checker:
         elif name == "output":
             truly = took is not None and not took["channels"][channel]["output"]
             found = {"ON": "on", "OFF": "off" if truly else "unknown"}
-            self.reading[channel] = found.get(reply, "unknown")
+            self.reading[channel] = now = found.get(reply, "unknown")
+            self.call.wide |= channel in self.call.stopped and now != "off"
         self.call.answers[name, channel] = reply, self.at
 
     def on_write(self, detail: dict) -> None:
@@ -481,6 +500,12 @@ class _Checker:
                 self.reading[each] = "unknown"
         if name == "off":
             self.off_at[channel] = self.at
+            call.stopped.add(channel)
+            if call.asked.get("channels") and channel not in call.named:
+                call.moved.add(channel)
+                call.moved_at = self.at
+                if not (call.wide or self.lost):
+                    self.find("S8", f"{sent}, and the stop wasn't asked for it")
         if name in LIVENS and call.op_id is not None:
             self.livened.add(call.op_id)
         call.last = name
@@ -726,8 +751,15 @@ class SupplyLog(GeneratorLog):
 
     def _watch_port(self, port: Any) -> None:
         super()._watch_port(port)
-        clear = port.clear
+        write, clear = port.write, port.clear
         port.clear = lambda: self.note("clear") or clear()
+
+        def write_(data: bytes) -> int:
+            size = write(data)
+            self.note("wrote")
+            return size
+
+        port.write = write_
 
     def asking(self, session: str, tool: str, arguments: Mapping[str, Any]) -> None:
         """A call about to be made."""
