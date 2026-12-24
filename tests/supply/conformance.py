@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from types import SimpleNamespace
 
 from beamfind import app as app_module
@@ -388,7 +389,8 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         assert not any(r.live().values())
     # Voltage left on an output doesn't make it on, and it's said.
     a.leave_volts(r.sim, "CH3", 3.7)
-    for found in (await r.stop(), await r.call("psu_status")):
+    for tool in ("psu_output_off", "psu_status"):
+        found = await r.call(tool)
         assert "CH3 is off, but 3.7 V is still on its terminals" in found.text
         psu = await r.bench()
         assert psu["outputs"]["CH3"] == "off" and "3.7 V" in psu["voltages"]["CH3"]
@@ -413,6 +415,29 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         assert "CH2 and CH3 too" in found.text
         assert ("CH1 reads on" in found.text) == (lost == 2)
         await r.stop()
+
+    # The link goes in the middle. What read on before that still counts, and what read
+    # off before a later OFF doesn't.
+    def lose(text, last):
+        r.sim.gone = r.sim.gone or text == last
+
+    r.on("CH1", "CH2")
+    r.tap.after = partial(lose, last=a.volts.format(n=1) + "?")
+    assert (await r.call("psu_status")).error
+    assert r.state.maybe_on == {"CH1"}
+    answer = await daemon.idle_answer(r.app, drain=False)
+    assert "CH1 last read on" in str(answer), answer
+    r.tap.after, r.sim.gone = None, False
+    await r.call("psu_status")
+    assert r.state.maybe_on == {"CH1", "CH2"}
+    a.key(r.sim, "CH2")
+    r.tap.drop = lambda text: text == fill(a.off)
+    r.tap.after = partial(lose, last=fill(a.off, "CH3"))
+    assert (await r.call("psu_output_off", channels=["CH1"])).error
+    assert r.state.maybe_on == {"CH1", "CH2"}
+    r.tap.after = r.tap.drop = None
+    r.sim.gone = False
+    await r.stop()
 
 
 @check

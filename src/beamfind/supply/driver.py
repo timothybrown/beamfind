@@ -252,10 +252,19 @@ class SupplyDriver(SupplyHooks, Driver):
         if voltages:
             ctx.unit.snapshot = {**ctx.unit.snapshot, "voltage_lines": dict(voltages)}
 
+    def _withdraw(self, ctx: SequenceContext) -> None:
+        """What the outputs read no longer holds. Each is named, or an earlier off would
+        still count once the link is lost."""
+        self._record(ctx, dict.fromkeys(self.unit.limits, "unknown"))
+
+    def _read_one(self, ctx: SequenceContext, output: str) -> OutputState:
+        """An output that reads on counts from here, even if the link goes next."""
+        live = self.read_output(ctx, output)
+        ctx.unit.read_outputs({output: live})
+        return live
+
     def _read_outputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
-        readings = {
-            output: self.read_output(ctx, output) for output in self.unit.limits
-        }
+        readings = {output: self._read_one(ctx, output) for output in self.unit.limits}
         self._record(ctx, readings)
         if self._set_up != ctx.unit.generation:
             text = self._in_remote()
@@ -349,7 +358,7 @@ class SupplyDriver(SupplyHooks, Driver):
         )
 
     def _output_status(self, ctx: SequenceContext, output: str) -> OutputStatus:
-        live = self.read_output(ctx, output)
+        live = self._read_one(ctx, output)
         volts_set, amps_set = self.read_setpoints(ctx, output)
         measured = self.read_measured(ctx, output, live == "on")
         return OutputStatus(
@@ -443,7 +452,7 @@ class SupplyDriver(SupplyHooks, Driver):
         return target
 
     def _require_off(self, ctx: SequenceContext, output: str) -> None:
-        live = self.read_output(ctx, output)
+        live = self._read_one(ctx, output)
         if live != live_in(ctx.unit.snapshot, output):
             # Somebody has used the panel, so what the others read is out of date too.
             self._record(ctx, {output: live})
@@ -465,12 +474,12 @@ class SupplyDriver(SupplyHooks, Driver):
         reads_on = not (ctx.set_aside or self._unanswered)
         self._odd = None
         with self.write_sequence(ctx, turning_off=True):
-            self._record(ctx, {})
+            self._withdraw(ctx)
             self.send_off(ctx, named)
             readings = self._read_outputs(ctx)
             if left := [output for output in named if readings[output] != "off"]:
                 # One output can hold another on.
-                self._record(ctx, {})
+                self._withdraw(ctx)
                 self.send_off(ctx, everything)
                 readings = self._read_outputs(ctx)
                 others = [output for output in everything if output not in named]
@@ -488,7 +497,7 @@ class SupplyDriver(SupplyHooks, Driver):
         if self._odd is not None:
             # The link may be a reply behind. The worker opens it again for one more try.
             readings = dict.fromkeys(everything, "unknown")
-            self._record(ctx, {})
+            self._withdraw(ctx)
             notes = [f"{self._odd}, so none of its answers counts."]
             with suppress(AmbiguousIO):
                 ctx.poison(self._odd)
