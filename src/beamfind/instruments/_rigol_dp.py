@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
+from beamfind.catalog.scpi import render
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.supply.driver import SupplyDriver
 from beamfind.supply.limits import Rated, SupplyModelRow
@@ -90,6 +91,7 @@ class RigolDP800(SupplyDriver):
     # What *OPT? named last, or None if that couldn't be read. A stop goes by it on a new
     # connection too, where nothing has asked yet.
     _options = None
+    _sent = None  # the last command's form and arguments (``check_wire``)
 
     def rated(self, output: str) -> Rated:
         """The coarser steps until the options are read. They fit either way."""
@@ -103,6 +105,7 @@ class RigolDP800(SupplyDriver):
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         """What a set or a query names that this supply lacks. The catalog's pages
         can't say so for a set, nor for an option."""
+        self._sent = form, args
         if self.row is None:
             return  # only *IDN? goes out
         problem = None
@@ -140,7 +143,7 @@ class RigolDP800(SupplyDriver):
             reply = str(error)
         found = re.fullmatch(form, reply)
         if found is None:
-            self.misread(entry, reply)
+            self.misread(render(*self._sent), reply)
         return found
 
     def _switch(
@@ -156,7 +159,7 @@ class RigolDP800(SupplyDriver):
             fitted = listed(sorted(self._options)) or "none"
         else:
             self._options = None
-            self.misread("common.opt", reply)
+            self.misread("*OPT?", reply)
             fitted = f"unknown, since the supply answered {reply!r}"
         found = self._ask(ctx, "system.poweron", "DEFAULT|LAST")
         power_on = f"Power-on setting: {found[0] if found else "couldn't be read"}."

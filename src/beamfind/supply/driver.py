@@ -246,12 +246,12 @@ class SupplyDriver(SupplyHooks, Driver):
 
     # What the outputs read
 
-    def misread(self, entry_id: str, reply: str) -> None:
-        self._odd = self._odd or f"{self.unit.name} answered {entry_id} with {reply!r}"
+    def misread(self, command: str, reply: str) -> None:
+        self._odd = self._odd or f"{self.unit.name} answered {command} with {reply!r}"
 
     def _doubt(self) -> list[str]:
         """What to say of values that stand, though a reply had the wrong form."""
-        text = f"{self._odd}. Values read after it may belong to another question."
+        text = f"{self._odd}. Any value here may belong to another question."
         return [] if self._odd is None else [text]
 
     def _record(

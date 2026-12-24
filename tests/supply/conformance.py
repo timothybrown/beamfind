@@ -263,7 +263,8 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
         assert whole["output"] == "on" and None not in whole.values()
         r.answer(fill(query), "?!")
         status = await r.call("psu_status")
-        assert "with '?!'" in status.text and "another question" in status.text
+        assert f"answered {fill(query)} with '?!'" in status.text, status.text
+        assert "Any value here may belong to another question" in status.text
         found = status.data["outputs"]
         lost = {name: "unknown" if name == "output" else None for name in fields}
         if "output" in fields:
