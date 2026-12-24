@@ -20,8 +20,10 @@ What else the bench showed that this relies on:
 So lines that aren't a reply are set aside, never returned, for the family to take
 with ``take_unsolicited``: every line ``send`` empties from the port, and, while the
 stream filter is on, every line within a reply that the family's ``stream_line``
-test matches. A meter with echo on repeats each line before its reply; with
-``echo`` set, ``receive`` drops that repeat.
+test matches. A meter with echo on sends back every byte as it arrives, so Ctrl-C
+gives its own byte and then ``=>`` on one line, and each line comes back before its
+reply (bench, 2026-12-24). The clear sets ``echo`` by that, and ``receive`` drops the
+repeat of each line.
 
 Reads follow pyserial's rules: ``read(n)`` returns once n bytes have come, or with
 what came before ``timeout``. pyserial itself is imported only by
@@ -680,10 +682,15 @@ class SerialTransport(Transport):
     def _await_ready(
         self, port: SerialPort, deadline: float, instead: list[bytes] | None = None
     ) -> bool:
-        """Read lines until one is exactly ``=>``. Those before it are dropped, or go
-        in ``instead``."""
+        """Just after the clear byte went: read lines until one is exactly ``=>``, or
+        that byte and then ``=>``, as a meter with echo on answers it (bench,
+        2026-12-24). So ``echo`` is known from here. The lines before it are dropped, or
+        go in ``instead``."""
+        clear_byte = self.settings.framing.clear_byte
+        assert clear_byte is not None
         while (line := self._next_line(port, deadline)) is not None:
-            if line == _READY:
+            if line in (_READY, clear_byte + _READY):
+                self.echo = line != _READY
                 return True
             if instead is not None:
                 instead.append(line)

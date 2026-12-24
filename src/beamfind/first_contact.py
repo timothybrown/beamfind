@@ -173,7 +173,9 @@ def first_contact(
     def ask(question: tuple[str, ReplyContract]) -> str:
         text, contract = question
         end = deadline
-        if contract.kind is ReplyKind.PROMPT:  # one line deadline, as the worker's
+        # One line deadline, as the worker's. A DMM4020 at 300 baud with echo on takes
+        # 1.73 s of the 2 s that its catalog gives *IDN? (bench, 2026-12-24).
+        if contract.kind is ReplyKind.PROMPT:
             end = min(end, clock() + contract.deadline_s)
         try:
             transport.send(text, end)

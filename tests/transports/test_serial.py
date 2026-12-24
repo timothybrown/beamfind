@@ -561,6 +561,25 @@ def test_echo_is_stripped():
     assert t.echo is False
 
 
+def test_an_echoed_ctrl_c_before_its_prompt_shows_that_echo_is_on():
+    # As the bench's DMM4020 sends it with echo on: the byte, then => on one line.
+    echoed = b"\x03" + READY
+    t, port, clock = opened({b"FUNC1?\r\n": b"FUNC1?\r\nVDC\r\n=>\r\n"}, ctrl_c=echoed)
+    assert t.echo is True and transact(t, clock, "FUNC1?") == b"VDC"
+    poison(t, clock)
+    t.clear(clock.now + 5)
+    assert t.echo is True and transact(t, clock, "FUNC1?") == b"VDC"
+    # Echo switched off at the panel since: the next clear shows that too.
+    port.answers[b"\x03"] = READY
+    t.clear(clock.now + 5)
+    assert t.echo is False
+    # Nothing else passes for the prompt.
+    for line in ("\x03\x03=>", " \x03=>", "\x03 =>", "\x04=>", "\x03?>", "=>\x03"):
+        port.answers[b"\x03"] = line.encode() + b"\r\n"
+        with pytest.raises(AmbiguousIO):
+            t.clear(clock.now + 5)
+
+
 def test_listen_returns_lines_without_sending():
     t, port, clock = opened({b"FUNC1?\r\n": [(0.05, b"VDC\r\n=>\r\n")]})
     start = clock.now
