@@ -109,6 +109,7 @@ from beamfind.benchfile import (
     RenamedButUnfinished,
     add_unit,
     describe_error,
+    drop_unit_field,
     remove_unit,
     set_unit_field,
     set_wiring,
@@ -2641,6 +2642,10 @@ def _write(
                 if name == "wiring":
                     for channel, text in value.items():
                         set_wiring(doc, unit, channel, text)
+                elif value is False:
+                    # An older release refuses a file with a key it doesn't know, so
+                    # `unconfirmed` is there only while it's true.
+                    drop_unit_field(doc, unit, name)
                 else:
                     set_unit_field(doc, unit, name, value)
 

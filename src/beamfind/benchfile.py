@@ -488,8 +488,9 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         "timer_default_s",
         "wiring_date",
     ):
-        if table.get(key) is not None:
-            added[key] = _scalar(key, table[key])
+        value = table.get(key)
+        if value is not None and value is not False:
+            added[key] = _scalar(key, value)
     rows = table.get("limits", {})
     connections = table.get("wiring", {})
     if not isinstance(rows, Mapping) or not isinstance(connections, Mapping):
@@ -597,6 +598,13 @@ def set_unit_field(
     else:
         scope, rest = _scope(doc, ("units", unit))
         scope.append(tomlkit.key([*rest, key]), value)
+
+
+def drop_unit_field(doc: tomlkit.TOMLDocument, unit: str, key: str) -> None:
+    """Take one of the unit's own keys out, if it's there."""
+    table = _table(doc, ("units", unit), f"instrument named {unit}")
+    if key in table:
+        del table[key]
 
 
 def set_limits(

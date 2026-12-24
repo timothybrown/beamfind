@@ -351,7 +351,8 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
         sim.clear = sim.stb = lambda: pytest.fail("a class request reached it")
         ids = {"vid": "0699", "pid": "9999", "serial": f"A{minor}"}
         sims.append(bus.plug(minor, f"2-{minor + 1}", sim, **ids))
-    async with served(example_path(tmp_path)) as (app, client):
+    path = example_path(tmp_path)
+    async with served(path) as (app, client):
         app.scan_root = bus.root
         await settle(app)
         rows = edited(await client.call_tool("bench_scan"))["supported"]
@@ -381,13 +382,17 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
             refused = await edit(client, name, after=after | wrong, shown=shown)
             assert refused.is_error and said in text(refused), text(refused)
             assert name not in app.file_config.units
-            right = {"unconfirmed": True} if needed else {}
+            right = {"unconfirmed": needed}
             added = edited(await edit(client, name, after=after | right, shown=shown))
             assert ("Offer the user its bench sheet, once" in str(added)) is needed
             assert ("unconfirmed" in await table(client, name)) is needed
-        line = [{"unconfirmed": False}, {"unconfirmed": True}]
-        later = await edit(client, "new2", before=line[0], after=line[1])
-        assert edited(later)["changes"] == ["unconfirmed: (absent) → true"]
+        # False is no line at all, since an older release refuses a key it doesn't know.
+        lines = [path.read_text().count("unconfirmed")]
+        for old, new in ((False, True), (True, False)):
+            line = {"before": {"unconfirmed": old}, "after": {"unconfirmed": new}}
+            edited(await edit(client, "new2", **line))
+            lines.append(path.read_text().count("unconfirmed"))
+        assert lines == [1, 2, 1]
     assert [sim.received for sim in sims] == [[b"*IDN?\n"]] * 2
 
 
