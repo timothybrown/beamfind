@@ -150,6 +150,8 @@ async def test_the_commands_and_what_is_missing(tmp_path, monkeypatch):
 
 BENCH_OF_ANNA = (
     EXAMPLE.replace('"C000000"', '"C012345"')
+    # Without its zeros it begins another one, 9876543.
+    .replace('usb_serial = "1234567"          #', 'usb_serial = "00098765"  #')
     .replace('"A1B2C3D4"', '"A10KLMNP"')
     .replace('instrument_serial = "1234567"   # the meter', 'instrument_serial = "1"')
 )
@@ -176,7 +178,7 @@ async def test_nothing_private_gets_out(tmp_path, monkeypatch):
     in_words = {
         "serial c012345, or C01-2345, or C 012 345": ["2345", " 345"],
         "it begins C0123… and C01234...": ["c0123"],
-        "SN9876543x": ["9876", "6543"],
+        "SN9876543x": ["9876", "6543", "]43"],
         "/dev/serial/by-id/usb-FTDI_Cable_ZX81QQ-if00": ["zx81"],
         idn.format("7777"): ["7777"],
         '"usb_serial": "B7", S/N 42Z': ['"b7"', "42z"],
