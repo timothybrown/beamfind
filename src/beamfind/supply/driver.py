@@ -878,14 +878,18 @@ class SupplyDriver(SupplyHooks, Driver):
         if sent:
             return self._read_after(ctx, change, found, len(sent), stopped)
         change.outcome("unknown" if cleared else "failed", {"reason": stopped})
-        what = f"Nothing was turned on. {stopped}"
+        what = f"Beamfind sent no ON. {stopped}"
         if any(one.after != one.trips for one in found):
             what += " The supply's own shutoffs may be set by now."
+        readings = {}
         with suppress(TurnOffFirst):
             # Unknown since the commit, and bench_status would go on saying so.
             readings = {} if self._odd else self._read_outputs(ctx)
-            if on := [output for output in outputs if readings.get(output) == "on"]:
-                what += f" {listed(on)} reads on. Turn it off with {unit}_output_off."
+        for output in outputs:
+            live = readings.get(output)
+            if live == "on" or (cleared and live != "off"):
+                how = "reads" if live == "on" else "may be"
+                what += f" {output} {how} on. Use {unit}_output_off."
         way = self._timer_problem() or f"{unit}_preview_output_on proposes a new call."
         return FailedRaise(ToolError(what, unit=unit, next_step=way))
 
@@ -909,9 +913,13 @@ class SupplyDriver(SupplyHooks, Driver):
         ``sent`` were sent an ON, and with none ``sent`` they were on before."""
         unit, measured, set_to, tripped = self.unit.name, {}, {}, {}
         outputs = [one.output for one in found]
-        change.outcome("unknown", {"reason": stopped or "not read afterwards"})
+        # The journal gets what is read from here on, however far that comes.
+        seen = {"outputs": {}, "tripped": tripped} | (
+            {"reason": stopped} if stopped else {}
+        )
+        change.outcome("unknown", seen)
         try:
-            readings = self._read_outputs(ctx)
+            readings = seen["outputs"] = self._read_outputs(ctx)
             for one in found:
                 output, on = one.output, readings[one.output] == "on"
                 set_to[output] = one.volts, one.amps
@@ -922,9 +930,8 @@ class SupplyDriver(SupplyHooks, Driver):
                 tripped[output] = [SHUTOFFS[q][0] for q, t in trips if t.tripped]
         except TurnOffFirst:
             went = outputs[:sent] if stopped else outputs
-            what = (
-                f"{listed(went)} may be on. {self._went_first()}, so nothing was read."
-            )
+            seen["reason"] = f"{self._went_first()}, so it wasn't checked to the end."
+            what = f"{listed(went)} may be on. {seen['reason']}"
             way = f"Once it has finished, call {unit}_status."
             return FailedRaise(ToolError(what, unit=unit, next_step=way))
         on = [output for output in outputs if readings[output] == "on"]
@@ -932,13 +939,14 @@ class SupplyDriver(SupplyHooks, Driver):
         doubt = wrong or stopped or self._odd or any(tripped.values())
         # Done would also drop an earlier timer whose turn-off is waiting by now.
         if on == outputs and not (doubt or ctx.turn_off_waiting):
-            change.outcome("done", {"outputs": readings})
+            change.outcome("done", seen)
         owners = dict.fromkeys(on, change.op_id)
         ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, **owners}
         wall = change.plan.deadline_wall
         notes = turned_on_notes(
             {output: readings[output] for output in outputs},
             tripped,
+            [o.output for o in found if any(t.tripped for t in o.trips.values())],
             stopped,
             f"{unit}_output_off",
             timed=wall is not None,

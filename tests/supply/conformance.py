@@ -175,6 +175,9 @@ class Rig:
         """How the journal has the last approved call."""
         return self.app.journal.operations()[-1]["status"]
 
+    def outcome_detail(self):
+        return self.app.journal.operations()[-1]["outcome_detail"]
+
     async def bench(self):
         """What bench_status says of the supply."""
         [psu] = (await self.call("bench_status")).data["units"]
@@ -1102,7 +1105,8 @@ async def only_what_was_approved_goes_on(r):
             r.app.journal.intent = intent
             assert found.error and not r.sets(found.sent), (name, found.text)
             if late:
-                assert "CH1 isn't as you approved it" in found.text, found.text
+                assert "sent no ON. CH1 isn't as you approved it" in found.text
+                assert ("CH1 reads on. Use" in found.text) is (name == "its key")
                 assert r.outcome() == "failed" and not r.timed()
             else:
                 assert said in found.text, found.text
@@ -1186,6 +1190,7 @@ async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
             went = [o for o in ("CH1", "CH2") if fill(a.on, o) in sent[: at + 1]]
             if found.error and went:
                 assert f"{' and '.join(went)} may be on" in found.text, found.text
+                assert "so it wasn't checked to the end" in found.text, found.text
             # Once its last reading is on its way, only the errors and the panel are left.
             assert found.error or at >= length - 3, (at, found.text)
         assert not r.timed() and not any(r.live().values())
@@ -1228,7 +1233,7 @@ async def an_output_is_on_only_if_it_reads_on(r):
         r.tap.drop = lambda text: text == fill(a.on)
 
     for arrange, live, said in (
-        (lost, "off", "CH1 still reads off. Its key was pressed"),
+        (lost, "off", "CH1 still reads off, and no shutoff says that it tripped"),
         (lambda: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
         (lambda: answers(a.state, "?!"), "unknown", "may be on"),
         (lambda: answers(a.trips["volts"][2], "YES"), "on", "voltage shutoff tripped"),
@@ -1240,6 +1245,9 @@ async def an_output_is_on_only_if_it_reads_on(r):
         r.answer(None, None)
         assert found.data["outputs"]["CH1"] == live and said in found.text, found.text
         assert r.outcome() == "unknown" and r.timed() == ["CH1"]
+        detail = r.outcome_detail()  # what was read, not that nothing was
+        assert detail["outputs"] == found.data["outputs"] and "reason" not in detail
+        assert bool(detail["tripped"]["CH1"]) is ("shutoff tripped" in said)
         await r.stop()
         r.set_up()
         a.no_load(r.sim)
@@ -1277,6 +1285,17 @@ async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
         "CH2 is on, CH1 is not. CH2 stays on until its timer or psu_output_off."
     )
     assert r.outcome() == "unknown" and r.timed() == ["CH1", "CH2"]
+    # One that reads on beside its trip isn't what stays on.
+    r.tap.after = lambda text: (
+        text == fill(a.on) and r.answer(fill(a.trips["volts"][2]), "YES")
+    )
+    await r.stop()
+    found = await r.turn_on("CH1", "CH2")
+    r.tap.after = None
+    r.answer(None, None)
+    assert found.data["notes"][0] == (
+        "CH2 is on, CH1 may be. CH2 stays on until its timer or psu_output_off."
+    ), found.text
     await r.wait(60)
     assert not any(r.live().values()) and not r.timed()
 
@@ -1307,9 +1326,20 @@ async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
     r.tap.after = lambda text: text == clear and a.set(r.sim, "CH1", 4, 0.5)
     found = await r.call("psu_output_on", **given)
     r.tap.after = None
-    assert found.error and "Nothing was turned on" in found.text, found.text
+    assert found.error and "Beamfind sent no ON" in found.text, found.text
     assert r.outcome() == "unknown" and r.timed() == ["CH1"]
     assert (await r.bench())["outputs"]["CH1"] == "off"
+    assert "CH1 may be on" not in found.text, found.text
+    await r.stop()
+    # And if nothing can be read any more, it may.
+    r.set_up()
+    a.trip(r.sim)
+    given = await r.propose("CH1")
+    r.tap.after = lambda text: text == clear and r.answer(fill(a.volts) + "?", "?!")
+    found = await r.call("psu_output_on", **given)
+    r.tap.after = None
+    r.answer(None, None)
+    assert found.error and "CH1 may be on. Use psu_output_off" in found.text
     await r.stop()
 
 
@@ -1369,7 +1399,8 @@ async def a_trip_is_cleared_only_if_the_prompt_said_so(r):
         assert r.sets(found.sent)[-2:] == [clear, fill(a.on)]
         assert r.live()["CH1"] is not only_the_label
         if only_the_label:
-            assert "an earlier shutoff still blocks it" in found.text, found.text
+            said = "CH1 still reads off. The shutoff that tripped may still block it."
+            assert said in found.text, found.text
             assert r.timed() == ["CH1"] and r.outcome() == "unknown"
             r.sim.panel_clear_trip("CH1")
         await r.stop()
@@ -1512,7 +1543,7 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
         (lost, "CH1 didn't take what was sent", "unknown"),
         (
             lambda: after(lambda: a.key(r.sim, "CH1")),
-            "CH1 now reads off. Its key was pressed",
+            "CH1 now reads off, and no shutoff says that it tripped",
             "unknown",
         ),
         (fused, "now reads off. Its over-current shutoff tripped", "unknown"),

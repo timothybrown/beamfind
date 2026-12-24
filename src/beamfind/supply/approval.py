@@ -176,6 +176,7 @@ def turn_on_notes(
 def turned_on_notes(
     readings: Mapping[str, OutputState],
     tripped: Mapping[str, Sequence[str]],
+    cleared: Sequence[str],
     stopped: str,
     way_off: str,
     *,
@@ -183,34 +184,37 @@ def turned_on_notes(
     was_on: bool,
 ) -> list[str]:
     """What to say after the ONs of these outputs, those that came on first if they
-    aren't all. ``stopped`` is why not every ON went out, and ``way_off`` the tool.
-    Or, if it ``was_on``, after a live change of one."""
+    aren't all. ``cleared`` had a trip cleared before, ``stopped`` is why not every ON
+    went out, and ``way_off`` the tool. Or, if it ``was_on``, after a live change."""
     notes = []
-    on = [output for output, live in readings.items() if live == "on"]
+    on = [o for o, live in readings.items() if live == "on" and not tripped[o]]
     if on and len(on) < len(readings):
-        others = [output for output in readings if output not in on]
-        many, unread = len(on) > 1, "unknown" in readings.values()
-        what = "may be" if unread else "are not" if len(others) > 1 else "is not"
+        others, many = [output for output in readings if output not in on], len(on) > 1
+        off = all(readings[output] == "off" for output in others)
+        what = "may be" if not off else "are not" if len(others) > 1 else "is not"
         until = f"{'their timer' if many else 'its timer'} or " if timed else ""
         notes.append(
             f"{listed(on)} {'are' if many else 'is'} on, {listed(others)} {what}."
             f" {listed(on)} {'stay' if many else 'stays'} on until {until}{way_off}."
         )
-    off = "now reads off" if was_on else "still reads off"
     if stopped:
         notes.append(f"Not every ON went out. {stopped}")
     for output, live in readings.items():
+        off = f"{output} {'now' if was_on else 'still'} reads off"
         if live == "unknown":
             notes.append(f"{output} reads unknown and may be on. Use {way_off}.")
         elif tripped[output]:
-            still = off if live == "off" else "reads on all the same"
-            notes.append(f"{output} {still}. Its {listed(tripped[output])} tripped.")
-        elif live == "off" and not stopped:
-            # DP800 UG pp. 2-4 and 2-57. A clear may leave a shutoff's block (DP800 PG
-            # pp. 2-55, 2-86), and no guide says that switching off and on ends it.
+            still = off if live == "off" else f"{output} reads on all the same"
+            notes.append(f"{still}. Its {listed(tripped[output])} tripped.")
+        elif live == "off" and output in cleared:
+            # A clear may take only the label away (DP800 PG pp. 2-55, 2-86).
             notes.append(
-                f"{output} {off}. Its key was pressed, the supply is too hot,"
-                " its fan stopped, or an earlier shutoff still blocks it. Its display may"
-                " say which. Switching the supply off and on may clear it."
+                f"{off}. The shutoff that tripped may still block it. Switching the supply"
+                " off and on may clear that."
+            )
+        elif live == "off" and not stopped:
+            notes.append(
+                f"{off}, and no shutoff says that it tripped. The supply's display may say"
+                " why."
             )
     return notes
