@@ -50,6 +50,7 @@ class Adapter:
     # What can move an output by itself: how it's named, a function that turns it on or
     # off at the panel, and the query that reads it.
     movers: dict[str, tuple[Callable, str]]
+    spoiled: str  # a damaged answer to the first of ``connected``
     # What turns CH1 on again after an OFF: its name, how to start and end it, and
     # whether CH1 is on right after the stop.
     restarts: tuple[tuple[str, Callable, Callable, bool], ...]
@@ -279,15 +280,26 @@ async def the_panel_is_given_back_last(r):
 @check
 async def a_write_waits_until_nothing_can_move_an_output(r):
     a = r.adapter
+    # What's fitted isn't known, so nor is what could move an output.
+    r.answer(a.connected[0], a.spoiled)
+    found = await r.call("psu_configure", output="CH3", volts=1.0)
+    assert found.error and a.not_asked in found.text, found.text
+    status = await r.call("psu_status", full=True)
+    assert repr(a.spoiled) in str(status.data["setup"])
+    r.answer(None, None)
+    await r.call("psu_status", full=True)
+
     for name, (switch, query) in a.movers.items():
         for how in ("on", "unread"):
             if how == "on":
                 switch(r.sim, True)
             else:
                 r.answer(query, "?!")
-            found = await r.call("psu_configure", output="CH3", volts=1.0)
-            assert found.error and name in found.text, (name, how, found.text)
-            assert not any(text.startswith(":SOUR") for text in found.sent)
+            # CH1's volts can go to CH2 as well, and CH3 has nothing to do with it.
+            for output in ("CH1", "CH3"):
+                found = await r.call("psu_configure", output=output, volts=1.0)
+                assert found.error and name in found.text, (name, how, found.text)
+                assert not any(text.startswith(":SOUR") for text in found.sent)
             switch(r.sim, False)
             r.answer(None, None)
     found = await r.call("psu_configure", output="CH3", volts=1.0)

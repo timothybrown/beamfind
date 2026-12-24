@@ -25,10 +25,11 @@ TRIGGER: Final = "DP8-TRIGGER"  # the trigger inputs and outputs, DP800 PG p. 2-
 ERRORS_MAX: Final = 25  # more than the simulated list holds; the guide gives no size
 
 # The forms of the replies. *OPT? names what's fitted, with a 0 for each place that has
-# nothing, or gives a single 0 (DP800 PG p. 2-25).
+# nothing, or gives a single 0 (DP800 PG p. 2-25). No other name is taken: a damaged one
+# may be the trigger option's.
 _NUMBER = r"(-?\d+(?:\.\d+)?)"
 _SWITCH = "ON|OFF"
-_OPTION = "(?:0|DP8-[A-Z0-9]+)"
+_OPTION = "(?:0|DP8-(?:ACCURACY|ANALYZER|MONITOR|LAN|RS232|TRIGGER))"
 _OPTIONS = f"0|{_OPTION}(?:,{_OPTION}){{5}}"
 _ERROR = r"([+-]?\d+)[\s,]+\D.*"
 
@@ -156,9 +157,13 @@ class RigolDP800(SupplyDriver):
         return "unknown" if found is None else {"ON": "on", "OFF": "off"}[found[0]]
 
     def connected(self, ctx: SequenceContext) -> Connected:
-        if self._options is None and (found := self._ask(ctx, "common.opt", _OPTIONS)):
-            self._options = frozenset(found[0].split(",")) - {"0"}
-        fitted = "couldn't be read"
+        if self._options is None:
+            reply = ctx.query("common.opt")
+            if re.fullmatch(_OPTIONS, reply):
+                self._options = frozenset(reply.split(",")) - {"0"}
+            else:
+                self.misread("common.opt", reply)
+                fitted = f"unknown, since the supply answered {reply!r}"
         if self._options is not None:
             fitted = listed(sorted(self._options)) or "none"
         found = self._ask(ctx, "system.poweron", "DEFAULT|LAST")
