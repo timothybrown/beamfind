@@ -471,12 +471,9 @@ class HangRecovery:
             with pctx._as_worker():
                 identity = worker._driver.identify(pctx)
             worker._confirm_identity(identity)
-            # The set-up of one that nobody has confirmed waits for somebody's call.
-            waits = worker._unattended(probe)
             pctx._stage = "on_connect"
-            if not waits:
-                with pctx._as_worker():
-                    worker._driver.on_connect(pctx)
+            with pctx._as_worker():
+                worker._driver.on_connect(pctx)
             transport = worker._transport
             fault = pctx._gone or pctx._ambiguous
             if fault is None and (transport is None or transport.poisoned):
@@ -502,7 +499,7 @@ class HangRecovery:
                 latest,
             )
             return True, latest
-        worker._on_connect_done = not waits
+        worker._on_connect_done = True
         worker._withdraw_connect_notice()
         generation = worker.state.generation
         back = (

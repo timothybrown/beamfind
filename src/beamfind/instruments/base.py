@@ -89,9 +89,11 @@ from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
 from beamfind.words import described, listed
 from beamfind.workers import (
+    ASKS_EACH_TIME,
     FROM_MANUAL,
     IDN_ENTRY,
     TURN_OFF_FALLBACK,
+    TURN_OFF_UNTESTED,
     UNTESTED,
     Authority,
     Health,
@@ -432,12 +434,13 @@ def untested_notice(
     sentence: str,
     model_name: str | None = None,
     instrument: str = "instrument",
+    outputs: bool = True,
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
     ``checked`` what the driver was checked with (None for nothing yet), then the
     unit's model and firmware, the driver's own ``sentence``, where to report, and what
-    holds for one that nobody has confirmed (``FROM_MANUAL``).
+    holds for one that nobody has confirmed (``FROM_MANUAL``), with ``outputs`` or not.
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``."""
@@ -447,12 +450,15 @@ def untested_notice(
         else f"has been checked only with {checked}"
     )
     model = identity.row.idn_model if model_name is None else model_name
+    manual = [FROM_MANUAL] if identity.unconfirmed else []
+    if manual and outputs:
+        manual += [TURN_OFF_UNTESTED, ASKS_EACH_TIME]
     return (
         f"{UNTESTED} Beamfind's {family} driver {so_far}; this {instrument} is"
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
-        + (f" {FROM_MANUAL}" if identity.unconfirmed else "")
+        + "".join(f" {line}" for line in manual)
     )
 
 
@@ -1400,6 +1406,7 @@ class Driver:
             identity=identity,
             sentence=cls.untested_sentence,
             instrument=cls.instrument_label,
+            outputs=cls.output_bearing,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:

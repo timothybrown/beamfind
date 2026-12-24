@@ -581,6 +581,8 @@ class App:
                 on_change=wakeup.set,
             )
             book.in_doubt = partial(getattr, worker, "link_remade")
+            standing = partial(_overdue, book, driver.unit.limits, ahead=True)
+            worker.standing_timers = standing
             self._timer_books[name] = book
             problems = await anyio.to_thread.run_sync(book.restore_from, self.journal)
             for problem in problems:

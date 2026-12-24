@@ -326,8 +326,8 @@ class Verdict:
 # A service timer can turn an output, or a load's input, off while the fetch waits,
 # and that can set off the trigger.
 LATER = (
-    "A timer turning an output or a load's input off while this fetch waited could also"
-    " be the cause. Beamfind didn't check."
+    "A timer's turn-off, or another call of this session's, while this fetch waited could"
+    " also be the cause. Beamfind didn't check."
 )
 
 
@@ -356,9 +356,8 @@ def verdict(
         return Verdict(
             "triggered",
             None,
-            "There was no Beamfind stimulus to compare the trigger against: this"
-            " session wrote to no other instrument between the arm and the start of"
-            f" this fetch. A call made in parallel and not yet admitted isn't counted.{later}",
+            "There was no Beamfind stimulus to compare the trigger with: this session"
+            f" wrote to no other instrument from the arm until this fetch began.{later}",
         )
     _, at, label = stimuli[0]
     if bracket is None:

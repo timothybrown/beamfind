@@ -7,8 +7,16 @@ from beamfind.catalog.scpi import parse
 from beamfind.config import ConfigError
 from beamfind.daemon import idle_answer
 from beamfind.generator.levels import format_change
+from beamfind.setup_tools import _ask_about_manual
 from beamfind.workers import Authority, Refused
-from tests.from_manual import FIRMWARE, PAGE, Acme, Confirmed, acme_bench, use_acme
+from tests.from_manual import (
+    FIRMWARE,
+    PAGE,
+    Acme,
+    Confirmed,
+    acme_bench,
+    use_acme,
+)
 from tests.generator.test_timer import turn_on as start_timer
 from tests.test_bench_identify import Bus, identify, says
 from tests.test_benchfile_units import example_path
@@ -85,6 +93,7 @@ async def test_without_the_line_every_call_but_a_turn_off_is_refused(
             assert result.is_error, name
             for words in (
                 "acme is model AFG9999 on firmware 3.1. Its commands come from",
+                "That includes the turn-off, so keep the panel in reach",
                 "add `unconfirmed = true` to its entry",
                 "acme_output_off and bench_safe still work",
             ):
@@ -209,76 +218,117 @@ async def test_beamfind_by_itself_only_asks_who_it_is_and_reads_its_outputs(
         assert b.tap.received[5] == "SYSTem:KLOCk?"  # the generator's set-up
 
 
-def fails_once(b, command):
-    """Drop the first ``command``, whose reply is then lost."""
+def fails_once(b, command, then=lambda: None):
+    """Drop the first ``command``, whose reply is then lost, and do ``then``."""
     lost = []
-    b.tap.drop = lambda m: m == command and not lost and not lost.append(m)
+
+    def drop(message):
+        if message != command or lost:
+            return False
+        lost.append(message)
+        then()
+        return True
+
+    b.tap.drop = drop
 
 
-def a_reply_behind(b):
-    """The link answers each question with the answer to the one before it. The first
-    was a ``*IDN?``. The second output stays on."""
-    pending = [b"ACME,AFG9999,1234567,SCPI:99.0 FV:3.0\n"]
+def a_reply_behind(b, waiting):
+    """The link answers each question with the answer to the one before it, ``waiting``
+    first, until it's cleared."""
+    pending = [waiting]
 
     def shift(reply):
         pending.append(reply)
-        return pending.pop(0)
+        return reply if b.sim.cleared else pending.pop(0)
 
     b.tap.rewrite = lambda m: shift if "?" in m else None
-    b.tap.drop = lambda m: m == "OUTPut2 OFF"
 
 
-# How the link is by the time of the stop: how often the stop asks who it is, how many
-# clears it sends, whether it goes on from there, and what CH1 and CH2 then read.
-UNKNOWN = ["unknown", "unknown"]
+# How the link is by the time of the stop: what the stop sends, where "ask" is *IDN?,
+# "first" a stop's commands on a healthy link, "all" those after a fault and "part" as
+# far as a reply that's lost; how many clears; what CH1 and CH2 then read. CH2 ignores
+# its OFF where it stays on.
+# Only the own stop tries again by itself where the connection it opened is lost.
+REPLUG = "is replugged as it's asked"
+HOLDS = "then holds an answer"
+UNKNOWN, OFF_ON = ["unknown", "unknown"], ["off", "on"]
+OFF_OFF = ["off", "off"]
 LINKS = {
-    "answers again": (1, 0, True, ["off", "off"]),
-    "keeps CH2 on": (1, 0, True, ["off", "on"]),
-    "needs a clear": (2, 1, True, ["off", "off"]),
-    "is dead": (2, 1, False, UNKNOWN),
-    "is a reply behind": (1, 0, True, UNKNOWN),
-    "garbles CH1": (1, 0, True, UNKNOWN),
-    "garbles the errors": (1, 0, True, UNKNOWN),
-    "fails in the stop": (2, 1, True, ["off", "off"]),
-    "fails as its time runs out": (1, 0, False, UNKNOWN),
+    "answers again": ("ask all", 0, OFF_OFF),
+    "keeps CH2 on": ("ask all", 0, OFF_ON),
+    "needs a clear": ("ask ask all", 1, OFF_OFF),
+    "is dead": ("ask ask", 1, UNKNOWN),
+    REPLUG: ("ask ask all", 0, OFF_OFF),
+    "is a reply behind": ("ask all", 0, UNKNOWN),
+    "garbles CH1": ("ask all", 0, UNKNOWN),
+    "garbles the errors": ("ask all", 0, UNKNOWN),
+    "fails in the stop": ("part-first ask ask all", 1, OFF_OFF),
+    "fails as its time runs out": ("part-first ask", 0, UNKNOWN),
+    # It isn't set aside, and an answer from before the service is still waiting.
+    "holds an old answer": ("ask first ask ask all", 1, OFF_ON),
+    # A stop before this one found CH2 on, so the instrument is still set aside.
+    "then fails again": ("ask part-all ask all", 0, OFF_OFF),
+    HOLDS: ("ask ask all", 1, OFF_ON),
 }
+IDENTITY = b"ACME,AFG9999,1234567,SCPI:99.0 FV:3.0\n"
 # A model that somebody has confirmed keeps this way back.
 STOPS = {"acme_output_off": Acme, "bench_safe": Confirmed, "timer": Acme}
+CASES = [(k, s) for k in LINKS for s in STOPS if k != REPLUG or s == "acme_output_off"]
 
 
-async def loses_a_reply(b, link, frame):
-    """The link loses a reply, before the stop or in it, and then is as ``link`` says.
-    Returns what the stop sends, where ``frame`` is that on a healthy one."""
-    asks, _, goes_on, _ = LINKS[link]
+def what_it_sends(pattern, stop):
+    """The own stop names CH1 alone, and covers CH2 too after a fault."""
+    first = OFF if stop == "bench_safe" else OFF[:1]
+    after = OFF[:1] if stop == "timer" else OFF
+    parts = {"ask": ["*IDN?"]}
+    for name, off in (("first", first), ("all", after)):
+        parts[name] = [*off, *OUTPUTS, ERRORS]
+        parts[f"part-{name}"] = [*off, OUTPUTS[0]]
+    return [message for part in pattern.split() for message in parts[part]]
+
+
+async def loses_a_reply(b, link):
+    """The link loses a reply, before the stop or in it, and then is as ``link`` says."""
+
+    def replug():
+        b.sim.gone = True
+        b.sim.gone = False
+
     lost = "OUTPut1?" if link.startswith("fails") else "SOURce1:PHASe?"
-    if link == "needs a clear":  # as it's asked who it is
+    if link in ("needs a clear", "holds an old answer"):  # it comes back
         lost = "*IDN?"
         b.sim.gone = True
         await b.call("acme_status")
         b.sim.gone = False
     fails_once(b, lost)
     b.sim.clear_helps = link != "is dead"
-    sent = ["*IDN?"] * asks + (frame if goes_on else [])
-    if link.startswith("fails"):
-        sent = [*frame[: frame.index(lost) + 1], *sent]
-    else:
+    if not link.startswith("fails") and link != "holds an old answer":
         # Nothing goes after the reply that was lost, for the next call either.
         for _ in range(2):
-            assert (await b.call("acme_status")).is_error
+            assert "No other call opens it" in text(await b.call("acme_status"))
             assert b.tap.received[-1] == lost and b.sim.cleared == 0
-    if asks == 1:
+    if link not in ("needs a clear", "is dead", "fails in the stop"):
         b.tap.before = lambda m: b.sim.in_step() if m == "*IDN?" else None
-    garbled = {"garbles CH1": "OUTPut1?", "garbles the errors": ERRORS}.get(link)
-    if garbled:
-        b.tap.rewrite = {garbled: lambda reply: b"5\n"}.get
-    if garbled or link == "keeps CH2 on":
+    if LINKS[link][2] == OFF_ON or link.startswith(("garbles", "then", "is a reply")):
         b.tap.drop = lambda m: m == "OUTPut2 OFF"
-    elif link == "is a reply behind":
-        a_reply_behind(b)
+    if link.startswith("then"):
+        assert not (await b.call("bench_safe")).is_error
+    if link in ("garbles CH1", "garbles the errors"):
+        garbled = "OUTPut1?" if link == "garbles CH1" else ERRORS
+        b.tap.rewrite = {garbled: lambda reply: b"5\n"}.get
+    elif link == "answers again":  # and has another way to quote its errors
+        b.tap.rewrite = {ERRORS: lambda reply: b"0,'No error'\n"}.get
+    elif link in ("is a reply behind", "holds an old answer"):
+        a_reply_behind(b, IDENTITY)
+    elif link == HOLDS:
+        a_reply_behind(b, b'0,"No error"\n')
+    elif link == "then fails again":
+        fails_once(b, "OUTPut1?")
+    elif link == REPLUG:
+        fails_once(b, "*IDN?", replug)
     elif link == "fails as its time runs out":  # 0.5 s of the 30 s are left
         b.tap.before = lambda m: b.clock.sleep(27.5) if m == OFF[0] else None
         b.tap.drop = lambda m: m in ("OUTPut1?", "*IDN?")
-    return sent
 
 
 async def timers_try(b, after):
@@ -290,51 +340,57 @@ async def timers_try(b, after):
     return b.tap.received[mark:]
 
 
-@pytest.mark.parametrize("stop", STOPS)
-@pytest.mark.parametrize("link", LINKS)
+@pytest.mark.parametrize("link,stop", CASES)
 async def test_after_a_lost_reply_only_a_stop_opens_it_again(
     tmp_path, monkeypatch, link, stop
 ):
-    _, cleared, goes_on, read = LINKS[link]
+    pattern, cleared, read = LINKS[link]
+    sent = what_it_sends(pattern, stop)
     async with acme_bench(tmp_path, monkeypatch, cls=STOPS[stop]) as b:
         b.sim.output_on = b.sim.second_on = True
         timer = b.driver.timer
         start_timer(timer, "earlier", 600)
-        start_timer(timer, "later", 605, channels=("CH2",))
+        start_timer(timer, "later", 607, channels=("CH2",))
         recovered = []
         monkeypatch.setattr(b.driver, "recover", lambda ctx, e: recovered.append(e))
+        if stop == "bench_safe" and link == "garbles the errors":
+            # Some drivers leave the errors to the worker, which reads them afterwards.
+            monkeypatch.setattr(b.driver, "end_write", b.driver.leave_write)
+        await loses_a_reply(b, link)
         if stop == "timer":
-            sent = await loses_a_reply(b, link, [OFF[0], *OUTPUTS, ERRORS])
             if link == "fails as its time runs out":  # it tries again, its time anew
                 sent, cleared = [*sent, "*IDN?", "*IDN?"], 1
             assert (await timers_try(b, 601)) == sent
         else:
-            sent = await loses_a_reply(b, link, [*OFF, *OUTPUTS, ERRORS])
             mark = len(b.tap.received)
-            said = await b.call(stop)
+            named = {"channels": ["CH1"]} if stop == "acme_output_off" else {}
+            said = await b.call(stop, **named)
             assert b.tap.received[mark:] == sent
-            tried = link == "fails as its time runs out"
-            assert ("tried to clear it once" in str(said)) is tried
-            assert goes_on or "Channel On/Off" in str(said)  # its panel
-            if goes_on:  # what the stop itself says of each output
+            if pattern.endswith("all"):  # what the stop itself says of each output
                 shown = edited(said)
                 shown = shown["units"]["acme"] if stop == "bench_safe" else shown
                 assert list(shown["outputs"].values()) == read
+            for words, so in (
+                ("tried to clear it once", link == "fails as its time runs out"),
+                ("switch its power off", read == UNKNOWN),
+                ("a timer still stands on", sent[-1] == ERRORS and link != HOLDS),
+            ):
+                assert (words in str(said)) is so, words
             [unit] = edited(await b.call("bench_status"))["units"]
             assert list(unit["outputs"].values()) == read
-            assert (unit["health"] == "ok") is (read == ["off", "off"])
+            assert (unit["health"] == "ok") is (read == OFF_OFF)
         assert b.sim.cleared == cleared and not recovered
-        # No reading on such a link ends a timer. Once the link has proved itself, the
-        # next one ends its own channel's.
-        assert timer.view("CH1") and timer.view("CH2")
+        # No reading on a link that was opened again ends a timer. Once it has proved
+        # itself, the next one ends its own channel's.
+        assert bool(timer.view("CH1")) is (link != HOLDS) and timer.view("CH2")
         if link == "is dead" and stop == "timer":  # CH2's try leaves CH1's pause alone
             assert (await timers_try(b, 5)) == sent and timer.wait_s() > 0
         b.sim.clear_helps, b.tap.before = True, None
         if link != "keeps CH2 on":
             b.tap.drop = b.tap.rewrite = None
-        for after in (606, 11, 11):
+        for seconds in (610, 11, 11):
             if timer.view("CH1"):
-                await timers_try(b, after)
+                await timers_try(b, seconds)
         assert timer.view("CH1") is None
         assert (timer.view("CH2") is None) is not b.sim.second_on
 
@@ -381,6 +437,7 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
             wrong = {} if needed else {"unconfirmed": True}
             refused = await edit(client, name, after=after | wrong, shown=shown)
             assert refused.is_error and said in text(refused), text(refused)
+            assert ("so keep the panel in reach" in text(refused)) is needed
             assert name not in app.file_config.units
             right = {"unconfirmed": needed}
             added = edited(await edit(client, name, after=after | right, shown=shown))
@@ -442,7 +499,9 @@ async def notices(b):
 async def test_its_notice_stands_until_somebody_confirms_it(
     tmp_path, monkeypatch, line
 ):
-    said = "Its commands come from the manual. Every turn-on asks you, and no grant"
+    said = (
+        "come from the manual. That includes the turn-off, so keep the panel in reach."
+    )
     way = "add `unconfirmed = true` to its entry"
     async with acme_bench(tmp_path / "new", monkeypatch, line=line) as b:
         before = await notices(b)
@@ -451,6 +510,10 @@ async def test_its_notice_stands_until_somebody_confirms_it(
         b.sim.gone = False
         for shown in before + await notices(b):
             assert said in shown and (way in shown) is not line, shown
+        with monkeypatch.context() as m:  # one without outputs has none to turn on
+            m.setattr(Acme, "output_bearing", False)
+            asked = Acme.untested(b.state.identity) + _ask_about_manual(Acme)
+            assert "come from the manual" in asked and "turn-o" not in asked
     # Then a page doesn't count any more, so each query needs its record.
     with pytest.raises(ConfigError, match=r"a bench record for .*OUTPut2\?"):
         async with acme_bench(

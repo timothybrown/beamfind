@@ -119,6 +119,10 @@ class Acme(TekAFGFamily):
     def send_off(self, ctx, channel):
         ctx.send("output.state", {"x": int(channel[-1]), "state": False})
 
+    def send_on(self, ctx, channel):
+        assert ctx.op_id is not None
+        ctx.send("output.state", {"x": int(channel[-1]), "state": True})
+
     def output_entry(self, entry_id):
         return None  # one entry reads either output
 

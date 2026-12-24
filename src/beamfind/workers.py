@@ -231,10 +231,11 @@ _TAKEOVER_NOTICES = (TAKEN_BACK, TREATED_AS_TAKEN_BACK)
 # How the untested notice begins (``Driver.untested``): one stands at a time, for the
 # identity accepted on the connection.
 UNTESTED = "Not yet checked on a bench:"
-# What that notice adds for an instrument that nobody has confirmed.
-FROM_MANUAL = (
-    "Its commands come from the manual. Every turn-on asks you, and no grant covers it."
-)
+# What that notice adds for an instrument that nobody has confirmed, and then for one
+# with outputs. The first of those is what matters most to whoever accepts it.
+FROM_MANUAL = "Its commands come from the manual."
+TURN_OFF_UNTESTED = "That includes the turn-off, so keep the panel in reach."
+ASKS_EACH_TIME = "Every turn-on asks you, and no grant covers it."
 # Why no arming grant covers an instrument that nobody has confirmed.
 NO_GRANT = (
     "{}'s commands come from its manual and nobody has confirmed them on this model and"
@@ -306,6 +307,13 @@ NEXT_STEPS: dict[Health, str] = {
         "call again: each call reopens it once; if that keeps failing, power-cycle it"
     ),
 }
+# The same for a quarantined instrument that only a stop opens again
+# (``InstrumentWorker._reopens``).
+A_STOP_OPENS_IT = (
+    "call bench_safe, which opens the connection again and turns every output off. Once"
+    " each reads off, it's back in use. No other call opens it, and power-cycling it"
+    " doesn't end the quarantine"
+)
 
 
 @dataclass(frozen=True)
@@ -457,7 +465,7 @@ class TurnOffFirst(Exception):
 # SCPI's question for the next error in the instrument's list, and how its answer begins:
 # a number, then a message.
 _ERROR_QUERY = re.compile(r":?SYST(EM)?:ERR(OR)?(:NEXT)?\?", re.IGNORECASE)
-_ERROR_MESSAGE = re.compile(rb'\s*[+-]?\d+[\s,]+("|[^\W\d])')
+_ERROR_MESSAGE = re.compile(rb"""\s*[+-]?\d+[\s,]+(["']|[^\W\d])""")
 
 
 class _SkippedCleanup(TransportError):
@@ -740,8 +748,7 @@ class SequenceContext:
         set aside as after a lost reply."""
         self._out_of_step = why
         self.note(
-            f"{why}, so its answers may belong to other questions: take every output as"
-            f" unknown. {self._worker._by_hand()}"
+            f"{why}, so its answers may belong to other questions, and none of them counts"
         )
 
     def _in_step(self, form: Form, text: str, reply: bytes) -> bytes:
@@ -2083,6 +2090,8 @@ class InstrumentWorker:
         # stop has read every output, the link has proved itself for the next.
         self.link_remade = False
         self._link_proved = False
+        # The outputs whose service timer is pending or due, in words; the App sets it.
+        self.standing_timers: Callable[[], str] = lambda: ""
         # Why every call but bench_safe's is refused (``refuse_calls``), if it is.
         self._refusal: str | None = None
 
@@ -2953,6 +2962,9 @@ class InstrumentWorker:
                     and (item.authority is not HAND_BACK or ctx._sent)
                 )
                 collected = self._collect_errors(ctx, error) if collect else None
+                if collect:  # an answer to that read may show a link out of step too
+                    ctx._end_stop()
+                self._note_standing_timers(ctx, error)
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
         finally:
             ctx._closed = True
@@ -3327,12 +3339,14 @@ class InstrumentWorker:
         if safe and self._output_bearing and self._reopens:
             # One way for every stop, a due timer's too: a new connection, on which the
             # worker asks who it is. The stop then runs as on a healthy one, so no driver
-            # clears it.
+            # clears it. One that has proved itself stays, and is only asked again.
             ctx._set_aside, delegated = delegated, False
             afresh = not self._identified or (ctx._set_aside and not self._link_proved)
         if afresh:
             self.link_remade = ctx._set_aside
             self._close()
+        elif ctx._set_aside:
+            self._unidentify()
         if delegated:
             # Turning off comes first: emergency_off clears the device and identifies
             # it before any write (ledger ruling R1); on_connect waits for a later
@@ -3359,7 +3373,7 @@ class InstrumentWorker:
         if not delegated:
             if not self._identified:
                 ctx._stage = "identify"
-                if afresh:
+                if afresh or ctx._set_aside:
                     self._identify_for_stop(ctx)
                 else:
                     self._identify(ctx)
@@ -3367,8 +3381,8 @@ class InstrumentWorker:
                 # attempt), and from whatever an item racing start-up left. Start-up
                 # itself stays INITIALIZING until it ends. A quarantined unit never
                 # gets here: its items are refused, or are bench_safe's (delegated).
-                # After a fault, only outputs that read off end that (link_remade).
-                keeps = self.link_remade or (
+                # After a fault, only outputs that read off end that.
+                keeps = ctx._set_aside or (
                     item.startup and health is Health.INITIALIZING
                 )
                 if health is not Health.OK and not keeps:
@@ -3396,8 +3410,21 @@ class InstrumentWorker:
             identity = self._driver.identify(ctx)
         self._confirm_identity(identity)
 
+    def _note_standing_timers(
+        self, ctx: SequenceContext, error: BaseException | None
+    ) -> None:
+        """Say with a stop's result that a timer still stands, if one does, where what
+        the stop read couldn't end it (``link_remade``)."""
+        standing = self.standing_timers() if self.link_remade and error is None else ""
+        if standing:
+            ctx.note(
+                f"a timer still stands on {standing}, since no reading ends one on a"
+                " connection that was just opened again after a fault. It sends OFF once"
+                " more when it's due. Another turn-off that reads off ends it before that"
+            )
+
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
-        """On a new connection, ask who it is. Without the right answer, clear the link
+        """As a stop begins, ask who it is. Without the right answer, clear the link
         once, the last resort, and ask once more. If that fails too, the way to stop it is
         its panel or its power switch. The clear's own time comes on top of the stop's."""
         tried = ""
@@ -3433,8 +3460,10 @@ class InstrumentWorker:
 
         self.link_remade = True  # no further try
         name = self.unit.name
+        how = "opened" if ctx._opened else "used"
+        again = " again" if ctx._opened else ""
         raise ToolError(
-            f"Beamfind opened {name}'s connection again{tried}, and it still didn't say"
+            f"Beamfind {how} {name}'s connection{again}{tried}, and it still didn't say"
             f" who it is ({failed}). Its outputs are unknown.",
             unit=name,
             next_step=self._by_hand(),
@@ -3458,8 +3487,10 @@ class InstrumentWorker:
         if self._may_go(item):
             return
         assert self.state.identity is not None
+        untested = f" {TURN_OFF_UNTESTED}" if self._output_bearing else ""
         raise Refused(
-            f"{self.unit.name} is {self.state.identity.named}. {self._way_to_accept()}"
+            f"{self.unit.name} is {self.state.identity.named}.{untested}"
+            f" {self._way_to_accept()}"
         )
 
     def _unattended(self, item: _Item) -> bool:
@@ -3473,15 +3504,14 @@ class InstrumentWorker:
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
-        name = self.unit.name
-        text = (
-            "Every call but a turn-off is refused until the user accepts that. If they do,"
-            " add `unconfirmed = true` to its entry with bench_file_edit and restart"
-            " Beamfind."
+        how = (
+            "is refused until the user accepts that. If they do, add `unconfirmed = true`"
+            " to its entry with bench_file_edit and restart Beamfind."
         )
-        if self._output_bearing:
-            text += f" {name}_{self._driver.turn_off_suffix} and bench_safe still work."
-        return text
+        if not self._output_bearing:
+            return f"Every call {how}"
+        stop = f"{self.unit.name}_{self._driver.turn_off_suffix}"
+        return f"Every call but a turn-off {how} {stop} and bench_safe still work."
 
     def _connect(self, item: _Item, ctx: SequenceContext) -> None:
         """Run on_connect, the generation's protective set-up.
@@ -3836,7 +3866,7 @@ class InstrumentWorker:
         transport, self._transport = self._transport, None
         self._unidentify()
         self._reidentify_after = None
-        self._on_connect_done = self._link_proved = False
+        self._on_connect_done = False
         self.state.connected = False
         with self._lock:
             self.state.connection_notes = []
@@ -3971,7 +4001,7 @@ class InstrumentWorker:
             quarantined = state.health is Health.QUARANTINED and not ctx._escalated
         if quarantined:
             until = (
-                f": {self._next_step(Health.QUARANTINED)}"
+                f": {self.next_step(Health.QUARANTINED)}"
                 if self._recovery is not None
                 else " until a stop verifies its outputs off"
             )
@@ -3991,6 +4021,8 @@ class InstrumentWorker:
         of its own; its answer sets the health. Returns what was tried. Nothing goes to
         an instrument that has to be opened again first (``_reopens``)."""
         if self._reopens:
+            if ctx.out_of_step is not None:  # and no second try put that right
+                ctx.note(f"Take every output as unknown. {self._by_hand()}")
             return self._set_aside(item, error)
         ctx._stage = "recover"
         ctx.deadline = self._clock() + RECOVER_S
@@ -4063,7 +4095,6 @@ class InstrumentWorker:
         state.snapshot_at = None
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
-        state.read_outputs(dict.fromkeys(self.unit.limits, "unknown"))
         stops = self._output_bearing or self._recovery is not None
         health = Health.QUARANTINED if stops else Health.ABSENT
         self._set_health(health, f"{_describe(error)} during {item.label}")
@@ -4164,7 +4195,7 @@ class InstrumentWorker:
             command=command,
             tried=tried,
             kernel_lines=lines,
-            next_step=self._next_step(health),
+            next_step=self.next_step(health),
         )
 
     def _set_health(self, health: Health, reason: str) -> None:
@@ -4231,13 +4262,15 @@ class InstrumentWorker:
             reason += f"; {incident.outcome}"
         return (
             f"{state.name} is {state.health} since {since}: {reason};"
-            f" {self._next_step(state.health)}"
+            f" {self.next_step(state.health)}"
         )
 
-    def _next_step(self, health: Health) -> str:
+    def next_step(self, health: Health) -> str:
         """What the user can do about the unit in ``health``."""
         if health is Health.QUARANTINED and self._recovery is not None:
             return self._recovery.next_step
+        if health is Health.QUARANTINED and self._reopens:
+            return A_STOP_OPENS_IT
         return NEXT_STEPS[health]
 
     def _notice(self, text: str, *, once: bool = False) -> None:
