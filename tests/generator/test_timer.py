@@ -1,4 +1,4 @@
-"""The generator's service timer (``beamfind.generator.timer``), with one fake clock,
+"""The generator's service timer (``beamfind.service_timer``), with one fake clock,
 a fake submit, fake stamps and a fake turn-off: the obligations, the retry rule
 and its notice, the end record, the replay, and the timer's worker item.
 """
@@ -14,14 +14,15 @@ import anyio
 import pytest
 from conftest import FakeClock
 
+from beamfind import service_timer as t
 from beamfind.effects import Effect
-from beamfind.generator import timer as t
-from beamfind.generator.timer import (
+from beamfind.generator.live import TimerBook
+from beamfind.journal import Journal
+from beamfind.service_timer import (
     NOTICE_PREFIX,
     RETRY_S,
     TIMER_AUTHORITY,
     TIMER_DETAIL,
-    TimerBook,
     TimerStopped,
     Wakeup,
     replay,
@@ -30,7 +31,6 @@ from beamfind.generator.timer import (
     suspend_counting_clock,
     timer_item,
 )
-from beamfind.journal import Journal
 from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Priority
 

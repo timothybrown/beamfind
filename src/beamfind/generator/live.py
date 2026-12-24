@@ -26,7 +26,10 @@ from collections.abc import Callable, Iterable, Mapping
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fractions import Fraction
 from itertools import permutations
+from pathlib import Path
+from typing import Any
 
+from beamfind import service_timer
 from beamfind.cover import Cover, CoverReasons  # noqa: F401 - Cover by its old path
 from beamfind.generator.levels import (
     GeneratorModelRow,
@@ -71,6 +74,33 @@ _MODES = (
     ("sweep", "sweep"),
     ("burst", "burst"),
 )
+
+
+class TimerBook(service_timer.TimerBook):
+    """A generator's book: the shared one, whose texts call the instrument a
+    generator and name its output_off tool, on the suspend-counting clock unless
+    given ``clock``. The rest of its arguments are the shared book's."""
+
+    def __init__(
+        self,
+        unit: str,
+        serial: str,
+        channels: Iterable[str],
+        state_dir: Path,
+        *,
+        clock: Callable[[], float] | None = None,
+        **options: Any,
+    ) -> None:
+        super().__init__(
+            unit,
+            serial,
+            channels,
+            state_dir,
+            instrument="generator",
+            off_tool=f"{unit}_output_off",
+            clock=service_timer.suspend_counting_clock() if clock is None else clock,
+            **options,
+        )
 
 
 def hull(*bounds: Levels) -> Levels:

@@ -13,7 +13,7 @@ import pytest
 from beamfind.app import CLEAN_STOP_LABEL, App
 from beamfind.config import BenchConfig, ChannelLimit, load_bench
 from beamfind.effects import Effect
-from beamfind.generator import timer as generator_timer
+from beamfind.generator import live as generator_timer
 from beamfind.instruments.base import ToolError
 from beamfind.service_timer import TIMER_LABEL, TimerBook
 from beamfind.sim.keithley2230 import Sim2230

@@ -32,8 +32,8 @@ ERROR_READS = ("*ESR?", "EVMsg?", "ALLEv?", "*STB?", "EVENT?")
 NO_STIMULUS = "no Beamfind stimulus to compare"
 # What a fetch's note can't know: it looked for a stimulus before it waited.
 LATER = (
-    "A timer turning an output or a load's input off while this fetch waited could also"
-    " be the cause. Beamfind didn't check."
+    "A timer's turn-off, or another call of this session's, while this fetch waited could"
+    " also be the cause. Beamfind didn't check."
 )
 STOPPED_NOTICE = "the scope was sent a STOP and its trigger mode"
 
@@ -476,8 +476,7 @@ async def test_no_stimulus_triggered_with_note(bench, waiting, stimulus):
         if stimulus:
             assert ", after psu_output_on at" in notes and "the last" not in notes
             return
-        assert NO_STIMULUS in notes and "not yet admitted" in notes
-        assert "the start of this fetch" in notes
+        assert NO_STIMULUS in notes and "from the arm until this fetch began" in notes
 
 
 ON, OFF = "psu_output_on", "psu_output_off"

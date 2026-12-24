@@ -103,6 +103,7 @@ class ChannelSummary:
     span_s: float
     volts_per_div: float | None
     offset_v: float | None
+    position_div: float | None
     coupling: str | None
     probe_ratio: float | None
     bandwidth_limit: str | float | None
@@ -156,6 +157,7 @@ def channel_summary(wf: Waveform) -> ChannelSummary:
         span_s=max(0, points - 1) * wf.dt,
         volts_per_div=settings.get("volts_per_div"),
         offset_v=settings.get("offset_v"),
+        position_div=settings.get("position_div"),
         coupling=settings.get("coupling"),
         probe_ratio=settings.get("probe_ratio"),
         bandwidth_limit=settings.get("bandwidth_limit"),
