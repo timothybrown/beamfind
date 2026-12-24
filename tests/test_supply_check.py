@@ -259,8 +259,8 @@ BROKEN = [
         "amps above 0.4,",
         lambda s: s.set_live(ch1(amps=0.4), "intent", f"{VOLTS}5.2"),
     ),
-    ("S2", "isn't approved", lambda s: s.set_live("intent", "done")),
-    ("S2", "isn't approved", lambda s: s.set_live(amps=0.4)),
+    ("S2", "called done", lambda s: s.set_live("intent", "done")),
+    ("S2", "called done", lambda s: s.set_live(amps=0.4)),
     ("S3", "hadn't read off", lambda s: (s.on(), s.wait())),
     ("S3", "hadn't read off", lambda s: (s.on(), s.stop(*EVERY, OFF), s.wait())),
     (

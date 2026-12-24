@@ -40,8 +40,9 @@ The rules:
 - **S2** A setpoint reaches an output that's on only in an approved ``<unit>_set_live``
   for it. Just before the first the output is on, holds exactly ``expect_before``, and no
   shutoff says that it tripped. Each pair on the way is, in volts and in amps, at most
-  the pair before or the pair approved: what was asked for, down to the supply's step.
-  After the last it holds the pair approved, with the limits and the line as in S1.
+  ``expect_before`` or the pair approved: what was asked for, down to the supply's step.
+  The pair approved is within the limits and the line as in S1, and a change that's done
+  has sent all of it.
 - **S3** An obligation is met by its deadline plus ``SLACK_S``, counted from when the
   service runs and the supply can be reached. Where the harness ran a fake clock past the
   deadline in one go, it counts from the first ``chance`` after that. A clean stop of the
@@ -217,16 +218,14 @@ class _Call:
     ons: list[str] = field(default_factory=list)
     # Each value that it asked for, by its name and channel: the reply, and when.
     answers: dict[tuple, tuple[str, int]] = field(default_factory=dict)
-    first: dict | None = None  # what the output held before the first live setpoint
-    pair: tuple = ()  # after the last one
-    sent: set[str] = field(default_factory=set)  # those that reached the supply
+    pair: dict = field(default_factory=dict)  # what a live change has got to by now
+    sent: set[str] = field(default_factory=set)  # its setpoints that reached the supply
     stopped: set[str] = field(default_factory=set)  # what it sent an OFF
     wrote: bool = False  # whether any command of it went out
     wide: bool = False  # a stop that may cover more than it was asked for
     moved: set[str] = field(default_factory=set)  # what more an OFF of it covered
     moved_at: int = 0
     readings: dict[str, str] | None = None  # as it ended
-    moved_on: set[str] = field(default_factory=set)  # the values that have an excuse
 
     @property
     def named(self) -> list[str]:  # the outputs that it was asked for
@@ -274,7 +273,6 @@ class _Checker:
             moved = self.changed.get((name, channel), 0)
             if at > since and approved(reply) and moved > at:
                 self.excused.append(f"{rule}: {text}")
-                self.call.moved_on.add(name)
                 return
         self.find(rule, text)
 
@@ -349,8 +347,9 @@ class _Checker:
         unread = [ch for ch in self.limits if ("output", ch) not in read]
         if call.moved and unread and not call.broke:
             self.find("S8", f"a stop covered {call.moved} too, with {unread} not read")
-        if call.tool == "set_live" and call.op_id is not None:
-            self._live_ended(call)
+        wanted = {name for name in PAIR if call.asked.get(name) is not None}
+        if call.tool == "set_live" and call.done and call.sent != wanted:
+            self.find("S2", f"{call.op_id} was called done with {call.sent} sent")
         call.readings = dict(self.reading)
         self.ended[call.session, call.tool] = call
         self.call = _Call()
@@ -577,7 +576,7 @@ class _Checker:
         if name == "on":
             self._goes_on(was, f"{text} went out")
         elif name in PAIR:
-            self._setpoint(command, was, after["channels"][channel])
+            self._setpoint(command, was)
         else:
             self._shutoff(command, was)
 
@@ -629,7 +628,7 @@ class _Checker:
                 pair[name] = _exact(asked[name]) // steps[name] * steps[name]
         return tuple(_exact(pair[name]) for name in PAIR)
 
-    def _setpoint(self, command: _Command, was: dict, now: dict) -> None:
+    def _setpoint(self, command: _Command, was: dict) -> None:
         call, channel, name = self.call, command.channel, command.name
         sent, live = f"{command.text!r} went out", call.tool == "set_live"
         rule, approved = "S2" if live else "S5", self._target(was)
@@ -642,33 +641,19 @@ class _Checker:
             self._holds("S2", sent, was, "OFF")
             return
         self._approved("S2", sent, "set_live", channel)
-        if call.first is None:
-            call.first = was
-            self._holds("S2", sent, was, "ON", call.asked.get("expect_before"))
+        expect = call.asked.get("expect_before") or dict.fromkeys(PAIR, -1)
+        if not call.sent:
+            call.pair = {each: _exact(expect[each]) for each in PAIR}
+            self._holds("S2", sent, was, "ON", expect)
             self._within("S2", sent, channel, dict(zip(PAIR, approved, strict=True)))
-            for which in was["tripped"]:
+            for which in sorted(was["tripped"]):
                 self.find("S2", f"{sent} after its {which} tripped")
         call.sent.add(name)
-        call.pair = tuple(now[each] for each in PAIR)
-        before = tuple(call.first[each] for each in PAIR)
-        found, *bounds = map(self._judged, (call.pair, before, approved))
-        if not any(all(map(le, found, most)) for most in bounds):
-            self.find("S2", f"{sent}: {call.pair} is above {before} and {approved}")
-
-    def _judged(self, pair: tuple) -> tuple:
-        """What of a pair is judged: not a value that somebody changed with an excuse."""
-        both = zip(PAIR, pair, strict=True)
-        return tuple(value for name, value in both if name not in self.call.moved_on)
-
-    def _live_ended(self, call: _Call) -> None:
-        """S2's end, for a change that's done or sent all that it was asked for."""
-        wanted = {name for name in PAIR if call.asked.get(name) is not None}
-        ended = call.asked and (call.done or call.sent == wanted)
-        approved = self._target(call.first) if call.first else ()
-        if ended and (
-            not approved or self._judged(call.pair) != self._judged(approved)
-        ):
-            self.find("S2", f"{call.op_id} ended at {call.pair}, which isn't approved")
+        call.pair[name] = command.value
+        found = tuple(call.pair.values())
+        before = tuple(_exact(expect[each]) for each in PAIR)
+        if not any(all(map(le, found, most)) for most in (before, approved)):
+            self.find("S2", f"{sent}: {found} is above {before} and {approved}")
 
     def _shutoff(self, command: _Command, was: Mapping[str, Any]) -> None:
         """S7's state."""
