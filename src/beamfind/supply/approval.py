@@ -117,8 +117,12 @@ def turn_on_notes(
 ) -> list[str]:
     """The lines a turn-on of these outputs, in this order, is approved with."""
     names, many = listed(one.output for one in found), len(found) > 1
-    wait = "Power comes on a few seconds after your Yes, not at once."
-    notes = [f"{wait} Leave the panel alone until then."]
+    notes = [
+        (
+            "After your Yes, power can take 15 seconds to come on. Leave the panel alone"
+            " until then."
+        )
+    ]
     if untested:
         notes.insert(
             0, "Beamfind is untested on this supply. Stay within reach of its keys."

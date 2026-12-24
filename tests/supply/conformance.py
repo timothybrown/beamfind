@@ -880,8 +880,7 @@ PROMPTS = (
         {"channels": ["CH1", "CH2"], "timer_s": 60.0},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
-then.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
 Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and CH2 \
 stay on if Beamfind, the computer or USB fails.
 CH1's over-voltage shutoff goes from off to 5.5 V, give or take 0.53 V.
@@ -899,8 +898,7 @@ CH1 comes on at 5 V, limited to 0.5 A. CH2 follows at once, at 11 V, limited to 
         {"channels": ["ch1"], "timer_s": "none"},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
-then.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
 No timer. CH1 can stay on for good.
 CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
 CH1's over-current shutoff goes from 3 A to 1 A, give or take 0.51 A.
@@ -912,8 +910,7 @@ CH1 comes on at 4.9 V, limited to 0.5 A.
         {"channels": ["CH1"]},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
-then.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
 Beamfind tries to turn CH1 off within 3600 s of switching it on. CH1 stays on if \
 Beamfind, the computer or USB fails.
 CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
@@ -928,8 +925,7 @@ CH1 comes on at 5 V, limited to 0.5 A.
         {"channels": ["CH3"], "timer_s": "none"},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
-then.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
 No timer. CH3 can stay on for good.
 CH3's over-voltage shutoff stays at 5.2 V, give or take 0.53 V, set at the supply.
 CH3 comes on at 1 V, limited to 0.5 A.
