@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager
 import anyio
 import pytest
 import test_server as srv
-from conftest import LIMITS_2220, WIRING_2220, make_unit_config
+from conftest import LIMITS_2220, WIRING_2220, make_unit_config, set_up
 from test_bench_tools import arm, armed, configure_ch1, on_args, panel_on
 from test_server import call_as, connected, running, settle, text, wait_for
 
@@ -85,6 +85,7 @@ async def started(tmp_path, session, clock, layout: str, driver="keithley2230"):
         units={"supply": unit_for(layout, driver)}, state_dir=tmp_path / "state"
     )
     sim = Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, model=MODELS[layout])
+    set_up(sim)
     built = App(
         config,
         simulate=True,
@@ -867,8 +868,10 @@ async def two_supplies(request, tmp_path, session, clock):
         state_dir=tmp_path / "state",
     )
     sims = {
-        name: Sim2230(
-            loads={"CH1": 10.0}, clock=clock.monotonic, model=MODELS[request.param]
+        name: set_up(
+            Sim2230(
+                loads={"CH1": 10.0}, clock=clock.monotonic, model=MODELS[request.param]
+            )
         )
         for name in names
     }

@@ -253,6 +253,14 @@ WIRING_2220 = {
 POWER_ON_NOTICE = re.compile(r"power[- ]on|output recall|OUTPUT:PON", re.IGNORECASE)
 
 
+def set_up(sim, *channels: str):
+    """``sim`` with ``channels`` (by default CH1) enabled at its panel, as a person
+    leaves them: a turn-on lights the enabled channels, and enables none itself."""
+    for channel in channels or ("CH1",):
+        sim.panel_enable(channel, True)
+    return sim
+
+
 def power_on_notices(notices: Iterable[str]) -> list[str]:
     """The notices that speak of power-on output (``POWER_ON_NOTICE``)."""
     return [n for n in notices if POWER_ON_NOTICE.search(n)]

@@ -159,6 +159,7 @@ STATUS_READS = 3
 # kernel can hold a read while it resets a USB device.
 FOUND_READ_S = 0.25
 RECENT_OPERATIONS = 10
+NEWEST_OPERATIONS = 3  # bench_status without details
 # last_approvals' key for an operation journaled before intents recorded the tool.
 TOOL_NOT_RECORDED = "tool not recorded"
 LOG_DEFAULT = 50
@@ -441,6 +442,17 @@ class NoArgs(ToolInput):
     pass
 
 
+class StatusArgs(ToolInput):
+    details: bool = Field(
+        False,
+        strict=True,
+        description=(
+            f"Also give all of the last {RECENT_OPERATIONS} operations, and the last"
+            " approval of each tool"
+        ),
+    )
+
+
 class BenchStatus(ToolResult):
     units: list[UnitStatus]
     leases: list[LeaseInfo]
@@ -449,14 +461,21 @@ class BenchStatus(ToolResult):
         description="Intents with no outcome: their effect is unknown"
     )
     recent_operations: list[Operation] = Field(
-        description=f"The last {RECENT_OPERATIONS}, oldest first"
-    )
-    last_approvals: dict[str, Operation] = Field(
         description=(
-            "Each tool's newest operation approved in Claude Code's prompt or under"
+            f"Oldest first: the newest {NEWEST_OPERATIONS}, this session's own newest,"
+            f" and any of the last {RECENT_OPERATIONS} that failed or ended unknown."
+            f" With details, all of the last {RECENT_OPERATIONS}"
+        )
+    )
+    last_approvals: dict[str, Operation] | None = Field(
+        default=None,
+        exclude_if=lambda approvals: approvals is None,
+        description=(
+            "Only with details."
+            " Each tool's newest operation approved in Claude Code's prompt or under"
             " an arming grant, keyed by the tool's name (or 'tool not recorded',"
             " for one journaled before intents recorded it)"
-        )
+        ),
     )
     journal_diagnostics: list[str]
     notices: list[str] = Field(description="The service's own problems")
@@ -999,7 +1018,7 @@ def _panel_notice(unit: UnitStatus) -> str:
     )
 
 
-async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
+async def _bench_status(call: CallContext, args: StatusArgs) -> BenchStatus:
     app = call.app
     assert app.leases is not None and app.journal is not None
     not_set_up = await _not_set_up(app)  # first, so what follows is no older for it
@@ -1048,6 +1067,13 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         diagnostics[:0] = found
         operations = _operations(records, diagnostics)
         recent = operations[-RECENT_OPERATIONS:]
+        if not args.details:
+            # A caller that lost its answer looks here for what its call did.
+            me = None if call.session is None else call.session.public_id
+            own = [op for op in operations if op.session_id == me][-1:]
+            wrong = [op for op in recent if op.status in ("failed", "unknown")]
+            shown = {op.op_id for op in (*own, *wrong, *recent[-NEWEST_OPERATIONS:])}
+            recent = [op for op in operations if op.op_id in shown]
     incomplete = [
         IncompleteOperation(**op.model_dump(), from_earlier_run=op.op_id in earlier)
         for op in operations
@@ -1076,7 +1102,7 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         grants=grants,
         incomplete=incomplete,
         recent_operations=recent,
-        last_approvals=approvals,
+        last_approvals=approvals if args.details else None,
         journal_diagnostics=diagnostics,
         notices=notices,
         not_set_up=not_set_up,
@@ -1977,11 +2003,13 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " bench_reclaim); or unknown (after a fault). A press of the instrument's local"
             " key shows at its next call. Also every lease and"
             " arming grant, unfinished operations (an intent with no outcome, also"
-            f" from before a restart; nothing is replayed), the last"
-            f" {RECENT_OPERATIONS} operations and the last approval of each kind."
+            " from before a restart; nothing is replayed), and the newest operations,"
+            " with this session's own newest. If a call whose answer was lost isn't"
+            " there, ask with details=true, which gives more operations and the last"
+            " approval of each tool."
             " Sessions are shown by public ID and label.",
             _bench_status,
-            NoArgs,
+            StatusArgs,
             BenchStatus,
             Effect.PASSIVE,
             always_load=True,

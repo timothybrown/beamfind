@@ -76,7 +76,7 @@ if fd >= 0 and fd != 3:
     os.close(fd)
 os.execv(sys.executable, [sys.executable, "-m", "beamfind.daemon", *sys.argv[2:]])
 """
-CH1 = {"channels": {"CH1": {"volts": 5.0, "amps": 0.2}}}
+CH1 = {"channels": {"CH1": {"volts": 5.0, "amps": 0.2, "enabled": True}}}
 ON = {
     "channels": ["CH1"],
     "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},

@@ -69,7 +69,7 @@ async def pending(bench, session, mode="local", limit=3):
         assert sim.channels["CH1"].vlimit == 6 and not sim.master
         if not mode.startswith("write"):
             # The stop left no lease: a write takes the supply into remote and holds it.
-            hold = {"channels": {"CH1": {"enabled": False}}}
+            hold = {"channels": {"CH1": {"enabled": True}}}
             assert not (await client.call_tool("supply_configure", hold)).is_error
             sim.press_menu()
             assert (await client.call_tool("supply_output_on", ON)).is_error

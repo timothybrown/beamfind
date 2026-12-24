@@ -592,7 +592,7 @@ def _print(text: str, stream: TextIO) -> None:
 def _status(args: argparse.Namespace) -> int:
     if args.idle:
         return _idle(args)
-    result = _ask(args, "bench_status", {}, ANSWER_S)
+    result = _ask(args, "bench_status", {"details": True}, ANSWER_S)
     _out(_shown(result, args.json, render_status))
     return EXIT_OK
 

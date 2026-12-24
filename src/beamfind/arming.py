@@ -631,7 +631,10 @@ class Arming:
             for channel, value in sorted(values.items(), key=lambda item: str(item[0])):
                 limit = limits.get(channel)
                 if limit is None:
-                    return f"{channel} isn't in the grant"
+                    return (
+                        f"{channel} isn't in the grant, which must cover every output"
+                        " that the call turns on"
+                    )
                 if isinstance(limit, LevelRange):
                     problem = _range_problem(value)
                     if problem is not None:

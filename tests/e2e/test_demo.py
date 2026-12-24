@@ -59,7 +59,15 @@ async def test_two_demos_beside_a_real_installation(tmp_path, short_socket_path)
             assert tools["demosupply_output_on"][REQUIRES_USER_INTERACTION] is True
             expect = {"CH1": {"volts": 3.3, "amps": 0.5}}
             await ok(one, "demosupply_configure", {"channels": expect})
-            turn_on = {"channels": ["CH1"], "expect": expect, "timer_s": 600}
+            preview = await ok(
+                one, "demosupply_preview_output_on", {"channels": ["CH1"]}
+            )
+            turn_on = {
+                "channels": preview["will_go_live"],
+                "expect": preview["expect"],
+                "timer_s": 600,
+            }
+            assert turn_on["channels"] == ["CH1", "CH2", "CH3"]
             on = await ok(one, "demosupply_output_on", turn_on)
             assert on["measured"]["CH1"]["amps"] == pytest.approx(0.33)
             read = await ok(one, "demometer_read", {})

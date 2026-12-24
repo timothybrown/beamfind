@@ -802,6 +802,7 @@ async def test_held_pair_counts_from_output_on(
 
 async def test_paired_readback_keeps_ch3s_continuous_timer(bench):
     async with bench() as (app, sim, _, client):
+        sim.panel_enable("CH1", False)
         sim.panel_combine("SERIES")
         ch3 = sim.channels["CH3"]
         ch3.timer_on, ch3.timer_delay = True, 600
@@ -865,8 +866,11 @@ def rows(tmp_path):
     return write_bench(tmp_path, body)
 
 
-async def enter(client, mode, channels=None):
-    arguments = {"combine": mode} | ({"channels": channels} if channels else {})
+async def enter(client, mode, channels=None, enabled=True):
+    """Enter ``mode``. What ``channels`` sets is enabled too, for a turn-on."""
+    also = {"enabled": True} if enabled else {}
+    settings = {n: c | also for n, c in (channels or {}).items()}
+    arguments = {"combine": mode} | ({"channels": settings} if settings else {})
     result = await client.call_tool("supply_configure", arguments)
     assert not result.is_error, text(result)
     return result
@@ -974,7 +978,8 @@ async def test_changed_combined_limits_must_fit_the_live_carrier(bench, rows):
 async def test_a_lower_of_a_joined_pair_not_known_off_says_how_to_go_on(bench, rows):
     """While the master is on, a joined pair isn't off by CH1's own switch."""
     async with bench(path=rows) as (_, sim, _, client):
-        await enter(client, "series", {"V1+V2": {"volts": 5}})
+        sim.panel_enable("CH1", False)
+        await enter(client, "series", {"V1+V2": {"volts": 5}}, enabled=False)
         sim.panel_press_output()
         assert sim.master
         args = {"limits": {"V1+V2": {"volts": 6}}}
@@ -1053,6 +1058,7 @@ async def test_ch1_means_v1v2_while_combined(bench, rows):
 @pytest.mark.parametrize("name", ["CH1", "V1+V2"])
 async def test_configure_refuses_a_pair_with_only_ch2_live(bench, rows, name):
     async with bench(path=rows) as (app, sim, _, client):
+        sim.panel_enable("CH1", False)
         assert not any(sim.channels[ch].enabled for ch in ("CH1", "CH2"))
         await enter(client, "series")
         released = await client.call_tool("bench_release", {"instruments": ["supply"]})
@@ -1209,39 +1215,6 @@ async def test_disabling_the_pair_is_refused_and_never_sends_enable_0(bench, row
         assert not enable_0(sim) and sim.combine == "SERIES"
 
 
-@pytest.mark.parametrize("case", ["off", "error, then on", "enabled before and on"])
-async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, case):
-    # The panel's Output key with the enable held, on a carrier enabled before the
-    # call; or at the enable's readback, before the error drain stops the call.
-    async with bench(path=rows) as (_, sim, _, client):
-        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
-        if case.startswith("enabled before"):
-            sim.panel_enable("CH1", True)
-        else:
-            sim.error_on_next("OUTPUT:ENABLE 1", -200, "Execution error")
-        release = sim.hold_next("OUTPUT:ENABLE 1")
-        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
-        await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
-        if case == "error, then on":
-            readback = sim.hold_next("OUTPUT:ENABLE?")
-            release.set()
-            await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE?"])
-            release = readback
-        if case != "off":
-            sim.panel_press_output()
-        release.set()
-        result = await task
-        assert result.is_error
-        said = text(result)
-        if case == "off":
-            assert "V1+V2 is left enabled with the master off" in said, said
-            assert sim.channels["CH1"].enabled and not sim.master
-        else:
-            assert "whole supply off, verified off" in said, said
-            assert not sim.master and sim.live() == set()
-        assert sim.combine == "SERIES" and not enable_0(sim)
-
-
 @pytest.mark.parametrize("member", ["CH1", "CH2"])
 async def test_failed_member_cap_blocks_a_pair_until_restored(bench, rows, member):
     rows.write_text(
@@ -1277,79 +1250,6 @@ async def test_failed_member_cap_blocks_a_pair_until_restored(bench, rows, membe
         assert not result.is_error, text(result)
 
 
-@pytest.mark.parametrize("overtaken", [False, True])
-async def test_a_failed_ch3_cap_stops_a_pair_enabled_before_preparation(
-    bench, rows, overtaken
-):
-    """With a stop waiting too: it never holds up the put-back's own OUTPUT OFF."""
-    async with bench(path=rows) as (app, sim, _, client):
-        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
-        sim.panel_enable("CH1", True)
-        sim.panel_set_vlimit("CH3", 5, False)
-        assert not sim.master
-        mark = len(sim.received)
-        release = sim.hold_next("VOLTAGE:LIMIT 3.6")
-        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
-        await wait_until(lambda: sim.received[-1:] == ["VOLTAGE:LIMIT 3.6"])
-        sim.panel_press_output()
-        assert "CH1" in sim.live()
-        if overtaken:
-            app.workers["supply"].begin_safe()
-        else:
-            sim.garble_next("VOLTAGE:LIMIT?")
-        release.set()
-        result = await task
-        said = text(result)
-        why = "a stop ran after this" if overtaken else "CH3's cap read back"
-        assert result.is_error and why in said, said
-        wire = sim.received[mark:]
-        assert "OUTPUT OFF" in wire and not sim.master and not sim.live(), said
-        assert "whole supply off, verified off" in said, said
-        assert sim.combine == "SERIES" and sim.channels["CH1"].enabled
-        assert "OUTPUT ON" not in wire and not enable_0(sim)
-        assert not app.journal.operations()
-
-
-async def test_a_lost_enable_reply_leaves_the_paired_master_unknown(bench, rows):
-    async with bench(path=rows) as (app, sim, _, client):
-        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
-        sim.panel_enable("CH1", True)
-        release = sim.hold_next("OUTPUT:ENABLE 1")
-        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
-        await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
-        sim.panel_press_output()
-        sim.ignore_next("OUTPUT:ENABLE?")
-        release.set()
-        result = await task
-        assert result.is_error and sim.master and "CH1" in sim.live()
-        assert sim.received[-1] == "OUTPUT:ENABLE?"
-        assert "OUTPUT ON" not in sim.received and not enable_0(sim)
-        assert not app.journal.operations()
-        said = text(result)
-        assert "master off" not in said and "master read off" not in said, said
-        assert "V1+V2 may be live" in said and "master is unknown" in said, said
-        assert "couldn't send or verify OUTPUT OFF" in said, said
-        assert "bench_safe still turns the outputs off" in said, said
-
-
-async def test_a_paired_put_back_stop_is_verified_before_it_is_claimed(bench, rows):
-    async with bench(path=rows) as (app, sim, _, client):
-        await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
-        sim.panel_enable("CH1", True)
-        release = sim.hold_next("OUTPUT:ENABLE 1")
-        task = asyncio.create_task(turn_on(client, {"V1+V2": (25, 0.5)}))
-        await wait_until(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
-        sim.panel_press_output()
-        off = sim.hold_next("OUTPUT OFF")
-        off.wait = lambda timeout: sim.garble_next("OUTPUT?") or True
-        release.set()
-        said = text(await task)
-        assert "couldn't verify it off (CH1 reads unknown" in said, said
-        assert "verified off" not in said and not sim.master
-        snapshot = app.workers["supply"].state.snapshot
-        assert snapshot["channels"]["V1+V2"]["live"] == "unknown"
-
-
 async def test_set_live_moves_v1v2_and_keeps_series(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await live_series(client)
@@ -1375,6 +1275,7 @@ async def test_set_live_keeps_the_deadline_when_only_the_carrier_reads_off(bench
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 5}})
         ch3 = sim.channels["CH3"]
+        sim.panel_enable("CH3", True)
         on = await turn_on(client, {"V1+V2": (5, 0.1), "CH3": (ch3.volts, ch3.amps)})
         assert not on.is_error, text(on)
         release = sim.hold_next("VOLTAGE 6")
@@ -1704,7 +1605,6 @@ async def test_a_panel_uncombine_after_the_preview_refuses_the_turn_on(bench, ro
         result = await turn_on(client, {"V1+V2": (25, 0.5)})
         assert result.is_error and "V1+V2 needs the supply in series" in text(result)
         assert "OUTPUT ON" not in sim.received
-        assert "OUTPUT:ENABLE 1" not in sim.received
 
 
 async def test_independent_ch1_keeps_its_own_limit(bench, rows):

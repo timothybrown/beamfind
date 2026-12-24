@@ -21,7 +21,7 @@ from beamfind.effects import Effect
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Priority, SequenceContext
 from tests import test_server as server
-from tests.conftest import FakeClock
+from tests.conftest import FakeClock, set_up
 from tests.output_audit import check_stop
 from tests.test_app_swap import write_bench
 from tests.test_command_tools import panel_on
@@ -89,6 +89,7 @@ def bench(tmp_path, layout, session):
             clock=clock.monotonic,
             **({} if seq is None else {"seq": seq}),
         )
+        set_up(sim)
         if path is None:
             path = write_bench(tmp_path, body(layout))
         app = daemon.build_app(
@@ -672,7 +673,8 @@ async def test_last_approvals_per_tool(bench):
         assert not on.is_error, text(on)
         result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
         assert not result.is_error, text(result)
-        status = (await client.call_tool("bench_status", {})).structured_content
+        answer = await client.call_tool("bench_status", {"details": True})
+        status = answer.structured_content
         approvals = status["last_approvals"]
         assert set(approvals) == {"supply_output_on", RAISE}
         assert approvals[RAISE]["op_id"] == result.structured_content["op_id"]

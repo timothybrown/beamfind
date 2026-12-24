@@ -99,14 +99,11 @@ can't read is unknown, never guessed, and nothing it can't verify counts as off.
   and what the supply holds.
   - ``output_on`` works only from the master off, and the channels that go live (each
     enabled one, as the master turns them all on) must be exactly those named.
-    Before its commit it writes only what can't energize: caps that only tighten,
-    then per channel its output timer and its enable, each with the master read off
-    just before; every write is read back, and the whole transition is read again
-    before the commit. A stop before the commit (a refusal, a cancellation,
-    bench_safe, a drain or the deadline) disables again the channels it enabled
-    (ruling R38), or names those it couldn't; what it says of the master is what
-    OUTPUT? last read. After the commit, OUTPUT ON, then each channel is judged as
-    turning off judges it.
+    It changes no enable: that is ``configure``'s. Before its commit it writes only
+    what can't energize: caps that only tighten, then each channel's output timer, with
+    the master read off just before; every write is read back, and the whole transition
+    is read again before the commit. After the commit, OUTPUT ON, then each channel is
+    judged as turning off judges it.
   - ``set_live`` sets the channel's output timer, reads it back armed, and only
     then writes the setpoints, a lowered one first, all after its commit. The supply
     counts a live channel's timer from when the channel went live, and a delay
@@ -728,8 +725,8 @@ class PreviewOnResult(ToolResult):
         )
     )
     will_go_live: list[ChannelName] = Field(
-        description="Every channel the master switch would turn on: the enabled ones"
-        " and the ones named"
+        description="Every channel the master switch would turn on: the enabled ones."
+        " Empty if one named is disabled"
     )
     blocked: list[str] = Field(description="Why output_on would refuse now")
 
@@ -983,13 +980,6 @@ def _expect_json(setpoints: dict[str, tuple[float, float]]) -> str:
     )
 
 
-def _timer_setting(timer_s: int | str) -> str:
-    """What output_on set a channel's timer to, as its notes say it."""
-    if timer_s == NO_TIMER:  # turned off only after the commit
-        return "as it was, or off if this call had turned it off (timer_s none)"
-    return f"set to {timer_s} s (on)"
-
-
 def _timer_text(delay: float | None, on: bool | None) -> str:
     state = "unreadable" if on is None else ("on" if on else "off")
     return f"{_shown_number(delay, 's')} ({state})"
@@ -1107,11 +1097,11 @@ Keithley 2220/2230 supplies:
 - If local, the supply stays local after bench_reserve and reads. A session's \
 first write keeps it in remote while held (by reservation or for 3 minutes after a write). \
 While REM shows, only the local key works. It takes the panel back. \
-Menu is the 2230's local key, so changing the combine mode at the panel ends the remote hold. \
+Menu is the 2230's local key, so changing the combine mode at the panel ends the hold. \
 bench_release hands the panel back.
-- The master switch turns on every enabled channel, so turn on every \
-channel you want in one <instrument>_output_on call, from every output off. \
-<instrument>_preview_output_on gives its arguments.
+- <instrument>_output_on lights every enabled channel, from every output off. \
+<instrument>_preview_output_on gives its arguments. First say which others light, \
+and at what. Change or disable none unasked.
 """
 
 
@@ -4482,6 +4472,15 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 self._store(ctx, snap)
             finally:
                 self._turning_off = None
+        disabled = [
+            n for n in channels or () if snap["channels"][n]["enabled"] is False
+        ]
+        if advise and disabled:
+            ctx.note(
+                f"this left {', '.join(disabled)} disabled. To enable it again, turn"
+                f" every output off first ({self.unit.name}_output_off with no channels),"
+                f" then use {self.unit.name}_configure"
+            )
         if advise:
             # Use the scope of the actual stop, including any widening above.
             targets = self.layout.channels if channels is None else channels
@@ -5118,8 +5117,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             if setpoints.enabled is True and master is not False:
                 state = "unreadable" if master is None else "on"
                 problems.append(
-                    f"the master is {state}: enabling {name} would turn it on; use"
-                    f" {self.unit.name}_output_on, which asks the user"
+                    f"the master is {state}: enabling {name} would turn it on; turn"
+                    f" every output off first ({self.unit.name}_output_off with no"
+                    " channels), then enable it"
                 )
             if setting and live == "on":
                 # Refused for being on; set_live judges its setpoints, so neither
@@ -5176,8 +5176,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     # Each energizing write passes ctx.commit first, under the worker's lock, with
     # every check it depends on read in the same sequence just before (Design 9.2).
     # What these sequences write before their commit can't energize anything: caps
-    # only tighten, and a channel's output timer is armed, and then the channel
-    # enabled, each only with the master read off just before.
+    # only tighten, and a channel's output timer is armed, each only with the master
+    # read off just before.
 
     def _framed(self) -> dict[str, Any]:
         """A blank snapshot with what begin_write read: the selection and combine."""
@@ -5301,8 +5301,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     def _master_on_text(self) -> str:
         return (
             "the master is on: output_on works only with every output off; turn them"
-            f" off with {self.unit.name}_output_off, then turn on every channel you"
-            " want in one call"
+            f" off with {self.unit.name}_output_off and no channels, then turn on every"
+            " channel you want in one call"
         )
 
     def _limit_problems(
@@ -5402,7 +5402,16 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             if channel["vlimit"] is None or channel["vlimit_on"] is None:
                 problems.append(f"{name}'s cap couldn't be read")
         enabled = {name for name in outputs if states[name]["enabled"] is True}
-        live = [name for name in outputs if name in enabled or name in channels]
+        dark = self._disabled(snap, channels)
+        live = [n for n in outputs if n in enabled or (n in channels and n not in dark)]
+        if dark:
+            one = len(dark) == 1
+            problems.append(
+                f"{', '.join(dark)} {'is' if one else 'are'} disabled, and output_on"
+                f" enables nothing: if the user wants {'it' if one else 'them'} on,"
+                f" enable {'it' if one else 'them'} with {self.unit.name}_configure"
+                " first"
+            )
         held: dict[str, tuple[float, float]] = {}
         for name in live:
             volts, amps = states[name]["volts_set"], states[name]["amps_set"]
@@ -5417,17 +5426,17 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         if stated is None:
             stated = held
         others = [name for name in live if name not in channels]
-        if others:
+        if others and not dark:  # first settle what is disabled
             one = len(others) == 1
             them = "it" if one else "them"
             problems.append(
                 f"{', '.join(others)} {'is' if one else 'are'} enabled, so the master"
                 f" switch would turn {them} on too: channels and expect must name every"
-                f" channel that goes live ({', '.join(live)}); to leave"
-                f" {', '.join(others)} off, disable {them} with"
-                f" {self.unit.name}_configure first"
+                f" channel that goes live ({', '.join(live)}). Tell the user what"
+                f" {', '.join(others)} would put out; disable {them}, or change"
+                f" {'its' if one else 'their'} setpoints, only if they ask"
             )
-        elif not preview and set(stated) != set(live):
+        elif not preview and not dark and set(stated) != set(live):
             problems.append(
                 "expect must give the setpoints of exactly the channels that go live"
                 f" ({', '.join(live)}), not of {', '.join(sorted(stated)) or 'none'}"
@@ -5446,9 +5455,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             problems.extend(self._limit_problems(ctx, name, states[name], volts, amps))
             values[name] = ChannelLimit(volts=volts, amps=amps)
         if timer_s is not None:
-            # After the preparation: managed caps installed, the channels asked for
-            # enabled and each timer armed (brief step 8). A combined output's
-            # carrier cap isn't Beamfind's (design §7).
+            # After the preparation: managed caps installed and each timer armed. A
+            # combined output's carrier cap isn't Beamfind's (design §7).
             for name in outputs:
                 if not self._managed(name):
                     continue
@@ -5462,10 +5470,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     )
             for name in channels:
                 channel = states[name]
-                if channel["enabled"] is False:
-                    problems.append(
-                        f"{name} reads disabled after the preparation enabled it"
-                    )
                 if timer_s == NO_TIMER:
                     continue  # turned off after the commit, before the master
                 if not _timer_armed(channel["timer_on"], channel["timer_s"], timer_s):
@@ -5475,6 +5479,24 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                         f" the preparation set it to {timer_s} s (on)"
                     )
         return list(dict.fromkeys(problems)), live, held, values
+
+    def _disabled(self, snap: Mapping[str, Any], names: Iterable[str]) -> list[str]:
+        """Those of ``names`` usable in the mode whose enable read off."""
+        usable = usable_outputs(self.layout, snap["combine"])
+        return [
+            name
+            for name in names
+            if name in usable
+            and snap["channels"][self._carrier(name)]["enabled"] is False
+        ]
+
+    def _stays_off(self, snap: Mapping[str, Any]) -> list[str]:
+        """A line on the channels that are disabled, which no turn-on lights. A joined
+        pair isn't named: not all of its enables can be read."""
+        off = self._disabled(snap, self.layout.channels)
+        if not off:
+            return []
+        return [f"disabled, so a turn-on leaves it off: {', '.join(off)}"]
 
     def _high_voltage(self, volts: Mapping[str, float]) -> str | None:
         """Mapped outputs in the same order as the turn-on's commit values."""
@@ -5514,16 +5536,20 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         if snap["master"] is False:
             done = "nothing was written; " if timer_s is None else ""
             done += NOT_SENT
+            if any(c["channel_output"] is True for c in snap["channels"].values()):
+                done += (
+                    ", but a channel read on after that, so it may have been turned on"
+                    f" at the panel: {unit}_output_off turns it off"
+                )
         else:
             done = f"OUTPUT ON wasn't sent; {self._master_text(snap['master'])}"
+        if live and not self._disabled(snap, channels):
+            done += (
+                f"; {self._name(ctx)} now holds channels={json.dumps(live)} and"
+                f" expect={_expect_json(held)}: a call with them asks the user again"
+            )
         raise ToolError(
-            "; ".join(problems),
-            unit=unit,
-            next_step=(
-                f"{done}; {self._name(ctx)} now holds channels={json.dumps(live)} and"
-                f" expect={_expect_json(held)}: a call with them asks the user again;"
-                f" {STILL_OFF}"
-            ),
+            "; ".join(problems), unit=unit, next_step=f"{done}; {STILL_OFF}"
         )
 
     def _master_text(self, master: bool | None) -> str:
@@ -5540,199 +5566,14 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             f" {self.unit.name}_output_off turns it off"
         )
 
-    def _put_back(
-        self,
-        ctx: SequenceContext,
-        snap: dict[str, Any],
-        enabled_here: dict[str, bool],
-        master: bool | None,
-        timer_s: int | str,
-        enabled_before: Iterable[str] = (),
-    ) -> str:
-        """Ruling R38: after a stop before the commit (a refusal, a cancellation,
-        bench_safe, a drain or the deadline), disable again each channel this call
-        enabled, with a verified selection and read back; it can only take energy
-        away. Its output timer stays as the preparation left it, armed (it was read
-        back so before the enable). Returns the note that says what was put back,
-        what is or may be left enabled and why, and what the master last read.
-
-        ``enabled_here`` maps each channel OUTPUT:ENABLE 1 was sent to (recorded
-        before the send, so an ambiguous write is counted) to whether it was read
-        back enabled. A channel is "left enabled" only when that is known: it read
-        back enabled and nothing of the put-back's OUTPUT:ENABLE 0 was sent, or the
-        put-back's readback read it enabled. Otherwise, as after an ambiguous write
-        or a lost readback, it "may be left enabled".
-
-        It sends only on a usable transport: never after ambiguous I/O. It runs in
-        the sequence, not in ctx.cleanup(), so once the sequence's deadline has
-        passed its first command (the selection) is refused unsent, and the channel
-        is named.
-
-        In a combined mode a member's enable is never cleared: the master is read
-        afresh (``master`` may predate a stop such as the error drain) and, unless
-        it reads off, the whole unit is turned off. ``enabled_before`` names the
-        members that were enabled before this call, which this branch covers too:
-        the panel may have turned the master on during the preparation."""
-        unit = self.unit.name
-        restored: list[str] = []
-        left: dict[str, tuple[bool, str]] = {}  # name: (known, why)
-        paired = (
-            COMBINED_CHANNELS.intersection({*enabled_here, *enabled_before})
-            if self._may_be_paired()
-            else set()
-        )
-        parts = []
-        stopped = False  # the whole unit's stop was sent
-        if paired:
-            # A member's OUTPUT:ENABLE 0 takes the supply out of the pair (design
-            # §8; a panel combine found at the recheck too): never sent.
-            # With the master on, the whole unit is turned off instead.
-            pair = self._combination()
-            members = ", ".join(sorted(paired))
-            what = members if pair is None else pair.output
-            keep_enable = (
-                f"clearing {members}'s enable would take {self._name(ctx)} out of"
-                f" {'a combined mode' if pair is None else pair.mode}"
-            )
-            transport = ctx.transport
-            # A panel Output press can invalidate the earlier reading.
-            if transport is None or transport.poisoned:
-                master = None
-            else:
-                try:
-                    master = _bit(ctx.query("output.state"))
-                except Exception:  # noqa: BLE001 - unread: turned off below
-                    master = None
-            # Enabled is known only where it read back so, or was read so before.
-            if all(enabled_here.get(name, True) for name in paired):
-                pair_state = "is left enabled"
-            else:
-                pair_state = "may be left enabled (OUTPUT:ENABLE 1 wasn't confirmed)"
-            if transport is not None and not transport.poisoned and master is not False:
-                try:
-                    ctx.send("output.state", {"state": False})
-                except Exception as e:  # noqa: BLE001 - keep the original failure
-                    master = None
-                    parts.append(
-                        f"OUTPUT OFF to the whole supply failed ({described(e)}):"
-                        f" {what} may be live: {keep_enable}"
-                    )
-                else:
-                    stopped = True
-        for name, confirmed in enabled_here.items():
-            if name in paired:
-                continue
-            transport = ctx.transport
-            if transport is None or transport.poisoned:
-                left[name] = (
-                    confirmed,
-                    "the transport needs recovery after ambiguous I/O",
-                )
-                continue
-            disabling = False
-            try:
-                self._select(ctx, name)
-                disabling = True
-                ctx.send("output.enable", {"enable": 0})
-                got = _bit(ctx.query("output.enable"))
-            except Exception as e:  # noqa: BLE001 - noted; the stop's own error stands
-                why = e.what if isinstance(e, ToolError) else described(e)
-                left[name] = (confirmed and not disabling, why)
-                continue
-            # Its other readings are stale now: only the enable was read.
-            snap["channels"][name] = _blank_channel()
-            snap["channels"][name]["enabled"] = got
-            if got is False:
-                restored.append(name)
-            else:
-                left[name] = (
-                    got is True,
-                    f"OUTPUT:ENABLE? read {_shown_bit(got)} after OUTPUT:ENABLE 0",
-                )
-        if restored:
-            one = len(restored) == 1
-            them, its = ("it", "its") if one else ("them", "each one's")
-            parts.append(
-                f"output_on enabled {', '.join(restored)} before it stopped, and"
-                f" disabled {them} again (OUTPUT:ENABLE? reads 0); {its} output timer"
-                f" stays {_timer_setting(timer_s)}"
-            )
-        for name, (known, why) in left.items():
-            if known:
-                done, state = "couldn't disable it again", "is left enabled"
-            else:
-                done, state = "couldn't confirm it disabled", "may be left enabled"
-            enabled = "enabled" if enabled_here[name] else "sent OUTPUT:ENABLE 1 to"
-            parts.append(
-                f"output_on {enabled} {name} before it stopped and {done} ({why}):"
-                f" {name} {state}, with its output timer {_timer_setting(timer_s)};"
-                f" {unit}_configure disables it"
-            )
-        transport = ctx.transport
-        if paired and (transport is None or transport.poisoned):
-            stop = (
-                "sent OUTPUT OFF but couldn't verify it"
-                if stopped
-                else "couldn't send or verify OUTPUT OFF"
-            )
-            parts.insert(
-                0,
-                f"{what} may be live. Beamfind {stop} after ambiguous I/O."
-                f" Beamfind left the enable alone because {keep_enable}",
-            )
-        elif stopped:
-            # The stop sent is verified as a turn-off's is, after the put-back's own
-            # disables; its readings go into the snapshot output_on stores.
-            try:
-                self.sleep(SETTLE_S)
-                outputs, _ = self._off_check(ctx, snap, {})
-            except Exception as e:  # noqa: BLE001 - keep the original failure
-                master = None
-                unverified = described(e)
-            else:
-                master = snap["master"]
-                for line in self._voltage_lines(snap).values():
-                    ctx.note(line)
-                unverified = ", ".join(
-                    f"{name} reads {verdict}"
-                    for name, verdict in outputs.items()
-                    if verdict != "off"
-                )
-            if unverified:
-                parts.insert(
-                    0,
-                    f"Beamfind sent OUTPUT OFF to the whole supply but couldn't verify it"
-                    f" off ({unverified}): {what} may be live: {keep_enable}",
-                )
-                if master is False:
-                    parts.append(f"{unit}_output_off turns it off")
-            else:
-                parts.insert(
-                    0,
-                    f"{what} {pair_state}, and Beamfind turned the whole supply off,"
-                    f" verified off: {keep_enable}",
-                )
-        elif paired and master is False:
-            parts.insert(
-                0,
-                f"{what} {pair_state} with the master off: {keep_enable};"
-                f" {unit}_output_off turns it off",
-            )
-        # Verification itself can lose a reply.
-        if paired and (transport is None or transport.poisoned):
-            snap["master"] = None
-            parts.append(f"the master is unknown. {STILL_OFF}")
-        else:
-            parts.append(self._master_text(master))
-        return "; ".join(parts)
-
     def _prepare_cap(
-        self, ctx: SequenceContext, name: str, snap: dict[str, Any]
+        self, ctx: SequenceContext, name: str, snap: dict[str, Any], begun: list[str]
     ) -> None:
-        """output_on's managed cap on ``name``, as at connect (brief step 6): written only
+        """output_on's managed cap on ``name``, as at connect: written only
         where none is installed, so never loosened, then read back; a readback that
         differs refuses (ToolError). A cap installed before is kept. The cap is the
-        bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
+        bench limit floored to the 2230's resolution (``cap_volts``, F20). ``begun``
+        gets it before the write."""
         channel = snap["channels"][name]
         bench, _ = self._limit(name)
         limit = cap_volts(bench)
@@ -5750,6 +5591,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 command="VOLTAGE:LIMIT",
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
+        begun.append(f"{name}'s cap ({limit:g} V, on)")
         try:
             self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
         except _CapEnableRefused as e:
@@ -5767,11 +5609,10 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         seen: dict[str, bool | None],
         before: str,
         not_done: str,
-        was_enabled: bool,
     ) -> None:
-        """Refuse (ToolError) unless OUTPUT? reads 0 now, just before a preparation
-        write on ``name`` (``before`` says which): had the front panel turned the
-        master on, the write would reach a live channel before the commit.
+        """Refuse (ToolError) unless OUTPUT? reads 0 now, just before a timer write on
+        ``name`` (``before`` says which): had the front panel turned the master on, it
+        would reach a live channel.
         ``seen["master"]`` keeps the reading."""
         unit = self.unit.name
         reply = ctx.query("output.state")
@@ -5784,14 +5625,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         else:
             state = "the master couldn't be read"
             how = "so a write might reach a live channel"
-        already = (
-            f"; {name} was enabled before this call, so it may be live"
-            if was_enabled
-            else ""
-        )
         raise ToolError(
             f"{state}: OUTPUT? read {reply.strip()!r} just before {before}, {how};"
-            f" {not_done}, and OUTPUT ON wasn't sent{already}",
+            f" {not_done}, and OUTPUT ON wasn't sent; {name} is enabled, so it may be live",
             unit=unit,
             command="OUTPUT?",
             next_step=f"{unit}_output_off turns the outputs off; {STILL_OFF}",
@@ -5838,22 +5674,14 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         name: str,
         channel: dict[str, Any],
         timer_s: int | str,
-        enabled_here: dict[str, bool],
-        was_enabled: bool,
+        begun: list[str],
         seen: dict[str, bool | None],
     ) -> None:
-        """Arm ``name``'s output timer (for timer_s "none", leave it: it is turned off
-        after the commit), then enable it (brief step 6), each read back; a readback
-        that differs refuses (ToolError). The timer comes first, so a
-        channel this call enables always has one, whatever the front panel does
-        meanwhile (review round 1). OUTPUT? must read 0 just before the timer writes
-        and again just before the enable (review round 2; as configure does): had
-        the front panel turned the master on, either would reach a live channel
-        before the commit. ``seen["master"]`` keeps the last reading.
-
-        Unless ``was_enabled``, ``enabled_here[name]`` is set before OUTPUT:ENABLE 1
-        is sent (False: not known to be enabled), so an ambiguous write is still put
-        back or named, and True once it reads back enabled."""
+        """Arm ``name``'s output timer, read back; a readback that differs refuses
+        (ToolError). OUTPUT? must read 0 just before the timer writes: had the front
+        panel turned the master on, they would reach a live channel before the commit.
+        ``begun`` gets the timer before the first of them, and ``seen["master"]`` keeps
+        the reading."""
         self._select(ctx, name)
         # For timer_s "none" the timer is turned off only after the commit (fix
         # round 2: a refusal at the commit must leave it as it was).
@@ -5864,34 +5692,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 seen,
                 f"{name}'s output timer was to be set",
                 "its timer wasn't written",
-                was_enabled,
             )
+            begun.append(f"{name}'s output timer ({timer_s} s, on)")
             self._arm_timer(ctx, name, channel, timer_s)
-        self._master_off(
-            ctx,
-            name,
-            seen,
-            f"{name} was to be enabled",
-            f"OUTPUT:ENABLE 1 wasn't sent to {name}",
-            was_enabled,
-        )
-        if not was_enabled:
-            enabled_here[name] = False
-        try:
-            ctx.send("output.enable", {"enable": 1})
-        except Refused:  # never sent
-            enabled_here.pop(name, None)
-            raise
-        channel["enabled"] = got = _bit(ctx.query("output.enable"))
-        if not was_enabled:
-            enabled_here[name] = got is True
-        if got is not True:
-            raise ToolError(
-                f"{name}'s enable read back {_shown_bit(got)} after OUTPUT:ENABLE 1",
-                unit=self.unit.name,
-                command="OUTPUT:ENABLE 1",
-                next_step=f"{NOT_SENT}; {self._retry(ctx)}; {STILL_OFF}",
-            )
 
     def _output_on(
         self,
@@ -5901,9 +5704,10 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         timer_s: int | str,
         high_voltage: str | None,
     ) -> OutputOnResult:
-        """output_on (brief steps 1 to 12). Nothing that could energize is sent before
-        the commit; the commit comes only after every expect value, the set that
-        goes live, the caps and the timers have been read back and match."""
+        """output_on lights exactly the channels that are enabled, and changes no enable:
+        that is configure's. Nothing that could energize is sent before the commit,
+        which comes only after every expect value, the set that goes live, the caps and
+        the timers have been read back and match."""
         unit = self.unit.name
         self._no_timer_armed(ctx, timer_s)
         # Every channel expect names, in channel order: one the layout lacks is never
@@ -5912,7 +5716,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             name: (expect[name].volts, expect[name].amps) for name in sorted(expect)
         }
         snap = None
-        enabled_here: dict[str, bool] = {}
+        begun: list[str] = []
         try:
             # 1. Remote confirmed, errors drained, combine NONE, or a combination's
             # mode with its output asked for by name or by its carrier (design §5).
@@ -5925,8 +5729,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 stated = dict(zip(self._mapped(list(stated)), stated.values()))
                 carriers = [self._carrier(name) for name in channels]
                 snap = self._framed()
-                # 2. Only from master off: with it on, a channel enabled now would
-                # go live before its timer was armed.
+                # 2. Only from master off: with it on, a timer would be set on a
+                # channel that is already live.
                 reply = ctx.query("output.state")
                 snap["master"] = master = _bit(reply)
                 if master is not False:
@@ -5949,52 +5753,19 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     ctx, {name: v.volts for name, v in values.items()}, high_voltage
                 )
                 ctx.check_cancelled()
-                # Even the first cap write can fail after the panel's Output
-                # key has lit a carrier that was already enabled.
-                enabled_before = {
-                    name
-                    for name in self.layout.channels
-                    if snap["channels"][name]["enabled"] is True
-                }
-
-                def put_back() -> None:
-                    """Stopped before the master went on: put back this call's enables
-                    (ruling R38), before end_write. A member enabled before the call is
-                    covered too: in a combined mode the panel's Output key would light
-                    the pair (Task 4 review, Important 4)."""
-                    if enabled_here or (enabled_before and self._may_be_paired()):
-                        with ctx.taking_energy_away("output.enable", "output.state"):
-                            note = self._put_back(
-                                ctx,
-                                snap,
-                                enabled_here,
-                                seen["master"],
-                                timer_s,
-                                enabled_before=enabled_before,
-                            )
-                        ctx.note(note)
-
                 try:
-                    # 6. The caps, as at connect; then each channel asked for has
-                    # its timer armed and is enabled, the master read off just
-                    # before.
+                    # 6. The caps, as at connect; then the timer of each channel, the
+                    # master read off just before.
                     # Paired members' caps aren't Beamfind's (design §7).
                     for name in self._outputs(self._combine):
                         if self._managed(name):
-                            self._prepare_cap(ctx, name, snap)
+                            self._prepare_cap(ctx, name, snap, begun)
                     snap = self._mark_unknown(ctx, snap, carriers)
-                    for name in self.layout.channels:
-                        if name in carriers:
-                            ctx.check_cancelled()
-                            self._prepare_channel(
-                                ctx,
-                                name,
-                                snap["channels"][name],
-                                timer_s,
-                                enabled_here,
-                                name in enabled_before,
-                                seen,
-                            )
+                    for name in carriers:
+                        ctx.check_cancelled()
+                        self._prepare_channel(
+                            ctx, name, snap["channels"][name], timer_s, begun, seen
+                        )
                     # 7. Any error since the start refuses.
                     errors = self._drain_errors(ctx)
                     if errors:
@@ -6039,7 +5810,17 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                         timer_s=timer_s,
                     )
                 except BaseException:
-                    put_back()
+                    ctx.note(
+                        "If the main switch was turned on at the panel during this call,"
+                        " every enabled channel came on and stays on:"
+                        f" {unit}_output_off turns them off"
+                    )
+                    if begun:
+                        ctx.note(
+                            "Before it stopped, output_on had begun setting"
+                            f" {', '.join(begun)}. What it set stays. It changed no"
+                            " enable."
+                        )
                     raise
                 timers_off: list[str] = []
                 try:
@@ -6055,7 +5836,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                                 seen,
                                 f"{name}'s output timer was to be turned off",
                                 "its timer wasn't turned off",
-                                False,
                             )
                             self._timer_off(ctx, name, snap["channels"][name])
                             timers_off.append(name)
@@ -6066,7 +5846,6 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     command_at = ctx.clock()
                     ctx.send("output.state", {"state": True})
                 except Refused:  # a stop came between the commit and OUTPUT ON
-                    put_back()
                     if timers_off:
                         ctx.note(
                             f"No output timer is on for {', '.join(timers_off)} now. If"
@@ -6154,7 +5933,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             if timer_on is True:
                 self._live_since[physical] = start
         ctx.set_outcome(status, {"master": master, "live": live})
-        notes = list(self._voltage_lines(snap).values())
+        notes = [*self._voltage_lines(snap).values(), *self._stays_off(snap)]
         for name in outputs:
             if name in failed:
                 notes.append(
@@ -6175,7 +5954,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         elif status == "done":
             notes.append(
                 f"each channel turned on turns itself off after {timer_s} s (its"
-                f" output timer), unless {unit}_output_off comes first"
+                f" output timer), unless {unit}_output_off comes first. The timers stay"
+                " set after that, so an output turned on at the panel is timed too"
             )
         else:
             notes.append(
@@ -6184,10 +5964,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     f"{name} {live[name]} ({reasons[name]})" for name in channels
                 )
             )
-            # After the commit nothing is put back (ruling R38 is for stops before
-            # it). A channel that reads off with the master read off, but enabled,
-            # lights when the master goes on; one that reads unknown may be live
-            # (review round 2).
+            # A channel that reads off with the master read off, but enabled, lights
+            # when the master goes on; one that reads unknown may be live.
             shown = {True: "on", False: "off", None: "unreadable"}[master]
             for name in channels:
                 channel = states[name]
@@ -6254,6 +6032,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         notice = None if identity is None else self.untested(identity)
         if notice is not None:
             notes.insert(0, notice)
+        notes += self._stays_off(snap)
         # A channel going live with a quantity no limit bounds (§7.3): said, not
         # refused.
         notes += [text for name in live if (text := self._no_limit(name)) is not None]
@@ -6273,9 +6052,11 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         judged = {name: v for name, (v, _) in held.items()}
         if proposed is not None:
             targets = dict(zip(self._mapped(list(proposed)), proposed.values()))
-            if not targets or not targets.keys() <= set(live):
+            if not targets or (lacking := targets.keys() - set(live)):
+                which = f", not {', '.join(sorted(lacking))}" if targets else ""
                 raise ToolError(
-                    "proposed must name outputs in will_go_live", unit=self.unit.name
+                    f"proposed must name outputs that are enabled{which}",
+                    unit=self.unit.name,
                 )
             if master is True:
                 judged = {
@@ -6287,6 +6068,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 # As in _on_problems, judge the larger of stated and held.
                 for name, target in targets.items():
                     judged[name] = max(target.volts, quantized(target.volts))
+        if self._disabled(snap, channels):
+            live, held = [], {}  # nothing to copy into a call until that is settled
         return PreviewOnResult(
             high_voltage=self._high_voltage(judged),
             expect={
@@ -6527,6 +6310,26 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 f" {unit}_output_on, which starts a fresh count; {STILL_OFF}"
             ),
         )
+
+    def _sooner(
+        self, snap: Mapping[str, Any], changed: str, due_wall: float, base: float
+    ) -> list[str]:
+        """A line for each other live output whose own timer ends before the one that
+        ``changed`` now has: a live change moves one deadline, not the others'."""
+        lines = []
+        for name in self._outputs(self._combine):
+            channel = snap["channels"][self._carrier(name)]
+            seen = self._live_since.get(self._carrier(name))
+            if name == changed or seen is None or channel["timer_on"] is not True:
+                continue
+            if channel["live"] != "on" or channel["timer_s"] is None:
+                continue
+            due = base + seen.at + channel["timer_s"]
+            if due < due_wall:
+                lines.append(
+                    f"{name} keeps its own timer and turns off sooner, by {due_text(due)}"
+                )
+        return lines
 
     def _timer_note(
         self,
@@ -6850,6 +6653,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     notes.append(
                         self._timer_note(ctx, channel, timer, timer_s, due_wall, base)
                     )
+                    notes += self._sooner(snap, output, due_wall, base)
                 elif armed and timer.delay is None and after["live"] == "off":
                     notes.append(
                         f"{channel} reads off after the change. Its output timer is off,"
@@ -7094,6 +6898,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         """Turn off the requested supply outputs, which can also turn off other channels.
         In series or parallel, or if the mode is unknown, naming CH1 or CH2
         stops all outputs, even CH3 if present. Omit the list to stop all outputs.
+        Stopping some by name also disables them, so a later output_on leaves them off
+        until configure enables them. To keep one ready at 0 V, use set_live.
         Never asks, jumps the queue, and works past leases, a restart and faults.
         Recovery from a fault stops the whole supply. Another session or a grant
         can turn an output on again. The result says so.
@@ -7107,6 +6913,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             channels = named and list(
                 dict.fromkeys(m for n in named for m in members_of(self.layout, n))
             )
+            if channels and set(channels) == set(self.layout.channels):
+                channels = None  # the main switch alone: every enable stays as it was
             return self._turn_off(ctx, channels, advise=True, read_mode=True)
 
         known = (*self.layout.channels, *self.layout.combined_outputs)
@@ -7128,17 +6936,18 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         Connecting first may apply a requested voltage cap and lower an off
         channel's voltage setting.
         The master switch turns on every enabled channel, so will_go_live is each
-        enabled channel plus the ones named, and expect gives the setpoints each of
-        them holds. timer_s proposes the supply's default shutoff time in seconds.
+        enabled channel, and expect gives the setpoints each of them holds. If a
+        channel you name is disabled, both are empty and blocked says so. timer_s proposes the supply's default shutoff time in seconds.
         If this session has an arming grant for the supply, the preview caps
         timer_s at the grant's remaining time minus one minute (minimum one
         second). blocked lists every reason output_on would refuse now (such as
         "the master is on"). output_on installs a cap
         only where the bench file asks for one.
         Then call output_on with channels = will_go_live and this expect and
-        timer_s. Pass high_voltage word for word when present. Turn on every
-        channel you want in one call, from every output off; to keep a channel off,
-        disable it first with configure (enabled: false), then preview again. To
+        timer_s, to turn on all of them in one call, from every output off. Pass
+        high_voltage word for word when present. First tell the user
+        which other channels will light, and at what. Change or disable one only if
+        they ask. To
         preview a live change, give its final setpoints in proposed. This changes
         only high_voltage, leaving expect and blocked about the current settings.
         Reads as status does: it briefly enters remote and hands the panel
@@ -7192,16 +7001,17 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         effect=Effect.ENERGIZE,
     )
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
-        """Turn on every enabled channel of the supply, including any this call enables.
+        """Turn on every enabled channel of the supply. It enables none itself.
         In series or parallel, CH1 means CH1 and CH2.
         With timer_s="none", outputs stay on until switched off.
         The user approves each call. This switches on the master output.
-        It works only with the master output off, so turn on every channel
-        you want in one call, from every output off. Call
+        It works only with every output off. Call
         preview_output_on first and pass its will_go_live as channels, its expect and
-        its timer_s. Both channels and expect must name every channel that will
-        go live, with the setpoints the supply holds now. To keep a channel off,
-        disable it first with configure (enabled: false).
+        its timer_s. Both channels and expect must name every enabled channel,
+        with the setpoints the supply holds now: they all light in one call.
+        Tell the user about the ones they didn't mention. Disable one, or change
+        its setpoints, only if they ask. A disabled channel stays off: configure
+        enables it if they want it on.
         The supply turns each output off after timer_s seconds unless you
         choose "none" to disable the timers. Only the user can approve "none".
         An arming grant never covers it and the preview never proposes it.
@@ -7209,7 +7019,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         refuses if anything differs from expect, or is above the bench limits or the
         supply's caps, giving back the expect the supply's state asks for. Before the
         master goes on it installs a voltage cap only where the bench file asks for
-        one, enables the channels and sets each one's timer, reading each back.
+        one and sets each channel's timer, reading each back.
         Reports each channel on, off or unknown,
         with measured volts and amps and its timer. Like every supply tool that
         writes, it clears the supply's status event registers and error queue

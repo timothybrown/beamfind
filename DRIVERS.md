@@ -689,7 +689,7 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   them for `None`. When `ctx.identity_delegated` is true, that function must clear the link and check
   the identity before it sends anything, as `emergency_off` does. If an output doesn't read off, note
   `stop_failed()`.
-- Wrap a sequence that only takes energy away, such as putting back the enables of a refused turn-on,
+- Wrap a sequence that only takes energy away, such as disabling channels,
   in `ctx.taking_energy_away(...)`, naming the catalog entries of the switches it turns off. The
   worker refuses the other writes of a call once a stop has overtaken it, or a turn-off waits behind
   it.

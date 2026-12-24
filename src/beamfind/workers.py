@@ -1074,8 +1074,8 @@ class SequenceContext:
 
     @contextmanager
     def taking_energy_away(self, *entries: str) -> Iterator[None]:
-        """A sequence that only takes energy away, such as putting back the enables of
-        a turn-on that was refused. ``entries`` are the outputs' switches it turns off:
+        """A sequence that only takes energy away, such as disabling a channel in a
+        configure that also changes others. ``entries`` are the outputs' switches it turns off:
         inside it, one of those with every argument false or 0 goes out even for a call
         that a stop has overtaken. Any other write is still refused then."""
         outer, self._taking_away = self._taking_away, entries
@@ -4961,16 +4961,15 @@ class InstrumentWorker:
                 if item.state is _ItemState.COMMITTING:
                     # Backlog 2's M1: the service log says why the next start may
                     # list that intent as unfinished. What the call wrote before
-                    # its commit (such as caps, timers or enables, the master off)
-                    # may have gone out, and its clean-up may undo some of it once
-                    # the intent write resumes (R38 puts output_on's enables back);
-                    # only the write its intent gates certainly didn't.
+                    # its commit (such as caps or timers, the master off) may have
+                    # gone out, and its clean-up may undo some of it once the intent
+                    # write resumes; only the write its intent gates certainly didn't.
                     log.warning(
                         "%s: %s was writing its intent, or rechecking after it, when"
                         " the drain ended; the write its intent gates (such as the"
                         " master's OUTPUT ON) was never sent, nor was a raise's bench"
                         " file written, and its commit refuses; what it wrote before"
-                        " its commit (such as output_on's caps, timers and enables)"
+                        " its commit (such as output_on's caps and timers)"
                         " may already have been sent, and its clean-up may undo some"
                         " of it; if the process ends first, the next start lists the"
                         " intent as unfinished",

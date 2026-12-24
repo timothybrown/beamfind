@@ -21,6 +21,7 @@ import time
 
 import pytest
 import test_keithley2230_base as base
+from conftest import set_up
 from pydantic import ValidationError
 from test_keithley2230_base import TOKEN, _no_progress, panel_on, wait_until
 
@@ -80,14 +81,14 @@ async def ready(make_rig, **sim_options):
     """An initialized rig with CH1 at 5 V and 0.2 A, every channel off."""
     rig = make_rig(**sim_options)
     await rig.initialize()
-    rig.sim.panel_set("CH1", volts=5, amps=0.2)
+    set_up(rig.sim).panel_set("CH1", volts=5, amps=0.2)
     return rig
 
 
 async def ready_two(make_rig, **options):
     """``ready``, with CH2 at 3 V and 0.05 A too (TWO)."""
     rig = await ready(make_rig, **options)
-    rig.sim.panel_set("CH2", volts=3, amps=0.05)
+    set_up(rig.sim, "CH2").panel_set("CH2", volts=3, amps=0.05)
     return rig
 
 
@@ -97,19 +98,6 @@ def notes_of(error: BaseException) -> str:
 
 def enables(rig) -> dict[str, bool]:
     return {ch: s.enabled for ch, s in rig.sim.channels.items()}
-
-
-ALL_DISABLED = {"CH1": False, "CH2": False, "CH3": False}
-
-
-def put_back(rig, channel: str) -> bool:
-    """Whether the server enabled ``channel`` and then disabled it again."""
-    changes = [
-        t.new
-        for t in rig.sim.transitions
-        if t.origin == "server" and t.channel == channel and t.field == "enabled"
-    ]
-    return changes == [True, False]
 
 
 def assert_back_in_local(rig, selected: str = "CH1") -> None:
@@ -303,7 +291,9 @@ async def test_preview_lists_every_channel_that_would_go_live(make_rig):
         "CH3": {"volts": 1.0, "amps": 0.1},
     }
     assert preview.timer_s == 3600  # the unit's default (the user's)
-    assert any("CH3" in reason and "configure" in reason for reason in preview.blocked)
+    assert any(
+        "CH3" in reason and "only if they ask" in reason for reason in preview.blocked
+    )
     assert any("CH3" in r and "limit" in r for r in preview.blocked)  # 1 V > 0 V
     assert_back_in_local(rig, "CH2")
     assert not server_writes(rig, ("enabled", "timer_on", "timer_delay", "master"))
@@ -395,7 +385,8 @@ async def test_output_on_refuses_when_master_on(make_rig):
         await call(rig, "output_on", on_args({"CH2": {"volts": 1.0, "amps": 0.1}}))
     assert e.value.what == (
         "the master is on: output_on works only with every output off; turn them off"
-        " with supply_output_off, then turn on every channel you want in one call"
+        " with supply_output_off and no channels, then turn on every channel you want in"
+        " one call"
     )
     fields = ("enabled", "timer_on", "timer_delay", "master", "vlimit", "vlimit_on")
     assert not server_writes(rig, fields)
@@ -412,15 +403,20 @@ async def test_output_on_refuses_when_enabled_set_differs(make_rig):
     # CH3's 0 V cap, installed at connect, lowered its setpoint to 0 V.
     full = {"CH1": {"volts": 5.0, "amps": 0.2}, "CH3": {"volts": 0.0, "amps": 0.1}}
     assert expect_text(full) in text
-    assert "supply_configure" in text
+    assert "disable it, or change its setpoints, only if they ask" in text
     enables = {ch: s.enabled for ch, s in rig.sim.channels.items()}
-    assert enables == {"CH1": False, "CH2": False, "CH3": True}
+    assert enables == {"CH1": True, "CH2": False, "CH3": True}
     assert "OUTPUT:ENABLE 1" not in rig.sim.received
     assert ops(rig) == []
     # Naming CH3 too isn't enough while expect leaves it out.
     with pytest.raises(ToolError) as e:
         await call(rig, "output_on", on_args(CH1_5V, channels=["CH1", "CH3"]))
     assert expect_text(full) in str(e.value)
+    # One it names that is disabled: neither enabled nor left out without a word.
+    two = full | {"CH2": {"volts": 1.0, "amps": 0.1}}
+    with pytest.raises(ToolError, match="CH2 is disabled") as e:
+        await call(rig, "output_on", on_args(two))
+    assert "now holds channels" not in str(e.value)
     assert_back_in_local(rig)
 
 
@@ -484,10 +480,12 @@ async def test_output_on_above_bench_limit_refused(make_rig):
     with pytest.raises(ToolError, match="CH1"):
         await call(rig, "output_on", on_args({"CH1": {"volts": 12.0004, "amps": 0.2}}))
     rig.sim.panel_set("CH1", volts=5)
-    rig.sim.panel_set("CH2", volts=3, amps=0.5)  # CH2's limit is 0.1 A
+    rig.sim.panel_enable("CH1", False)
+    set_up(rig.sim, "CH2").panel_set("CH2", volts=3, amps=0.5)  # CH2's limit is 0.1 A
     with pytest.raises(ToolError, match=r"CH2: 0\.5 A is above its limit, 0\.1 A"):
         await call(rig, "output_on", on_args({"CH2": {"volts": 3.0, "amps": 0.5}}))
-    rig.sim.panel_set_vlimit("CH1", 4, True)  # a tighter cap on the 2230 rules
+    rig.sim.panel_enable("CH2", False)
+    set_up(rig.sim).panel_set_vlimit("CH1", 4, True)  # a tighter cap on the 2230 rules
     with pytest.raises(
         ToolError, match=r"CH1: 5 V is above its cap on the 2230, 4\.0 V"
     ):
@@ -507,7 +505,7 @@ async def test_output_on_refuses_an_unknown_state_or_cap(make_rig):
         ),
         (
             "CHANNEL:OUTPUT?",
-            "CH1's state couldn't be read (OUTPUT:ENABLE? 0, CHANNEL:OUTPUT? unreadable)",
+            "CH1's state couldn't be read (OUTPUT:ENABLE? 1, CHANNEL:OUTPUT? unreadable)",
         ),
         ("VOLTAGE:LIMIT?", "CH1's cap couldn't be read"),
         (
@@ -555,12 +553,9 @@ async def test_timers_set_and_verified_before_master_on(make_rig, unit_config, l
             for i, t in enumerate(server)
             if t.channel == ch and t.field == "timer_delay" and t.new == TIMER_S
         ]
-        enabled = [
-            i for i, t in enumerate(server) if t.channel == ch and t.field == "enabled"
-        ]
+        enabled = rig.sim.channels[ch].enabled  # as the person set it
         assert timer_on and delay and enabled
-        assert max(timer_on + delay) < min(enabled)  # the timer is armed first
-        assert max(enabled) < master_on
+        assert max(timer_on + delay) < master_on
         assert rig.sim.channels[ch].timer_deadline == pytest.approx(
             rig.clock.now + TIMER_S, abs=5
         )
@@ -569,11 +564,10 @@ async def test_timers_set_and_verified_before_master_on(make_rig, unit_config, l
     sent = rig.sent_since(mark)
     on = sent.index("OUTPUT ON")
     timers = [i for i, m in enumerate(sent[:on]) if m == "OUTPUT:TIMER ON"]
-    enabling = [i for i, m in enumerate(sent[:on]) if m == "OUTPUT:ENABLE 1"]
-    for timer, enable in zip(timers, enabling, strict=True):
-        between = sent[timer:enable]
+    for timer, end in zip(timers, [*timers[1:], on], strict=True):
+        between = sent[timer:end]
         assert "OUTPUT:TIMER?" in between and "OUTPUT:TIMER:DELAY?" in between
-        assert between[-1] == "OUTPUT?"  # the master read off just before the enable
+    assert not any(m.startswith("OUTPUT:ENABLE ") for m in sent)
     assert sent[:on].count("OUTPUT:TIMER ON") == 2
     assert sent[:on].count("OUTPUT:TIMER:DELAY 3600") == 2
 
@@ -618,7 +612,7 @@ async def test_output_on_floors_a_sub_millivolt_limits_cap(make_rig, unit_config
     the limit, before the master goes on."""
     rig = make_rig(unit=base.sub_millivolt_unit(unit_config))
     await rig.initialize()
-    rig.sim.panel_set("CH1", volts=5, amps=0.2)
+    set_up(rig.sim).panel_set("CH1", volts=5, amps=0.2)
     rig.sim.panel_set_vlimit("CH1", 5.001, True)
     mark = len(rig.sim.received)
     await call(rig, "output_on", on_args(CH1_5V))
@@ -636,7 +630,7 @@ async def test_output_on_installs_a_cap_connect_skipped(make_rig):
     await rig.initialize()
     assert rig.sim.channels["CH1"].vlimit_on is False
     assert any(n.startswith("CH1's cap couldn't be read") for n in rig.state.notices)
-    rig.sim.panel_set("CH1", volts=5, amps=0.2)
+    set_up(rig.sim).panel_set("CH1", volts=5, amps=0.2)
     await call(rig, "output_on", on_args(CH1_5V))
     assert (rig.sim.channels["CH1"].vlimit, rig.sim.channels["CH1"].vlimit_on) == (
         12.0,
@@ -689,7 +683,7 @@ async def test_wrong_selection_with_matching_values_refused(make_rig):
 
 @pytest.mark.parametrize(
     "prefix",
-    ["OUTPUT:ENABLE ", "OUTPUT:TIMER ", "OUTPUT:TIMER:DELAY ", "VOLTAGE:LIMIT "],
+    ["OUTPUT:TIMER ", "OUTPUT:TIMER:DELAY ", "VOLTAGE:LIMIT "],
 )
 async def test_ignored_preparation_write_refuses(make_rig, prefix):
     rig = await ready(make_rig)
@@ -700,7 +694,7 @@ async def test_ignored_preparation_write_refuses(make_rig, prefix):
         await call(rig, "output_on", on_args(CH1_5V))
     assert "OUTPUT ON" not in rig.sim.received
     assert rig.sim.master is False
-    assert enables(rig) == ALL_DISABLED  # ruling R38
+    assert not server_writes(rig, ("enabled",))
     assert ops(rig) == []
     assert rig.state.health is Health.OK
     assert_back_in_local(rig)
@@ -718,49 +712,27 @@ async def test_error_before_master_on_refuses(make_rig, prefix):
     assert READ_OFF in str(e.value)
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
-    assert put_back(rig, "CH1")  # ruling R38
-    assert enables(rig) == ALL_DISABLED
+    assert not server_writes(rig, ("enabled",))
 
 
-@pytest.mark.parametrize(
-    ("panel", "starts"),
-    [("press", "the master is on"), ("garble", "the master couldn't be read")],
-)
-async def test_master_reread_before_each_enable(make_rig, panel, starts):
-    # As configure does (Task 15, Minor 3): had the front panel turned the master on
-    # during the preparation, the enable would turn the channel on before the
-    # commit, so OUTPUT? is read again just before each enable. The timer is armed
-    # before it (review round 1), so a channel enabled is never without one.
-    rig = await ready(make_rig)
-    release = rig.hold_next("OUTPUT:TIMER:DELAY ")
-    task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER:DELAY 3600"])
-    if panel == "press":
-        rig.sim.panel_press_output()
-    else:
-        rig.sim.garble_next("OUTPUT?")  # the read just before the enable
-    release.set()
-    with pytest.raises(ToolError) as e:
-        await task
-    assert str(e.value).startswith(starts)
-    assert "OUTPUT:ENABLE 1" not in rig.sim.received
-    assert enables(rig) == ALL_DISABLED
-    assert rig.sim.live() == set()
-    assert "OUTPUT ON" not in rig.sim.received
-    assert ops(rig) == []
-
-
-async def test_change_during_preparation_refused_at_the_recheck(make_rig):
-    # Brief step 8: the whole transition is checked again after the preparation.
+@pytest.mark.parametrize("change", ["setpoint", "enable"])
+async def test_change_during_preparation_refused_at_the_recheck(make_rig, change):
+    # The whole transition is checked again after the preparation.
     rig = await ready(make_rig)
     release = rig.hold_next("OUTPUT:TIMER ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
-    rig.sim.panel_set("CH1", volts=6)
+    now = {"CH1": {"volts": 5.0, "amps": 0.2}}
+    if change == "setpoint":
+        rig.sim.panel_set("CH1", volts=6)
+        now["CH1"]["volts"] = 6.0
+    else:
+        set_up(rig.sim, "CH2")
+        now["CH2"] = {"volts": 1.0, "amps": 0.1}
     release.set()
     with pytest.raises(ToolError) as e:
         await task
-    assert expect_text({"CH1": {"volts": 6.0, "amps": 0.2}}) in str(e.value)
+    assert expect_text(now) in str(e.value)
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
 
@@ -771,7 +743,7 @@ async def test_output_on_quotes_the_combine_recheck(make_rig, monkeypatch):
     handle = rig.sim.handle
 
     def change_mode_for_recheck(message: bytes) -> None:
-        if message == b"INSTRUMENT:COMBINE?\n" and "OUTPUT:ENABLE 1" in rig.sent_since(
+        if message == b"INSTRUMENT:COMBINE?\n" and "OUTPUT:TIMER ON" in rig.sent_since(
             mark
         ):
             rig.sim.panel_combine("SERIES")
@@ -794,14 +766,14 @@ async def test_output_on_quotes_the_combine_recheck(make_rig, monkeypatch):
 
 @pytest.mark.parametrize("master", ["off", "on", "unreadable"])
 async def test_a_refusal_after_the_preparation_says_what_it_left(make_rig, master):
-    # Ruling R38: a stop before the commit puts back the enables this call made. The
-    # note and the next step say what the master last read, truthfully.
+    # A stop before the commit leaves the timers it set, and says so. It changed no
+    # enable. The next step says what the master last read.
     rig = await ready(make_rig)
     if master == "off":
-        rig.sim.error_on_next("OUTPUT:ENABLE 1", -200, "Execution error")  # step 7
-    release = rig.hold_next("OUTPUT:ENABLE 1")
+        rig.sim.error_on_next("OUTPUT:TIMER ON", -200, "Execution error")  # step 7
+    release = rig.hold_next("OUTPUT:TIMER ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
     if master == "on":
         rig.sim.panel_press_output()  # CH1 is now live by the panel's hand
     elif master == "unreadable":
@@ -810,21 +782,17 @@ async def test_a_refusal_after_the_preparation_says_what_it_left(make_rig, maste
     with pytest.raises(ToolError) as e:
         await task
     text, notes = str(e.value), notes_of(e.value)
-    assert "CH1 before it stopped, and disabled it again" in notes
-    assert "output timer stays set to 3600 s (on)" in notes
-    assert "stayed off" not in notes
+    assert "begun setting CH1's output timer (3600 s, on)" in notes
+    assert "every enabled channel came on and stays on" in notes
     if master == "off":
-        assert READ_OFF in text and READ_OFF in notes
+        assert READ_OFF in text
     elif master == "on":
-        assert "the master read on" in text and "the master read on" in notes
-        assert "supply_output_off" in text and "supply_output_off" in notes
+        assert "the master is on" in text and "supply_output_off" in text
+        assert rig.sim.live() == {"CH1"}  # the person's own press stands
     else:
         assert "the master couldn't be read" in text
-        assert "the master couldn't be read" in notes
         assert "turned on during this call" not in text
-    assert put_back(rig, "CH1")
-    assert enables(rig) == ALL_DISABLED
-    assert rig.sim.live() == set()
+    assert not server_writes(rig, ("enabled",))
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
     assert_back_in_local(rig)
@@ -864,40 +832,10 @@ async def test_a_refused_cap_leaves_no_other_output_called_off(
     assert ops(rig) == []
 
 
-async def test_a_stop_after_the_master_was_turned_on_puts_back_the_enables(make_rig):
-    # CH1 is enabled, then the panel turns the master on during CH2's preparation:
-    # CH1 goes live by the panel's hand, and the stop disables it again.
-    rig = await ready_two(make_rig)
-    first = rig.hold_next("OUTPUT:ENABLE 1")  # CH1's
-    task = asyncio.create_task(call(rig, "output_on", on_args(TWO)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
-    second = rig.hold_next("OUTPUT:TIMER ON")  # the next is CH2's
-    first.set()
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
-    rig.sim.panel_press_output()
-    assert rig.sim.live() == {"CH1"}
-    second.set()
-    with pytest.raises(ToolError) as e:
-        await task
-    assert str(e.value).startswith("the master is on")
-    notes = notes_of(e.value)
-    assert "CH1 before it stopped, and disabled it again" in notes
-    assert "the master read on" in notes and "supply_output_off" in notes
-    assert put_back(rig, "CH1")
-    assert enables(rig) == ALL_DISABLED
-    assert rig.sim.live() == set()
-    assert rig.sim.received.count("OUTPUT:ENABLE 1") == 1  # CH2 never enabled
-    assert ops(rig) == []
-
-
-@pytest.mark.parametrize("stopped", ["enabling", "committed"])
-async def test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back(
-    make_rig, monkeypatch, stopped
-):
-    # Ruling R38 (review probe H): a stop overtakes an output_on that is enabling its
-    # channel, or that has committed and not yet sent OUTPUT ON. It sends nothing more
-    # but the put-back, which the stop doesn't refuse, so a later press of the panel's
-    # Output key lights nothing.
+@pytest.mark.parametrize("stopped", ["preparing", "committed"])
+async def test_a_stop_refuses_a_stale_output_on(make_rig, monkeypatch, stopped):
+    # A stop overtakes an output_on that is setting its timer, or that has committed
+    # and not yet sent OUTPUT ON. It sends nothing more that writes.
     rig = await ready(make_rig)
     commit = rig.worker._commit
 
@@ -910,21 +848,32 @@ async def test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back(
         monkeypatch.setattr(rig.worker, "_commit", commit_then_a_stop)
         on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
     else:
-        release = rig.hold_next("OUTPUT:ENABLE 1")
+        release = rig.hold_next("OUTPUT:TIMER ON")
         on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-        await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+        await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
         rig.worker.begin_safe()
         release.set()
     with pytest.raises(Refused, match="a stop ran after this call was made"):
         await on
-    assert put_back(rig, "CH1")
-    assert enables(rig) == ALL_DISABLED
-    rig.sim.panel_press_output()
-    assert rig.sim.live() == set()
+    assert not server_writes(rig, ("enabled",))
     assert "OUTPUT ON" not in rig.sim.received
     assert [op["status"] for op in ops(rig)] == (
         ["failed"] if stopped == "committed" else []
     )
+
+
+async def test_a_stop_never_holds_up_a_configures_disable(make_rig):
+    rig = await ready_two(make_rig)
+    release = rig.hold_next("SYSTEM:REMOTE")  # before either of the disable's writes
+    changes = {"channels": {"CH1": {"enabled": False}, "CH2": {"volts": 2}}}
+    task = asyncio.create_task(call(rig, "configure", changes))
+    await wait_until(lambda: rig.sim.received[-1:] == ["SYSTEM:REMOTE"])
+    rig.worker.begin_safe()
+    release.set()
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
+        await task
+    assert rig.sim.channels["CH1"].enabled is False
+    assert rig.sim.channels["CH2"].volts == 3
 
 
 async def test_a_stopped_turn_on_names_the_timers_that_it_left_off(make_rig):
@@ -946,129 +895,50 @@ async def test_a_stopped_turn_on_names_the_timers_that_it_left_off(make_rig):
     assert "No output timer is on for CH1 now." in notes_of(e.value)
 
 
-async def test_a_put_back_that_fails_names_the_channel_left_enabled(make_rig):
-    rig = await ready(make_rig)
-    rig.sim.error_on_next("OUTPUT:ENABLE 1", -200, "Execution error")  # step 7
-    release = rig.hold_next("OUTPUT:ENABLE 1")
-    task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
-    rig.sim.garble_next("INSTRUMENT:SELECT?")  # the put-back's selection
-    release.set()
-    with pytest.raises(ToolError, match="Execution error"):
-        await task
-    notes = notes_of(e := task.exception())
-    assert isinstance(e, ToolError)
-    assert "CH1 is left enabled" in notes
-    assert "its output timer set to 3600 s (on)" in notes
-    assert "supply_configure" in notes
-    assert rig.sim.channels["CH1"].enabled is True
-    assert rig.sim.live() == set()
-    assert_back_in_local(rig)
-    # A put-back that doesn't take: its readback says so.
-    rig2 = await ready(make_rig)
-    rig2.sim.error_on_next("OUTPUT:ENABLE 1", -200, "Execution error")
-    rig2.sim.ignore_next("OUTPUT:ENABLE 0")
-    with pytest.raises(ToolError) as e2:
-        await call(rig2, "output_on", on_args(CH1_5V))
-    assert "CH1 is left enabled" in notes_of(e2.value)
-    assert "OUTPUT:ENABLE? read 1 after OUTPUT:ENABLE 0" in notes_of(e2.value)
-
-
 async def test_a_deadline_before_the_commit_leaves_a_note(make_rig):
-    # The put-back runs in the sequence, not in clean-up, so past the deadline its
-    # first command (the selection) is refused unsent and the channel is named. Its
-    # enable was never read back (the deadline refused that too), so "may be".
     rig = await ready(make_rig)
-    release = rig.hold_next("OUTPUT:ENABLE 1")
+    release = rig.hold_next("OUTPUT:TIMER ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
     rig.clock.now += k2230.SEQUENCE_S + 1
     release.set()
     with pytest.raises(DeadlineExceeded) as e:
         await task
-    assert "CH1 may be left enabled" in notes_of(e.value)
-    assert rig.sim.channels["CH1"].enabled is True
+    assert "begun setting CH1's output timer" in notes_of(e.value)
+    assert not server_writes(rig, ("enabled",))
     assert rig.sim.live() == set()
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
     assert_back_in_local(rig)
 
 
-async def test_an_ambiguous_enable_write_names_the_channel(make_rig):
-    # R39 (probe P1): the OUTPUT:ENABLE 1 bytes reach the 2230 but the write is
-    # ambiguous. The channel was recorded before the send, so the stop's note names
-    # it as possibly left enabled. R67 recovery reads back what really happened.
+@pytest.mark.parametrize(
+    ("panel", "starts"),
+    [("press", "the master is on"), ("garble", "the master couldn't be read")],
+)
+async def test_the_master_is_read_before_each_timer_write(make_rig, panel, starts):
+    # The panel's Output key is pressed during the preparation, before CH1's timer
+    # writes: OUTPUT? is read just before them, so they never reach a live channel.
     rig = await ready(make_rig)
-    transport = rig.worker._transport
-    send = transport.send
-
-    def ambiguous_enable(command, deadline):
-        send(command, deadline)
-        if command == "OUTPUT:ENABLE 1":
-            raise transport._ambiguous("write", "the write timed out after its bytes")
-
-    transport.send = ambiguous_enable
-    with pytest.raises(AmbiguousIO) as e:
-        await call(rig, "output_on", on_args(CH1_5V))
-    notes = notes_of(e.value)
-    assert "CH1 may be left enabled" in notes
-    assert "the transport needs recovery after ambiguous I/O" in notes
-    assert rig.state.health is Health.OK
-    assert rig.sim.clears == 1
-    assert rig.state.snapshot["channels"]["CH1"]["enabled"] is True
-    assert rig.sim.received.count("OUTPUT:ENABLE 1") == 1
-    assert rig.sim.live() == set()
-    assert ops(rig) == []
-
-
-async def test_a_lost_put_back_readback_says_may_be(make_rig):
-    # R39 (probe P4): OUTPUT:ENABLE 0 is sent and takes effect, but its readback is
-    # lost: "may be left enabled", never "is".
-    rig = await ready(make_rig)
-    # Step 7's refusal, with an error that isn't local mode's -200: since ruling R73
-    # a -200 after the remote proof withdraws R67's evidence, and the lost readback
-    # would then quarantine rather than clear.
-    rig.sim.error_on_next("OUTPUT:ENABLE 1", -222, "Data out of range")
-    release = rig.hold_next("OUTPUT:ENABLE 0")
-    task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 0"])
-    rig.sim.ignore_next("OUTPUT:ENABLE?")  # the put-back's readback wedges
-    release.set()
-    with pytest.raises(ToolError, match="Data out of range") as e:
-        await task
-    notes = notes_of(e.value)
-    assert "CH1 may be left enabled" in notes
-    assert "CH1 is left enabled" not in notes
-    assert rig.sim.channels["CH1"].enabled is False  # it had taken effect
-    assert rig.state.health is Health.OK
-    assert rig.sim.clears == 1
-    assert rig.state.snapshot["channels"]["CH1"]["enabled"] is False
-
-
-async def test_the_master_is_read_before_each_timer_write(make_rig):
-    # R39 (probe P2): CH1 was enabled before the call, and the panel's Output key is
-    # pressed during the preparation, before CH1's timer writes: OUTPUT? is read just
-    # before them, so they never reach a live channel before the commit.
-    rig = await ready(make_rig)
-    rig.sim.panel_enable("CH1", True)
     rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due, before CH1's
     release = rig.hold_next("VOLTAGE:LIMIT:STATE ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
     await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE:LIMIT:STATE ON"])
     rig.sim.transitions.clear()
-    rig.sim.panel_press_output()  # CH1 is live by the panel's hand
+    if panel == "press":
+        rig.sim.panel_press_output()  # CH1 is live by the panel's hand
+    else:
+        rig.sim.garble_next("OUTPUT?")
     release.set()
     with pytest.raises(ToolError) as e:
         await task
     text = str(e.value)
-    assert text.startswith("the master is on")
+    assert text.startswith(starts)
     assert "just before CH1's output timer was to be set" in text
     assert "its timer wasn't written" in text
-    assert "CH1 was enabled before this call, so it may be live" in text
-    assert "wasn't enabled" not in text
+    assert "CH1 is enabled, so it may be live" in text
     assert not server_writes(rig, ("timer_on", "timer_delay", "enabled"))
     assert "OUTPUT:TIMER:DELAY 3600" not in rig.sim.received
-    assert rig.sim.channels["CH1"].enabled is True  # the user's own; not put back
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
 
@@ -1127,15 +997,14 @@ async def test_a_failed_outcome_with_the_master_on(make_rig):
         ("OUTPUT:TIMER:DELAY?", CH1_5V, False, "before"),
         # During the preparations, and after the last one: first seen at the commit.
         ("OUTPUT:TIMER ON", CH1_5V, False, "commit"),
-        ("OUTPUT:ENABLE 1", CH1_5V, False, "commit"),
-        # CH1's enable, with CH2 to come: first seen at the boundary before CH2.
-        ("OUTPUT:ENABLE 1", TWO, False, "boundary"),
+        # CH1's timer, with CH2 to come: first seen at the boundary before CH2.
+        ("OUTPUT:TIMER ON", TWO, False, "boundary"),
         # Just after the commit: the sequence runs on and its outcome is journaled.
         ("OUTPUT ON", CH1_5V, True, "after"),
     ],
 )
 async def test_cancel_at_each_boundary(make_rig, held, expect, committed, seen):
-    rig = await ready_two(make_rig)
+    rig = await (ready_two if expect is TWO else ready)(make_rig)
     rig.sim.panel_set_vlimit("CH1", 30, False)  # a cap write is due
     start = len(rig.sim.received)
     release = rig.hold_next(held)
@@ -1158,7 +1027,7 @@ async def test_cancel_at_each_boundary(make_rig, held, expect, committed, seen):
         assert journal == []
         assert rig.journal.incomplete() == []
         assert rig.sim.live() == set()
-        assert enables(rig) == ALL_DISABLED  # ruling R38
+        assert not server_writes(rig, ("enabled",))
         # Where it was first seen: step 8 starts with INSTRUMENT:COMBINE?.
         assert ("INSTRUMENT:COMBINE?" in after) is (seen == "commit")
         if seen == "before":
@@ -1173,8 +1042,6 @@ async def test_cancel_at_each_boundary(make_rig, held, expect, committed, seen):
                 )
                 for m in rig.sent_since(start)
             )
-        else:
-            assert put_back(rig, "CH1")
         if seen == "boundary":
             assert rig.sim.received.count("OUTPUT:TIMER ON") == 1  # CH2 untouched
             assert rig.sim.channels["CH2"].timer_on is False

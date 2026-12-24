@@ -24,7 +24,7 @@ pytestmark = pytest.mark.anyio
 bench = test_capture.bench
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-CH1 = {"channels": {"CH1": {"volts": 2.5, "amps": 0.05}}}
+CH1 = {"channels": {"CH1": {"volts": 2.5, "amps": 0.05, "enabled": True}}}
 # The verdict on a trigger before the stimulus (Design 5.4): when the trigger came,
 # how long before the stimulus, and that the record doesn't show it.
 TIMELINE = re.compile(

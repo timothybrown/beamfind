@@ -18,7 +18,7 @@ import anyio
 import anyio.to_thread
 import pytest
 import test_server as srv
-from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
+from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config, set_up
 
 from beamfind import daemon
 from beamfind.app import App
@@ -54,6 +54,7 @@ def bench_on(config, layout=LAYOUT_2230):
         unit = make_unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
         config = config.model_copy(update={"units": {"supply": unit}})
         sim = Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, model="2220-30-1")
+        set_up(sim)
     else:
         sim = srv.sim_on(clock)
 
@@ -306,6 +307,7 @@ async def test_idle_keeps_on_read_after_takeover(panel):
 
 async def test_idle_sees_a_panel_turn_on_after_status(panel):
     app, _, sim = panel
+    sim.panel_enable("CH1", False)
     sim.panel_enable("CH2", True)
     sim.panel_press_output()
     assert sim.live() == {"CH2"}
