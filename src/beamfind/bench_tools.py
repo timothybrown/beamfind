@@ -127,6 +127,7 @@ from beamfind.transports.discovery import DiscoveryError
 from beamfind.words import listed
 from beamfind.workers import (
     NEXT_STEPS,
+    NO_GRANT,
     Authority,
     Cancelled,
     Health,
@@ -1710,6 +1711,12 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
                 f"bench_arm: {unit} wasn't identified, so nothing was granted; {ENDED}"
             )
             raise
+        if app.workers[unit].unconfirmed:  # known now, and nothing more is asked of it
+            refused = Refused(
+                f"bench_arm refused: {NO_GRANT.format(unit)}. Nothing was granted, and"
+                f" {ENDED}"
+            )
+            raise _notes_first(refused, _connection_notes(app, generations))
     # The notes pending for each unit's connection's first result (the 2220/2230
     # design, §11): an identify item's result is only a generation, so the worker
     # leaves them pending, and this call's result or refusal carries them. Each is
@@ -1838,6 +1845,8 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
     if getattr(inner_args, "timer_s", None) == NO_TIMER:
         # Fix round 2 (Sol 1): before the tool runs, so nothing reaches the unit.
         raise Refused(f"{spec.name}: {NO_TIMER_UNDER_GRANT}")
+    if app.workers[spec.unit].unconfirmed:
+        raise Refused(NO_GRANT.format(spec.unit))
     session = call.session
     grant = app.arming.active(session.token)
     if grant is None:

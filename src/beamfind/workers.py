@@ -229,6 +229,11 @@ _TAKEOVER_NOTICES = (TAKEN_BACK, TREATED_AS_TAKEN_BACK)
 # How the untested notice begins (``Driver.untested``): one stands at a time, for the
 # identity accepted on the connection.
 UNTESTED = "Not yet checked on a bench:"
+# Why no arming grant covers an instrument that nobody has confirmed.
+NO_GRANT = (
+    "{}'s commands come from its manual and nobody has confirmed them, so no arming grant"
+    " covers it. Call its tools directly, and the user approves each turn-on"
+)
 # Builder's number: how often an idle worker asks whether a unit it left in remote is
 # still held.
 HAND_BACK_POLL_S = 5.0

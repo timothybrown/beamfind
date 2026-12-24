@@ -329,3 +329,32 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
         later = await edit(client, "new2", before=line[0], after=line[1])
         assert edited(later)["changes"] == ["unconfirmed: (absent) → true"]
     assert [sim.received for sim in sims] == [[b"*IDN?\n"]] * 2
+
+
+async def test_no_grant_covers_it_whenever_it_was_given(tmp_path, monkeypatch):
+    levels = {"CH1": {"high": 0.6, "low": -0.6}}
+    async with acme_bench(tmp_path, monkeypatch, cls=Confirmed) as b:
+        edited(await b.call("acme_configure", channel="CH1", amplitude=1))
+        preview = edited(await b.call("acme_preview_output_on", grant=levels))
+        arm = {"envelope": {"acme": levels}, "minutes": 10, "label": "a sweep"}
+        arm["notes"] = preview["grant_notes"]
+        edited(await b.call("bench_arm", **arm))
+        turn_on = {"channels": ["CH1"], "envelope": levels, "timer_s": 60}
+        preview = edited(await b.call("acme_preview_output_on", **turn_on))
+        call = {"tool": "acme_output_on", "arguments": preview["arguments"]}
+        # The grant stands, and the armed call itself finds the new firmware.
+        await new_firmware(b, "same connection")
+        armed = await b.call("bench_armed_call", **call)
+        assert armed.is_error and "no arming grant covers it" in text(armed), text(
+            armed
+        )
+        assert not any(m.startswith("OUTPut1 ON") for m in b.tap.received)
+        # Now it's known, so neither tool asks the instrument for more than its name.
+        b.sim.gone = True
+        await b.call("acme_status")
+        b.sim.gone = False
+        mark = len(b.tap.received)
+        for tool, arguments in (("bench_armed_call", call), ("bench_arm", arm)):
+            refused = await b.call(tool, **arguments)
+            assert "no arming grant covers it" in text(refused), text(refused)
+        assert b.tap.received[mark:] == ["*IDN?"] and not b.app.arming.snapshot()

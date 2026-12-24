@@ -214,8 +214,8 @@ async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True):
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
 
-        async def call(tool, **arguments):
-            result = await client.call_tool(tool, arguments)
+        async def call(name, /, **arguments):
+            result = await client.call_tool(name, arguments)
             await settle(app)
             return result
 

@@ -210,6 +210,7 @@ from beamfind.transports.usbtmc import (
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
+    NO_GRANT,
     TAKEN_BACK,
     Authority,
     Health,
@@ -1486,7 +1487,8 @@ class App:
         (``ceilings``: a "none" is the channel's rating; a generator's value is a
         signed range, inside its signed limits, bounds included), and an armed
         call's grant covers them on this connection generation, with its output timer
-        (``timer_s``) ending within the grant (ruling R76, D2(a)). First, on every
+        (``timer_s``) ending within the grant (ruling R76, D2(a)). No grant covers an
+        instrument that nobody has confirmed, whenever it was given. First, on every
         route: never for a unit an edit removed from the bench file, or gave another
         serial (``retiring``). In memory only."""
         if unit in self.retiring:
@@ -1554,6 +1556,9 @@ class App:
                         f" file's limit of {most:g} {symbol}"
                     )
         if route == "arming":
+            worker = self.workers.get(unit)
+            if worker is not None and worker.unconfirmed:
+                raise Refused(NO_GRANT.format(unit))
             if effect is not Effect.ENERGIZE:
                 # A grant covers energizing actions only: never a destructive one,
                 # whatever tool asks (bench_armed_call refuses those first).
