@@ -185,6 +185,7 @@ async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True):
     monkeypatch.setattr(app_module, "load_drivers", lambda drivers_dir: drivers)
     clock = FakeClock()
     sim = SimAcme(clock=clock.monotonic, firmware=FIRMWARE)
+    sim.errors.clear()  # it's been on a while
     tap = DeviceTap(sim)
     given = "unconfirmed = true\n" if line else ""
     path = write_bench(tmp_path, ENTRY.format(line=given))

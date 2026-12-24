@@ -175,3 +175,15 @@ async def test_only_what_the_manual_gives_for_that_model_goes_out(
             found = await b.call("command_search", instrument="acme", query=query)
             forms = found.structured_content["hits"][0]["forms"]
             assert {form["backing"] for form in forms} == {backing}
+
+
+async def test_beamfind_by_itself_only_asks_who_it_is_and_reads_its_outputs(
+    tmp_path, monkeypatch
+):
+    """The rest of what a connection needs waits for somebody's first call."""
+    async with acme_bench(tmp_path, monkeypatch) as b:
+        assert b.tap.received == ["*IDN?", *OUTPUTS]
+        assert (await idle_answer(b.app, drain=False))["idle"]
+        assert b.tap.received[3:] == OUTPUTS
+        edited(await b.call("acme_status"))
+        assert b.tap.received[5] == "SYSTem:KLOCk?"  # the generator's set-up

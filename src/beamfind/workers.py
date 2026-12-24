@@ -3248,7 +3248,8 @@ class InstrumentWorker:
             # Only now is its firmware known, which may be new since a power cycle.
             ctx._stage = "start"
             self._check_accepted(item)
-            if connect and not self._on_connect_done and self._accepted_by_user:
+            connect = connect and self._accepted_by_user and not self._unattended(item)
+            if connect and not self._on_connect_done:
                 self._connect(item, ctx)
         ctx.deadline = self._clock() + item.deadline_s
         ctx._window = None
@@ -3266,6 +3267,15 @@ class InstrumentWorker:
         raise Refused(
             f"{self.unit.name} is {self.state.identity.named}. {self._way_to_accept()}"
         )
+
+    def _unattended(self, item: _Item) -> bool:
+        """Whether Beamfind does this by itself on an instrument that nobody has
+        confirmed. It then only asks who it is and reads its outputs: what else a
+        connection needs waits for somebody's call, which can name what failed. A stop
+        that is due isn't held back."""
+        authority = item.authority
+        alone = authority.session is None and authority.route != "safe"
+        return alone and self.unconfirmed
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
@@ -3477,8 +3487,14 @@ class InstrumentWorker:
         return until, limit
 
     def _startup(self, ctx: SequenceContext) -> None:
-        """Start-up's own sequence: once opened, identified and connected, a snapshot."""
-        snapshot = self._driver.snapshot(ctx)
+        """Start-up's own sequence: once opened, identified and connected, a snapshot.
+        An instrument that nobody has confirmed gives only its outputs' states."""
+        read = self._driver.snapshot
+        if self._unattended(ctx._item):
+            read = self._driver.idle_read()
+            if read is None:  # it has no outputs
+                return
+        snapshot = read(ctx)
         self.state.snapshot = snapshot
         self.state.snapshot_at = time.time()
 
@@ -4475,6 +4491,8 @@ class InstrumentWorker:
         if transport is None or transport.poisoned or ctx._gone is not None:
             return None
         if ctx._skip_errors:  # the sequence asked (skip_error_collection)
+            return None
+        if self._unattended(ctx._item):
             return None
         if ctx._identity_delegated and error is not None:
             return None
