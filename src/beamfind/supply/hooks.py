@@ -15,6 +15,10 @@ from beamfind.workers import SequenceContext
 
 
 class SupplyHooks(ABC):
+    # True while an approved, committed turn-on sends what the family's ``check_wire``
+    # refuses at any other time: an ON and everything that changes a shutoff.
+    energizing: bool = False
+
     @abstractmethod
     def rated(self, output: str) -> Rated:
         """The output's ratings and steps on ``self.row``, the model identified last.
@@ -31,6 +35,10 @@ class SupplyHooks(ABC):
     @abstractmethod
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
         """Send OFF for all of these outputs, and nothing else."""
+
+    @abstractmethod
+    def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        """Send ON for all of these outputs, in this order, and nothing else."""
 
     @abstractmethod
     def read_setpoints(
@@ -52,6 +60,17 @@ class SupplyHooks(ABC):
         """The supply's own shutoffs on this output's volts and amps. A supply without
         one leaves it out."""
         return {}
+
+    def write_trip(
+        self, ctx: SequenceContext, output: str, quantity: Quantity, level: float
+    ) -> None:
+        """Set one of the shutoffs that ``read_trips`` gives to this level, then switch
+        it on. The caller reads it back."""
+        raise NotImplementedError
+
+    def clear_trip(self, ctx: SequenceContext, output: str, quantity: Quantity) -> None:
+        """Clear one that tripped, by a command that leaves the output off."""
+        raise NotImplementedError
 
     @abstractmethod
     def movers(

@@ -2,8 +2,8 @@
 
 Nobody on the project owns one. Every command is from Rigol's DP800 Programming Guide,
 PGH03109-1110 (DP800 PG), and what holds at the panel from its DP800 User's Guide,
-UGH04109-1110 (DP800 UG). The module's name keeps the loader from offering the driver,
-which can't turn an output on yet."""
+UGH04109-1110 (DP800 UG). The module's name keeps the loader from offering the driver
+until setup and the guides know it."""
 
 import re
 from collections.abc import Mapping, Sequence
@@ -13,6 +13,7 @@ from typing import Any, Final
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import render
+from beamfind.effects import Effect
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.supply.driver import SupplyDriver
 from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
@@ -115,8 +116,12 @@ class RigolDP800(SupplyDriver):
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         """What a set or a query names that this supply lacks. The catalog's pages
-        can't say so for a set, nor for an option."""
+        can't say so for a set, nor for an option. An OFF always passes, and nothing else
+        that can energize does but for an approved turn-on."""
         self._sent = form, args
+        off = form.wire == ":OUTPut" and args.get("state") is False
+        if form.effect is Effect.ENERGIZE and not (off or self.energizing):
+            raise ToolError(f"Only {self.unit.name}_output_on sends {form.wire}.")
         if self.row is None:
             return  # only *IDN? goes out
         problem = None
@@ -194,6 +199,10 @@ class RigolDP800(SupplyDriver):
         for output in outputs:
             ctx.send("output.state", {"channel": output, "state": False})
 
+    def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        for output in outputs:
+            ctx.send("output.state", {"channel": output, "state": True})
+
     def read_setpoints(
         self, ctx: SequenceContext, output: str
     ) -> tuple[float | None, float | None]:
@@ -225,6 +234,18 @@ class RigolDP800(SupplyDriver):
                 level and float(level[1]), on, tripped and tripped[0] == "YES"
             )
         return found
+
+    def write_trip(
+        self, ctx: SequenceContext, output: str, quantity: Quantity, level: float
+    ) -> None:
+        entry = f"output.{_TRIPS[quantity]}"
+        ctx.send(f"{entry}.level", {"channel": output, quantity: level})
+        ctx.send(f"{entry}.state", {"channel": output, "state": True})
+
+    def clear_trip(self, ctx: SequenceContext, output: str, quantity: Quantity) -> None:
+        """Never the ``:SOURce`` spelling, which also turns the output on. This one may
+        leave the output blocked (DP800 PG pp. 2-55, 2-59, 2-86, 2-93)."""
+        ctx.send(f"output.{_TRIPS[quantity]}.clear", {"channel": output})
 
     # What can change an output by itself
 

@@ -3752,6 +3752,44 @@ MUTANTS = (
         ),
         "assert found.error and name in found.text, (name, how, found.text)",
     ),
+    Mutant(
+        "SUPPLY_CLEAR_UNSAID",
+        "a shutoff that tripped is cleared, and the prompt doesn't name it",
+        None,
+        (
+            (
+                "src/beamfind/supply/approval.py",
+                "            if one.trips[quantity].tripped:\n",
+                "            if False:\n",
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_rigol_dp.py"
+                "::test_conformance[a_trip_is_cleared_only_if_the_prompt_said_so]"
+            ),
+        ),
+        "assert found.error and not r.sets(found.sent), found.text",
+    ),
+    Mutant(
+        "SUPPLY_FUSE_LOOSENED",
+        "a turn-on loosens a shutoff that somebody set tighter at the panel",
+        None,
+        (
+            (
+                "src/beamfind/supply/approval.py",
+                'stays = cap is None or (now.on == "on" and now.level <= cap)\n',
+                "stays = cap is None\n",
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_rigol_dp.py::test_conformance"
+                "[its_own_shutoffs_are_set_before_an_on_and_never_loosened]"
+            ),
+        ),
+        "assert r.sets(found.sent) == [*all_of_it[:2], fill(a.on)]",
+    ),
 )
 
 # Exact tests judge the guards, so they would stay green if a machine stopped reaching

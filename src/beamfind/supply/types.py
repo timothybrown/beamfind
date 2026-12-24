@@ -133,6 +133,16 @@ class OutputOnArgs(ToolInput):
     notes: list[str] = Field(description="Copy exactly from the preview")
 
 
+class OutputOnResult(ToolResult):
+    """The notes say first which outputs came on, if not all of them did."""
+
+    op_id: str
+    outputs: dict[str, OutputState] = Field(description="Every output, as read after")
+    measured: dict[str, Measured]
+    timer_s: float | Literal["none"]
+    deadline: str | None = Field(description="When Beamfind tries to turn them off")
+
+
 class PreviewOnArgs(ToolInput):
     channels: Channels
     timer_s: TimerSeconds | None = Field(

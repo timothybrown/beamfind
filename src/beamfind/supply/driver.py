@@ -4,13 +4,16 @@ supplies the commands (``SupplyHooks``).
 Each output has one switch, and somebody can press its key at any moment. So a reading
 covers every output or leaves the others unknown, and off is only what read off."""
 
+import json
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
 from decimal import Decimal
+from itertools import chain
 from pathlib import Path
 from typing import Any, ClassVar
 
+from beamfind.approval_text import checked_text_problem
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
@@ -30,11 +33,30 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
+from beamfind.limit_changes import FailedRaise
 from beamfind.limits import NONE, ChannelPolicy, LimitsError
 from beamfind.output import readings as output_readings
-from beamfind.service_timer import OffMark, TimerBook, TimerHooks
-from beamfind.supply.approval import Ready, exact, ranges, shown, turn_on_notes
-from beamfind.supply.high_voltage import crosses, high_voltage_text
+from beamfind.output.approved import ApprovedChange
+from beamfind.service_timer import (
+    OffMark,
+    TimerBook,
+    TimerHooks,
+    _clock_text,
+)
+from beamfind.supply.approval import (
+    SHUTOFFS,
+    Ready,
+    exact,
+    ranges,
+    shown,
+    turn_on_notes,
+    turned_on_notes,
+)
+from beamfind.supply.high_voltage import (
+    crosses,
+    high_voltage_refusal,
+    high_voltage_text,
+)
 from beamfind.supply.hooks import SupplyHooks
 from beamfind.supply.limits import (
     QUANTITIES,
@@ -50,17 +72,19 @@ from beamfind.supply.types import (
     ConfigureResult,
     Expect,
     OutputOnArgs,
+    OutputOnResult,
     OutputStatus,
     PreviewOnArgs,
     PreviewOnResult,
     Quantity,
     StatusArgs,
     SupplyStatus,
+    Trip,
 )
 from beamfind.supply.voltage import voltage_line, voltage_unread
-from beamfind.transports.base import AmbiguousIO
+from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
 from beamfind.words import listed
-from beamfind.workers import SequenceContext, TurnOffFirst, UnitState
+from beamfind.workers import Refused, SequenceContext, TurnOffFirst, UnitState
 
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
@@ -117,7 +141,7 @@ class SupplyDriver(SupplyHooks, Driver):
             raise TypeError("models must contain SupplyModelRow entries")
         if inherits(cls, Driver, "check_wire"):
             raise TypeError("implement check_wire, to refuse what a model lacks")
-        optional = ("restarters", "read_trips")
+        optional = ("restarters", "read_trips", "write_trip", "clear_trip")
         check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, *optional))
         check_kept(
             cls,
@@ -433,17 +457,17 @@ class SupplyDriver(SupplyHooks, Driver):
         )
 
     def _gave_way(self, what: str) -> ToolError:
-        unit, first = self.unit.name, "A turn-off went first"
-        views = {output: self.timer.view(output) for output in self.unit.limits}
-        if due := [
-            output for output, view in views.items() if view and view["overdue"]
-        ]:
-            first = f"{listed(due)}'s timer came due"
+        unit = self.unit.name
         return ToolError(
-            f"{first}, so this {what} of {unit} stopped.",
+            f"{self._went_first()}, so this {what} of {unit} stopped.",
             unit=unit,
             next_step=f"Once it has finished, call {unit}_status.",
         )
+
+    def _went_first(self) -> str:
+        views = {output: self.timer.view(output) for output in self.unit.limits}
+        due = [output for output, view in views.items() if view and view["overdue"]]
+        return f"{listed(due)}'s timer came due" if due else "A turn-off went first"
 
     @tool(name="configure", title="Set a supply output", effect=Effect.CONFIGURE)
     async def configure(
@@ -572,7 +596,12 @@ class SupplyDriver(SupplyHooks, Driver):
         answer so far was odd, since the link may then be a reply behind."""
         volts, amps = self.read_setpoints(ctx, output)
         trips = self.read_trips(ctx, output)
-        values = volts, amps, *(value for trip in trips.values() for value in trip)
+        self._refuse_unread(output, volts, amps, *chain(*trips.values()))
+        policy = self.policy(output)
+        caps = {quantity: self._cap(output, quantity, policy) for quantity in trips}
+        return Ready(output, volts, amps, trips, caps)
+
+    def _refuse_unread(self, output: str, *values: object) -> None:
         if self._odd is not None or None in values or "unknown" in values:
             why = self._odd or f"{output} couldn't all be read"
             raise ToolError(
@@ -580,9 +609,6 @@ class SupplyDriver(SupplyHooks, Driver):
                 unit=self.unit.name,
                 next_step="Try again.",
             )
-        policy = self.policy(output)
-        caps = {quantity: self._cap(output, quantity, policy) for quantity in trips}
-        return Ready(output, volts, amps, trips, caps)
 
     def _ready(self, ctx: SequenceContext, output: str) -> Ready:
         """An output as a turn-on needs it: off, and set to what may go on."""
@@ -678,6 +704,246 @@ class SupplyDriver(SupplyHooks, Driver):
             authority=call.authority,
             writes=False,
             deadline_s=READ_S,
+        )
+
+    @contextmanager
+    def _energizing(self, ctx: SequenceContext) -> Iterator[None]:
+        """Let the family send an ON or change a shutoff. The worker itself doesn't
+        refuse those to a call that never committed, so this does."""
+        if ctx.op_id is None:
+            raise Refused("An output is turned on only after the call's commit.")
+        self.energizing = True
+        try:
+            yield
+        finally:
+            self.energizing = False
+
+    def _check_approval(
+        self, ctx: SequenceContext, args: OutputOnArgs, found: Sequence[Ready]
+    ) -> None:
+        """Refuse a call whose text isn't what the supply holds now."""
+        now = self._approval(ctx, found, args.timer_s)
+        lines = json.dumps(now["notes"], ensure_ascii=False)
+        problem = high_voltage_refusal(
+            now["high_voltage"], args.high_voltage, armed=False
+        ) or checked_text_problem(
+            args.notes,
+            now["notes"],
+            mismatch=f"notes must be these lines, word for word: {lines}",
+        )
+        if args.expect != now["expect"]:
+            held = [
+                f"{o.output} at {shown(o.volts)} V, {shown(o.amps)} A" for o in found
+            ]
+            problem = f"The supply has {listed(held)}, not what expect says."
+        if problem:
+            raise ToolError(
+                f"Nothing was turned on. {problem}",
+                unit=self.unit.name,
+                next_step=f"Preview it again with {self.unit.name}_preview_output_on.",
+            )
+
+    def _output_on(
+        self, ctx: SequenceContext, args: OutputOnArgs, outputs: list[str]
+    ) -> OutputOnResult | FailedRaise:
+        """Read all that the approval depends on, commit, start the timer and switch on.
+        Everything gives way to a turn-off, the readings after the ON too."""
+        change = ApprovedChange(ctx, self.timer)
+        try:
+            with change, self._changing(ctx, outputs) as errors:
+                for text in errors:
+                    ctx.note(text)
+                found = [self._ready(ctx, output) for output in outputs]
+                self._check_approval(ctx, args, found)
+                detail = {
+                    **args.model_dump(exclude={"notes"}),
+                    "shutoffs": {one.output: one.after for one in found},
+                    "serial": ctx.unit.identity.serial,
+                }
+                values = {
+                    one.output: ChannelLimit(volts=one.volts, amps=one.amps)
+                    for one in found
+                }
+                plan = self.timer.plan(outputs, args.timer_s)
+                change.commit(plan, detail, values)
+                self._withdraw(ctx)
+                return self._switch_on(ctx, change, found)
+        except TurnOffFirst:
+            raise self._gave_way("turn-on") from None
+        except TransportError as error:
+            if change.op_id is not None:
+                way = f"{self.unit.name}_output_off"
+                error.add_note(f"{listed(outputs)} may be on. Use {way}.")
+            raise
+
+    def _set_shutoffs(self, ctx: SequenceContext, one: Ready, cleared: list) -> None:
+        """Set what has to change and read it back. Only then clear what has tripped, as
+        the cause should be gone by then (DP800 PG p. 2-55)."""
+        output, now, then = one.output, one.trips, one.after
+        kept = {q: trip._replace(tripped=now[q].tripped) for q, trip in then.items()}
+        if kept != now:
+            with self._energizing(ctx):
+                for quantity, trip in kept.items():
+                    if trip != now[quantity]:
+                        self.write_trip(ctx, output, quantity, trip.level)
+            self._check_trips(ctx, output, kept)
+        if then != kept:
+            with self._energizing(ctx), ctx.optional_io(cleared):
+                for quantity, trip in then.items():
+                    if trip != kept[quantity]:
+                        self.clear_trip(ctx, output, quantity)
+            self._check_trips(ctx, output, then)
+
+    def _check_trips(
+        self, ctx: SequenceContext, output: str, wanted: Mapping[Quantity, Trip]
+    ) -> None:
+        held = self.read_trips(ctx, output)
+        self._refuse_unread(output, *chain(*held.values()))
+        for quantity, trip in wanted.items():
+            if held[quantity] != trip:
+                name, unit, _ = SHUTOFFS[quantity]
+                now, should = (
+                    f"{shown(t.level)} {unit}, {t.on}{', tripped' if t.tripped else ''}"
+                    for t in (held[quantity], trip)
+                )
+                raise ToolError(
+                    f"{output}'s {name} reads {now}. It should be {should}."
+                )
+
+    def _switch_on(
+        self, ctx: SequenceContext, change: ApprovedChange, found: Sequence[Ready]
+    ) -> OutputOnResult | FailedRaise:
+        """After the commit: the shutoffs, one more look at each output, then the ONs
+        with nothing asked in between.
+
+        ``failed`` drops the timers, so it's only for a call that sent neither an ON nor
+        a clear: that a clear leaves the output off is one sentence in a manual."""
+        outputs, unit = [one.output for one in found], self.unit.name
+        cleared, sent, stopped = [], [], ""
+        try:
+            for one in found:
+                self._set_shutoffs(ctx, one, cleared)
+            for one in found:
+                live = self._read_one(ctx, one.output)
+                held = live, *self.read_setpoints(ctx, one.output)
+                self._refuse_unread(one.output, *held)
+                if held != ("off", one.volts, one.amps):
+                    raise ToolError(
+                        f"{one.output} isn't off and set as approved any more."
+                    )
+            stopped = change.stop_line(
+                "The timer's deadline passed.", "The service timer stopped."
+            )
+            if not stopped:
+                with self._energizing(ctx), ctx.optional_io(sent):
+                    self.send_on(ctx, outputs)
+        except TurnOffFirst:
+            stopped = f"{self._went_first()}."
+        except (Refused, DeadlineExceeded) as error:
+            stopped = f"{error}."
+        except ToolError as error:
+            stopped = error.what
+        if sent:
+            went = outputs[: len(sent)] if stopped else outputs
+            return self._read_after_on(ctx, change, outputs, went, stopped)
+        change.outcome("unknown" if cleared else "failed", {"reason": stopped})
+        what = f"Nothing was turned on. {stopped}"
+        if any(one.after != one.trips for one in found):
+            what += " The supply's own shutoffs may be set by now."
+        with suppress(TurnOffFirst):
+            # Unknown since the commit, and bench_status would go on saying so.
+            readings = {} if self._odd else self._read_outputs(ctx)
+            if on := [output for output in outputs if readings.get(output) == "on"]:
+                what += f" {listed(on)} reads on. Turn it off with {unit}_output_off."
+        way = f"{unit}_preview_output_on proposes a new call."
+        return FailedRaise(ToolError(what, unit=unit, next_step=way))
+
+    def _read_after_on(
+        self,
+        ctx: SequenceContext,
+        change: ApprovedChange,
+        outputs: list[str],
+        went: list[str],
+        stopped: str,
+    ) -> OutputOnResult | FailedRaise:
+        """Done only if every output reads on and no shutoff says that it tripped: no
+        guide says what the switch reads after a trip. ``went`` were sent an ON, and
+        ``stopped`` is why the rest weren't."""
+        unit, measured, tripped = self.unit.name, {}, {}
+        change.outcome("unknown", {"reason": stopped or "not read after the ON"})
+        try:
+            readings = self._read_outputs(ctx)
+            for output in outputs:
+                on = readings[output] == "on"
+                measured[output] = self.read_measured(ctx, output, on)
+                trips = self.read_trips(ctx, output)
+                tripped[output] = [
+                    SHUTOFFS[q][0] for q, t in trips.items() if t.tripped
+                ]
+        except TurnOffFirst:
+            what = (
+                f"{listed(went)} may be on. {self._went_first()}, so nothing was read."
+            )
+            way = f"Once it has finished, call {unit}_status."
+            return FailedRaise(ToolError(what, unit=unit, next_step=way))
+        on = [output for output in outputs if readings[output] == "on"]
+        doubt = stopped or self._odd or any(tripped.values())
+        # Done would also drop an earlier timer whose turn-off is waiting by now.
+        if on == outputs and not (doubt or ctx.turn_off_waiting):
+            change.outcome("done", {"outputs": readings})
+        owners = dict.fromkeys(on, change.op_id)
+        ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, **owners}
+        timer_s, wall = change.plan.timer_s, change.plan.deadline_wall
+        return OutputOnResult(
+            op_id=change.op_id,
+            outputs=readings,
+            measured=measured,
+            timer_s=timer_s,
+            deadline=None if wall is None else _clock_text(wall),
+            notes=turned_on_notes(
+                {output: readings[output] for output in outputs},
+                tripped,
+                stopped,
+                f"{unit}_output_off",
+                timed=wall is not None,
+            ),
+        )
+
+    async def _approved(self, call: CallContext, name: str, sequence: Callable) -> Any:
+        """Run a call that the user approved, and raise the failure if it returned one."""
+        unit = self.unit.name
+        result = await call.app.workers[unit].submit(
+            sequence,
+            label=f"{unit}_{name}",
+            authority=call.authority,
+            writes=True,
+            deadline_s=READ_S,
+        )
+        if isinstance(result, FailedRaise):
+            for note in result.notes:
+                result.error.add_note(note)
+            raise result.error
+        return result
+
+    @tool(
+        name="output_on",
+        title="Turn on supply outputs",
+        effect=Effect.ENERGIZE,
+        armable=False,
+    )
+    async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
+        """Turn on one or more of the supply's outputs, in the order given.
+        The user approves each call. Copy every argument from preview_output_on. Each
+        output must read off and hold what expect says. This first sets the supply's own
+        shutoffs where the bench file asks for them, but never loosens one, and clears
+        one that tripped if the notes say so. Beamfind starts any timer before that and
+        tries to turn the outputs off at the deadline, or when the service stops. Check
+        the notes: they say first if only some of them came on."""
+        outputs = self._named(args.channels)
+        if problem := self._timer_problem():
+            raise ToolError(problem, unit=self.unit.name)
+        return await self._approved(
+            call, "output_on", lambda ctx: self._output_on(ctx, args, outputs)
         )
 
     # The service timer

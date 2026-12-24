@@ -11,7 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Final
 
 from beamfind.catalog.scpi import _decimal as shown
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import OutputState, ToolError
 from beamfind.supply.limits import Rated
 from beamfind.supply.types import Quantity, Trip
 from beamfind.words import listed
@@ -165,3 +165,43 @@ def turn_on_notes(
         )
         comes = "follows at once,"
     return [*notes, *at_once, *tripped, " ".join(last)]
+
+
+def turned_on_notes(
+    readings: Mapping[str, OutputState],
+    tripped: Mapping[str, Sequence[str]],
+    stopped: str,
+    way_off: str,
+    *,
+    timed: bool,
+) -> list[str]:
+    """What to say after the ONs of these outputs, those that came on first if they
+    aren't all. ``stopped`` is why not every ON went out, and ``way_off`` the tool."""
+    notes = []
+    on = [output for output, live in readings.items() if live == "on"]
+    if on and len(on) < len(readings):
+        others = [output for output in readings if output not in on]
+        many, unread = len(on) > 1, "unknown" in readings.values()
+        what = "may be" if unread else "are not" if len(others) > 1 else "is not"
+        until = f"{'their timer' if many else 'its timer'} or " if timed else ""
+        notes.append(
+            f"{listed(on)} {'are' if many else 'is'} on, {listed(others)} {what}."
+            f" {listed(on)} {'stay' if many else 'stays'} on until {until}{way_off}."
+        )
+    if stopped:
+        notes.append(f"Not every ON went out. {stopped}")
+    for output, live in readings.items():
+        if live == "unknown":
+            notes.append(f"{output} reads unknown and may be on. Use {way_off}.")
+        elif tripped[output]:
+            still = "still reads off" if live == "off" else "reads on all the same"
+            notes.append(f"{output} {still}. Its {listed(tripped[output])} tripped.")
+        elif live == "off" and not stopped:
+            # DP800 UG pp. 2-4 and 2-57. A clear may leave a shutoff's block (DP800 PG
+            # pp. 2-55, 2-86), and no guide says that switching off and on ends it.
+            notes.append(
+                f"{output} still reads off. Its key was pressed, the supply is too hot,"
+                " its fan stopped, or an earlier shutoff still blocks it. Its display may"
+                " say which. Switching the supply off and on may clear it."
+            )
+    return notes

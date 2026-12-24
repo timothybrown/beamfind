@@ -151,6 +151,26 @@ ADAPTER = Adapter(
     ),
     shutoff=shutoff,
     trip=trip,
+    on=":OUTPut {ch},ON",
+    trips={
+        quantity: (
+            f":OUTPut:{name}:VALue {{ch}},",
+            f":OUTPut:{name} {{ch}},ON",
+            f":OUTPut:{name}:QUES? {{ch}}",
+            f":OUTPut:{name}:CLEAR {{ch}}",
+        )
+        for quantity, name in {"volts": "OVP", "amps": "OCP"}.items()
+    },
+    framing=":INSTrument:NSELect ",
+    overload=lambda sim: (
+        sim.panel_set_protection("CH1", "OCP", on=True, level="0.1"),
+        sim.set_load("CH1", 20),
+    ),
+    no_load=lambda sim: (
+        sim.panel_set_protection("CH1", "OCP", on=False),
+        sim.set_load("CH1", None),
+    ),
+    clears_only_the_label=lambda sim, yes: setattr(sim, "label_only_clear", yes),
     late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
     not_asked="A trigger input, if it has any, couldn't be read",
     is_remote=lambda sim: sim.remote,
@@ -221,6 +241,7 @@ async def test_only_the_pair_waits_for_what_moves_it(tmp_path, monkeypatch):
     """Tracking and the sync reach CH1 and CH2, and never CH3."""
     async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
         for name in ADAPTER.pair_only:
+            r.sim.panel_set("CH3", amps="1")
             switch, _ = MOVERS[name]
             switch(r.sim, True)
             for outputs in (["CH3"], ["CH1"], ["CH2"], ["CH3", "CH1"]):
@@ -230,6 +251,8 @@ async def test_only_the_pair_waits_for_what_moves_it(tmp_path, monkeypatch):
                 found = await r.call("psu_preview_output_on", channels=outputs)
                 blocked = found.data["blocked"]
                 assert blocked is None if free else name in blocked, found.text
+            assert not (await r.turn_on("CH3")).error and r.live()["CH3"]
+            await r.stop()
             switch(r.sim, False)
 
 
@@ -295,6 +318,12 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
                 ("trigger.out.state", {"line": "D0"}, ":TRIGger:OUT? D0", "option"),
                 ("source.voltage", {"n": 1, "volts": 1.234}, None, "steps of 0.01"),
                 ("source.current", {"n": 1, "amps": 0.0015}, None, "steps of 0.001"),
+                (
+                    "output.ovp.state",
+                    {"channel": "CH1", "state": False},
+                    None,
+                    "Only psu_output_on sends :OUTPut:OVP",
+                ),
             ],
         ),
         (
