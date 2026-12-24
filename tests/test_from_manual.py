@@ -6,10 +6,12 @@ import pytest
 from beamfind.catalog.scpi import parse
 from beamfind.daemon import idle_answer
 from beamfind.workers import Authority, Refused
-from tests.from_manual import PAGE, Confirmed, acme_bench
+from tests.from_manual import FIRMWARE, PAGE, Confirmed, acme_bench, use_acme
 from tests.generator.test_timer import turn_on as start_timer
+from tests.test_bench_identify import Bus, identify, says
+from tests.test_benchfile_units import example_path
 from tests.test_server import settle, text, wait_for
-from tests.test_setup_tools import edit, edited, table
+from tests.test_setup_tools import edit, edited, served, table
 
 pytestmark = pytest.mark.anyio
 
@@ -275,3 +277,55 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
         assert (b.driver.timer.view("CH1") is None) is (read[0] == "off")
         if link == "is a reply behind":  # the second output is still on
             assert b.driver.timer.view("CH2") is not None and b.sim.second_on
+
+
+async def test_setup_asks_the_user_and_the_add_needs_their_answer(
+    tmp_path, monkeypatch
+):
+    """For two on the bench, on a firmware that somebody has confirmed and another."""
+    use_acme(tmp_path, monkeypatch, Confirmed)
+    bus = Bus(tmp_path, monkeypatch)
+    sims = []
+    for minor, version in enumerate(("3.1", FIRMWARE)):
+        sim = says("ACME", "AFG9999", f"700000{minor}", f"FV:{version}")
+        sim.clear = sim.stb = lambda: pytest.fail("a class request reached it")
+        ids = {"vid": "0699", "pid": "9999", "serial": f"A{minor}"}
+        sims.append(bus.plug(minor, f"2-{minor + 1}", sim, **ids))
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        rows = edited(await client.call_tool("bench_scan"))["supported"]
+        manual = {r["driver"]: r["from_manual"] for r in rows if "from_manual" in r}
+        assert manual == {"acme": ["ACME AFG9999 (confirmed on 3.0)"]}
+        proposed = {"driver": "acme", "limits": LIMITS}
+        read = await client.call_tool("bench_file_read", {"proposed": proposed})
+        known = {**proposed, "wiring": {"CH1": "x"}, "wiring_date": "2026-12-23"}
+        answers = await identify(client, "2-1", "2-2")
+        for name, found, needed, said in (
+            (
+                "new1",
+                answers[0],
+                True,
+                "AFG9999 on firmware 3.1. Its commands come from",
+            ),
+            ("new2", answers[1], False, "leave it out of after"),
+        ):
+            assert ("unconfirmed" in found["add_also_needs"]) is needed
+            assert "unconfirmed" not in found["add"]
+            assert (
+                "give `unconfirmed = true` in after" in str(found["notes"])
+            ) is needed
+            after = {**found["add"], **known}
+            shown = edited(read)["shown"]
+            wrong = {} if needed else {"unconfirmed": True}
+            refused = await edit(client, name, after=after | wrong, shown=shown)
+            assert refused.is_error and said in text(refused), text(refused)
+            assert name not in app.file_config.units
+            right = {"unconfirmed": True} if needed else {}
+            added = edited(await edit(client, name, after=after | right, shown=shown))
+            assert ("Offer the user its bench sheet, once" in str(added)) is needed
+            assert ("unconfirmed" in await table(client, name)) is needed
+        line = [{"unconfirmed": False}, {"unconfirmed": True}]
+        later = await edit(client, "new2", before=line[0], after=line[1])
+        assert edited(later)["changes"] == ["unconfirmed: (absent) → true"]
+    assert [sim.received for sim in sims] == [[b"*IDN?\n"]] * 2

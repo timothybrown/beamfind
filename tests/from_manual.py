@@ -12,8 +12,9 @@ from itertools import product
 from types import SimpleNamespace
 
 from beamfind import app as app_module
-from beamfind import daemon
+from beamfind import daemon, setup_tools
 from beamfind.instruments.base import Driver, IdentitySequence
+from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.tek_afg import AFG2021, TekAFGFamily, _AFGRow
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.usbtmc import UsbtmcTransport
@@ -157,6 +158,8 @@ def write_catalog(folder):
             entry["infixes"] = {"x": [1, 2]}
         infixes = entry.get("infixes", {})
         ends = [sorted(set(ends)) for ends in infixes.values()]
+        if entry["id"] in ("common.idn", "common.stb"):  # the manual alone has them
+            del entry["query"]["verified_on_bench"]
         for kind in ("set", "query"):
             if not (form := entry.get(kind)):
                 continue
@@ -175,14 +178,21 @@ def write_catalog(folder):
     return path
 
 
+def use_acme(tmp_path, monkeypatch, cls):
+    """Load ``cls`` beside the drivers that Beamfind has."""
+    tmp_path.mkdir(exist_ok=True)
+    catalog = write_catalog(tmp_path)
+    monkeypatch.setattr(Acme, "catalog_path", classmethod(lambda cls: catalog))
+    drivers = load_drivers(None) | {"acme": cls}
+    for module in (app_module, setup_tools):
+        monkeypatch.setattr(module, "load_drivers", lambda drivers_dir: drivers)
+
+
 @asynccontextmanager
 async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True):
     """The service with one Acme in its bench file, simulated, and a client. ``line`` is
     whether its entry says that the user accepts the manual's commands."""
-    catalog = write_catalog(tmp_path)
-    monkeypatch.setattr(Acme, "catalog_path", classmethod(lambda cls: catalog))
-    drivers = {"acme": cls, "tek_afg": TekAFGFamily}
-    monkeypatch.setattr(app_module, "load_drivers", lambda drivers_dir: drivers)
+    use_acme(tmp_path, monkeypatch, cls)
     clock = FakeClock()
     sim = SimAcme(clock=clock.monotonic, firmware=FIRMWARE)
     sim.errors.clear()  # it's been on a while

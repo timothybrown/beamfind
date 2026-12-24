@@ -483,6 +483,7 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         "stop_bits",
         "flow_control",
         "current_jack",
+        "unconfirmed",
         "fixture_revision",
         "timer_default_s",
         "wiring_date",
