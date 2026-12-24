@@ -564,10 +564,6 @@ async def a_readback_that_differs_stops_before_inp_1(
         "says": "The timer's deadline passed.",
         "timer_s": 10,
     },
-    waiting_turn_off={
-        "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: True),
-        "says": "A turn-off was waiting. No settings were sent.",
-    },
     between_levels={
         "happens": lambda r: setattr(
             r.worker,
@@ -577,9 +573,17 @@ async def a_readback_that_differs_stops_before_inp_1(
         "says": "Earlier settings sent were mode cc, setting 0.1 A, shutoff 5.5 V.",
         "live": "unknown",
     },
+    after_the_last_level={
+        "happens": lambda r: setattr(
+            r.worker, "_turn_off_waiting", lambda: len(r.driver._sent) == 5
+        ),
+        "says": "A turn-off was waiting. Earlier settings sent were mode cc",
+        "live": "unknown",
+        "unread": True,
+    },
 )
 async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped(
-    r, happens, says, timer_s=600, live="off"
+    r, happens, says, timer_s=600, live="off", unread=False
 ):
     call = await r.arguments(timer_s=timer_s)
     commit = SequenceContext.commit
@@ -594,6 +598,9 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
     vars(r.worker).pop("_turn_off_waiting", None)
     assert refused.is_error and says in text(refused), text(refused)
     assert r.adapter.on not in r.sent and r.live == live
+    if unread:  # it doesn't hold the stop up with replies it no longer needs
+        after = r.sent[r.sent.index(r.adapter.set_number["volts"].format("5.5")) :]
+        assert not set(r.adapter.levels.values()) & set(after), r.sent
     assert r.app.journal.operations()[-1]["status"] == "failed"
 
 

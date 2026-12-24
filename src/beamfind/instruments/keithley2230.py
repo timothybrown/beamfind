@@ -6083,6 +6083,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 except BaseException:
                     put_back()
                     raise
+                timers_off: list[str] = []
                 try:
                     # 9b. timer_s "none": each channel's timer turned off, read back off,
                     # only now that the user's approval has committed, with the master
@@ -6099,6 +6100,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                                 False,
                             )
                             self._timer_off(ctx, name, snap["channels"][name])
+                            timers_off.append(name)
                     # 10. The master: every channel reads unknown until read back. The
                     # reply after it is when each channel went live, at the latest
                     # (set_live counts its timer from there; bench 2026-12-12).
@@ -6107,6 +6109,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     ctx.send("output.state", {"state": True})
                 except Refused:  # a stop came between the commit and OUTPUT ON
                     put_back()
+                    if timers_off:
+                        ctx.note(
+                            f"No output timer is on for {', '.join(timers_off)} now. If"
+                            " one of those is turned on at the panel, no timer turns it"
+                            " off."
+                        )
                     raise
                 on = _bit(ctx.query("output.state")) is True
                 lit_at = ctx.clock() if on else None
@@ -6662,7 +6670,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         verified again: the output timer (``_live_timer``), read back armed as
         written, and only then the setpoints, so a fault or a refused timer write
         never leaves a new setpoint live without its timer (the final review's
-        F1)."""
+        F1). For timer_s "none", the setpoints and then the timer."""
         unit = self.unit.name
         self._no_timer_armed(ctx, timer_s)
         snap = None
@@ -6744,8 +6752,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     timer_s=timer_s,
                 )
                 # 7. With the selection verified again: the timer, read back armed;
-                # then a setpoint being lowered first, so the output never passes
-                # through both new highs.
+                # then the setpoints. A timer is turned off last instead, once both
+                # read back, so the channel keeps the old one if a stop comes between
+                # the writes or a setpoint doesn't take.
                 try:
                     self._select(ctx, channel)
                 except ToolError as e:
@@ -6755,8 +6764,27 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         command=e.command,
                         next_step=f"{channel} is as it was; {self._retry(ctx)}; {STILL_OFF}",
                     ) from e
+                writes = []  # the one being lowered first, never both new highs
+                if volts is not None:
+                    writes.append(
+                        (final_v < held_v, "source.voltage", "volts", final_v)
+                    )
+                if amps is not None:
+                    writes.append((final_a < held_a, "source.current", "amps", final_a))
+                writes.sort(key=lambda w: not w[0])
+
+                def write_setpoints() -> None:
+                    for _, entry, field, value in writes:
+                        ctx.send(entry, {field: value})
+                        self._setting_readbacks.add((channel, field))
+
                 if timer.delay is None:
-                    ctx.send("output.timer", {"state": False})
+                    write_setpoints()
+                    # If one didn't take, the old timer is what still bounds it.
+                    volts_read = _number(ctx.query("source.voltage"))
+                    amps_read = _number(ctx.query("source.current"))
+                    if _within(final_v, volts_read) and _within(final_a, amps_read):
+                        ctx.send("output.timer", {"state": False})
                 else:
                     ctx.send("output.timer.delay", {"seconds": timer.delay})
                     ctx.send("output.timer", {"state": True})
@@ -6776,21 +6804,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     self._live_since[channel] = LiveSince(
                         armed_at, False, False, NONE_SET
                     )
-                if armed:
-                    writes = []
-                    if volts is not None:
-                        writes.append(
-                            (final_v < held_v, "source.voltage", "volts", final_v)
-                        )
-                    if amps is not None:
-                        writes.append(
-                            (final_a < held_a, "source.current", "amps", final_a)
-                        )
-                    for _, entry, field, value in sorted(
-                        writes, key=lambda w: not w[0]
-                    ):
-                        ctx.send(entry, {field: value})
-                        self._setting_readbacks.add((channel, field))
+                if armed and timer.delay is not None:
+                    write_setpoints()
                 # 8. Read back every channel, the one changed included.
                 self.sleep(SETTLE_S)
                 snap = self._framed()
@@ -6857,7 +6872,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     if timer.delay is None
                     else f"set to {timer.delay:g} s (on)"
                 )
-                if not armed:
+                if not armed and timer.delay is not None:
                     notes.append(
                         f"{channel}'s timer read back"
                         f" {_timer_text(delay_read, timer_read)} after it was {asked},"
@@ -6876,6 +6891,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 if due_wall is not None:
                     notes.append(
                         self._timer_note(ctx, channel, timer, timer_s, due_wall, base)
+                    )
+                elif armed and timer.delay is None and after["live"] == "off":
+                    notes.append(
+                        f"{channel} reads off after the change. Its output timer is off,"
+                        " as approved (timer_s none), but may have run out before that"
                     )
                 elif armed and timer.delay is None:
                     notes.append(

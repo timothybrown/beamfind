@@ -643,6 +643,26 @@ async def test_safe_epoch_refuses_an_older_item(make_bench):
     assert event["session_id"] == public_id(TOKEN_A)
 
 
+async def test_set_up_and_clean_up_never_give_way_to_a_stop(make_bench):
+    bench = make_bench()
+
+    def set_up(ctx):
+        bench.worker.begin_safe()
+        ctx.send("source.voltage", {"volts": 1})
+
+    def fn(ctx):
+        try:
+            ctx.send("source.voltage", {"volts": 2})
+        finally:
+            with ctx.cleanup():
+                ctx.send("source.voltage", {"volts": 3})
+
+    bench.driver.hooks["on_connect"] = set_up
+    with pytest.raises(Refused, match="so VOLTAGE 2 wasn't sent"):
+        await bench.run(fn)
+    assert bench.transport.sent == ["VOLTAGE 1", "VOLTAGE 3"]
+
+
 async def test_safe_epoch_is_the_one_the_call_was_received_with(make_bench):
     """Review round 1 of Task 19 (R46): an Authority carries each unit's bench_safe
     epoch from when the server received the call, so a call that reaches submit

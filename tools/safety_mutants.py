@@ -250,14 +250,14 @@ _LIVE_CH1 = (
     '            self._select(ctx, "CH1")\n'
     '            if ctx.query("channel.output").strip() == "1":\n'
 )
-# The per-command boundary of optional I/O (``SequenceContext.optional_io``)
-# ignores a waiting turn-off.
-# The worker's look at a call's age right before each of its writes.
+# The worker's look, right before each write of a call, for a stop that ran or waits.
 _WRITES_PAST_A_STOP = (
     "src/beamfind/workers.py",
-    "        if not exempt and self._worker._overtaken(self._item):\n",
-    "        if False:\n",
+    "        if exempt or not self._item.stale_after_stop:\n",
+    "        if True:\n",
 )
+# The per-command boundary of optional I/O (``SequenceContext.optional_io``)
+# ignores a waiting turn-off.
 _OPTIONAL_IO_IGNORES_TURN_OFF = (
     "src/beamfind/workers.py",
     "        if self._worker._turn_off_waiting() or self._worker._overtaken(self._item):\n",
@@ -2271,6 +2271,24 @@ MUTANTS = (
         ((_WORKERS, _OVERTAKES, ""),),
         (_OLDER_TURN_ON,),
         'assert said == "a stop ran after this call was made, so nothing was sent"',
+    ),
+    Mutant(
+        "STOP_HOLDS_UP_THE_PUT_BACK",
+        "a stop refuses the put-back of a turn-on that it overtook, so its enable stays",
+        None,
+        (
+            (
+                _WORKERS,
+                "            or (entry_id in self._taking_away and args and not any(args.values()))\n",
+                "",
+            ),
+        ),
+        tuple(
+            f"{_ENERGIZE}::test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back"
+            f"[{stopped}]"
+            for stopped in ("enabling", "committed")
+        ),
+        'assert put_back(rig, "CH1")',
     ),
     Mutant(
         "SETUP_ARMABLE_IGNORED",
