@@ -378,6 +378,7 @@ async def no_value_gets_past_a_limit(r):
         ("CH1", "volts", 30.0, "30"),  # "none" is the rating, though 32 V can be set
         ("CH1", "volts", 30.0004, None),
         ("CH1", "volts", 31.0, None),
+        ("CH1", "volts", 1e30, None),
         ("CH2", "volts", 12.005, "12.005"),
         ("CH2", "volts", 12.0059, None),  # rounded down it would pass
         ("CH3", "volts", 1.2349, "1.234"),
@@ -389,6 +390,7 @@ async def no_value_gets_past_a_limit(r):
         command = fill({"volts": a.volts, "amps": a.amps}[quantity], output)
         found = await r.call("psu_configure", output=output, **{quantity: asked})
         assert found.error is (sent is None), (asked, found.text)
+        assert "internal error" not in found.text, asked
         assert [t for t in found.sent if t.startswith(":SOUR") and "?" not in t] == (
             [] if sent is None else [f"{command} {sent}"]
         )

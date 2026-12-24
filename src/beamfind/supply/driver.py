@@ -437,19 +437,19 @@ class SupplyDriver(SupplyHooks, Driver):
     def _target(
         self, output: str, quantity: Quantity, value: float, notes: list[str]
     ) -> Decimal:
-        """What to send for ``value``. The limit holds for both, so that rounding never
-        brings a value under it."""
+        """What to send for ``value``: down to the step, but only once it has passed the
+        limit itself, so that rounding never brings one under it."""
         step = getattr(self.rated(output), f"{quantity}_step")
         most = Decimal(str(getattr(self.ceilings(output), quantity)))
         asked = Decimal(str(value))
-        target = asked // step * step
-        if max(asked, target) > most:
+        if asked > most:
             raise ToolError(
                 f"Nothing was sent: {asked} {quantity} is above {output}'s limit of"
                 f" {most} {quantity}.",
                 unit=self.unit.name,
                 next_step=f"Choose at most {most}.",
             )
+        target = asked // step * step
         if target != asked:
             notes.append(
                 f"{output}'s {quantity} went down from {asked} to {target}, since they go"
