@@ -956,7 +956,7 @@ async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatc
         assert unit["remote"] == "local"
         assert unit["panel_handed_back_since_read"] is True
         # Both read off by their switches, and only CH1 was measured.
-        assert unit["outputs"]["CH1"] == unit["outputs"]["CH2"] == "off"
+        assert unit["outputs"]["CH1"] == unit["outputs"]["CH2"] == "last_read_off"
         assert unit["snapshot"]["channels"]["CH1"]["volts"] == 0.75
         assert "0.75 V" in unit["voltages"]["CH1"]
         assert "wasn't read" in unit["voltages"]["CH2"]

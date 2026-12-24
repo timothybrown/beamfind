@@ -163,10 +163,12 @@ Compare: COMP? is refused (!>) with compare off, and COMPHI? and COMPLO? aren't 
 reading completes, for the manual's dash (p. 4-24), then HI, LO or PASS for the latest
 reading against the limits, which start at 0 (p. 3-25). Not yet settled on the bench.
 
-Echo: with echo on, the sim repeats each complete line as received, ended with CR LF,
-before its reply. A Ctrl-C isn't repeated, nor is a line the meter drops. The bench has
-run with echo off only, when the meter sent prompts and repeated nothing. Not yet
-settled on the bench.
+Echo: with echo on, the sim sends back every byte as it arrives, Ctrl-C included, with no
+line end of its own: Ctrl-C gives \x03=>, and a line comes back with the line end it was
+sent with, before its reply. Settled on the bench (2026-12-24).
+
+Echo with a menu open: the sim repeats a Ctrl-C, which still answers then, but not a line
+that the open menu drops. Not yet settled on the bench.
 
 Line settings: a byte crosses only if the port's baud, data bits, parity, stop bits and
 flow control match the meter's when it is sent: a byte the meter sent at other settings

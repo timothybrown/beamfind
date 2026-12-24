@@ -426,10 +426,13 @@ async def test_bench_status_dates_the_last_reading_after_hand_back(panel):
         assert unit["remote"] == "local"
         assert unit["observed_at"] == status["observed_at"]
         assert unit["panel_handed_back_since_read"] is True
-        assert unit["outputs"] == (
-            dict.fromkeys(sim.channels, "off") | {"CH1": "on"} | PAIR_UNKNOWN
-        )
+        old = dict.fromkeys(sim.channels, "last_read_off")
+        assert unit["outputs"] == old | {"CH1": "on"} | PAIR_UNKNOWN
         assert unit["found_on"] == unit["no_timer"] == ["CH1"]
+    notices = result.structured_content["notices"]
+    others = " and ".join(name for name in sim.channels if name != "CH1")
+    read = f"last reading: CH1 read on; {others} read off, at "
+    assert any(read in notice for notice in notices), notices
 
 
 @pytest.mark.parametrize("takeover", [False, True], ids=["hand-back", "takeover"])

@@ -67,6 +67,8 @@ example_config = srv.example_config
 
 ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"} | {"V1+V2": "off", "I1+I2": "off"}
 ALL_UNKNOWN = dict.fromkeys(ALL_OFF, "unknown")
+# In bench_status, once the panel could be used after the reading.
+LAST_OFF = dict.fromkeys(ALL_OFF, "last_read_off")
 CH1_GRANT = {"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}}
 TIMER_S = 600
 
@@ -379,7 +381,7 @@ async def test_a_stop_reports_what_is_known_after_its_last_query_fails(
     known = health is Health.OK
     assert report["outputs"] == outputs
     if fault != "no recovery":  # bench_status then still shows the old snapshot
-        assert status["outputs"] == (ALL_OFF if known else ALL_UNKNOWN)
+        assert status["outputs"] == (LAST_OFF if known else ALL_UNKNOWN)
     if stop == "bench_safe":
         assert safe["all_off"] is known
     else:
@@ -2263,7 +2265,7 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
     assert list(summary) == [*COMPACT_ORDER, "unit_identities"]
     assert [u["name"] for u in summary["units"]] == ["psa", "psb"]
     for unit in summary["units"]:
-        assert (unit["health"], unit["outputs"]) == ("ok", ALL_OFF)
+        assert (unit["health"], unit["outputs"]) == ("ok", LAST_OFF)
         assert unit["panel_handed_back_since_read"] is True
         assert unit["observed_at"] is not None
     assert summary["incomplete"] == []

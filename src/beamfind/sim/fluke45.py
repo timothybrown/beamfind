@@ -21,7 +21,7 @@ What it models:
   waits, however long, for later bytes to complete it. Lines queue and run in order,
   case ignored. Each is answered with its reply, then a prompt line: ``=>``, ``?>``
   (a command error, ``*ESR?`` bit 5) or ``!>`` (an execution error, bit 4). With echo
-  on, the line itself comes back first. A command that takes time (a reading, a
+  on, every byte comes back as it arrives, Ctrl-C included. A command that takes time (a reading, a
   trigger, a reset) holds its line, and the lines queued behind it, until it is done.
 - **Ctrl-C** (0x03) answers ``=>`` at once, clears a partial line, drops queued lines
   and ends a command still waiting; ending a query that waits for a reading sets
@@ -402,6 +402,8 @@ class SimDMM4020:
             if self._muted:
                 return
             for byte in data:
+                if self.state.echo and (byte == CTRL_C or not self.state.menu):
+                    self._send(now, bytes([byte]))
                 if byte == CTRL_C:
                     self._ctrl_c(now)
                 elif byte in (CR, LF):
@@ -776,7 +778,7 @@ class SimDMM4020:
             return
         if len(text) > MAX_LINE_BYTES:
             self._set("esr", self.state.esr | DDE, t)
-            self._answer(text, [], EXECUTION_ERROR, t, fault)
+            self._answer([], EXECUTION_ERROR, t, fault)
             return
         commands = deque(part.strip() for part in text.decode("latin-1").split(";"))
         self._running = _Line(text, commands, [], fault, t)
@@ -804,7 +806,7 @@ class SimDMM4020:
         if len(replies) > MAX_QUERIES:  # the queries that ran, up to any error
             replies = ["0"]
             self._set("esr", self.state.esr | QYE, t)
-        self._answer(line.text, replies, prompt, t, line.fault)
+        self._answer(replies, prompt, t, line.fault)
 
     @staticmethod
     def _waits(line: _Line, result: Result | _Wait) -> bool:
@@ -844,7 +846,6 @@ class SimDMM4020:
 
     def _answer(
         self,
-        line: bytes,
         replies: list[str],
         prompt: str,
         t: float,
@@ -855,8 +856,6 @@ class SimDMM4020:
             self._send(t, GARBLED)
             return
         data = bytearray()
-        if self.state.echo:
-            data += line + END
         reply = ";".join(replies) if replies else None
         if reply is not None:
             data += reply.encode("latin-1") + END

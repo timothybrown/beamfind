@@ -75,7 +75,7 @@ async def test_the_bench_tools_ask_the_driver_not_its_class(load, monkeypatch):
     status = (await load.tool("bench_status")).structured_content["units"][0]
     assert "a limits notice" in status["notices"]
     assert shown == [status["limits"]]
-    assert status["outputs"] == {"INPUT": "off"}
+    assert status["outputs"] == {"INPUT": "last_read_off"}
 
     # A proposed limit is shown for approval exactly as it was given.
     limits = {"INPUT": {"volts": 30, "amps": 2.000001, "watts": 30}}

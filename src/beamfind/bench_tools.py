@@ -8,8 +8,9 @@ offers, beside each unit's own tools.
   label, never by token. A unit's outputs come from its last snapshot, whose
   ``channels`` map gives each output's ``live`` state (the Keithley supply's shape,
   Task 15, with the channels of its layout):
-  after hand-back the report labels these as the last readings. During a
-  takeover every output is unknown. ``voltages`` takes the snapshot's own
+  an off from before the panel could be used is ``last_read_off``, with a notice of
+  when it was read. An instrument with no ``local_key`` has a panel that can always be
+  used. During a takeover every output is unknown. ``voltages`` takes the snapshot's own
   ``voltage_lines``, on the voltage left on an output that reads off, and adds when
   they were read. "Found on" is each output last read on with no
   entry in the unit's ``turned_on_by``. Intents with no outcome are reported,
@@ -124,7 +125,7 @@ from beamfind.leases import (
 )
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
-from beamfind.words import listed
+from beamfind.words import clock_or_date, listed
 from beamfind.workers import (
     APPROVED_WAIT_S,
     NO_GRANT,
@@ -349,6 +350,11 @@ class IncompleteOperation(Operation):
     )
 
 
+# An output in bench_status. ``last_read_off`` claims only what was read: the panel could
+# turn the output on since.
+LastState = OutputState | Literal["last_read_off"]
+
+
 class UnitStatus(BaseModel):
     name: str
     driver: str
@@ -374,10 +380,13 @@ class UnitStatus(BaseModel):
     observed_at: float | None = Field(description="When the snapshot was read")
     panel_handed_back_since_read: bool = Field(
         default=False,
-        description="The panel was handed back after the output readings at observed_at",
+        description="The panel could be used after the readings at observed_at",
     )
-    outputs: dict[str, OutputState] = Field(
-        description="Last readings only after hand-back. All unknown during takeover."
+    outputs: dict[str, LastState] = Field(
+        description="off: it read off while Beamfind kept the user from the panel. A"
+        " press of the panel's local key since then shows only at the next call to the"
+        " instrument. last_read_off: it read off at observed_at, and the panel could be"
+        " used since. All unknown during a takeover."
     )
     voltages: dict[str, str] = Field(
         default_factory=dict,
@@ -950,11 +959,17 @@ def held_since_read(
     )
 
 
-def _panel_outputs(unit: UnitStatus, *, takeover_known: bool) -> None:
-    """Label an ordinary hand-back even when the driver stored its snapshot
-    just after returning to local. Keep last-read warnings on the report."""
-    if takeover_known and unit.remote == "local" and unit.observed_at is not None:
+def _panel_outputs(unit: UnitStatus, *, locked: bool, takeover_known: bool) -> None:
+    """Label what was read before the panel could be used, even when the driver stored
+    its snapshot just after returning to local. ``locked``: Beamfind's remote mode
+    keeps the user from this panel."""
+    usable = not locked or (takeover_known and unit.remote == "local")
+    if usable and unit.observed_at is not None:
         unit.panel_handed_back_since_read = True
+        for name, live in unit.outputs.items():
+            if live == "off":
+                unit.outputs[name] = "last_read_off"
+                unit.snapshot["channels"][name]["live"] = "last_read_off"
         return
     if takeover_known and held_since_read(
         unit.remote, unit.remote_since, unit.observed_at
@@ -968,6 +983,20 @@ def _panel_outputs(unit: UnitStatus, *, takeover_known: bool) -> None:
             unit.outputs[name] = "unknown"
             unit.voltages.pop(name, None)
             unit.snapshot["channels"][name]["live"] = "unknown"
+
+
+def _panel_notice(unit: UnitStatus) -> str:
+    """What was read before the panel could be used, and when."""
+    assert unit.observed_at is not None
+    said = []
+    for live, words in (("on", "on"), ("last_read_off", "off")):
+        if names := [name for name, state in unit.outputs.items() if state == live]:
+            said.append(f"{listed(names)} read {words}")
+    return (
+        f"{unit.name}'s panel could be used after its last reading"
+        f"{': ' if said else ''}{'; '.join(said)}, at {clock_or_date(unit.observed_at)}."
+        f" Use {unit.name}_status for a fresh reading."
+    )
 
 
 async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
@@ -995,13 +1024,12 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         _unit_status(app, name, by_unit, taken_back) for name in sorted(app.workers)
     ]
     for unit in units:
-        if app.drivers[unit.name].local_key is not None:
-            _panel_outputs(unit, takeover_known=taken_back is not None)
+        driver = app.drivers[unit.name]
+        locked = driver.local_key is not None
+        if locked or driver.output_bearing:
+            _panel_outputs(unit, locked=locked, takeover_known=taken_back is not None)
             if unit.panel_handed_back_since_read:
-                notices.append(
-                    f"{unit.name}'s panel was handed back after the last output reading."
-                    f" Use {unit.name}_status for fresh readings."
-                )
+                notices.append(_panel_notice(unit))
     grants = [GrantInfo.model_validate(grant) for grant in app.arming.snapshot()]
     diagnostics: list[str] = []
     journal = app.journal
@@ -1939,8 +1967,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " For each instrument, check its connection,"
             " health (ok, absent, initializing, quarantined, wedged) and why, the call"
             " running and how many are queued, its last snapshot and when it was read,"
-            " each output on, off or unknown. When panel_handed_back_since_read is"
-            " true, outputs are only the last readings at observed_at. During a"
+            " each output on, off, last_read_off or unknown. last_read_off isn't off: the"
+            " panel could be used after that reading at observed_at. During a"
             " takeover every output is unknown. Use the instrument's status tool for"
             " fresh readings. Also shows outputs last found on that this"
             " service didn't turn on, its notices and lease, and its remote mode as"

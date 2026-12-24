@@ -140,6 +140,7 @@ from beamfind.client import UnixSocketTransport
 from beamfind.config import ConfigError
 from beamfind.connection import CONTROL_KEY, MAX_LINE
 from beamfind.daemon import ACCESS, DEFAULT_CONFIG, DRAIN_HOLD_S, DRIVERS_FOLDER
+from beamfind.words import clock_or_date
 
 PROG = "beamfind"
 # The label of the CLI's sessions, as other sessions and the service's log see them.
@@ -900,18 +901,6 @@ def _clock(epoch: object) -> str:
         return "an unknown time"
 
 
-def _when(epoch: object) -> str:
-    """The time of day, with the date when it isn't today's (bench 2026-12-12: a
-    2026-12-11 operation read like today's)."""
-    try:
-        moment = time.localtime(epoch)  # type: ignore[arg-type]
-    except TypeError, ValueError, OverflowError, OSError:
-        return "an unknown time"
-    if moment[:3] == time.localtime()[:3]:
-        return time.strftime("%H:%M:%S", moment)
-    return time.strftime("%Y-%m-%d %H:%M:%S", moment)
-
-
 def _stamp(epoch: object) -> str:
     try:
         return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))  # type: ignore[arg-type]
@@ -987,9 +976,13 @@ def _unit_lines(unit: dict) -> list[str]:
     outputs = unit.get("outputs") or {}
     if outputs:
         read = unit.get("observed_at")
-        when = f"as read at {_clock(read)}" if read is not None else "never read"
-        states = ", ".join(f"{name} {state}" for name, state in outputs.items())
-        lines.append(f"  outputs: {states} ({when})")
+        when = f"as read at {clock_or_date(read)}" if read is not None else "never read"
+        stale = [name for name, state in outputs.items() if state == "last_read_off"]
+        states = [f"{name} {s}" for name, s in outputs.items() if name not in stale]
+        said = [f"{', '.join(states)} ({when})"] if states else []
+        if stale:
+            said.append(f"{', '.join(stale)} last read off at {clock_or_date(read)}")
+        lines.append(f"  outputs: {'; '.join(said)}")
     lines += [f"  {line}" for line in (unit.get("voltages") or {}).values()]
     for name in unit.get("no_timer") or []:
         lines.append(f"  {name} on, no timer: it stays on until it is turned off")
@@ -1040,7 +1033,7 @@ def _envelope(envelope: dict, shown: dict) -> str:
 def _operation(op: dict) -> str:
     channels = ", ".join(op.get("channels") or []) or "no channel"
     return (
-        f"{_when(op['wall_time'])} {op['label']} on {op['unit']} {channels}"
+        f"{clock_or_date(op['wall_time'])} {op['label']} on {op['unit']} {channels}"
         f" ({op['effect']}, approved by {op['route']}): {op['status']}"
         f" [op {op['op_id']}, session {op.get('session_id') or '-'}]"
     )

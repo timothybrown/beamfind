@@ -18,6 +18,7 @@ from dataclasses import asdict, make_dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 
 import pytest
 from conftest import FakeClock, FakeDriver, FakeSysfs, FakeTransport, ScriptedDevice
@@ -27,6 +28,7 @@ from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
 from beamfind.config import SERIAL_FIELDS, ChannelLimit, ConfigError
 from beamfind.effects import Effect
+from beamfind.generator.types import SignalChange
 from beamfind.instruments import base, loader
 from beamfind.instruments.base import (
     CATALOG_DIR,
@@ -382,6 +384,36 @@ class Value(BaseModel):
     assert "Value" in str(measure.output_model.model_json_schema())
     result = await measure.handler(call_context(), measure.input_model(volts=2.5))
     assert result.value.volts == 2.5
+
+
+def _inputs_in(annotation: object) -> set[type[ToolInput]]:
+    """The tool inputs that a result hands on for copying, nested ones included."""
+    found = set()
+    for arg in get_args(annotation):
+        found |= _inputs_in(arg)
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        for field in annotation.model_fields.values():
+            found |= _inputs_in(field.annotation)
+        if issubclass(annotation, ToolInput):
+            found.add(annotation)
+    return found
+
+
+def test_arguments_to_copy_give_only_the_fields_that_were_asked_for():
+    """The user reads them in an approval prompt, where a page of nulls would push the
+    one change out of view."""
+    handed_on = set()
+    for cls in load_drivers(None).values():
+        for found in base._tools(cls):
+            handed_on |= _inputs_in(found.output_model)
+    names = {model.__name__ for model in handed_on}
+    assert {"SetLiveArgs", "SignalChange", "OutputOnArgs", "InputOnArgs"} <= names
+    for model in handed_on:
+        shown = model.model_construct().model_dump(mode="json", warnings="none")
+        assert None not in shown.values(), (model, shown)
+    asked = SignalChange(amplitude=0.3)
+    assert asked.model_dump(mode="json") == {"amplitude": 0.3}
+    assert SignalChange(**asked.model_dump()) == asked
 
 
 async def test_handler_checks_what_goes_in_and_out(unit_config):

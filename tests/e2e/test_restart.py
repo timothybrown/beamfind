@@ -65,6 +65,8 @@ ARM = {
 }
 PHYSICAL = ("CH1", "CH2", "CH3")
 ALL_OFF = dict.fromkeys((*PHYSICAL, "V1+V2", "I1+I2"), "off")
+# In bench_status, once the panel could be used after the reading.
+LAST_OFF = dict.fromkeys(ALL_OFF, "last_read_off")
 LOST = "lost the connection to the service; reconnecting"
 AGAIN = "connected to the service again"
 NO_GRANT = "this session has no arming grant in force"
@@ -122,13 +124,15 @@ def read(report: dict) -> bool:
     snapshot = unit["snapshot"] or {}
     channels = snapshot.get("channels", {})
     outputs = unit["outputs"]
-    pair = "off" if outputs["CH1"] == outputs["CH2"] == "off" else "unknown"
+    pair = outputs["CH1"]
+    if pair != outputs["CH2"] or pair == "on":
+        pair = "unknown"
     return (
         idle(report)
         and snapshot.get("master") is not None
         and channels.keys() == outputs.keys() == ALL_OFF.keys()
         and all(channels[name]["live"] == live for name, live in outputs.items())
-        and all(outputs[name] in ("on", "off") for name in PHYSICAL)
+        and all(outputs[name] != "unknown" for name in PHYSICAL)
         and outputs["V1+V2"] == outputs["I1+I2"] == pair
         and all(
             channels[name]["enabled"] is not None
@@ -230,8 +234,8 @@ async def test_kill_after_output_on_before_readback(
             unit = supply(after)
             assert unit["outputs"] == {
                 "CH1": "on",
-                "CH2": "off",
-                "CH3": "off",
+                "CH2": "last_read_off",
+                "CH3": "last_read_off",
                 "V1+V2": "unknown",
                 "I1+I2": "unknown",
             }
@@ -280,7 +284,7 @@ async def test_kill_after_output_on_before_readback(
         ("CH1", "live", False),
     }
     unit = supply(final)
-    assert unit["outputs"] == ALL_OFF
+    assert unit["outputs"] == LAST_OFF
     assert unit["found_on"] == []
     # The earlier run's intent keeps no outcome (no later instance writes one), and
     # bench_status keeps reporting it.
