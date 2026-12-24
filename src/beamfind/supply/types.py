@@ -98,20 +98,20 @@ class ConfigureResult(ToolResult):
     amps: float | None
 
 
-# The shortest timer leaves room for what goes out between the Yes, where it starts, and
-# the turn-on.
+# The shortest timer leaves room for what goes out between the commit, where it starts,
+# and the turn-on.
 MIN_TIMER_S = 30.0
-TimerSeconds = Annotated[
+TimerSeconds = (
     Annotated[
         float,
         Field(strict=True, ge=MIN_TIMER_S, le=MAX_TIMER_S, allow_inf_nan=False),
     ]
-    | Literal["none"],
-    Field(
-        description="Seconds from the Yes until Beamfind tries to turn off, from 30, or"
-        ' "none" for no timer'
-    ),
-]
+    | Literal["none"]
+)
+TIMER = (
+    "Beamfind tries to turn off within this many seconds of {}, from 30. Or"
+    ' "none" for no timer'
+)
 Channels = Annotated[
     list[str],
     Field(min_length=1, description="The outputs, in the order they go on"),
@@ -135,7 +135,7 @@ class OutputOnArgs(ToolInput):
     expect: dict[str, Expect] = Field(
         description="What each output is set to, as the supply holds it now"
     )
-    timer_s: TimerSeconds
+    timer_s: TimerSeconds = Field(description=TIMER.format("switching on"))
     high_voltage: str | None = Field(
         None, description=HIGH_VOLTAGE, exclude_if=lambda text: text is None
     )
@@ -161,7 +161,7 @@ class SetLiveArgs(ToolInput):
 
     channel: str = Field(description="The output to change, such as CH1. It must be on")
     expect_before: Expect
-    timer_s: TimerSeconds
+    timer_s: TimerSeconds = Field(description=TIMER.format("the change"))
     high_voltage: str | None = Field(None, description=HIGH_VOLTAGE)
     volts: Number | None = None
     amps: Number | None = None

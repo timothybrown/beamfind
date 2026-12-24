@@ -881,15 +881,17 @@ PROMPTS = (
         {"channels": ["CH1", "CH2"], "timer_s": 60.0},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once.
-Beamfind tries to turn CH1 and CH2 off 60 s after your Yes. CH1 and CH2 stay on if \
-Beamfind, the computer or USB fails.
+Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
+then.
+Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and CH2 \
+stay on if Beamfind, the computer or USB fails.
 CH1's over-voltage shutoff goes from off to 5.5 V. {maker} ±0.53 V.
 CH1's over-current shutoff goes from off to 1 A. {maker} ±0.51 A.
 CH2's over-voltage shutoff stays at 11.2 V, set at the supply. {maker} ±0.56 V.
-CH2's over-current shutoff stays at 0.1 A, set at the supply. {maker} ±0.5 A.
+CH2's over-current shutoff stays at 0.1 A, set at the supply. {maker} ±0.51 A.
 CH1 is set to 5 V, so it may shut off at once.
 CH2 is set to 11 V, so it may shut off at once.
+If one doesn't come on, the others stay on without it.
 CH1 comes on at 5 V, limited to 0.5 A. CH2 follows at once, at 11 V, limited to 0.2 A.
 """,
     ),
@@ -898,7 +900,8 @@ CH1 comes on at 5 V, limited to 0.5 A. CH2 follows at once, at 11 V, limited to 
         {"channels": ["ch1"], "timer_s": "none"},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once.
+Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
+then.
 No timer. CH1 can stay on for good.
 CH1's over-voltage shutoff stays at 5.5 V. {maker} ±0.53 V.
 CH1's over-current shutoff goes from 3 A to 1 A. {maker} ±0.51 A.
@@ -910,9 +913,10 @@ CH1 comes on at 4.9 V, limited to 0.5 A.
         {"channels": ["CH1"]},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once.
-Beamfind tries to turn CH1 off 3600 s after your Yes. CH1 stays on if Beamfind, the \
-computer or USB fails.
+Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
+then.
+Beamfind tries to turn CH1 off within 3600 s of switching it on. CH1 stays on if \
+Beamfind, the computer or USB fails.
 CH1's over-voltage shutoff stays at 5.5 V. {maker} ±0.53 V.
 CH1's over-current shutoff stays at 1 A. {maker} ±0.51 A.
 CH1 is set to 5 V, so it may shut off at once.
@@ -925,7 +929,8 @@ CH1 comes on at 5 V, limited to 0.5 A.
         {"channels": ["CH3"], "timer_s": "none"},
         """
 Beamfind is untested on this supply. Stay within reach of its keys.
-Power comes on a few seconds after your Yes, not at once.
+Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
+then.
 No timer. CH3 can stay on for good.
 CH3's over-voltage shutoff stays at 5.2 V, set at the supply. {maker} ±0.53 V.
 CH3 comes on at 1 V, limited to 0.5 A.

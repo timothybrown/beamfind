@@ -1077,9 +1077,10 @@ class SupplyDriver(SupplyHooks, Driver):
         """Change the volts, the amps or both of a supply output that's on, and set or
         remove its timer.
         The user approves each call. Give only what changes, last, and what the output
-        is set to now as expect_before. The new timer takes the old one's place. A value
-        between two of the supply's steps goes down to the lower one. This never turns
-        an output on, and never changes the supply's own shutoffs."""
+        is set to now as expect_before. Beamfind tries to turn the output off within
+        timer_s of the change, whatever its timer was before. A value between two of the
+        supply's steps goes down to the lower one. This never turns an output on, and
+        never changes the supply's own shutoffs."""
         [output] = self._named([args.channel])
         wanted = args.model_dump(include={"volts", "amps"}, exclude_none=True)
         if not wanted:

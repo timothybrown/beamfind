@@ -7,7 +7,7 @@ right before it. Nothing here talks to a supply."""
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Final
 
 from beamfind.catalog.scpi import _decimal as shown
@@ -117,7 +117,7 @@ def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated, maker: str) -> s
     off = tolerance(rated, quantity, then.level)
     how = "no figure for how exact it is"
     if off is not None:
-        how = f"it ±{shown(float(off.quantize(Decimal('0.01'), ROUND_HALF_UP)))} {unit}"
+        how = f"it ±{shown(float(off.quantize(Decimal('0.01'), ROUND_CEILING)))} {unit}"
     return f"{one.output}'s {name} {what}. {maker} gives {how}."
 
 
@@ -130,8 +130,9 @@ def turn_on_notes(
     untested: bool,
 ) -> list[str]:
     """The lines a turn-on of these outputs, in this order, is approved with."""
-    names = listed(one.output for one in found)
-    notes = ["Power comes on a few seconds after your Yes, not at once."]
+    names, many = listed(one.output for one in found), len(found) > 1
+    wait = "Power comes on a few seconds after your Yes, not at once."
+    notes = [f"{wait} Leave the panel alone until then."]
     if untested:
         notes.insert(
             0, "Beamfind is untested on this supply. Stay within reach of its keys."
@@ -139,10 +140,10 @@ def turn_on_notes(
     if timer_s == "none":
         notes.append(f"No timer. {names} can stay on for good.")
     else:
-        stay = "stays" if len(found) == 1 else "stay"
         notes.append(
-            f"Beamfind tries to turn {names} off {shown(timer_s)} s after your Yes."
-            f" {names} {stay} on if Beamfind, the computer or USB fails."
+            f"Beamfind tries to turn {names} off within {shown(timer_s)} s of switching"
+            f" {'them' if many else 'it'} on. {names} {'stay' if many else 'stays'} on if"
+            " Beamfind, the computer or USB fails."
         )
     at_once, tripped = [], []
     for one in found:
@@ -162,6 +163,8 @@ def turn_on_notes(
                     f"{one.output}'s {SHUTOFFS[quantity][0]} has tripped. Yes clears it."
                     " Do you know why it tripped?"
                 )
+    if many:
+        tripped.append("If one doesn't come on, the others stay on without it.")
     comes = "comes on"
     last = []
     for one in found:

@@ -59,7 +59,8 @@ _FIGURES = {
     "DP821": ((60, 1, ("0.001", "0.0001"), _FINER), (8, 10, _TEN_MA, _TEN_MA)),
     **dict.fromkeys(("DP831", "DP813", "DP811"), ()),
 }
-# Half a percent and 0.5 V or 0.5 A (DP800 UG p. 5-3). That guide lacks the DP822.
+# Half a percent and 0.5 V or 0.5 A (DP800 UG p. 5-3). That guide lacks the DP822, and
+# names the others without their A.
 _TOLERANCE = (Decimal("0.005"), Decimal("0.5"))
 _TRIPS = {"volts": "ovp", "amps": "ocp"}
 _ROWS = tuple(
