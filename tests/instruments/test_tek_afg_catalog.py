@@ -277,9 +277,10 @@ def test_infinite_burst_uses_the_default_channel(catalog):
 
 async def search(catalog, query):
     driver = SimpleNamespace(index_path=lambda: CATALOGS / "tek_afg.index.json")
+    state = SimpleNamespace(profile=None)
     app = SimpleNamespace(
         config=SimpleNamespace(units={"gen"}),
-        workers={"gen": SimpleNamespace(state=SimpleNamespace(profile=None))},
+        workers={"gen": SimpleNamespace(state=state, unconfirmed=False)},
         catalogs={"gen": catalog},
         drivers={"gen": driver},
         disk_read_limiter=None,

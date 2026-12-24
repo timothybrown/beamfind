@@ -3866,7 +3866,7 @@ class InstrumentWorker:
         transport, self._transport = self._transport, None
         self._unidentify()
         self._reidentify_after = None
-        self._on_connect_done = self._link_proved = False
+        self._on_connect_done = False
         self.state.connected = False
         with self._lock:
             self.state.connection_notes = []
@@ -4095,7 +4095,6 @@ class InstrumentWorker:
         state.snapshot_at = None
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
-        state.read_outputs(dict.fromkeys(self.unit.limits, "unknown"))
         stops = self._output_bearing or self._recovery is not None
         health = Health.QUARANTINED if stops else Health.ABSENT
         self._set_health(health, f"{_describe(error)} during {item.label}")

@@ -682,7 +682,7 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     descriptions = {header: entry.description for header, entry in by_header.items()}
     worker = app.workers[unit]
     profile = worker.state.profile
-    manual = getattr(worker, "unconfirmed", False)  # which a test's double may lack
+    manual = worker.unconfirmed
     hits = [
         _hit(catalog, by_header.get(found.header), found, unit, profile, manual)
         for found in search_index(index, args.query, args.limit, descriptions)
