@@ -3733,6 +3733,25 @@ MUTANTS = (
         (f"{_FROM_MANUAL}::test_no_grant_covers_it_whenever_it_was_given",),
         'assert armed.is_error and "no arming grant covers it" in text(armed)',
     ),
+    Mutant(
+        "SUPPLY_TRACKED_WRITE",
+        "a setting for one output goes out while tracking copies it to another",
+        None,
+        (
+            (
+                "src/beamfind/instruments/_rigol_dp.py",
+                '            found += _said(f"{output}\'s tracking", state)\n',
+                "",
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_rigol_dp.py"
+                "::test_conformance[a_write_waits_until_nothing_can_move_an_output]"
+            ),
+        ),
+        "assert found.error and name in found.text, (name, how, found.text)",
+    ),
 )
 
 # Exact tests judge the guards, so they would stay green if a machine stopped reaching
