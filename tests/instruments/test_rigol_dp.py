@@ -252,6 +252,10 @@ async def test_only_the_pair_waits_for_what_moves_it(tmp_path, monkeypatch):
                 blocked = found.data["blocked"]
                 assert blocked is None if free else name in blocked, found.text
             assert not (await r.turn_on("CH3")).error and r.live()["CH3"]
+            now = {"volts": r.sim.measured("CH3")[0], "amps": 1.0}
+            given = {"expect_before": now, "timer_s": 60.0, "volts": 2.0}
+            found = await r.call("psu_set_live", channel="CH3", **given)
+            assert not found.error, found.text
             await r.stop()
             switch(r.sim, False)
 

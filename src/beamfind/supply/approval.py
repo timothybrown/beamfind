@@ -27,6 +27,10 @@ def exact(value: float) -> Decimal:
     return Decimal(str(value))
 
 
+def at(volts: float, amps: float) -> str:
+    return f"at {shown(volts)} V, {shown(amps)} A"
+
+
 @dataclass(frozen=True)
 class Ready:
     """An output as it was read before a change, or as a change would leave it. ``caps``

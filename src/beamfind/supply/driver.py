@@ -8,6 +8,7 @@ import json
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
+from dataclasses import replace
 from decimal import Decimal
 from itertools import chain
 from pathlib import Path
@@ -46,6 +47,7 @@ from beamfind.service_timer import (
 from beamfind.supply.approval import (
     SHUTOFFS,
     Ready,
+    at,
     exact,
     ranges,
     shown,
@@ -77,6 +79,8 @@ from beamfind.supply.types import (
     PreviewOnArgs,
     PreviewOnResult,
     Quantity,
+    SetLiveArgs,
+    SetLiveResult,
     StatusArgs,
     SupplyStatus,
     Trip,
@@ -91,6 +95,10 @@ READ_S = 60.0
 TURN_OFF_S = 30.0
 ERRORS_MAX = 25  # the most that a call takes from a supply's list
 # What to say of something that can move an output by itself, by how it read.
+# Why no ON and no live change goes out any more (``ApprovedChange.stop_line``).
+TIMER_GONE = "The timer's deadline passed.", "The service timer stopped."
+# Raised before the command they stopped went out.
+NOT_SENT = (TurnOffFirst, ToolError, Refused, DeadlineExceeded)
 MOVES = {"on": "is on", "unknown": "couldn't be read"}
 TURNS_ON = {"on": "is on and", "unknown": "couldn't be read. If it's on, it"}
 
@@ -732,9 +740,7 @@ class SupplyDriver(SupplyHooks, Driver):
             mismatch=f"notes must be these lines, word for word: {lines}",
         )
         if args.expect != now["expect"]:
-            held = [
-                f"{o.output} at {shown(o.volts)} V, {shown(o.amps)} A" for o in found
-            ]
+            held = [f"{one.output} {at(one.volts, one.amps)}" for one in found]
             problem = f"The supply has {listed(held)}, not what expect says."
         if problem:
             raise ToolError(
@@ -748,28 +754,35 @@ class SupplyDriver(SupplyHooks, Driver):
     ) -> OutputOnResult | FailedRaise:
         """Read all that the approval depends on, commit, start the timer and switch on.
         Everything gives way to a turn-off, the readings after the ON too."""
+        with self._approving(ctx, outputs, "turn-on") as change:
+            found = [self._ready(ctx, output) for output in outputs]
+            self._check_approval(ctx, args, found)
+            detail = {
+                **args.model_dump(exclude={"notes"}),
+                "shutoffs": {one.output: one.after for one in found},
+                "serial": ctx.unit.identity.serial,
+            }
+            values = {
+                one.output: ChannelLimit(volts=one.volts, amps=one.amps)
+                for one in found
+            }
+            change.commit(self.timer.plan(outputs, args.timer_s), detail, values)
+            self._withdraw(ctx)
+            return self._switch_on(ctx, change, found)
+
+    @contextmanager
+    def _approving(
+        self, ctx: SequenceContext, outputs: Sequence[str], what: str
+    ) -> Iterator[ApprovedChange]:
+        """The frame of a call that the user approved for these outputs."""
         change = ApprovedChange(ctx, self.timer)
         try:
             with change, self._changing(ctx, outputs) as errors:
                 for text in errors:
                     ctx.note(text)
-                found = [self._ready(ctx, output) for output in outputs]
-                self._check_approval(ctx, args, found)
-                detail = {
-                    **args.model_dump(exclude={"notes"}),
-                    "shutoffs": {one.output: one.after for one in found},
-                    "serial": ctx.unit.identity.serial,
-                }
-                values = {
-                    one.output: ChannelLimit(volts=one.volts, amps=one.amps)
-                    for one in found
-                }
-                plan = self.timer.plan(outputs, args.timer_s)
-                change.commit(plan, detail, values)
-                self._withdraw(ctx)
-                return self._switch_on(ctx, change, found)
+                yield change
         except TurnOffFirst:
-            raise self._gave_way("turn-on") from None
+            raise self._gave_way(what) from None
         except TransportError as error:
             if change.op_id is not None:
                 way = f"{self.unit.name}_output_off"
@@ -831,18 +844,12 @@ class SupplyDriver(SupplyHooks, Driver):
                     raise ToolError(
                         f"{one.output} isn't off and set as approved any more."
                     )
-            stopped = change.stop_line(
-                "The timer's deadline passed.", "The service timer stopped."
-            )
+            stopped = change.stop_line(*TIMER_GONE)
             if not stopped:
                 with self._energizing(ctx), ctx.optional_io(sent):
                     self.send_on(ctx, outputs)
-        except TurnOffFirst:
-            stopped = f"{self._went_first()}."
-        except (Refused, DeadlineExceeded) as error:
-            stopped = f"{error}."
-        except ToolError as error:
-            stopped = error.what
+        except NOT_SENT as error:
+            stopped = self._why(error)
         if sent:
             went = outputs[: len(sent)] if stopped else outputs
             return self._read_after_on(ctx, change, outputs, went, stopped)
@@ -857,6 +864,12 @@ class SupplyDriver(SupplyHooks, Driver):
                 what += f" {listed(on)} reads on. Turn it off with {unit}_output_off."
         way = f"{unit}_preview_output_on proposes a new call."
         return FailedRaise(ToolError(what, unit=unit, next_step=way))
+
+    def _why(self, error: Exception) -> str:
+        """Why a command wasn't sent, from one of the ``NOT_SENT`` errors."""
+        if isinstance(error, TurnOffFirst):
+            return f"{self._went_first()}."
+        return error.what if isinstance(error, ToolError) else f"{error}."
 
     def _read_after_on(
         self,
@@ -893,21 +906,25 @@ class SupplyDriver(SupplyHooks, Driver):
             change.outcome("done", {"outputs": readings})
         owners = dict.fromkeys(on, change.op_id)
         ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, **owners}
-        timer_s, wall = change.plan.timer_s, change.plan.deadline_wall
         return OutputOnResult(
             op_id=change.op_id,
             outputs=readings,
             measured=measured,
-            timer_s=timer_s,
-            deadline=None if wall is None else _clock_text(wall),
+            timer_s=change.plan.timer_s,
+            deadline=self._deadline(change),
             notes=turned_on_notes(
                 {output: readings[output] for output in outputs},
                 tripped,
                 stopped,
                 f"{unit}_output_off",
-                timed=wall is not None,
+                timed=change.plan.deadline is not None,
             ),
         )
+
+    @staticmethod
+    def _deadline(change: ApprovedChange) -> str | None:
+        wall = change.plan.deadline_wall
+        return None if wall is None else _clock_text(wall)
 
     async def _approved(self, call: CallContext, name: str, sequence: Callable) -> Any:
         """Run a call that the user approved, and raise the failure if it returned one."""
@@ -946,6 +963,114 @@ class SupplyDriver(SupplyHooks, Driver):
             call, "output_on", lambda ctx: self._output_on(ctx, args, outputs)
         )
 
+    # Changing an output that's on
+
+    def _read_live(self, ctx: SequenceContext, output: str, expect: Expect) -> Ready:
+        """An output as a live change needs it: on, set as approved, with no trip."""
+        live, unit = self._read_now(ctx, output), self.unit.name
+        problem = f"{output} reads {live}, not on."
+        if live == "on":
+            one = self._read_ready(ctx, output)
+            held, trips = Expect(volts=one.volts, amps=one.amps), one.trips.values()
+            if held == expect and not any(trip.tripped for trip in trips):
+                return one
+            problem = (
+                f"{output} is {at(one.volts, one.amps)}, not as expect_before says."
+            )
+            if held == expect:
+                problem = f"{output} reads on, though a shutoff of its own tripped."
+        raise ToolError(
+            f"Nothing was changed. {problem}",
+            unit=unit,
+            next_step=f"{unit}_status reads it again.",
+        )
+
+    def _set_live(
+        self,
+        ctx: SequenceContext,
+        args: SetLiveArgs,
+        output: str,
+        wanted: Mapping[Quantity, float],
+    ) -> SetLiveResult | FailedRaise:
+        """Read, commit and start the new timer. Then write, what goes down first, so that
+        no pair in between is above the one before or the one approved. Never an ON."""
+        unit, notes, sent, stopped = self.unit.name, [], [], ""
+        with self._approving(ctx, [output], "change") as change:
+            before = self._read_live(ctx, output, args.expect_before)
+            targets = {q: self._target(output, q, v, notes) for q, v in wanted.items()}
+            after = replace(before, **{q: float(v) for q, v in targets.items()})
+            after.check_shutoffs(self.rated(output), self.local_key)
+            line = self._approval(ctx, [after], args.timer_s)["high_voltage"]
+            if problem := high_voltage_refusal(line, args.high_voltage, armed=False):
+                raise ToolError(f"Nothing was changed. {problem}", unit=unit)
+            detail = {**args.model_dump(), "serial": ctx.unit.identity.serial}
+            values = {output: ChannelLimit(volts=after.volts, amps=after.amps)}
+            change.commit(self.timer.plan([output], args.timer_s), detail, values)
+            try:
+                for quantity in sorted(
+                    targets, key=lambda q: getattr(after, q) > getattr(before, q)
+                ):
+                    if stopped := change.stop_line(*TIMER_GONE):
+                        break
+                    value = getattr(after, quantity)
+                    with ctx.optional_io(sent):
+                        self.write_setpoint(ctx, output, quantity, value)
+                if not stopped:
+                    live = self._read_outputs(ctx)[output]
+                    held = self.read_setpoints(ctx, output)
+                    measured = self.read_measured(ctx, output, live == "on")
+                    trips = self.read_trips(ctx, output)
+                    self._refuse_unread(output, live, *held, *chain(*trips.values()))
+            except NOT_SENT as error:
+                stopped = self._why(error)
+            if not sent:
+                change.outcome("failed", {"reason": stopped})
+                what = f"Nothing was changed. {stopped}"
+                return FailedRaise(ToolError(what, unit=unit))
+            what = f"{output} may have changed already. {stopped}"
+            if not stopped:
+                what = f"{output} reads {live} after the change, {at(*held)}."
+                tripped = [SHUTOFFS[q][0] for q, trip in trips.items() if trip.tripped]
+                if live == "on" and held == (after.volts, after.amps) and not tripped:
+                    if not ctx.turn_off_waiting:
+                        change.outcome("done", {output: held})
+                    owners = {**ctx.unit.turned_on_by, output: change.op_id}
+                    ctx.unit.turned_on_by = owners
+                    return SetLiveResult(
+                        channel=output,
+                        volts=held[0],
+                        amps=held[1],
+                        op_id=change.op_id,
+                        measured=measured,
+                        timer_s=args.timer_s,
+                        deadline=self._deadline(change),
+                        notes=notes,
+                    )
+                what += f" Its {listed(tripped)} tripped." if tripped else ""
+            raise ToolError(what, unit=unit, next_step=f"Check {unit}_status.")
+
+    @tool(
+        name="set_live",
+        title="Change a live supply output",
+        effect=Effect.ENERGIZE,
+        armable=False,
+    )
+    async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
+        """Change the volts, the amps or both of a supply output that's on, and set or
+        remove its timer.
+        The user approves each call. Give only what changes, last, and what the output
+        is set to now as expect_before. The new timer takes the old one's place. A value
+        between two of the supply's steps goes down to the lower one. This never turns
+        an output on, and never changes the supply's own shutoffs."""
+        [output] = self._named([args.channel])
+        wanted = args.model_dump(include={"volts", "amps"}, exclude_none=True)
+        problem = None if wanted else "Give volts, amps or both."
+        if problem := problem or self._timer_problem():
+            raise ToolError(problem, unit=self.unit.name)
+        return await self._approved(
+            call, "set_live", lambda ctx: self._set_live(ctx, args, output, wanted)
+        )
+
     # The service timer
 
     def service_timer(self) -> TimerHooks:
@@ -982,8 +1107,9 @@ class SupplyDriver(SupplyHooks, Driver):
         emergency: bool,
         sending: Callable[[], AbstractContextManager[None]],
     ) -> OutputState:
-        """The timer's own turn-off (``ChannelTurnOff``). It is no other in an emergency:
-        the worker has opened the link again by then."""
+        """The timer's own turn-off (``ChannelTurnOff``). After a lost reply it does the
+        same as ever, whatever ``emergency`` says: before it runs, the worker has opened
+        the link again and asked who is there."""
         return self._turn_off(ctx, [channel], sending).outputs[channel]
 
     def _clean_stop(self, ctx: SequenceContext) -> bool:

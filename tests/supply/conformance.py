@@ -7,10 +7,12 @@ they're rated for and allowed. The simulated ones start off, at 0 V."""
 
 import asyncio
 import itertools
+import json
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -942,7 +944,8 @@ async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
         found = await r.call("psu_preview_output_on", **asked)
         given = found.data["arguments"]
         assert given["notes"] == lines.format(maker=a.maker_says).strip().split("\n")
-        assert [*given][-1] == "notes" and "high_voltage" not in given, found.text
+        # A null would only push what matters out of the prompt's view.
+        assert [*given][-1] == "notes" and "null" not in json.dumps(given), found.text
         expect = {o: {"volts": h[0], "amps": h[1]} for o, h in held.items()}
         assert given["expect"] == expect
         acts += found.data["shutoffs"]
@@ -1381,7 +1384,7 @@ async def what_the_preview_proposes_goes_through(r):
     a.shutoff(r.sim, "CH2", "amps", on=True, level=0.1)
     found = await r.call("psu_preview_output_on", channels=["ch3", "ch1", "CH2"])
     given = found.data["arguments"]
-    assert given["timer_s"] == 30, found.text
+    assert given["timer_s"] == 30 and "null" not in json.dumps(given), found.text
     on = await r.call("psu_output_on", **given)
     assert not on.error and all(r.live().values()), on.text
     assert r.sets(on.sent)[-3:] == [fill(a.on, o) for o in ("CH3", "CH1", "CH2")]
@@ -1398,3 +1401,131 @@ async def what_the_preview_proposes_goes_through(r):
     assert found.data["arguments"] is None and "bench_restart" in found.data["blocked"]
     on = await r.call("psu_output_on", **given)
     assert on.error and not on.sent
+
+
+# Changing an output that's on
+
+
+@check(limits=CAPPED)
+async def a_live_change_stays_within_what_was_approved(r):
+    a = r.adapter
+    volts, amps = f"{fill(a.volts)} ", f"{fill(a.amps)} "
+    now = {"volts": 5.0, "amps": 0.5}
+
+    async def change(output="CH1", expect_before=now, timer_s=1200.0, **wanted):
+        return await r.call(
+            "psu_set_live",
+            channel=output,
+            expect_before=expect_before,
+            timer_s=timer_s,
+            **wanted,
+        )
+
+    r.set_up()
+    found = await change(volts=4.0)
+    assert found.error and "CH1 reads off" in found.text, found.text
+    await r.turn_on("CH1", "CH3", timer_s=600.0)
+    track, _ = next(iter(a.movers.values()))
+    at_3 = {"expect_before": {"volts": 3.0, "amps": 0.5}}
+    for arrange, wanted, said in (
+        (None, {"volts": 5.6}, "above CH1's limit of 5.5"),
+        (None, {"volts": 5.5}, "isn't a step below 5.5 V"),
+        (None, {"amps": 1.0}, "isn't a step below 1 A"),
+        (None, {}, "volts, amps or both"),
+        (None, {"volts": 4.0, **at_3}, "CH1 is at 5 V, 0.5 A"),
+        (None, {"output": "CH3", "volts": 4.0, **at_3}, "above your 3 V high-voltage"),
+        (lambda: track(r.sim, True), {"volts": 4.0}, "tracking is on"),
+        (lambda: r.answer(fill(a.trips["amps"][2]), "YES"), {"volts": 4.0}, "tripped"),
+        (
+            lambda: a.shutoff(r.sim, "CH1", "volts", on=True, level=5.2),
+            {"volts": 5.2},
+            "over-voltage shutoff is at 5.2 V, too close to its 5.2 V",
+        ),
+    ):
+        if arrange:
+            arrange()
+        found = await change(**wanted)
+        assert found.error and said in found.text, (said, found.text)
+        assert not r.sets(found.sent) and r.live()["CH1"], said
+        track(r.sim, False)
+        r.answer(None, None)
+
+    # What goes down goes first, and nothing in between goes above either pair.
+    for then, order in (((4.0, 0.8), (volts, amps)), ((5.1, 0.3), (amps, volts))):
+        wanted = dict(zip(now, then, strict=True))
+        found = await change(expect_before=now, **wanted)
+        assert not found.error and r.outcome() == "done", found.text
+        assert [t[: len(volts)] for t in r.sets(found.sent)] == [*order]
+        assert {q: found.data[q] for q in wanted} == wanted
+        assert r.app.journal.operations()[-1]["values"] == {"CH1": wanted}
+        assert found.data["measured"]["volts"] == then[0]
+        now.update(wanted)
+    found = await change(volts=4.0009)
+    assert found.data["volts"] == 4 and "from 4.0009 to 4.000" in found.text
+    now["volts"] = 4.0
+    # The new timer has taken the old one's place, and then none has.
+    assert (await r.wait(600)) == [fill(a.off, "CH3"), *r.all(a.state), a.local]
+    assert r.timed() == ["CH1"]
+    assert not (await change(amps=0.3, timer_s="none")).error and not r.timed()
+
+
+@check(limits=CAPPED)
+async def a_live_change_is_done_only_if_it_reads_so(r):
+    a, intent = r.adapter, r.app.journal.intent
+    volts, now = f"{fill(a.volts)} ", {"volts": 5.0, "amps": 0.5}
+    change = partial(r.call, "psu_set_live", channel="CH1", timer_s=1200.0)
+
+    def lost():
+        r.tap.drop = lambda text: text.startswith(volts)
+
+    def after(act):
+        r.tap.after = lambda text: text.startswith(volts) and act()
+
+    def fused():
+        a.shutoff(r.sim, "CH1", "amps", on=True, level=0.1)
+        after(lambda: a.overload(r.sim))
+
+    def with_no_timer(*what, **how):  # its loop ends as the change commits
+        intent(*what, **how)
+        r.driver.timer.stopped()
+
+    for arrange, said, status in (
+        (lost, "CH1 reads on after the change, at 5 V, 0.5 A", "unknown"),
+        (lambda: after(lambda: a.key(r.sim, "CH1")), "CH1 reads off after", "unknown"),
+        (fused, "Its over-current shutoff tripped", "unknown"),
+        (
+            lambda: setattr(r.app.journal, "intent", with_no_timer),
+            "Nothing was changed. The service timer stopped",
+            "failed",
+        ),
+    ):
+        r.set_up()
+        a.no_load(r.sim)
+        r.sim.panel_clear_trip("CH1")
+        await r.turn_on("CH1", timer_s=600.0)
+        arrange()
+        found = await change(expect_before=now, volts=4.5)
+        r.tap.after = r.tap.drop = None
+        assert found.error and said in found.text, (said, found.text)
+        assert r.outcome() == status and r.timed() == ["CH1"], said
+        assert r.sets(found.sent) == [f"{volts}4.5"] * (status == "unknown"), said
+        left = r.driver.timer.view("CH1")["seconds_left"]  # of the earlier one
+        assert left < 600, said
+        await r.stop()
+
+
+@check(limits=CAPPED)
+async def a_stop_goes_first_between_two_live_writes(r):
+    a = r.adapter
+    r.set_up()
+    await r.turn_on("CH1")
+    first = f"{fill(a.amps)} 0.2"
+    asked = r.stop_after(first)
+    now = {"volts": 5.0, "amps": 0.5}
+    wanted = {"expect_before": now, "timer_s": 60.0, "volts": 5.2, "amps": 0.2}
+    found = await r.call("psu_set_live", channel="CH1", **wanted)
+    r.tap.after = None
+    assert found.error and "CH1 may have changed already" in found.text, found.text
+    assert r.sets(found.sent)[:2] == [first, fill(a.off)]
+    await asked[0]
+    assert not r.live()["CH1"] and not r.timed()

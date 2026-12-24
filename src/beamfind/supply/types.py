@@ -143,6 +143,24 @@ class OutputOnResult(ToolResult):
     deadline: str | None = Field(description="When Beamfind tries to turn them off")
 
 
+class SetLiveArgs(ToolInput):
+    """What changes comes last, where a long prompt opens."""
+
+    channel: str = Field(description="The output to change, such as CH1. It must be on")
+    expect_before: Expect
+    timer_s: TimerSeconds
+    high_voltage: str | None = Field(None, description=HIGH_VOLTAGE)
+    volts: Number | None = None
+    amps: Number | None = None
+
+
+class SetLiveResult(ConfigureResult):
+    op_id: str
+    measured: Measured
+    timer_s: float | Literal["none"]
+    deadline: str | None = Field(description="When Beamfind tries to turn it off")
+
+
 class PreviewOnArgs(ToolInput):
     channels: Channels
     timer_s: TimerSeconds | None = Field(
