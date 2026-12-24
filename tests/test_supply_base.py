@@ -41,7 +41,7 @@ def test_every_supply_keeps_the_contract(family):
     for attributes, wanted in (
         ({"configure": _tool("configure", Effect.ENERGIZE)}, "effect: configure"),
         ({"switches": None}, "how its outputs are switched"),
-        ({"quarantine_exit": "reenumeration"}, "quarantine_exit"),
+        ({"output_bearing": False}, "output_bearing is True"),
         ({"limits_model": LimitsModel(MORE_FIELDS, caps=frozenset())}, "SUPPLY_LIMITS"),
     ):
         with pytest.raises(TypeError, match=wanted):

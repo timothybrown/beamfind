@@ -54,12 +54,5 @@ class SupplyDriver(Driver):
                 f" effect: {', '.join(wrong)}"
             )
         model = cls.limits_model
-        if (
-            model is None
-            or model.fields != SUPPLY_LIMITS.fields
-            or not model.caps <= SUPPLY_LIMITS.caps
-        ):
-            raise TypeError(
-                f"{name}.limits_model must have the fields of SUPPLY_LIMITS, and no cap"
-                " beyond its caps"
-            )
+        if model is None or model.fields != SUPPLY_LIMITS.fields:
+            raise TypeError(f"{name}.limits_model must have SUPPLY_LIMITS's fields")

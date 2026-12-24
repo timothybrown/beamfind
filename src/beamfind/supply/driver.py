@@ -171,6 +171,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         )
         if tool_effects(cls) != TOOLS:
             raise TypeError("the supply class declares all supply tools")
+        if cls.limits_model is not SUPPLY_LIMITS:
+            raise TypeError("a separate-switch supply keeps SUPPLY_LIMITS, both caps")
 
     # Limits. A turn-off never reads them.
 
