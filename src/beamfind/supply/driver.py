@@ -1309,11 +1309,13 @@ class SupplyDriver(SupplyHooks, Driver):
         return self._turn_off(ctx, [channel], sending).outputs[channel]
 
     def _clean_stop(self, ctx: SequenceContext) -> bool:
-        """Turn off what has a timer pending. An output on without one was left on by
-        choice, or turned on at the panel."""
+        """Turn off what has a timer pending, and with none ask nothing. An output on
+        without one was left on by choice, or turned on at the panel."""
         timed = [o for o in self.unit.limits if self.timer.pending_op(o) is not None]
         if timed:
             self._turn_off(ctx, timed)
+        else:
+            ctx.skip_error_collection()
         return bool(timed)
 
     # Turning off. Nothing refuses it.

@@ -798,6 +798,11 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         assert not (await r.call(tool, **arguments)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])
+    # The service then stops with nothing to turn off and the supply set aside. The supply
+    # check sees that it asks only who is there.
+    r.tap.drop = lambda text: text == fill(a.state)
+    assert (await r.call("psu_status")).error
+    r.tap.drop = None
 
 
 # The timer
