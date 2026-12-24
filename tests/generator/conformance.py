@@ -1715,12 +1715,15 @@ async def turn_on_refuses_a_channel_already_on_naming_set_live(r):
 async def live_configure_inside_the_cover_needs_no_prompt(r):
     await _ready(r)
     await _turn_on(r)
-    for change in ({"amplitude": 0.9}, {"frequency": 2000}, {"offset": 0.05}):
+    approved = {"low": -0.5, "high": 0.55}
+    # The empty change restores the display, and is no exception.
+    for change in ({"amplitude": 0.9}, {"frequency": 2000}, {"offset": 0.05}, {}):
         result = _ok(await _call(r, "wave_configure", change))
         assert result["after"]["output"] == "on"
+        assert result["before"]["cover"] == result["after"]["cover"] == approved
     assert len(_ops(r)) == 1 and r.adapter.is_on(r.sim)
     status = _ok(await _call(r, "wave_status"))
-    assert status["channels"][r.channel]["cover"] == {"low": -0.5, "high": 0.55}
+    assert status["channels"][r.channel]["cover"] == approved
 
 
 async def live_configure_orders_writes_so_no_state_leaves_the_cover(r):
@@ -1902,6 +1905,8 @@ async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):
     result = _ok(await _call(r, "wave_set_live", live))
     assert r.adapter.on not in r.tap.received[mark:]
     assert result["after"]["output"] == "on"
+    assert result["before"]["cover"] == {"low": -0.5, "high": 0.55}
+    assert result["after"]["cover"] == live["envelope"]
     op = _ops(r)[-1]
     assert (op["effect"], op["status"]) == ("ENERGIZE", "done")
     assert op["detail"]["service_timer"]["timer_s"] == 300

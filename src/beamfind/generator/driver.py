@@ -407,10 +407,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         change = self._proposed_change(after) if after is not None else None
         channels = {ch: self._channel(ctx, ch) for ch in self.unit.limits}
         for ch, current in channels.items():
-            # The caller's own cover, while it may still be used.
-            cover = self._usable_cover(ctx, ch, arming)[0]
-            if cover is not None:
-                channels[ch] = current.model_copy(update={"cover": cover.envelope})
+            channels[ch] = self._shown_covered(ctx, ch, current, arming)
         notices = [*ctx.unit.notices, *self.limit_notices()]
         if (
             after is not None
@@ -721,8 +718,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 )
             return ConfigureResult(
                 channel=channel,
-                before=before,
-                after=current,
+                before=self._shown_covered(ctx, channel, before, arming),
+                after=self._shown_covered(ctx, channel, current, arming),
                 side_effects=sorted(side_effects),
                 unexpected=sorted(unexpected),
                 notes=notes,
@@ -1401,6 +1398,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
             name=self.unit.name,
             clock=None if timer is None else timer.clock,
         )
+
+    def _shown_covered(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        current: ChannelStatus,
+        arming: object | None,
+    ) -> ChannelStatus:
+        """``current`` with the caller's own cover, while it may still be used."""
+        cover = self._usable_cover(ctx, channel, arming)[0]
+        if cover is None:
+            return current
+        return current.model_copy(update={"cover": cover.envelope})
 
     def _refuse_live(self, channel: str, output: OutputState, why: str) -> NoReturn:
         """No usable cover, or the output isn't on: only a turn-off and the
@@ -2131,8 +2141,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         )
         return ConfigureResult(
             channel=channel,
-            before=before,
-            after=after,
+            before=before.model_copy(update={"cover": cover.envelope}),
+            after=self._shown_covered(ctx, channel, after, arming),
             side_effects=sorted(side_effects),
             unexpected=[],
             notes=[
@@ -2265,6 +2275,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ):
                 before = self._channel(ctx, channel)
                 self._require_on(channel, before.output)
+                shown_before = self._shown_covered(ctx, channel, before, arming)
                 current = self._live_start(ctx, channel, before)
                 # The display repair read the output again: still on, or the
                 # change stops here, before its commit.
@@ -2356,8 +2367,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     envelope=args.envelope,
                     timer_s=args.timer_s,
                     deadline=clock_text(plan.deadline_wall),
-                    before=before,
-                    after=after,
+                    before=shown_before,
+                    after=self._shown_covered(ctx, channel, after, arming),
                     notes=list(found),
                 )
             # The timer this change replaces stood until the change settled, just now.
