@@ -95,7 +95,8 @@ def test_identity_and_options(model, fitted, reply):
         ("DP832A", (), 3, "5.300 3.200 5.500 3.300", "0.001 0.001"),
         ("DP822", (), 1, "21.00 5.30 22.00 5.50", "0.01 0.01"),
         ("DP822", (), 2, "5.30 16.40 5.50 16.80", "0.01 0.01"),
-        ("DP822A", (), 1, "21.000 5.300 22.000 5.500", "0.001 0.001"),
+        ("DP822", OPTIONS[:1], 1, "21.000 5.300 22.000 5.5000", "0.001 0.0001"),
+        ("DP822A", (), 1, "21.000 5.300 22.000 5.5000", "0.001 0.0001"),
         ("DP822A", (), 2, "5.300 16.400 5.500 16.800", "0.001 0.001"),
         ("DP821", (), 1, "63.00 1.050 66.00 1.100", "0.01 0.010"),
         ("DP821", (), 2, "8.40 10.50 8.80 11.00", "0.01 0.01"),
@@ -131,9 +132,9 @@ def test_a_value_is_kept_to_the_step_or_refused(
             assert supply.ask(f"{header}? {name}") == top  # the factory's level
             assert Decimal(kept(low)) == low
             assert Decimal(kept(low * Decimal("1.5"))) == 2 * low
-        assert kept(Decimal(top) - step / 2) == top
+        assert kept(Decimal(top) - step * Decimal("0.9")) == top  # always up
         below = -step if low is None else low * Decimal("0.4")
-        for value in (Decimal(top) + step, Decimal(top) + step / 10, below):
+        for value in (Decimal(top) + step, Decimal(top) + step / 10, below, "1E30"):
             assert supply.error_after(f"{header} {comma}{value}") == OUT_OF_RANGE
         assert supply.ask(f"{header}? {name}".rstrip()) == top
 

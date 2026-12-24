@@ -21,7 +21,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, Decimal
 from math import inf
 from typing import Any, Literal
 
@@ -248,8 +248,8 @@ _NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d{1,2})?)(M?[VA])?")
 _SWITCH = {"ON": True, "OFF": False}
 
 
-def _rounded(value: Decimal, step: Decimal) -> Decimal:
-    return (value / step).quantize(Decimal(1), ROUND_HALF_UP) * step + 0  # never -0
+def _rounded_up(value: Decimal, step: Decimal) -> Decimal:
+    return (value / step).quantize(Decimal(1), ROUND_CEILING) * step + 0  # never -0
 
 
 def _shown(value: Decimal, step: Decimal) -> str:
@@ -685,21 +685,20 @@ class SimRigolDP800:
         if quantity == "ovp":
             low = step
         elif quantity == "ocp":
-            low = Decimal(rating.min_ocp[self._fine])
-            step = max(step, low)
-        kept = _rounded(value, step)
-        if not low <= value <= Decimal(getattr(rating, "max_" + quantity)) or (
-            low and not kept
-        ):
+            low = step = Decimal(rating.min_ocp[self._fine])
+        if not low <= value <= Decimal(getattr(rating, "max_" + quantity)):
             raise ValueError(f"{name} doesn't take {value} for {quantity}")
-        return kept
+        return _rounded_up(value, step)
 
     def _value(self, args: list[str], name: str, quantity: str) -> Decimal:
         unit = "V" if quantity in ("volts", "ovp") else "A"
         found = _NUMBER.fullmatch(args[0]) if len(args) == 1 else None
         if found is None or (found[2] or unit)[-1] != unit:
             raise _Refused(-224)
-        value = Decimal(found[1]) * (Decimal("0.001") if found[2] == "M" + unit else 1)
+        value = Decimal(found[1])
+        if found[2] == "M" + unit:
+            sign, digits, exponent = value.as_tuple()
+            value = Decimal((sign, digits, exponent - 3))
         try:
             return self._checked(name, quantity, value)
         except ValueError:
@@ -760,9 +759,10 @@ class SimRigolDP800:
     def _q_level(self, args: list[str], quantity: str) -> str:
         name = self._name(args)
         self._end(args)
-        return _shown(
-            getattr(self._channels[name], quantity), self._step(name, quantity)
-        )
+        step = self._step(name, quantity)
+        if quantity == "ocp":  # an OCP level can be finer than the amps
+            step = min(step, Decimal(self._ratings[name].min_ocp[self._fine]))
+        return _shown(getattr(self._channels[name], quantity), step)
 
     def _q_measure(self, args: list[str]) -> str:
         name = self._name(args)

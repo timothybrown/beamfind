@@ -112,9 +112,9 @@ value is judged before it's rounded. A supply that took its limit instead, with 
 error, would be harder on a driver. Not yet settled on the bench.
 
 Setpoint steps: guess: the default steps for UP and DOWN (DP800 PG pp. 2-84, 2-91),
-which match the decimals in table 2-1 (p. 2-8). A value between two steps goes to the
-nearer, and halfway goes up, so a setpoint can end above what was asked. Not yet settled
-on the bench.
+which match the decimals in table 2-1 (p. 2-8). A value between two steps goes up to the
+next, so a setpoint can end above what was asked. The guide gives no rule, and trip
+levels do the same. Not yet settled on the bench.
 
 Setpoint replies: the guide's are 5.000 and 1.0000 on a model with 1 mV and 0.1 mA steps
 (DP800 PG p. 2-10). Guess: as many decimals as the step has on every model, so 5.00 on a
@@ -124,10 +124,10 @@ Units: V, mV, A and mA may follow a value (DP800 PG p. 2-1). Not yet settled on 
 bench.
 
 Trip level range: that of table 2-2, with the highest level and both protections off
-from the factory (DP800 PG pp. 2-52, 5-7, 5-8). Guess: the step is the setpoint's or the
-lowest level, whichever is coarser. That's 10 mA on a DP821's CH1, though its default is
-printed to 1 mA. On a DP822A's CH1 the lowest is 0.1 mA with a step of 1 mA, and a level
-that would round to zero is refused. Not yet settled on the bench.
+from the factory (DP800 PG pp. 2-52, 5-7, 5-8). Guess: a level's step is the lowest
+level in the table. For OCP that's 10 mA on a DP821's CH1, though its default is printed
+to 1 mA, and 0.1 mA on a DP822A's CH1, whose current goes in steps of 1 mA. That one is
+read back with four decimals. Not yet settled on the bench.
 
 Factory setpoints: 0 V and the rated current (DP800 PG pp. 2-8, 5-7, 5-8). Not yet
 settled on the bench.
