@@ -552,6 +552,15 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
             assert live["CH1"] == ("on" if stays_on else "off")
         release(r.sim)
         assert "again" not in (await r.stop()).text
+    # Somebody switches CH2 on as CH1 is stopped. That's theirs, and CH3 isn't touched.
+    r.on("CH1", "CH3")
+    r.tap.after = lambda text: text == fill(a.measure) and a.key(r.sim, "CH2")
+    found = await r.stop("CH1")
+    assert found.data["outputs"] == {"CH1": "off", "CH2": "on", "CH3": "on"}
+    assert r.live() == {"CH1": False, "CH2": True, "CH3": True}
+    assert "again" not in found.text, found.text
+    r.tap.after = None
+    await r.stop()
     a.leave_volts(r.sim, "CH3", 3.7)
     for tool in ("psu_output_off", "bench_safe"):  # it comes on as the stop still reads
         a.ends_on(r.sim)

@@ -469,7 +469,7 @@ class SupplyDriver(SupplyHooks, Driver):
     def _turn_off(self, ctx: SequenceContext, named: list[str]) -> SafeReport:
         """Every turn-off, bench_safe's too. The OFFs go out before anything is asked,
         and the last reading of the outputs, after everything else, is the verdict."""
-        everything = list(self.unit.limits)
+        everything, stopped = list(self.unit.limits), named
         notes: list[str] = []
         with self.write_sequence(ctx, turning_off=True):
             readings = self._send_off(ctx, named)
@@ -480,16 +480,16 @@ class SupplyDriver(SupplyHooks, Driver):
                     f"{listed(left)} didn't read off after the first OFF, so every"
                     f" output got another{f', {listed(others)} too' if others else ''}."
                 )
-                readings = self._send_off(ctx, everything)
-            were_off = [output for output, live in readings.items() if live == "off"]
+                readings, stopped = self._send_off(ctx, everything), everything
+            stopped = [output for output in stopped if readings[output] == "off"]
             voltages = self._look_further(ctx, readings, notes)
-            if back := [output for output in were_off if readings[output] == "on"]:
+            if back := [output for output in stopped if readings[output] == "on"]:
                 notes.append(
                     f"{listed(back)} came on again after its OFF. All got one more."
                 )
                 readings = self._send_off(ctx, everything)
                 voltages |= {output: voltage_unread(output) for output in back}
-                voltages = {o: s for o, s in voltages.items() if readings[o] == "off"}
+            voltages = {o: s for o, s in voltages.items() if readings[o] == "off"}
         if self._odd is not None:
             # The link may be a reply behind. The worker opens it again for one more try.
             readings, voltages = dict.fromkeys(everything, "unknown"), {}
