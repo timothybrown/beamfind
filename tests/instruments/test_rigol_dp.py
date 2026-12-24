@@ -102,6 +102,7 @@ ADAPTER = Adapter(
     leave_volts=lambda sim, output, volts: sim.left_volts.update({output: volts}),
     movers=MOVERS,
     spoiled="0,0,0,0,0,DP8-TRIGGE",
+    nothing_fitted="0",
     restarts=(
         ("Trigger input D0", hold_line, let_go, True),
         (

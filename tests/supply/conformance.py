@@ -52,6 +52,7 @@ class Adapter:
     # off at the panel, and the query that reads it. The first is tracking.
     movers: dict[str, tuple[Callable, str]]
     spoiled: str  # a damaged answer to the first of ``connected``
+    nothing_fitted: str  # the shortest that says that nothing is
     # What turns CH1 on again after an OFF: its name, how to start and end it, and
     # whether CH1 is on right after the stop.
     restarts: tuple[tuple[str, Callable, Callable, bool], ...]
@@ -234,6 +235,7 @@ async def connecting_reads_no_more_than_it_needs(r):
     second = await r.call("psu_status")
     assert first.sent == [*a.connected, *outputs, *second.sent]
     assert not set(a.connected) & set(second.sent) and a.said_of_that not in second.text
+    assert set(a.connected) <= set((await r.call("psu_status", full=True)).sent)
     mark = len(r.sent)
     answer = await daemon.idle_answer(r.app, drain=False)
     assert answer["idle"], answer
@@ -312,6 +314,10 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
     assert found.error and a.not_asked in found.text, found.text
     status = await r.call("psu_status", full=True)
     assert repr(a.spoiled) in str(status.data["setup"])
+    r.answer(a.connected[0], a.nothing_fitted)
+    await r.call("psu_status", full=True)
+    found = await r.call("psu_configure", output="CH3", volts=1.0)
+    assert not found.error, found.text
     r.answer(None, None)
     await r.call("psu_status", full=True)
 

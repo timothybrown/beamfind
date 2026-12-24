@@ -12,7 +12,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
-from beamfind.instruments.base import Identity, IdentitySequence, OutputState, ToolError
+from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.supply.driver import SupplyDriver
 from beamfind.supply.limits import Rated, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity
@@ -87,14 +87,9 @@ class RigolDP800(SupplyDriver):
         " resort, since nobody has seen what one does there"
     )
 
-    # What *OPT? named on this connection, or None if that wasn't read.
+    # What *OPT? named last, or None if that couldn't be read. A stop goes by it on a new
+    # connection too, where nothing has asked yet.
     _options = None
-    _connection = None
-
-    def identify(self, ctx: SequenceContext) -> Identity:
-        if ctx.unit.generation != self._connection:
-            self._connection, self._options = ctx.unit.generation, None
-        return super().identify(ctx)
 
     def rated(self, output: str) -> Rated:
         """The coarser steps until the options are read. They fit either way."""
@@ -155,15 +150,14 @@ class RigolDP800(SupplyDriver):
         return "unknown" if found is None else {"ON": "on", "OFF": "off"}[found[0]]
 
     def connected(self, ctx: SequenceContext) -> Connected:
-        if self._options is None:
-            reply = ctx.query("common.opt")
-            if re.fullmatch(_OPTIONS, reply):
-                self._options = frozenset(reply.split(",")) - {"0"}
-            else:
-                self.misread("common.opt", reply)
-                fitted = f"unknown, since the supply answered {reply!r}"
-        if self._options is not None:
+        reply = ctx.query("common.opt")
+        if re.fullmatch(_OPTIONS, reply):
+            self._options = frozenset(reply.split(",")) - {"0"}
             fitted = listed(sorted(self._options)) or "none"
+        else:
+            self._options = None
+            self.misread("common.opt", reply)
+            fitted = f"unknown, since the supply answered {reply!r}"
         found = self._ask(ctx, "system.poweron", "DEFAULT|LAST")
         power_on = f"Power-on setting: {found[0] if found else "couldn't be read"}."
         first = []
