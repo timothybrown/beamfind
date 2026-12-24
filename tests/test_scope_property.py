@@ -55,10 +55,10 @@ from beamfind.app import App
 from beamfind.config import load_bench
 from beamfind.generator.levels import Levels
 from beamfind.generator.live import approval_notes
-from beamfind.generator.timer import TIMER_LABEL, Wakeup
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter import mismatch as jack_record
 from beamfind.scope.watch import WATCH_INTERVAL_S
+from beamfind.service_timer import TIMER_LABEL, Wakeup
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.owon_oel import SimOwonOEL

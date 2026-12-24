@@ -38,6 +38,7 @@ from beamfind.generator.live import (
     COVER_REASONS,
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
+    TimerBook,
     approval_notes,
     clock_text,
     describe,
@@ -47,7 +48,6 @@ from beamfind.generator.live import (
     predict,
     proposed_envelope,
 )
-from beamfind.generator.timer import TimerBook
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,

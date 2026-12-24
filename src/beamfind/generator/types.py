@@ -22,8 +22,8 @@ from beamfind.generator.levels import (
     at_load,
     contains,
 )
-from beamfind.generator.timer import MAX_TIMER_S, MIN_TIMER_S
 from beamfind.instruments.base import OutputState, ToolInput, ToolResult, TurnOffArgs
+from beamfind.service_timer import MAX_TIMER_S, MIN_TIMER_S
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Source = Literal["internal", "external"]

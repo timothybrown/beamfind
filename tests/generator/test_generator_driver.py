@@ -11,8 +11,7 @@ from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.generator.levels import GENERATOR_LIMITS, Levels, resolve_limits
-from beamfind.generator.live import approval_notes, describe
-from beamfind.generator.timer import TimerBook
+from beamfind.generator.live import TimerBook, approval_notes, describe
 from beamfind.generator.types import ChannelStatus, OutputOnArgs
 from beamfind.instruments.base import Driver, ToolError, check_driver, tool_effects
 from beamfind.limits import FieldKind, LimitsError
