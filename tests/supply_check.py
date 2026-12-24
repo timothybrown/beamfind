@@ -72,7 +72,8 @@ The rules:
   for a shutoff whose trip the notes named.
 - **S8** ``<unit>_output_off`` and ``bench_safe`` send an OFF to each output asked for, or
   to all if none was named, and OFFs once more if one doesn't read off after that. Their
-  result has each of them. Only a stop that can't reach this supply is excused, or one
+  result has each of them. On a connection they send nothing but ``*IDN?`` before their
+  first OFF. Only a stop that can't reach this supply is excused, or one
   that lost it, tried again and lost it once more. A stop covers every output after a lost
   reply, once one that it stopped doesn't read off, and once the link went after a command
   of that stop had gone out, and otherwise only what it was asked for. If the link went
@@ -579,6 +580,9 @@ class _Checker:
             pair = PAIRS.get(self.model, ())
             for each in pair if channel in pair else (channel,):
                 self.reading[each] = "unknown"
+        starts = self.stopping and tool in STOPS[:2] and not call.offs
+        if starts and name not in ("identity?", "off"):
+            self.find("S8", f"{sent} before the stop's first OFF on this connection")
         if name == "off":
             self.off_at[channel] = self.at
             call.offs[channel] += 1

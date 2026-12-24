@@ -449,6 +449,7 @@ BROKEN = [
         ),
     ),
     ("S8", "only one OFF", lambda s: s.stop(OFF, key, STATE, only=["CH1"])),
+    ("S8", "before the stop's first OFF", lambda s: s.stop(STATE, OFF, STATE)),
     (
         "S8",
         "service stop sent CH1 no OFF",
@@ -458,7 +459,7 @@ BROKEN = [
             s.log.note("stop", clean=False),
         ),
     ),
-    (None, "", lambda s: s.stop(STATE, *AGAIN, "lost", only=["CH1"])),
+    (None, "", lambda s: s.stop(*AGAIN, "lost", only=["CH1"])),
     (
         None,
         "",
