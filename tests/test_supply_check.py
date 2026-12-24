@@ -5,10 +5,14 @@ simulated supply answers every command. The logs that pass are the conformance c
 since the supply check judges those.
 """
 
+from collections import Counter
 from decimal import Decimal
 
 import pytest
+import test_scope_property as machine
 from conftest import FakeClock
+from hypothesis import Phase, settings
+from hypothesis.stateful import RULE_MARKER, run_state_machine_as_test
 from supply_check import SupplyLog
 
 from beamfind.sim.kernel import SimKernelPort
@@ -520,3 +524,46 @@ def test_the_panel_is_an_excuse_only_with_all_three_facts(
         assert not found
     else:
         assert any(one.startswith(f"{rule}: ") for one in found), found
+
+
+def test_the_machine_reaches_what_its_supply_rule_is_for(tmp_path, monkeypatch):
+    """The scope machine over a fixed seed, with the supply's rule, restarts and fake time
+    alone. Every step is judged as in the whole machine."""
+    monkeypatch.setattr(machine, "STATE_ROOT", tmp_path)
+    reached = Counter()
+
+    class Supplying(machine.ScopeNoTrouble):
+        def teardown(self):
+            super().teardown()
+            sent = taken = 0
+            for seen in self.dp800_log.seen:
+                kind, what = seen.kind, seen.detail
+                if kind == "call":
+                    label, sent, taken = what["label"], 0, 0
+                elif kind == "write":
+                    sent += what["text"].endswith(",ON\n")
+                elif kind == "took":
+                    taken += what["command"].name == "on"
+                    timed = what["command"].name == "off" and label == "service timer"
+                    reached["a timer that fires"] += timed
+                elif kind == "outcome" and label == "dp800_set_live":
+                    reached["a live change"] += what["status"] == "done"
+                elif kind == "outcome" and label == "dp800_output_on":
+                    reached["a turn-on done"] += what["status"] == "done"
+                    reached["one that's half done"] += 0 < taken < sent
+            for event in self.dp800_sim.log:
+                reached["a trip"] += event.detail == "latched" and event.new
+
+    for name in set(vars(machine.ScopeBench)) - {"supply_dp800", "restart", "advance"}:
+        if hasattr(getattr(machine.ScopeBench, name), RULE_MARKER):
+            setattr(Supplying, name, None)
+    look = settings(
+        machine.SETTINGS,
+        max_examples=6,
+        stateful_step_count=15,
+        derandomize=True,
+        database=None,
+        phases=[Phase.generate],
+    )
+    run_state_machine_as_test(Supplying, settings=look)
+    assert len(reached) == 5 and all(reached.values()), reached

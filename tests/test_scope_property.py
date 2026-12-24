@@ -9,7 +9,7 @@ import time
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,19 +49,26 @@ from scope_oracle import (
     _units,
     kept_words,
 )
+from supply_check import SupplyLog, assert_supply_safe
 from test_safety_property import SETTINGS, _call_as, machine_settings
 
+from beamfind import app as app_module
 from beamfind.app import App
+from beamfind.benchfile import BenchFile
 from beamfind.config import load_bench
+from beamfind.daemon import check_bench
 from beamfind.generator.levels import Levels
 from beamfind.generator.live import approval_notes
+from beamfind.instruments._rigol_dp import RigolDP800
 from beamfind.instruments.fluke45 import Fluke45Family
+from beamfind.instruments.loader import load_drivers
 from beamfind.meter import mismatch as jack_record
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.service_timer import TIMER_LABEL, Wakeup
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.owon_oel import SimOwonOEL
+from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
 from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
@@ -277,6 +284,81 @@ LOAD_CONFIGURE = (
 )
 LOAD_GRANTS = ({"volts": 6, "amps": 0.2}, {"volts": 30, "amps": 2})
 LOAD_LOSES = ("load_status", "load_configure", "load_input_off", "bench_safe")
+
+# A Rigol DP832A beside the example bench, and what the supply rule picks from
+# (``ScopeBench.supply_dp800``). Its serial is its own: timers are kept by serial and
+# channel, and the generator has the common made-up serial and a CH1 too.
+DP800_SERIAL = "C000001"
+DP800_BENCH = f"""
+[units.dp800]
+driver = "rigol_dp800"
+usb_serial = "{DP800_SERIAL}"
+instrument_serial = "{DP800_SERIAL}"
+wiring_date = 2026-12-24
+unconfirmed = true
+
+[units.dp800.limits]
+CH1 = {{ volts = 5.5, amps = 1, supply_volts_cap = true, supply_amps_cap = true }}
+CH2 = {{ volts = 12, amps = 1, supply_volts_cap = true }}
+CH3 = {{ volts = "none", amps = 1, high_voltage_v = 4 }}
+
+[units.dp800.wiring]
+CH1 = "nothing"
+"""
+DP800_HELD = {"CH1": ("5", "0.5"), "CH2": ("9", "0.3"), "CH3": ("4.5", "0.2")}
+# The actions that are one call, with what each picks from.
+DP800_CALLS = {
+    "status": (
+        ("dp800_status", {}),
+        ("dp800_status", {"full": True}),
+        ("bench_status", {}),
+    ),
+    "configure": (
+        ("dp800_configure", {"channel": "CH1", "volts": 5}),
+        ("dp800_configure", {"channel": "CH2", "volts": 9.005, "amps": 0.3}),
+        ("dp800_configure", {"channel": "CH3", "volts": 4.5}),
+        ("dp800_configure", {"channel": "CH1", "volts": 5.6}),
+    ),
+    "off": (("dp800_output_off", {}), ("dp800_output_off", {"channels": ["CH1"]})),
+    "safe": (("bench_safe", {}),),
+    "lower": (
+        ("dp800_limits_lower", {"limits": {"CH2": {"volts": 10}}}),
+        ("dp800_limits_lower", {"limits": {"CH3": {"amps": 0.5}}}),
+        ("dp800_limits_lower", {"limits": {"CH1": {"volts": 1}}}),
+    ),
+}
+# The rest, with those that turn something on most often.
+DP800_ACTIONS = (*DP800_CALLS, "on", "on", "on", "half_on", "outdated")
+DP800_ACTIONS += ("set_live", "set_live", "raise", "panel", "panel", "trip")
+DP800_ACTIONS += ("deadline", "deadline", "lost_reply", "lost_reply", "mains")
+DP800_ON = (["CH1"], ["CH2"], ["CH3"], ["CH1", "CH2"], ["CH3", "CH1"])
+DP800_TIMERS = (30, 60, 300, "none")
+# A live change, as a share of what the output is set to.
+DP800_LIVE = (
+    {"volts": 0.9},
+    {"amps": 0.5},
+    {"volts": 1.05, "amps": 0.8},
+    {"volts": 0.95, "amps": 1.2},
+    {"volts": 3},
+)
+DP800_RAISE = {"CH1": {"volts": 5.5}, "CH2": {"volts": 12}, "CH3": {"amps": 1}}
+DP800_PANEL = (
+    partial(SimRigolDP800.panel_output_key, name="CH1"),
+    partial(SimRigolDP800.panel_output_key, name="CH2"),
+    partial(SimRigolDP800.panel_set, name="CH1", volts="4.5"),
+    partial(SimRigolDP800.panel_set_track, name="CH1", on=True),
+    partial(SimRigolDP800.panel_set_pair, sync=True),
+    partial(SimRigolDP800.panel_set_protection, name="CH1", which="OCP", on=False),
+    partial(SimRigolDP800.panel_set_protection, name="CH2", which="OVP", level="9.6"),
+)
+# A call that finds CH1 on, or turns it on, and the message of it that's lost.
+DP800_LOSES = (
+    ("dp800_status", ":OUTPut? CH1"),
+    ("bench_safe", ":OUTPut? CH2"),
+    ("dp800_output_off", ":OUTPut CH1,OFF"),
+    ("dp800_output_on", ":OUTPut? CH1"),
+    ("dp800_set_live", ":SOURce1:VOLTage?"),
+)
 
 
 def meter_path(primary, secondary, op):
@@ -733,6 +815,9 @@ class History(Observer):
             assert_generator_safe(self.afg)
         if self.load is not None:
             assert_load_safe(self.load)
+        if (dp800 := getattr(self, "dp800", None)) is not None:
+            assert_supply_safe(dp800)
+            assert not dp800.excused  # nobody is at the panel during a call
 
 
 class Turns:
@@ -889,6 +974,20 @@ class ScopeBench(RuleBasedStateMachine):
         self.load_grant = None  # when the session's grant on the load ends
         self.load_due = None  # when the timer last asked for is due, by this machine
         self.load_lost = False  # a reply, with no stop since
+        # The supply and its log last across restarts too, and its limits, which can
+        # change, are in a bench file.
+        self.bench_path = Path(root) / "bench.toml"
+        bench = f'state_dir = "{root}"\n{EXAMPLE.read_text()}{DP800_BENCH}'
+        self.bench_path.write_text(bench)
+        self.dp800_sim = SimRigolDP800(
+            "DP832A", clock=self.clock.monotonic, serial=DP800_SERIAL
+        )
+        self._dp800_set_up()
+        self.dp800_tap = DeviceTap(self.dp800_sim)
+        self.dp800_log = SupplyLog(
+            self.dp800_sim, "dp800", serial=DP800_SERIAL, wall=self.clock.wall
+        )
+        self.dp800_due = None  # when the timer last asked for is due, by this machine
         self.tap = DeviceTap(self.sim)
         self.portal = self.stack.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -908,6 +1007,7 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _start_service(self, usb=None):
         clock = self.clock
+        bench_file = self._dp800_offered()
         self.app = app = App(
             self.config,
             simulate=True,
@@ -917,7 +1017,9 @@ class ScopeBench(RuleBasedStateMachine):
                 "meter": self.meter_sim,
                 "afg": self.afg_tap,
                 "load": self.load_sim,
+                "dp800": self.dp800_tap,
             },
+            bench_file=bench_file,
             monotonic=clock.monotonic,
             boot=clock.monotonic,
             sleep=clock.sleep,
@@ -932,6 +1034,8 @@ class ScopeBench(RuleBasedStateMachine):
         self.observer.meter = self.meter_log
         self.observer.afg = self.afg_log
         self.observer.load = self.load_log
+        self.observer.dp800 = self.dp800_log
+        self._count_dp800(patch)
         attach = app._attach_drivers
 
         def observe():
@@ -942,6 +1046,7 @@ class ScopeBench(RuleBasedStateMachine):
             self.afg_log.watch(app)
             self.load_log.watch(app)
             self._watch_load_timer(app.workers["load"], patch)
+            self.dp800_log.watch(app)
             self.turns = Turns()
             for worker in app.workers.values():  # outside every other hook
                 self.turns.watch(worker, patch)
@@ -960,6 +1065,7 @@ class ScopeBench(RuleBasedStateMachine):
         self.afg_book = app.drivers["afg"].timer
         self.load_book = app.drivers["load"].timer
         assert self.afg_book is not None and self.load_book is not None
+        self.dp800_book = app.drivers["dp800"].timer
         self.portal.call(srv.settle, app)
         self._settle()
         self.client = self.service.enter_context(
@@ -1025,6 +1131,7 @@ class ScopeBench(RuleBasedStateMachine):
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(self.app, "sessionless_started", begin)
             patch.setattr(load, "stop", give_up)
+            self._settle_dp800_stop(patch, ends=how == "ended")
             with self.turns.held(0 if how == "queued" else 1):
                 self.portal.call(self.app.stop, 0)
                 given_up.set()
@@ -1039,6 +1146,8 @@ class ScopeBench(RuleBasedStateMachine):
             self._settle_afg()
             self.load_log.chance()  # the scope's recovery can have run the clock on
             self._settle_timed("load", self.load_book)
+            self.dp800_log.note("chance")
+            self._settle_timed("dp800", self.dp800_book)
             if self.clock.monotonic() == now:
                 return
 
@@ -1109,6 +1218,7 @@ class ScopeBench(RuleBasedStateMachine):
         self.stack.close()
         if not failed and self.load_log is not None:
             assert_load_safe(self.load_log)  # the last stop of the service too
+            assert_supply_safe(self.dp800_log)
 
     def _call(self, name, **args):
         observer = self.observer
@@ -1123,6 +1233,7 @@ class ScopeBench(RuleBasedStateMachine):
         elif name == "bench_safe":  # which ends them, whatever its result says
             self.afg_grant = self.load_grant = None
         self.load_log.asked(self.session.token, name, args)
+        self.dp800_log.asking(self.session.token, name, args)
         load_mark = len(self.load_sim.log)
         lines_on = self._lines_on()
         result = self.portal.call(_call_as, self.session, self.client, name, args)
@@ -1130,6 +1241,9 @@ class ScopeBench(RuleBasedStateMachine):
         if not result.is_error:
             # Before anything else, such as the timer, can read the load again.
             self.load_log.answered(self.session.token, name, result.structured_content)
+        text = srv.text(result) if name.startswith("dp800_") else ""
+        found = result.structured_content
+        self.dp800_log.answered(self.session.token, name, found, text)
         self._settle()
         observer.result(result)
         self._check_lines(args.get("channels", ()), lines_on, result)
@@ -1913,6 +2027,230 @@ class ScopeBench(RuleBasedStateMachine):
         self.load_sim.gone = False
         self._load_call("command_query", instrument="load", command="*IDN?")
         self._load_call("bench_status")
+
+    # The supply on the supply class: one rule too, a short episode of its actions, each
+    # call through the server as approved in its prompt, and between them its panel, a
+    # trip, its mains switch, a lost reply and fake time.
+
+    @rule(
+        actions=st.lists(st.sampled_from(DP800_ACTIONS), min_size=1, max_size=5),
+        data=st.data(),
+    )
+    def supply_dp800(self, actions, data):
+        for action in actions:
+            if calls := DP800_CALLS.get(action):
+                tool, args = data.draw(st.sampled_from(calls))
+                self._dp800_call(tool, **args)
+            else:
+                getattr(self, f"_dp800_{action}")(data)
+
+    def _dp800_offered(self):
+        """Hand its driver to the service, since the loader doesn't offer it. Returns the
+        writer of the bench file, with the limits as they are by now."""
+        patch = self.service.enter_context(pytest.MonkeyPatch.context())
+        drivers = load_drivers(None) | {RigolDP800.model: RigolDP800}
+        patch.setattr(app_module, "load_drivers", lambda drivers_dir: drivers)
+        self.config = load_bench(self.bench_path)
+        check = partial(check_bench, drivers_dir=None)
+        writer = BenchFile(
+            self.bench_path, self.config.state_dir, check=check, wall=self.clock.wall
+        )
+        writer.loaded(self.bench_path.read_bytes())
+        return writer
+
+    def _count_dp800(self, patch):
+        """Its writes are stimuli for a capture, as the generator's are: this session's,
+        and each OFF of its service timer."""
+        observer, session, clock = self.observer, self.session, self.clock
+        transact = SequenceContext._transact
+
+        def observed(ctx, text, **transaction):
+            timer = ctx.authority.session is None and ctx._item.label == TIMER_LABEL
+            counts = (
+                ctx.unit.name == "dp800"
+                and transaction["kind"] == "set"
+                and (ctx.authority.session == session.token or timer)
+                and (not timer or text.endswith(",OFF"))
+                and not (ctx._worker_io or ctx._framing)
+                and not (ctx.transport is not None and ctx.transport.poisoned)
+            )
+            write = (clock.wall(), "dp800", session.public_id, ctx._item.label)
+            try:
+                reply = transact(ctx, text, **transaction)
+            except InstrumentRefused, DeadlineExceeded:
+                raise
+            except BaseException:
+                if counts and not timer:
+                    observer.count_stimulus(ctx, write)
+                raise
+            if counts:
+                observer.count_stimulus(ctx, write)
+            return reply
+
+        patch.setattr(SequenceContext, "_transact", observed)
+
+    def _settle_dp800_stop(self, patch, *, ends):
+        """As the service stops with no time to drain, whether the supply's own turn-off
+        ends would be a race. It gets the turn after the load's if it ``ends``, and else
+        none until the service has given up on it."""
+        worker = self.app.workers["dp800"]
+        stop = worker.stop
+
+        async def give_up(drain_s):
+            if ends:
+                await srv.wait_for(self.turns.passed)
+                with self.turns.changed:
+                    self.turns.passes = 1
+                    self.turns.changed.notify_all()
+                await srv.wait_for(self.turns.passed)
+            return await stop(drain_s)
+
+        patch.setattr(worker, "stop", give_up)
+
+    def _dp800_call(self, name, **args):
+        # A step of fake time first, as for the meter: no two stimuli tie.
+        self._advance(0.01, poll_scope=True)
+        return self._call(name, **args)
+
+    def _dp800_set_up(self):
+        """Somebody sets it up at its panel, with nothing that moves an output."""
+        sim = self.dp800_sim
+        sim.panel_set_pair(sync=False, track_together=True)
+        sim.panel_set_track("CH1", False)
+        for channel, (volts, amps) in DP800_HELD.items():
+            sim.panel_set(channel, volts=volts, amps=amps)
+
+    def _dp800_turn_on(self, channels, timer_s, meanwhile=None):
+        """Turn these on as the preview proposes, and have this happen before the call.
+        If they're on already, or something else is in the way, that's put right first."""
+        for _ in range(3):
+            asked = {"channels": channels, "timer_s": timer_s}
+            preview = self._dp800_call("dp800_preview_output_on", **asked)
+            found = {} if preview.is_error else preview.structured_content
+            if given := found.get("arguments"):
+                if meanwhile is not None:
+                    meanwhile(self.dp800_sim)
+                self._dp800_timed(timer_s)
+                self._dp800_call("dp800_output_on", **given)
+                return
+            if "reads on" in found.get("blocked", ""):
+                self._dp800_call("dp800_output_off")
+            else:
+                self._dp800_set_up()
+
+    def _dp800_timed(self, timer_s):
+        if timer_s != "none":
+            self.dp800_due = self.clock.monotonic() + timer_s
+
+    def _dp800_asked(self, data):
+        channels = data.draw(st.sampled_from(DP800_ON))
+        return channels, data.draw(st.sampled_from(DP800_TIMERS))
+
+    def _dp800_running(self, asked):
+        """An output that's on, after a turn-on as ``asked`` if there was none."""
+        for turn_on in (True, False):
+            for channel in DP800_HELD:
+                if self.dp800_sim.channel(channel).output:
+                    return channel
+            if turn_on:
+                self._dp800_turn_on(*asked)
+        return None
+
+    def _dp800_on(self, data):
+        self._dp800_turn_on(*self._dp800_asked(data))
+
+    def _dp800_half_on(self, data):
+        # The second of two doesn't take its ON.
+        _, timer_s = self._dp800_asked(data)
+        self.dp800_tap.drop = lambda text: text == ":OUTPut CH2,ON"
+        self._dp800_turn_on(["CH1", "CH2"], timer_s)
+        self.dp800_tap.drop = None
+
+    def _dp800_outdated(self, data):
+        # Somebody is at the panel between the preview and the approval.
+        change = data.draw(st.sampled_from(DP800_PANEL))
+        self._dp800_turn_on(*self._dp800_asked(data), change)
+
+    def _dp800_panel(self, data):
+        data.draw(st.sampled_from(DP800_PANEL))(self.dp800_sim)
+
+    def _dp800_live(self, channel, change, timer_s):
+        held = self.dp800_sim.channel(channel)
+        before = {"volts": float(held.volts), "amps": float(held.amps)}
+        given = {name: round(before[name] * by, 3) for name, by in change.items()}
+        if channel == "CH3" and "volts" not in change:
+            line = f"CH3: {before['volts']:g} V, above your 4 V high-voltage line"
+            given["high_voltage"] = line
+        given |= {"channel": channel, "expect_before": before, "timer_s": timer_s}
+        if not self._dp800_call("dp800_set_live", **given).is_error:
+            self._dp800_timed(timer_s)
+
+    def _dp800_set_live(self, data):
+        change = data.draw(st.sampled_from(DP800_LIVE))
+        asked = self._dp800_asked(data)
+        if channel := self._dp800_running(asked):
+            self._dp800_live(channel, change, asked[1])
+
+    def _dp800_raise(self, data):
+        # Back up to what the bench file began with.
+        policy = self.app.drivers["dp800"].policy
+        before = {channel: dict(policy(channel)) for channel in DP800_HELD}
+        after = {channel: old | DP800_RAISE[channel] for channel, old in before.items()}
+        status = self._dp800_call("dp800_status", after=after)
+        if not status.is_error:
+            change = status.structured_content["change"]
+            given = {"before": before, "after": after, "change": change}
+            self._dp800_call("dp800_limits_raise", **given)
+
+    def _dp800_trip(self, data):
+        # Its own shutoff turns an output off. The next turn-on clears that.
+        if channel := self._dp800_running(self._dp800_asked(data)):
+            sim, level = self.dp800_sim, str(self.dp800_sim.channel(channel).ovp)
+            sim.panel_set_protection(channel, "OVP", on=True, level="1")
+            sim.panel_set_protection(channel, "OVP", level=level)
+            self._dp800_turn_on([channel], 60)
+
+    def _dp800_deadline(self, data):
+        # Past the timer that was asked for, whatever the service made of it, by a little
+        # or by more than its slack.
+        past = data.draw(st.sampled_from([1, 50]))
+        self._dp800_running(self._dp800_asked(data))
+        due, self.dp800_due = self.dp800_due, None
+        wait = 20 if due is None else max(0.0, due - self.clock.monotonic())
+        self._advance(wait, poll_scope=True)
+        self._advance(past, poll_scope=True)
+
+    def _dp800_lost_reply(self, data):
+        tool, message = data.draw(st.sampled_from(DP800_LOSES))
+        every, recovers = data.draw(st.booleans()), data.draw(st.booleans())
+        sim, lost = self.dp800_sim, []
+        if tool != "dp800_output_on" and not sim.channel("CH1").output:
+            self._dp800_turn_on(["CH1"], 60)
+
+        def drop(text):
+            # A turn-on loses its answer once its ON has gone out.
+            if text != message or not sim.channel("CH1").output or (lost and not every):
+                return False
+            lost.append(text)
+            return True
+
+        self.dp800_tap.drop = drop
+        if tool == "dp800_output_on":
+            self._dp800_turn_on(["CH1"], 60)
+        elif tool == "dp800_set_live":
+            self._dp800_live("CH1", {"volts": 0.9}, 60)
+        else:
+            self._dp800_call(tool)
+        self.dp800_tap.drop = None
+        if recovers:
+            self._dp800_call("bench_safe")  # a stop alone brings back one set aside
+
+    def _dp800_mains(self, data):
+        # Switched off and on again. One call finds it gone.
+        self.dp800_sim.switch_off()
+        self._dp800_call("dp800_status")
+        self.dp800_sim.switch_on()
+        self._dp800_set_up()
 
 
 class ScopeNoTrouble(ScopeBench):
@@ -3106,6 +3444,7 @@ def first_published(wanted, on_screen=False):
     class Looking(ScopeNoTrouble):
         published = None
         load = None  # its rule captures nothing, and would change what the seed draws
+        supply_dp800 = None  # nor does this one's
 
         @initialize(lines=st.sampled_from([("D8",), ("D0", "D8")]))
         def start(self, lines=()):
