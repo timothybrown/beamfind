@@ -961,9 +961,9 @@ bench verification. List every checked model and firmware combination in `checke
 A model whose commands come from its manual (`from_manual`) is confirmed on one firmware by a
 [bench sheet result](bench-sheets/README.md) for that model. The report ends with the commands.
 
-1. Read the last line. **Only "Nothing is missing" confirms the model.** If the report says INCOMPLETE,
-   or names what's missing, the commands that went out still count, and the rest need another run.
-2. Check the steps and every error among the commands.
+1. Read the last line. **Only "Nothing is missing" confirms the model.** Otherwise it says INCOMPLETE and
+   why, such as an error, a gap in the log or a command that's missing, and it takes another run.
+2. Check the steps.
 3. In the catalog, copy each text into `verified_by_profile` under the row's profile, with the issue's
    number as its record.
 4. Add the report's firmware, exactly as it stands there, to the row's `bench_checked`. Change
