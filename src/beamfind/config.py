@@ -143,6 +143,10 @@ class UnitConfig(_Model):
     # Which current input is wired, in words the unit's driver checks; None for a
     # unit whose driver doesn't use it.
     current_jack: StrictStr | None = None
+    # Whether the user accepts that the model's commands come from its manual and nobody
+    # has confirmed them (``Identity.unconfirmed``). Ignored for any other instrument, so
+    # a model that gets confirmed never stops anybody's service. Shown only when true.
+    unconfirmed: bool = Field(False, strict=True, exclude_if=lambda given: not given)
 
     @field_validator("usb_serial", mode="before")
     @classmethod

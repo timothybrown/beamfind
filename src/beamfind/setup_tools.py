@@ -3013,6 +3013,7 @@ async def _edit(call: CallContext, args: EditArgs) -> EditResult:
             authority=call.authority,
             writes=False,
             deadline_s=EDIT_DEADLINE_S,
+            only_reads_outputs=True,
         )
     edit = partial(_edit_in_thread, app, call.authority, args, action)
     done = await anyio.to_thread.run_sync(edit, limiter=app.setup_limiter)

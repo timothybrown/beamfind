@@ -7,7 +7,7 @@ a manual's page for each command but those in ``NOT_CITED``."""
 
 import json
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from itertools import product
 from types import SimpleNamespace
 
@@ -122,6 +122,14 @@ class Acme(TekAFGFamily):
         return None  # one entry reads either output
 
 
+class Confirmed(Acme):
+    """Somebody has confirmed it on ``FIRMWARE``, and on no other."""
+
+    models = (replace(ROW, bench_checked=frozenset({FIRMWARE})),)
+    checked_text = f"an AFG9999 on firmware {FIRMWARE}"
+    identity_sequence = IdentitySequence()
+
+
 def write_catalog(folder):
     """The AFG2021's catalog with Acme's pages, and its index, in ``folder``."""
     source = TekAFGFamily.catalog_path()
@@ -168,16 +176,18 @@ def write_catalog(folder):
 
 
 @asynccontextmanager
-async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, firmware=FIRMWARE):
-    """The service with one Acme in its bench file, simulated, and a client."""
+async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True):
+    """The service with one Acme in its bench file, simulated, and a client. ``line`` is
+    whether its entry says that the user accepts the manual's commands."""
     catalog = write_catalog(tmp_path)
     monkeypatch.setattr(Acme, "catalog_path", classmethod(lambda cls: catalog))
     drivers = {"acme": cls, "tek_afg": TekAFGFamily}
     monkeypatch.setattr(app_module, "load_drivers", lambda drivers_dir: drivers)
     clock = FakeClock()
-    sim = SimAcme(clock=clock.monotonic, firmware=firmware)
+    sim = SimAcme(clock=clock.monotonic, firmware=FIRMWARE)
     tap = DeviceTap(sim)
-    path = write_bench(tmp_path, ENTRY.format(line=""))
+    given = "unconfirmed = true\n" if line else ""
+    path = write_bench(tmp_path, ENTRY.format(line=given))
     app = daemon.build_app(
         path,
         drivers_dir=tmp_path / "drivers",
@@ -208,5 +218,6 @@ async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, firmware=FIRMWARE):
             tap=tap,
             clock=clock,
             session=session,
+            client=client,
             call=call,
         )

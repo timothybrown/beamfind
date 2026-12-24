@@ -356,6 +356,14 @@ class Identity:
         return self.row.from_manual and not self.bench_checked
 
     @property
+    def named(self) -> str:
+        """An unconfirmed instrument, as the user is told what they'd accept."""
+        return (
+            f"model {self.row.idn_model} on firmware {self.firmware}. Its commands come"
+            " from the manual, and nobody has confirmed them on this model and firmware"
+        )
+
+    @property
     def notes(self) -> list[str]:
         """What to tell the user about how this identity was read. The base has none."""
         return []
@@ -1001,7 +1009,8 @@ class Driver:
     def _check_replacement(self, unit: UnitConfig) -> None:
         """Check that a candidate can be used by this running driver."""
         old = self.unit
-        for field in ("name", "driver", "usb_serial", "instrument_serial"):
+        kept = ("name", "driver", "usb_serial", "instrument_serial", "unconfirmed")
+        for field in kept:
             if getattr(unit, field) != getattr(old, field):
                 raise ConfigError(
                     f"instrument {old.name}: a running instrument can't change {field}"

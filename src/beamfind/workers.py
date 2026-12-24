@@ -488,6 +488,10 @@ class _Item:
     loop: asyncio.AbstractEventLoop | None
     future: asyncio.Future | None
     startup: bool = False
+    # Whether it only identifies the instrument, or reads its outputs for the check
+    # before a restart or a removal: the only calls but a stop that go to one whose user
+    # hasn't accepted its commands (``_check_accepted``).
+    only_reads_outputs: bool = False
     # The clean stop's hand-back: it runs whoever holds the unit.
     final: bool = False
     # Whether a stop accepted since this call was made refuses it, and its writes give
@@ -1991,6 +1995,11 @@ class InstrumentWorker:
             return identity.unconfirmed
         return any(row.from_manual for row in type(self._driver).models)
 
+    @property
+    def _accepted_by_user(self) -> bool:
+        """Whether the user accepts the instrument's commands as they are."""
+        return self.unit.unconfirmed or not self.unconfirmed
+
     def start(self) -> None:
         with self._lock:
             if self._thread is not None:
@@ -2024,6 +2033,7 @@ class InstrumentWorker:
                 loop=None,
                 future=None,
                 startup=True,
+                only_reads_outputs=True,
             )
             self._seq += 1
             self._pending.add(item)
@@ -2045,6 +2055,7 @@ class InstrumentWorker:
             authority=IDENTIFY,
             writes=False,
             deadline_s=OWN_ITEM_S,
+            only_reads_outputs=True,
         )
 
     async def submit[T](
@@ -2059,6 +2070,7 @@ class InstrumentWorker:
         allow_unhealthy: bool = False,
         overtakes: bool = False,
         outlives_stops: bool = False,
+        only_reads_outputs: bool = False,
     ) -> T:
         """Queue ``fn`` and wait for its result. If this wait is cancelled before the
         sequence commits, the sequence is skipped or stopped; after, it runs on.
@@ -2067,6 +2079,8 @@ class InstrumentWorker:
         (``authority.safe_epochs``), or, without that, since now, and so is an earlier
         write on an instrument with outputs, unless it ``outlives_stops`` (a limits
         lower). An instrument's own stop ``overtakes``: the count moves as it is queued.
+        A call that ``only_reads_outputs`` goes to an instrument whose commands the user
+        hasn't accepted, as a stop does and nothing else (``_check_accepted``).
 
         A quarantined unit refuses every call but a bench_safe item's, which passes
         ``allow_unhealthy=True`` (ledger ruling R1). A unit told to refuse its calls
@@ -2123,6 +2137,7 @@ class InstrumentWorker:
                 and authority.route != "safe"
                 and priority is not Priority.SAFE
                 and not outlives_stops,
+                only_reads_outputs=only_reads_outputs,
                 loop=loop,
                 future=loop.create_future(),
             )
@@ -3152,6 +3167,8 @@ class InstrumentWorker:
         """
         if item.startup and self._recovery is not None:
             self._recovery.finish_reauthorization()
+        if self._identified:
+            self._check_accepted(item)
         safe = item.authority.route == "safe"
         # A turn-off (a unit's output-off tool, or bench_safe) needs identity, but
         # never waits for the protective set-up, frozen or not: turning off is never
@@ -3228,10 +3245,39 @@ class InstrumentWorker:
                             else ""
                         ),
                     )
-            if connect and not self._on_connect_done:
+            # Only now is its firmware known, which may be new since a power cycle.
+            ctx._stage = "start"
+            self._check_accepted(item)
+            if connect and not self._on_connect_done and self._accepted_by_user:
                 self._connect(item, ctx)
         ctx.deadline = self._clock() + item.deadline_s
         ctx._window = None
+
+    def _check_accepted(self, item: _Item) -> None:
+        """Refuse a call to an identified instrument whose commands come from its manual
+        and that nobody has confirmed, unless its entry says that the user accepts that
+        (``UnitConfig.unconfirmed``). Every stop goes, and so do the reads of its outputs
+        that let it be stopped, removed or left for a restart."""
+        if self._accepted_by_user or item.only_reads_outputs:
+            return
+        if item.authority.route == "safe":
+            return
+        assert self.state.identity is not None
+        raise Refused(
+            f"{self.unit.name} is {self.state.identity.named}. {self._way_to_accept()}"
+        )
+
+    def _way_to_accept(self) -> str:
+        """What that means until the user accepts it, and how they do."""
+        name = self.unit.name
+        text = (
+            "Every call but a turn-off is refused until the user accepts that. If they do,"
+            " add `unconfirmed = true` to its entry with bench_file_edit and restart"
+            " Beamfind."
+        )
+        if self._output_bearing:
+            text += f" {name}_{self._driver.turn_off_suffix} and bench_safe still work."
+        return text
 
     def _connect(self, item: _Item, ctx: SequenceContext) -> None:
         """Run on_connect, the generation's protective set-up.
@@ -3511,6 +3557,10 @@ class InstrumentWorker:
         only, that notice and the driver's notes for the connection are queued for
         its first delivered result (``_deliver``, ``take_connection_notes``): one
         accepted again on the same connection queues nothing."""
+        if not self._accepted_by_user:
+            # On another firmware than when it was set up: nothing the worker does by
+            # itself goes to it any more, such as a hand-back.
+            self._on_connect_done = False
         notice = self._driver.untested(identity)
         self._stand_untested(notice)
         # A power-on may have ended the previous item before it could recheck.

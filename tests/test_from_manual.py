@@ -4,11 +4,129 @@ confirmed them at their bench. ``tests.from_manual`` has the instrument."""
 import pytest
 
 from beamfind.catalog.scpi import parse
+from beamfind.daemon import idle_answer
 from beamfind.workers import Authority, Refused
-from tests.from_manual import PAGE, acme_bench
-from tests.test_server import text
+from tests.from_manual import PAGE, Confirmed, acme_bench
+from tests.generator.test_timer import turn_on as start_timer
+from tests.test_server import text, wait_for
+from tests.test_setup_tools import edit, edited, table
 
 pytestmark = pytest.mark.anyio
+
+OFF = ["OUTPut1 OFF", "OUTPut2 OFF"]
+OUTPUTS = ["OUTPut1?", "OUTPut2?"]
+ERRORS = "SYSTem:ERRor?"
+LIMITS = {ch: {"high": 0.5, "low": -0.5, "load": "high_z"} for ch in ("CH1", "CH2")}
+WIDER = {ch: {"high": 2.0, "low": -2.0, "load": "high_z"} for ch in ("CH1", "CH2")}
+
+
+async def new_firmware(b, how):
+    """The instrument comes back with another firmware than the confirmed one."""
+    b.sim.firmware = "3.1"
+    if how == "power cycle":
+        b.sim.power_cycle()
+        b.clock.sleep(14)
+        return
+    # On the same connection, as a link through a cable would have it.
+    authority = Authority(b.session.token, "test", "none")
+    await b.worker.submit(
+        lambda ctx: ctx.identity_stale("it restarted"),
+        label="t",
+        authority=authority,
+        writes=False,
+        deadline_s=9,
+    )
+
+
+@pytest.mark.parametrize("how", ["power cycle", "same connection"])
+async def test_without_the_line_every_call_but_a_turn_off_is_refused(
+    tmp_path, monkeypatch, how
+):
+    async with acme_bench(tmp_path, monkeypatch, cls=Confirmed, line=False) as b:
+        edited(await b.call("acme_configure", channel="CH1", amplitude=1))
+        preview = edited(await b.call("acme_preview_output_on", channels=["CH1"]))
+        await new_firmware(b, how)
+        # The very call that finds out sends nothing after it.
+        mark, ran = len(b.tap.received), []
+        found = await b.call("acme_status")
+        assert b.tap.received[mark:] == ["*IDN?"], text(found)
+        b.worker.schedule_background("w", ran.append, interval_s=1, deadline_s=5)
+        limits = b.driver.unit.limits
+        direct = {"instrument": "acme"}
+        results = {
+            "status": found,
+            "configure": await b.call("acme_configure", channel="CH1", offset=0.1),
+            "output_on": await b.call("acme_output_on", **preview["arguments"]),
+            "lower": await b.call("acme_limits_lower", limits=LIMITS),
+            "raise": await b.call(
+                "acme_limits_raise", before=limits, after=WIDER, change="x"
+            ),
+            "query": await b.call("command_query", **direct, command="*IDN?"),
+            "set": await b.call("command_set", **direct, command="SOUR1:FREQ 2000"),
+        }
+        for name, result in results.items():
+            assert result.is_error, name
+            for words in (
+                "acme is model AFG9999 on firmware 3.1. Its commands come from",
+                "add `unconfirmed = true` to its entry",
+                "acme_output_off and bench_safe still work",
+            ):
+                assert words in text(result), (name, text(result))
+        b.clock.sleep(2)
+        await wait_for(lambda: not b.worker.background_scheduled("w"))
+        assert b.tap.received[mark:] == ["*IDN?"] and not ran
+
+
+async def own_stop(b):
+    result = edited(await b.call("acme_output_off"))
+    assert result["outputs"] == {"CH1": "off", "CH2": "off"}
+    return [*OFF, *OUTPUTS, ERRORS]
+
+
+async def bench_safe(b):
+    assert edited(await b.call("bench_safe"))["all_off"] is True
+    return [*OFF, *OUTPUTS, ERRORS]
+
+
+async def due_timer(b):
+    start_timer(b.driver.timer, "earlier", 60)
+    b.clock.sleep(61)
+    await wait_for(lambda: b.driver.timer.view("CH1") is None)
+    b.sim.second_on = False  # the timer is CH1's alone
+    return [OFF[0], *OUTPUTS, ERRORS]
+
+
+async def restart_check(b):
+    answer = await idle_answer(b.app, drain=False)
+    assert "acme CH1 last read on" in str(answer["reasons"])
+    b.sim.output_on = b.sim.second_on = False
+    assert (await idle_answer(b.app, drain=False))["idle"]
+    return [*OUTPUTS, *OUTPUTS]
+
+
+async def removal(b):
+    entry = await table(b.client, "acme")
+    assert "CH1 reads on" in text(await edit(b.client, "acme", before=entry))
+    b.sim.output_on = b.sim.second_on = False
+    edited(await edit(b.client, "acme", before=entry))
+    return [*OUTPUTS, ERRORS] * 2
+
+
+@pytest.mark.parametrize(
+    "stop", [own_stop, bench_safe, due_timer, restart_check, removal]
+)
+async def test_without_the_line_everything_that_stops_or_checks_works(
+    tmp_path, monkeypatch, stop
+):
+    """And each sends what it sends on any other instrument."""
+    async with acme_bench(tmp_path, monkeypatch, line=False) as b:
+        b.sim.output_on = b.sim.second_on = True
+        assert (await b.call("acme_status")).is_error
+        mark = len(b.tap.received)
+        sent = await stop(b)
+        assert b.tap.received[mark:] == sent
+        assert "SYSTem:KLOCk?" not in b.tap.received  # the generator's set-up
+        assert not b.sim.output_on and not b.sim.second_on
 
 
 async def test_only_what_the_manual_gives_for_that_model_goes_out(
