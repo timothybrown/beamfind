@@ -14,9 +14,9 @@ The transport reads each reply until EOM, polls the status byte for MAV first wh
 the instrument supports it, and treats any I/O that fails partway as ambiguous.
 
 For an instrument a class control request could hang (the scope: a clear sent while
-the MSO2024B was busy hung its USB link until a power cycle), the App bars the
-transport its worker uses (``bar_class_requests``), so no clear or status-byte read
-reaches it. Barred, a transport opens only a kernel port this package knows, the real
+the MSO2024B was busy hung its USB link until a power cycle), its driver declares
+``no_class_requests``, and the App bars the transport its worker uses
+(``bar_class_requests``), so no clear or status-byte read reaches it. Barred, a transport opens only a kernel port this package knows, the real
 node's or the simulator's, since only their paths to the device it can bar.
 """
 
@@ -514,10 +514,11 @@ def _without_class_requests(
     opener: Callable[[], Transport],
     unit: str,
     fail_closed: Callable[[str, ForeignTransport], None],
+    reason: str,
 ) -> Callable[[], Transport]:
     """``opener``, its every transport barred from USBTMC class control requests
-    before it opens (``bar_class_requests``): a scope unit's, its driver's own
-    ``open_transport``'s included (Global Constraints).
+    before it opens (``bar_class_requests``), its driver's own ``open_transport``'s
+    included, for a unit whose driver declares ``no_class_requests``, the ``reason``.
 
     Only a UsbtmcTransport itself, never a subclass, can be barred: any other could
     send one from its own open or receive, so it is refused unopened. That refusal,
@@ -525,10 +526,7 @@ def _without_class_requests(
     ``fail_closed`` is told, and from then on every open fails before ``opener`` is
     asked. This bounds the framework's paths to the device; driver code is trusted: a
     family that opened the node itself could send what it liked."""
-    why = (
-        f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
-        " while the MSO2024B was busy hung its USB link until a power cycle)"
-    )
+    why = f"{unit}: {reason}"
     refusals: list[ForeignTransport] = []  # the one, once there is one
 
     def refused(error: ForeignTransport) -> None:

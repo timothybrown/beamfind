@@ -1503,6 +1503,8 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         # Never again after a fault, which may have left a reply unread.
         ("identity_sequence", IdentitySequence(again_after=(AmbiguousIO,))),
         ("identity_sequence", IdentitySequence(error_list="system.error")),
+        ("no_class_requests", " "),
+        ("no_class_requests", True),
         ("menu_speeds", {"psu": (9600, 4800, 9600)}),
         ("menu_speeds", {"psu": (9600, 1234)}),
     ],
@@ -2196,6 +2198,7 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
             "have vid None.*; have no row with a pid",
         ),
         ({"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
+        ({"no_class_requests": "why"}, "leave no_class_requests None"),
         # An override the worker couldn't call to open a connection.
         ({"open_transport": None}, "make open_transport a classmethod"),
         (

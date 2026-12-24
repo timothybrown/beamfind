@@ -34,7 +34,8 @@ App is built once, before the first is accepted (Design 5.1).
   for a device, so the tool list answers while instruments initialize.
   An instrument without outputs whose driver
   couldn't attach takes no call but bench_safe's (``unattached``).
-- **A scope unit's transport** sends no USBTMC class control request: every
+- **The transport of a unit whose driver declares** ``no_class_requests``, as every
+  scope's does, sends no USBTMC class control request: every
   transport its worker opens, its driver's own ``open_transport``'s included, is
   barred from them first (``bar_class_requests``; Global Constraints: a clear sent
   while the MSO2024B was busy hung its USB link until a power cycle). One that
@@ -42,7 +43,8 @@ App is built once, before the first is accepted (Design 5.1).
   simulator's port, fails the unit closed at the first open that yields one, which
   may be the first, made at start-up, or a later one after a re-enumeration, once
   the unit has connected: from then it never connects, a notice says why, and it
-  takes no call but bench_safe's (``unattached``), as for a failed attach.
+  takes no call but bench_safe's (``unattached``), as for a failed attach. One with
+  outputs is never told to refuse calls: it can't be opened, so each says why itself.
 - **The limits record.** ``limits-written.json`` holds each unit's limits as
   Beamfind last wrote them. At start-up a field the file loosened against it is a
   standing "raised by hand" line in that unit's notices, until Beamfind next
@@ -1256,8 +1258,10 @@ class App:
             usb = SysfsUsb(Path("/sys"))  # where a scope's recovery re-authorizes it
             opener = _device_opener(driver)
             kernel_log = kernel_lines
-        if isinstance(driver, ScopeDriver):
-            opener = _without_class_requests(opener, name, self._fail_closed)
+        if driver.no_class_requests is not None:
+            opener = _without_class_requests(
+                opener, name, self._fail_closed, driver.no_class_requests
+            )
         assert self.journal is not None
         return InstrumentWorker(
             unit,
@@ -1350,11 +1354,12 @@ class App:
                 self.attached.add(name)
 
     def _fail_closed(self, name: str, error: ForeignTransport) -> None:
-        """Refuse every call to scope unit ``name`` but bench_safe's from now on, as
+        """Refuse every call to unit ``name`` but bench_safe's from now on, as
         for a failed attach, with a notice: its opener gave a transport that can't
         be barred (``_without_class_requests``). On the unit's worker thread, once,
         at the first open that yields one, which may come after a re-enumeration
-        once the unit has connected; from then its worker never connects."""
+        once the unit has connected; from then its worker never connects. One with
+        outputs gets the notice alone, since nothing refuses a turn-off."""
         why = str(error).removeprefix(f"{name}: ")
         refusal = (
             f"{name} takes no calls: {why}. Its driver's open_transport must return a"
@@ -1362,8 +1367,9 @@ class App:
             " does"
         )
         log.error("%s", refusal)
-        self.workers[name].refuse_calls(refusal)
-        self._unattached[name] = refusal
+        if not self.drivers[name].output_bearing:
+            self.workers[name].refuse_calls(refusal)
+            self._unattached[name] = refusal
         self.notices.append(refusal)
 
     def unattached(self, unit: str | None) -> str | None:

@@ -619,8 +619,10 @@ entering or leaving current except where the [10 A rules](guide/meter.md#using-t
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
 clear hung a busy scope on the bench, so the class never sends one, and requires
-`stb_mode=StbMode.NONE`. `src/beamfind/app.py` calls the transport's `bar_class_requests` to block
-USBTMC clears and status-byte reads. Tek uses `quarantine_exit="reenumeration"` and
+`stb_mode=StbMode.NONE`. It declares `no_class_requests`, the reason in words, which no family can take
+back. Beamfind then calls the transport's `bar_class_requests` to block USBTMC clears and status-byte
+reads, on every connection and in setup. Another class whose instruments mustn't get them declares the
+same. Tek uses `quarantine_exit="reenumeration"` and
 `reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine
 (`src/beamfind/scope/incident.py`).
 

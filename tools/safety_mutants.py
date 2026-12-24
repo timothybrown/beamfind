@@ -479,8 +479,10 @@ _GUARDS = "tests/scope/test_safety_guards.py"
 _SCOPE_TESTS = "tests/scope/test_driver_layer.py"
 _SCOPE_FAMILY = "tests/instruments/test_tek_mso2000_hooks.py"
 _SCOPE_WRAP = (
-    "        if isinstance(driver, ScopeDriver):\n"
-    "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
+    "        if driver.no_class_requests is not None:\n"
+    "            opener = _without_class_requests(\n"
+    "                opener, name, self._fail_closed, driver.no_class_requests\n"
+    "            )\n"
 )
 _ONLY_USBTMC = "        if type(transport) is not UsbtmcTransport:\n"
 _BAR = "        transport.bar_class_requests(why, refused)\n"

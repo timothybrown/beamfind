@@ -756,6 +756,10 @@ class Driver:
       (``IdentitySequence``). Setup identifies only through a driver that declares its
       own: a subclass doesn't take part with the one it inherits. None, the default,
       asks ``*IDN?`` once on each connection, and setup sends nothing.
+    - ``no_class_requests``: a sentence saying that a USBTMC instrument gets no clear or
+      status-byte read, and why. Every transport to it, setup's too, is then barred from
+      them before it opens, and must be a plain ``UsbtmcTransport``. None, the default,
+      bars nothing. A scope's class declares it.
 
     How a quarantine ends:
 
@@ -808,6 +812,7 @@ class Driver:
     menu_speeds: ClassVar[Mapping[str, tuple[int, ...]]] = {}
     wiring_keys: ClassVar[frozenset[str] | None] = None
     identity_sequence: ClassVar[IdentitySequence | None] = None
+    no_class_requests: ClassVar[str | None] = None
     simulator: ClassVar[
         Callable[
             [UnitConfig, Path | None, str | None, str | None],
@@ -1767,6 +1772,8 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append(
             f"use StbMode.NONE, not {cls.stb_mode!r}: RS-232 has no status byte"
         )
+    if cls.no_class_requests is not None:
+        problems.append("leave no_class_requests None: RS-232 has no class requests")
     if problems:
         raise TypeError(f"{name} is a serial driver, so it must {'; '.join(problems)}")
 
@@ -2090,6 +2097,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
             " given or neither"
         ),
         lambda v: v is None or (isinstance(v, IdentitySequence) and _sequence(v)),
+    ),
+    "no_class_requests": (
+        "None or non-empty text: why the instrument gets no USBTMC class request",
+        lambda v: v is None or _words(v),
     ),
     "wiring_keys": (
         (
