@@ -64,6 +64,11 @@ MOVERS = {
 }
 
 
+def load(sim):
+    sim.panel_set("CH1", volts="5")
+    sim.set_load("CH1", 10)
+
+
 def hold_line(sim):
     """A trigger input that turns CH1 on for as long as its wire is high."""
     sim.panel_set_trigger_input("D0", True, type="HIGH", response="ON")
@@ -99,6 +104,8 @@ ADAPTER = Adapter(
     errors=":SYSTem:ERRor?",
     local=":SYSTem:LOCal",
     key=SimRigolDP800.panel_output_key,
+    load=load,
+    cannot_switch="The trigger outputs D0 to D3",
     leave_volts=lambda sim, output, volts: sim.left_volts.update({output: volts}),
     movers=MOVERS,
     spoiled="0,0,0,0,0,DP8-TRIGGE",

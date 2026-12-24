@@ -18,7 +18,7 @@ from beamfind import daemon, setup_tools
 from beamfind.instruments.loader import load_drivers
 from beamfind.server import current_session
 from beamfind.supply.driver import SupplyDriver
-from beamfind.workers import Health
+from beamfind.workers import Authority, Health
 from tests.conftest import FakeClock
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
@@ -47,7 +47,9 @@ class Adapter:
     errors: str
     local: str
     key: Callable  # press an output's own key
+    load: Callable  # has CH1 give 5 V, 0.5 A and 2.5 W once it's on
     leave_volts: Callable  # what stays on an output's terminals while it's off
+    cannot_switch: str  # what a stop says of the outputs that it can't turn off
     # What can move an output by itself: how it's named, a function that turns it on or
     # off at the panel, and the query that reads it. The first is tracking.
     movers: dict[str, tuple[Callable, str]]
@@ -247,6 +249,17 @@ async def connecting_reads_no_more_than_it_needs(r):
         f"psu {o} last read off" for o in OUTPUTS
     ]
     assert "above CH3's rating, 5 V, so 5 V holds" in str(second.data["notices"])
+    r.on("CH1")
+    # Setup asks this before it takes the supply out of the bench file.
+    authority = Authority(r.people[0][0].token, "test", "none")
+    left = await r.worker.submit(
+        r.driver.outputs_not_off,
+        label="t",
+        authority=authority,
+        writes=False,
+        deadline_s=9,
+    )
+    assert left == ["CH1 reads on"]
 
 
 # Reading
@@ -255,7 +268,10 @@ async def connecting_reads_no_more_than_it_needs(r):
 @check
 async def a_reading_that_is_not_one_is_never_a_value(r):
     a = r.adapter
+    a.load(r.sim)
     r.on("CH1")
+    measured = (await r.call("psu_status")).data["outputs"]["CH1"]
+    assert [measured[name] for name in ("volts", "amps", "watts")] == [5.0, 0.5, 2.5]
     for query, fields in (
         (a.state, ["output"]),
         (a.volts + "?", ["volts_set"]),
@@ -439,14 +455,15 @@ async def off_is_only_what_read_off_after_the_last_off(r):
     r.answer(a.errors, '-113,"Undefined header"')
     found = await r.stop()
     assert found.sent.count(a.errors) == 1 and "Undefined header" in found.text
+    assert a.cannot_switch in str(found.data["cannot_switch"])
     r.answer(None, None)
     # Voltage left on an output doesn't make it on, and it's said.
-    a.leave_volts(r.sim, "CH3", 3.7)
-    for tool in ("psu_output_off", "psu_status"):
+    for tool, volts in (("psu_output_off", 3.7), ("psu_status", -3.7)):
+        a.leave_volts(r.sim, "CH3", volts)
         found = await r.call(tool)
-        assert "CH3 is off, but 3.7 V is still on its terminals" in found.text
+        assert f"CH3 is off, but {volts} V is still on its terminals" in found.text
         psu = await r.bench()
-        assert psu["outputs"]["CH3"] == "off" and "3.7 V" in psu["voltages"]["CH3"]
+        assert psu["outputs"]["CH3"] == "off" and f"{volts} V" in psu["voltages"]["CH3"]
     a.leave_volts(r.sim, "CH3", 0.0)
     for lost in (1, 2):  # how many of its OFFs CH1 doesn't take
         r.on("CH1", "CH2")
