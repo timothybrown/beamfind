@@ -60,7 +60,6 @@ from beamfind.instruments.fluke45 import (
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.meter import mismatch as jack_record
-from beamfind.meter.types import MeterConfiguration
 from beamfind.server import build_server, current_session
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
@@ -1090,6 +1089,8 @@ async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
         with pytest.raises(ToolError):
             await rig.set("RATE M")
         rig.sim._settings["RATE"] = rate  # the panel's own key works
+        await rig.set("TRIGGER 1")  # nothing is owed: the next change goes
+        assert rig.worker.takeovers() == 0
         PANEL.take_back(rig.sim)
         PANEL.change(rig.sim)
         count = len(rig.lines)
@@ -1121,6 +1122,21 @@ async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
         with pytest.raises(ToolError, match=TAKEN_BACK):
             await rig.set("TRIGGER 2")
         assert "TRIGGER 2" not in rig.since(count), rig.since(count)
+        assert rig.worker.takeovers() == 1
+    # Held; Touch Hold set, and MOD? can't be read after it. The user then clears it
+    # at the panel, so MOD? reads as it did before the change. Unread isn't unchanged.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        modifiers = rig.sim._queries["MOD?"]
+        rig.sim._queries["MOD?"] = lambda t: "?"
+        await rig.set("HOLD")
+        rig.sim._queries["MOD?"] = modifiers
+        PANEL.take_back(rig.sim)
+        rig.sim.turn("modifier", "HOLDCLR")
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        assert "TRIGGER 2" not in rig.lines
         assert rig.worker.takeovers() == 1
     # Not held: a refused change goes on as before, with no takeover.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
@@ -1217,6 +1233,7 @@ async def test_a_reconnect_while_held_forgets_the_wire_mode_as_sent(tmp_path):
         status = await rig.status()
         assert status.wire_mode_as_sent is None
         assert status.configuration.primary.function == "OHMS"
+        assert rig.worker.takeovers() == 0  # nothing else changed: the hold stays
 
 
 async def test_a_direct_trg_never_takes_remote(tmp_path):
@@ -2092,7 +2109,7 @@ async def test_ordinary_direct_sets_pass(tmp_path):
         assert sent.index("ADC") < sent.index("RANGE 5"), sent
 
 
-async def test_a_direct_set_forgets_the_remembered_state(tmp_path):
+async def test_a_direct_set_forgets_the_wire_mode_and_the_last_probe(tmp_path):
     async with meter_rig(
         FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="10A")
     ) as rig:
@@ -2102,12 +2119,10 @@ async def test_a_direct_set_forgets_the_remembered_state(tmp_path):
         await rig.configure(function="ADC")  # the probe records a mismatch
         assert rig.driver.last_probe is not None
 
-        def forget(ctx):
-            rig.driver.before_direct(ctx, parse(CATALOG, "RATE F"))
-            return rig.driver.remembered
-
-        remembered = await rig.run(forget, writes=True)
-        assert remembered == MeterConfiguration()
+        await rig.run(
+            lambda ctx: rig.driver.before_direct(ctx, parse(CATALOG, "RATE F")),
+            writes=True,
+        )
         assert rig.driver.wire_mode_as_sent is None and rig.driver.last_probe is None
         # Never the mismatch record.
         assert (await rig.jack()).mismatch.state == "recorded"
@@ -2386,20 +2401,6 @@ async def test_fluke45_current_refusals_say_where_range_names_come_from(tmp_path
                 profile="fluke45",
             )
         assert RANGE_TABLE in str(caught.value), caught.value
-
-
-async def test_a_direct_set_owes_a_read_back_of_what_it_forgot(tmp_path):
-    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
-
-        def forget_only(ctx):
-            with rig.driver.changing(ctx):
-                rig.driver.before_direct(ctx, parse(CATALOG, "RATE F"))
-                return rig.driver._unread is ctx
-
-        count = len(rig.lines)
-        assert await rig.run(forget_only, writes=True)
-        # Nothing was sent, but the framing's end read the settings back.
-        assert rig.since(count).count("RATE?") >= 2, rig.since(count)
 
 
 def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):

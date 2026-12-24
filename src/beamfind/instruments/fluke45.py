@@ -367,15 +367,14 @@ class Fluke45Family(MeterDriver):
         self._entered: SequenceContext | None = None  # sent REMS in this framing
         # A setter of the caller's went (or was about to) in it.
         self._changed: SequenceContext | None = None
-        # A change's comparison, due at its first hook (``settle``).
-        self._due: tuple[SequenceContext, SequenceKind] | None = None
-        # The trigger type the comparison read, in that sequence.
+        # The trigger type the comparison read, in that sequence: the mark that it
+        # has run there (``settle``).
         self._trigger: tuple[SequenceContext, int | None] | None = None
-        self._read_in: SequenceContext | None = None  # read ``remembered`` in it
+        # The sequence that last read ``remembered``. None from a write of
+        # Beamfind's until a full reading after it: until then a change at the panel
+        # can't be ruled out (``_compare`` fails closed).
+        self._read_in: SequenceContext | None = None
         self._last_read: MeterConfiguration | None = None  # that read, as it came
-        # Wrote in it, and ``remembered`` not read back since: until it is, a
-        # difference can't be ruled out (``_compare`` fails closed).
-        self._unread: SequenceContext | None = None
         self._lost_one = False  # an answer was lost since the last REMS
         self._stream_stopped = False  # PRINT 0 answered: readings can be told apart
         self._setup_due = True  # the stream is still to be stopped on this link
@@ -633,7 +632,6 @@ class Fluke45Family(MeterDriver):
         if ctx.unit.remote != "held":
             self.forget()
         self.wire_mode_as_sent = None
-        self._read_in = None
         self._stream_stopped = False
         self._setup_due = True
         self._expected_bits = 0
@@ -666,7 +664,7 @@ class Fluke45Family(MeterDriver):
         else:
             kind = "setting"
         self._frame = (ctx, kind)
-        self._entered = None
+        self._entered = self._trigger = None
         if kind != "read" and ctx.remote_hold() == "taken_back":
             raise self._taken_back(ctx)
         found = self._start(ctx, kind)
@@ -683,14 +681,12 @@ class Fluke45Family(MeterDriver):
         nothing."""
         frame, self._frame = self._frame, None
         entered, self._entered = self._entered, None
-        if self._due is not None and self._due[0] is ctx:
-            self._due = None  # the body reached no hook: nothing judged, or sent
         if not ctx.unit.identity:
             # The body's error read found bit 7: the meter powered up local, and
             # nothing goes before *IDN? again (the next sequence reads it all).
             return
-        if self._unread is ctx:
-            self.snapshot(ctx)  # read back what this sequence wrote
+        if self._changed is ctx:
+            self.snapshot(ctx)  # read back what this sequence wrote, unless it was
         if frame is None or frame[0] is not ctx or frame[1] == "read":
             return
         if entered is not ctx and ctx.unit.remote != "held":
@@ -734,9 +730,7 @@ class Fluke45Family(MeterDriver):
         notes, self._pending_notes = self._pending_notes, []
         for note in notes:
             ctx.note(note)
-        if kind in ("setting", "approved"):
-            self._due = (ctx, kind)  # at the change's first hook (``settle``)
-        else:
+        if kind in ("read", "hand_back"):  # a change's, at its first hook
             self._compare(ctx, kind, remote=False)
         return found
 
@@ -886,17 +880,15 @@ class Fluke45Family(MeterDriver):
         ctx.record_remote("local")
 
     def settle(self, ctx: SequenceContext, *, remote: bool = True) -> None:
-        """Run a change's comparison, due since its start, if it hasn't run in this
-        sequence: REMS after the trigger type (``remote``, unless the meter is
-        held already or the trigger type is 4, 5 or unknown), then the rest. Every
-        hook a change's body reaches first calls it (``direct_snapshot``,
-        ``snapshot``, ``live_predicates``, ``before_write``); a typed tool's body
-        starts with it (``MeterDriver.changing``), before anything it reads."""
-        due = self._due
-        if due is None or due[0] is not ctx:
-            return
-        self._due = None
-        self._compare(ctx, due[1], remote=remote)
+        """Run a change's comparison, unless it has run in this sequence: REMS after
+        the trigger type (``remote``, unless the meter is held already or the trigger
+        type is 4, 5 or unknown), then the rest. Every hook a change's body reaches
+        first calls it (``direct_snapshot``, ``snapshot``, ``live_predicates``,
+        ``before_write``); a typed tool's body starts with it
+        (``MeterDriver.changing``), before anything it reads."""
+        frame = self._frame
+        if frame is not None and frame[0] is ctx and self._trigger is None:
+            self._compare(ctx, frame[1], remote=remote)
 
     def _compare(
         self, ctx: SequenceContext, kind: SequenceKind, *, remote: bool
@@ -923,19 +915,18 @@ class Fluke45Family(MeterDriver):
             self._take_remote(ctx)
         fresh = self._configuration(ctx, trigger)
         changed = _differences(self.remembered, fresh)
-        unread = self._unread
-        # A read-back still owed stays owed while any of it came back unknown.
-        self._unread = unread if _incomplete(fresh) else None
+        # Never "no change" from a baseline that wasn't read back after a write.
+        owed = self._changed is not None and self._read_in is None
         self._remember(ctx, fresh)
         unit = self.unit.name
         if changed:
             self.wire_mode_as_sent = None  # the panel may have changed it, unseen
+            own = " or by Beamfind's last change, not read back," if owed else ""
             detail = (
-                f"{unit}'s settings changed at its panel since Beamfind last read"
+                f"{unit}'s settings changed at its panel{own} since Beamfind last read"
                 f" them: {'; '.join(changed)}"
             )
-        elif unread is not None:
-            # Never "no change" from a baseline that wasn't read back.
+        elif owed:
             detail = (
                 f"{unit}'s settings couldn't be read back after Beamfind's last"
                 " change, so a change at its panel can't be ruled out"
@@ -1092,15 +1083,15 @@ class Fluke45Family(MeterDriver):
     ) -> tuple[MeterConfiguration, int | None, str | None]:
         # What this call read, unknowns and all: the remembered configuration
         # keeps a field's last known value, which status mustn't show as known.
-        read = self._last_read if self._read_in is ctx else None
-        state = self._observed(ctx, read or self.remembered)
+        read = self._last_read
+        assert read is not None  # by this call's comparison
+        state = self._observed(ctx, read)
         self._finish_read(ctx)
         if self._power_on_pending:
             # The comparison belongs to the old identity.
             return self.remembered, self._last_esr, None
         if (
-            read is not None
-            and read.secondary.on is False
+            read.secondary.on is False
             and self._last_esr is not None
             and self._last_esr & EXECUTION_ERROR
         ):
@@ -1318,7 +1309,6 @@ class Fluke45Family(MeterDriver):
         self._take_remote(ctx)
         self._changed = ctx
         self._read_in = None
-        self._unread = ctx
 
     def _take_remote(self, ctx: SequenceContext) -> None:
         """REMS for a change, unless the meter is held in remote already (it is
@@ -1351,25 +1341,19 @@ class Fluke45Family(MeterDriver):
         return self.snapshot(ctx)
 
     def snapshot(self, ctx: SequenceContext) -> dict:
-        """The comparison set as read now (once per sequence, unless written since),
-        what couldn't be read unknown; it becomes the remembered configuration
-        (``_remember``)."""
-        self.settle(ctx)
-        if self._read_in is not ctx or self._last_read is None:
-            fresh = self._configuration(ctx, self._number(ctx, "trigger"))
-            self._remember(ctx, fresh)
-            if not _incomplete(fresh):
-                self._unread = None
-        return self._last_read.model_dump(mode="json")
+        """The comparison set as read now (``_read_back``)."""
+        return self._read_back(ctx).model_dump(mode="json")
 
     def _remember(self, ctx: SequenceContext, fresh: MeterConfiguration) -> None:
         """A read becomes the remembered configuration, except that a field read as
         unknown keeps its last known value (``_merged``): a change made on it
         while it couldn't be read is still a difference once it reads again. The
-        read as it came is kept for this sequence's snapshot, unknowns and all."""
+        read as it came is kept for this sequence's snapshot, unknowns and all.
+        A read-back still owed stays owed while any of it came back unknown."""
         self.remembered = _merged(self.remembered, fresh)
         self._last_read = fresh
-        self._read_in = ctx
+        if self._read_in is not None or not _incomplete(fresh):
+            self._read_in = ctx
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """A reading query isn't sent until the stream is stopped (``check_wire``)."""
@@ -1420,11 +1404,8 @@ class Fluke45Family(MeterDriver):
         lost = error.command or "a command"
         held = ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back"
         why = None
-        # The baseline stays: a write not yet read back is still owed
-        # (``_unread``), so the next comparison judges it, and a panel change
-        # since is still a difference.
-        self._read_in = None
-        self._due = None
+        # The baseline stays, and so does a read-back still owed: the next comparison
+        # judges by both, and a panel change since is still a difference.
         step = "Ctrl-C"
         try:
             ctx.clear()
@@ -1480,7 +1461,7 @@ class Fluke45Family(MeterDriver):
         """Why an answer lost while a session held the meter counts as the panel
         taken back, or None if nothing speaks for that. Two in one hold do, as
         someone opening and closing menus loses more than one."""
-        if self._unread is not None:
+        if self._read_in is None:
             return (
                 "a change of Beamfind's wasn't read back yet, so one made at the panel"
                 " couldn't be told from it"
@@ -1532,19 +1513,14 @@ class Fluke45Family(MeterDriver):
     # The current path: direct sets, the probe, the record, and the two tools
 
     def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """A direct set may change any setting: forget the remembered settings (the
-        functions and range among them), the wire mode as last sent and the last
-        probe; never the last readings, which are no setting, nor the mismatch
-        record. The baseline is then owed a read-back (``_unread``), so a
-        comparison never rests on what was forgotten, even if the set itself never
-        goes. ``*TRG`` changes no setting: it forgets nothing and owes nothing."""
+        """A direct set may change any setting: forget the wire mode as last sent and
+        the last probe; never the last readings, which are no setting, nor the
+        mismatch record. What the comparison knows waits for ``before_write``.
+        ``*TRG`` changes no setting: it forgets nothing."""
         if parsed.form.wire == TRIGGER_WIRE:
             return
-        self.remembered = MeterConfiguration()
         self.wire_mode_as_sent = None
         self.last_probe = None
-        self._read_in = None
-        self._unread = ctx
 
     def jack_status(self, ctx: SequenceContext) -> JackStatus:
         """The current jack for the meter's status: as the bench file declares it;
@@ -1810,7 +1786,8 @@ class Fluke45Family(MeterDriver):
         naming meter_current_path."""
         unit = self.unit.name
         with self.changing(ctx) as found:
-            before = self._read_now(ctx)
+            before = self._last_read
+            assert before is not None  # by the comparison
             displays = _displays(before)
             profile = ctx.unit.profile
             try:
@@ -1992,19 +1969,14 @@ class Fluke45Family(MeterDriver):
         reply = self._reply(ctx, _ASKED_BY[query], n)
         return int(reply) if reply is not None and reply.isdigit() else reply
 
-    def _read_now(self, ctx: SequenceContext) -> MeterConfiguration:
-        """The settings as this sequence read them (the comparison, after
-        ``settle``), as they came: what couldn't be read is unknown, never a
-        value remembered from before."""
-        self.snapshot(ctx)
-        assert self._last_read is not None
-        return self._last_read
-
     def _read_back(self, ctx: SequenceContext) -> MeterConfiguration:
-        """The settings read back after this sequence's writes (``snapshot`` reads
-        again once anything was written), as they came. A read-back with a field
-        unknown leaves the read-back owed (``_unread``)."""
-        self.snapshot(ctx)
+        """The settings as this sequence read them, read again once anything was
+        written, as they came: what couldn't be read is unknown, never a value
+        remembered from before, and leaves the read-back owed (``_read_in``)."""
+        self.settle(ctx)
+        if self._read_in is not ctx:
+            trigger = self._number(ctx, "trigger")
+            self._remember(ctx, self._configuration(ctx, trigger))
         assert self._last_read is not None
         return self._last_read
 
@@ -2334,7 +2306,8 @@ class Fluke45Family(MeterDriver):
             with self.changing(ctx) as found:
                 profile = ctx.unit.profile
                 tail = f" {RANGE_TABLE_SENTENCE}" if profile == FLUKE45_PROFILE else ""
-                before = self._read_now(ctx)
+                before = self._last_read
+                assert before is not None  # by the comparison
                 displays = _displays(before)
                 expect = Displays(args.expect.primary, args.expect.secondary)
                 if expect != displays:
