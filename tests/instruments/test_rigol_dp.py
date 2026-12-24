@@ -165,16 +165,16 @@ async def test_a_delayer_counts_only_for_the_output_that_stayed_selected(
 
         await reads("is on")
         assert r.sim.selected == "CH2"
-        # A stop that cuts the reading short leaves another selected until the next one.
-        asked = r.stop_after(":TIMEr?")
-        assert (await r.call("psu_status", full=True)).error
-        await asked[0]
-        assert r.sim.selected == "CH2"
-        # Somebody selects another one as Beamfind asks about CH2.
-        r.tap.after = lambda text: (
-            text == ":INSTrument:NSELect 2" and r.sim.panel_select("CH3")
-        )
+
+        # Somebody selects another one just before Beamfind asks about CH2.
+        def press(text):
+            chosen = [t for t in r.sent if t.startswith(":INSTrument:NSELect ")]
+            if text == ":INSTrument:NSELect 2" and chosen[-2].endswith("1"):
+                r.sim.panel_select("CH3")
+
+        r.tap.after = press
         await reads("couldn't be read")
+        assert r.sim.selected == "CH2"
 
 
 @pytest.mark.parametrize("recovers_by", ["clear", "reopen", "nothing"])
@@ -257,7 +257,12 @@ async def test_what_a_model_lacks_is_never_sent(
     bench = BENCH[:start] + tables + BENCH[BENCH.index("\n\n[units.psu.wiring]") :]
     adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
     async with supply_rig(adapter, tmp_path, monkeypatch) as r:
-        assert not (await r.call("psu_status", full=True)).error
+        # A selection that the model can't have isn't put back.
+        r.answer(":INSTrument:NSELect?", "3")
+        full = await r.call("psu_status", full=True)
+        assert not full.error, full.text
+        assert (":INSTrument:NSELect 3" in full.sent) is (model == "DP832")
+        r.answer(None, None)
         authority = Authority(r.people[0][0].token, "test", "none")
         for entry, arguments, query, why in missing:
 

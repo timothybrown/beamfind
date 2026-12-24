@@ -90,9 +90,6 @@ class RigolDP800(SupplyDriver):
     # here would count as overriding the class's own.)
     _options = None
     _connection = None
-    # The output selected at the panel, while ``_programs`` has another one selected. A
-    # turn-off can cut that short, and the next read puts it back.
-    _selected = None
 
     def identify(self, ctx: SequenceContext) -> Identity:
         if ctx.unit.generation != self._connection:
@@ -225,11 +222,11 @@ class RigolDP800(SupplyDriver):
     def _programs(self, ctx: SequenceContext, *names: str) -> list[str]:
         """Each output's timer or delayer. They answer only for the selected output
         (DP800 PG pp. 2-16, 2-133), and somebody at the panel can select another. So the
-        selection is read after them, and they count only if it is still this one."""
+        selection is read after them, and they count only if it is still this one. The
+        one found at first is put back, unless it couldn't be read or a stop cut in."""
         found = []
         with ctx.framing():
-            if self._selected is None:
-                self._selected = self._ask(ctx, "instrument.nselect", "[1-3]")
+            selected = self._ask(ctx, "instrument.nselect", "[1-3]")
             for output in self.row.channels:
                 ctx.send("instrument.nselect", {"channel": int(output[2:])})
                 states = {n: self._switch(ctx, f"{n}.state") for n in names}
@@ -237,9 +234,8 @@ class RigolDP800(SupplyDriver):
                 stayed = now is not None and now[0] == output[2:]
                 for name, state in states.items():
                     found += _said(f"{output}'s {name}", state if stayed else "unknown")
-            if self._selected is not None:
-                ctx.send("instrument.nselect", {"channel": int(self._selected[0])})
-                self._selected = None
+            if selected and f"CH{selected[0]}" in self.row.channels:
+                ctx.send("instrument.nselect", {"channel": int(selected[0])})
         return found
 
     def _trigger_inputs(self, ctx: SequenceContext) -> list[str]:
