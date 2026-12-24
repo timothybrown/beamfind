@@ -373,6 +373,7 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
             for words, so in (
                 ("tried to clear it once", link == "fails as its time runs out"),
                 ("switch its power off", read == UNKNOWN),
+                ("a timer still stands on", sent[-1] == ERRORS and link != HOLDS),
             ):
                 assert (words in str(said)) is so, words
             [unit] = edited(await b.call("bench_status"))["units"]

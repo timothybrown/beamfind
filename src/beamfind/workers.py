@@ -2090,6 +2090,8 @@ class InstrumentWorker:
         # stop has read every output, the link has proved itself for the next.
         self.link_remade = False
         self._link_proved = False
+        # The outputs whose service timer is pending or due, in words; the App sets it.
+        self.standing_timers: Callable[[], str] = lambda: ""
         # Why every call but bench_safe's is refused (``refuse_calls``), if it is.
         self._refusal: str | None = None
 
@@ -2962,6 +2964,7 @@ class InstrumentWorker:
                 collected = self._collect_errors(ctx, error) if collect else None
                 if collect:  # an answer to that read may show a link out of step too
                     ctx._end_stop()
+                self._note_standing_timers(ctx, error)
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
         finally:
             ctx._closed = True
@@ -3406,6 +3409,19 @@ class InstrumentWorker:
         with ctx._as_worker():
             identity = self._driver.identify(ctx)
         self._confirm_identity(identity)
+
+    def _note_standing_timers(
+        self, ctx: SequenceContext, error: BaseException | None
+    ) -> None:
+        """Say with a stop's result that a timer still stands, if one does, where what
+        the stop read couldn't end it (``link_remade``)."""
+        standing = self.standing_timers() if self.link_remade and error is None else ""
+        if standing:
+            ctx.note(
+                f"a timer still stands on {standing}, since no reading ends one on a"
+                " connection that was just opened again after a fault. It sends OFF once"
+                " more when it's due. Another turn-off that reads off ends it before that"
+            )
 
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
         """As a stop begins, ask who it is. Without the right answer, clear the link
