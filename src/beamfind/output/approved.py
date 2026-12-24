@@ -46,6 +46,7 @@ class ApprovedChange:
         return stopped if self.timer.is_stopped() else ""
 
     def outcome(self, status: Status, detail: dict) -> None:
+        """What the journal and the timer both get, unless something raises after it."""
         self.status = status
         self.ctx.set_outcome(status, detail)
 
