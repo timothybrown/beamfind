@@ -180,6 +180,7 @@ from beamfind.service_timer import (
     BOOTTIME_REQUIRED,
     TIMER_AUTHORITY,
     TIMER_ITEM_S,
+    TIMER_LABEL,
     TimerBook,
     TimerHooks,
     Wakeup,
@@ -1792,7 +1793,8 @@ class App:
         self.arming.revoke_unit(unit, generation, why=f"{self._the(unit)} reconnected")
         book = self._timer_books.get(unit)
         if book is not None:
-            book.on_generation(generation)
+            by_timer = self.workers[unit].state.busy == TIMER_LABEL
+            book.on_generation(generation, by_timer=by_timer)
 
     def on_unreachable(self, unit: str, health: Health) -> None:
         """The worker found ``unit`` absent or set it aside: end the grants covering

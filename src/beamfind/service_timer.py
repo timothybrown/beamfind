@@ -941,17 +941,20 @@ class TimerBook:
         self.publish()
         self._changed()
 
-    def on_generation(self, generation: int) -> None:
+    def on_generation(self, generation: int, *, by_timer: bool = False) -> None:
         """The worker opened connection ``generation`` to the unit (the App's
         ``on_generation``, which every open announces, whatever route opened
-        it): a due turn-off is tried again at once. One no newer than the last
-        announced changes nothing."""
+        it): a due turn-off is tried again at once. One that the timer's own item
+        opened (``by_timer``) says nothing new of the instrument, so the channels that
+        item isn't for keep their pause. One no newer than the last announced changes
+        nothing."""
         with self._lock:
             if generation <= self._connections:
                 return
             self._connections = generation
             for channel in self._channels.values():
-                channel.retry = None
+                if channel.in_flight or not by_timer:
+                    channel.retry = None
         self._changed()
 
     def wait_s(self) -> float:

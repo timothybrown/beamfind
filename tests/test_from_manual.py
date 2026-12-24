@@ -313,6 +313,8 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
         # No reading on such a link ends a timer. Once the link has proved itself, the
         # next one ends its own channel's.
         assert timer.view("CH1") and timer.view("CH2")
+        if link == "is dead" and stop == "timer":  # CH2's try leaves CH1's pause alone
+            assert (await timers_try(b, 5)) == sent and timer.wait_s() > 0
         b.sim.clear_helps, b.tap.before = True, None
         if link != "keeps CH2 on":
             b.tap.drop = b.tap.rewrite = None
