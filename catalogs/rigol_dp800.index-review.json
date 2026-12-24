@@ -1,0 +1,17 @@
+{
+  "alphabetical": 201,
+  "group_tables": 201,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-23",
+  "notes": {
+    "method": "Rigol DP800 Programming Guide, June 2021. Built from its contents (pp. IV-VIII) under DRIVERS.md section 5, not with tools/build_index.py, since the guide has no Group fields. A script read the text of the PDF and compared each header, group and page with the heading and the printed page number in chapter 2 (pp. 2-2 to 2-158), and each header and page with the PDF's bookmarks. All agree. The five contents pages were also read as pictures.",
+    "count": "The contents list 201 commands in 22 groups, and each has one heading in chapter 2. alphabetical counts the contents. group_tables counts Appendix A (pp. 5-1 to 5-6), which lists the same 201 under the same groups. The lists that open the groups in chapter 2 give 198: :APPLy, :INITiate and :LIC:SET are alone in their groups, which have no list.",
+    "joins": "A setting and its query share one heading. Only a command that is just a query keeps its question mark. Four pairs share one description and stay separate rows, as the contents have them: :INSTrument[:SELEct] and [:SELect] (p. 2-32), :OUTPut:CVCC? and :MODE? (p. 2-53), and ALAR? and QUES? for OCP (p. 2-54) and OVP (p. 2-58). The page is the one with the heading, also where the text runs on to the next page.",
+    "groups": "The section titles as printed, with the leading colon where they have one.",
+    "spellings": "Headers are as the headings print them. Some Syntax fields differ from their heading: :INITiate adds [:IMMediate] (p. 2-30), :SYSTem:RWLock adds [:STATe] (p. 2-124), :SYSTem:REMote has a space after the second colon (p. 2-123), and the query of [:SOURce[<n>]]:VOLTage[:LEVel]:TRIGgered[:AMPLitude] lacks its last bracket (p. 2-92). The examples for :TRIGger:OUT[:ENABle] use TRIG:IN (p. 2-153). P. 2-69 names the :PRESet:USER[<n>]:SET commands without the [<n>]. The :OUTPut trips spell CLEAR in capitals throughout (pp. 2-55, 2-59), so it has no short form, while the :SOURce ones print CLEar (pp. 2-86, 2-93)."
+  }
+}

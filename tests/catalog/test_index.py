@@ -35,7 +35,8 @@ TEK = "tek_mso2000"
 # The meter's index is hand-built from its manual's command tables, which have no
 # alphabetical list (its review record says how).
 METER = "fluke45"
-INDEXED = [K2230, TEK, METER, "tek_afg", "owon_oel"]  # every model with a command index
+# Every model with a command index.
+INDEXED = [K2230, TEK, METER, "tek_afg", "owon_oel", "rigol_dp800"]
 FIXTURES = Path(__file__).with_name("fixtures")
 
 ENABLE7 = "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7"

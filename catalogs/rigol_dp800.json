@@ -1,0 +1,1426 @@
+{
+  "model": "rigol_dp800",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. Always name the channel, as in :OUTPut? CH1. The commands are from Rigol's guide, and none has been tried on a real supply.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-24",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Reads four fields: the maker, the model, the serial and the version.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {"*IDN?": "DP800 PG p. 2-24"},
+          "dp822": {"*IDN?": "DP800 PG p. 2-24"},
+          "dp821": {"*IDN?": "DP800 PG p. 2-24"}
+        }
+      }
+    },
+    {
+      "id": "common.opt",
+      "header": "*OPT?",
+      "page": "2-25",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Lists the fitted options by name, with 0 for one that is missing.",
+      "pattern": "*OPT",
+      "query": {
+        "wire": "*OPT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {"*OPT?": "DP800 PG p. 2-25"},
+          "dp822": {"*OPT?": "DP800 PG p. 2-25"},
+          "dp821": {"*OPT?": "DP800 PG p. 2-25"}
+        }
+      }
+    },
+    {
+      "id": "system.error",
+      "header": ":SYSTem:ERRor?",
+      "page": "2-118",
+      "group": ":SYSTem Commands",
+      "description": "Reads a number and a text from the error queue, and takes errors off it. The guide leaves open whether that is one or all of them.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": ":SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading takes errors off the queue, so only Beamfind reads them: use <unit>_status",
+        "manual_by_profile": {
+          "dp832": {":SYSTem:ERRor?": "DP800 PG p. 2-118"},
+          "dp822": {":SYSTem:ERRor?": "DP800 PG p. 2-118"},
+          "dp821": {":SYSTem:ERRor?": "DP800 PG p. 2-118"}
+        }
+      }
+    },
+    {
+      "id": "output.state",
+      "header": ":OUTPut[:STATe]",
+      "page": "2-63",
+      "group": ":OUTPut Commands",
+      "description": "Turns one channel's output on or off, and tells which it is. With on/off sync, the partner can switch too (p. 2-122). With the channel's timer on, the output comes up at the timer's levels (p. 2-133). A trigger output can be set to react to the switch (p. 2-151).",
+      "pattern": "OUTPut[:STATe]",
+      "set": {
+        "wire": ":OUTPut",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn on, use <unit>_output_on",
+        "manual_by_profile": {
+          "dp832": {":OUTPut": "DP800 PG p. 2-63"},
+          "dp822": {":OUTPut": "DP800 PG p. 2-63"},
+          "dp821": {":OUTPut": "DP800 PG p. 2-63"}
+        }
+      },
+      "query": {
+        "wire": ":OUTPut?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut? CH1": "DP800 PG p. 2-63",
+            ":OUTPut? CH2": "DP800 PG p. 2-63",
+            ":OUTPut? CH3": "DP800 PG p. 2-63"
+          },
+          "dp822": {":OUTPut? CH1": "DP800 PG p. 2-63", ":OUTPut? CH2": "DP800 PG p. 2-63"},
+          "dp821": {":OUTPut? CH1": "DP800 PG p. 2-63", ":OUTPut? CH2": "DP800 PG p. 2-63"}
+        }
+      }
+    },
+    {
+      "id": "source.voltage",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-90",
+      "group": ":SOURce Commands",
+      "description": "One channel's voltage setpoint in volts. Write the channel's number after SOURce. No model here takes more than 63 V on any channel (p. 2-8). With tracking on, the partner's setpoint changes too (p. 2-66). The guide has a DP832's CH3 go down to -5.3 V (p. 2-8) but gives it a positive trip level (p. 2-52). Only positive volts are taken here.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "infixes": {"n": [1, 3]},
+      "set": {
+        "wire": ":SOURce{n}:VOLTage",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 63, "safety": true}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {
+          "dp832": {
+            ":SOURce1:VOLTage": "DP800 PG p. 2-90",
+            ":SOURce2:VOLTage": "DP800 PG p. 2-90",
+            ":SOURce3:VOLTage": "DP800 PG p. 2-90"
+          },
+          "dp822": {":SOURce1:VOLTage": "DP800 PG p. 2-90", ":SOURce2:VOLTage": "DP800 PG p. 2-90"},
+          "dp821": {":SOURce1:VOLTage": "DP800 PG p. 2-90", ":SOURce2:VOLTage": "DP800 PG p. 2-90"}
+        }
+      },
+      "query": {
+        "wire": ":SOURce{n}:VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":SOURce1:VOLTage?": "DP800 PG p. 2-90",
+            ":SOURce2:VOLTage?": "DP800 PG p. 2-90",
+            ":SOURce3:VOLTage?": "DP800 PG p. 2-90"
+          },
+          "dp822": {":SOURce1:VOLTage?": "DP800 PG p. 2-90", ":SOURce2:VOLTage?": "DP800 PG p. 2-90"},
+          "dp821": {":SOURce1:VOLTage?": "DP800 PG p. 2-90", ":SOURce2:VOLTage?": "DP800 PG p. 2-90"}
+        }
+      }
+    },
+    {
+      "id": "source.current",
+      "header": "[:SOURce[<n>]]:CURRent[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-83",
+      "group": ":SOURce Commands",
+      "description": "One channel's current setpoint in amps. Write the channel's number after SOURce. No model here takes more than 16.4 A on any channel (p. 2-8).",
+      "pattern": "SOURce<n>:CURRent[:LEVel][:IMMediate][:AMPLitude]",
+      "infixes": {"n": [1, 3]},
+      "set": {
+        "wire": ":SOURce{n}:CURRent",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 16.4, "safety": true}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {
+          "dp832": {
+            ":SOURce1:CURRent": "DP800 PG p. 2-83",
+            ":SOURce2:CURRent": "DP800 PG p. 2-83",
+            ":SOURce3:CURRent": "DP800 PG p. 2-83"
+          },
+          "dp822": {":SOURce1:CURRent": "DP800 PG p. 2-83", ":SOURce2:CURRent": "DP800 PG p. 2-83"},
+          "dp821": {":SOURce1:CURRent": "DP800 PG p. 2-83", ":SOURce2:CURRent": "DP800 PG p. 2-83"}
+        }
+      },
+      "query": {
+        "wire": ":SOURce{n}:CURRent?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":SOURce1:CURRent?": "DP800 PG p. 2-83",
+            ":SOURce2:CURRent?": "DP800 PG p. 2-83",
+            ":SOURce3:CURRent?": "DP800 PG p. 2-83"
+          },
+          "dp822": {":SOURce1:CURRent?": "DP800 PG p. 2-83", ":SOURce2:CURRent?": "DP800 PG p. 2-83"},
+          "dp821": {":SOURce1:CURRent?": "DP800 PG p. 2-83", ":SOURce2:CURRent?": "DP800 PG p. 2-83"}
+        }
+      }
+    },
+    {
+      "id": "measure.all",
+      "header": ":MEASure:ALL[:DC]?",
+      "page": "2-34",
+      "group": ":MEASure Commands",
+      "description": "Measures one channel's volts, amps and watts at the terminals.",
+      "pattern": "MEASure:ALL[:DC]",
+      "query": {
+        "wire": ":MEASure:ALL?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":MEASure:ALL? CH1": "DP800 PG p. 2-34",
+            ":MEASure:ALL? CH2": "DP800 PG p. 2-34",
+            ":MEASure:ALL? CH3": "DP800 PG p. 2-34"
+          },
+          "dp822": {":MEASure:ALL? CH1": "DP800 PG p. 2-34", ":MEASure:ALL? CH2": "DP800 PG p. 2-34"},
+          "dp821": {":MEASure:ALL? CH1": "DP800 PG p. 2-34", ":MEASure:ALL? CH2": "DP800 PG p. 2-34"}
+        }
+      }
+    },
+    {
+      "id": "output.regulation",
+      "header": ":OUTPut:CVCC?",
+      "page": "2-53",
+      "group": ":OUTPut Commands",
+      "description": "Tells whether one channel holds its voltage (CV), its current (CC) or neither (UR).",
+      "pattern": "OUTPut:CVCC",
+      "query": {
+        "wire": ":OUTPut:CVCC?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut:CVCC? CH1": "DP800 PG p. 2-53",
+            ":OUTPut:CVCC? CH2": "DP800 PG p. 2-53",
+            ":OUTPut:CVCC? CH3": "DP800 PG p. 2-53"
+          },
+          "dp822": {":OUTPut:CVCC? CH1": "DP800 PG p. 2-53", ":OUTPut:CVCC? CH2": "DP800 PG p. 2-53"},
+          "dp821": {":OUTPut:CVCC? CH1": "DP800 PG p. 2-53", ":OUTPut:CVCC? CH2": "DP800 PG p. 2-53"}
+        }
+      }
+    },
+    {
+      "id": "output.ovp.level",
+      "header": ":OUTPut:OVP:VALue",
+      "page": "2-61",
+      "group": ":OUTPut Commands",
+      "description": "The over-voltage trip level of one channel in volts. Each model has its own range (p. 2-52).",
+      "pattern": "OUTPut:OVP:VALue",
+      "set": {
+        "wire": ":OUTPut:OVP:VALue",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
+          {"name": "volts", "type": "number", "unit": "V", "min": 0.001, "max": 66, "safety": true}
+        ],
+        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "manual_by_profile": {
+          "dp832": {":OUTPut:OVP:VALue": "DP800 PG p. 2-61"},
+          "dp822": {":OUTPut:OVP:VALue": "DP800 PG p. 2-61"},
+          "dp821": {":OUTPut:OVP:VALue": "DP800 PG p. 2-61"}
+        }
+      },
+      "query": {
+        "wire": ":OUTPut:OVP:VALue?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut:OVP:VALue? CH1": "DP800 PG p. 2-61",
+            ":OUTPut:OVP:VALue? CH2": "DP800 PG p. 2-61",
+            ":OUTPut:OVP:VALue? CH3": "DP800 PG p. 2-61"
+          },
+          "dp822": {
+            ":OUTPut:OVP:VALue? CH1": "DP800 PG p. 2-61",
+            ":OUTPut:OVP:VALue? CH2": "DP800 PG p. 2-61"
+          },
+          "dp821": {
+            ":OUTPut:OVP:VALue? CH1": "DP800 PG p. 2-61",
+            ":OUTPut:OVP:VALue? CH2": "DP800 PG p. 2-61"
+          }
+        }
+      }
+    },
+    {
+      "id": "output.ovp.state",
+      "header": ":OUTPut:OVP[:STATe]",
+      "page": "2-60",
+      "group": ":OUTPut Commands",
+      "description": "Whether one channel's over-voltage trip is on.",
+      "pattern": "OUTPut:OVP[:STATe]",
+      "set": {
+        "wire": ":OUTPut:OVP",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "manual_by_profile": {
+          "dp832": {":OUTPut:OVP": "DP800 PG p. 2-60"},
+          "dp822": {":OUTPut:OVP": "DP800 PG p. 2-60"},
+          "dp821": {":OUTPut:OVP": "DP800 PG p. 2-60"}
+        }
+      },
+      "query": {
+        "wire": ":OUTPut:OVP?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut:OVP? CH1": "DP800 PG p. 2-60",
+            ":OUTPut:OVP? CH2": "DP800 PG p. 2-60",
+            ":OUTPut:OVP? CH3": "DP800 PG p. 2-60"
+          },
+          "dp822": {":OUTPut:OVP? CH1": "DP800 PG p. 2-60", ":OUTPut:OVP? CH2": "DP800 PG p. 2-60"},
+          "dp821": {":OUTPut:OVP? CH1": "DP800 PG p. 2-60", ":OUTPut:OVP? CH2": "DP800 PG p. 2-60"}
+        }
+      }
+    },
+    {
+      "id": "output.ovp.tripped",
+      "header": ":OUTPut:OVP:QUES?",
+      "page": "2-58",
+      "group": ":OUTPut Commands",
+      "description": "Whether one channel's over-voltage trip has tripped and turned it off, YES or NO.",
+      "pattern": "OUTPut:OVP:QUES",
+      "query": {
+        "wire": ":OUTPut:OVP:QUES?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut:OVP:QUES? CH1": "DP800 PG p. 2-58",
+            ":OUTPut:OVP:QUES? CH2": "DP800 PG p. 2-58",
+            ":OUTPut:OVP:QUES? CH3": "DP800 PG p. 2-58"
+          },
+          "dp822": {":OUTPut:OVP:QUES? CH1": "DP800 PG p. 2-58", ":OUTPut:OVP:QUES? CH2": "DP800 PG p. 2-58"},
+          "dp821": {":OUTPut:OVP:QUES? CH1": "DP800 PG p. 2-58", ":OUTPut:OVP:QUES? CH2": "DP800 PG p. 2-58"}
+        }
+      }
+    },
+    {
+      "id": "output.ovp.clear",
+      "header": ":OUTPut:OVP:CLEAR",
+      "page": "2-59",
+      "group": ":OUTPut Commands",
+      "description": "Clears what :OUTPut:OVP:QUES? answers for one channel, and doesn't turn the output on. The guide leaves open whether the output can come on again afterwards. CLEAR has no short form here.",
+      "pattern": "OUTPut:OVP:CLEAR",
+      "set": {
+        "wire": ":OUTPut:OVP:CLEAR",
+        "effect": "ENERGIZE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "internal": "Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel",
+        "manual_by_profile": {
+          "dp832": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
+          "dp822": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
+          "dp821": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"}
+        }
+      }
+    },
+    {
+      "id": "output.ocp.level",
+      "header": ":OUTPut:OCP:VALue",
+      "page": "2-57",
+      "group": ":OUTPut Commands",
+      "description": "The over-current trip level of one channel in amps. Each model has its own range (p. 2-52).",
+      "pattern": "OUTPut:OCP:VALue",
+      "set": {
+        "wire": ":OUTPut:OCP:VALue",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
+          {
+            "name": "amps",
+            "type": "number",
+            "unit": "A",
+            "min": 0.0001,
+            "max": 16.8,
+            "safety": true
+          }
+        ],
+        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "manual_by_profile": {
+          "dp832": {":OUTPut:OCP:VALue": "DP800 PG p. 2-57"},
+          "dp822": {":OUTPut:OCP:VALue": "DP800 PG p. 2-57"},
+          "dp821": {":OUTPut:OCP:VALue": "DP800 PG p. 2-57"}
+        }
+      },
+      "query": {
+        "wire": ":OUTPut:OCP:VALue?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut:OCP:VALue? CH1": "DP800 PG p. 2-57",
+            ":OUTPut:OCP:VALue? CH2": "DP800 PG p. 2-57",
+            ":OUTPut:OCP:VALue? CH3": "DP800 PG p. 2-57"
+          },
+          "dp822": {
+            ":OUTPut:OCP:VALue? CH1": "DP800 PG p. 2-57",
+            ":OUTPut:OCP:VALue? CH2": "DP800 PG p. 2-57"
+          },
+          "dp821": {
+            ":OUTPut:OCP:VALue? CH1": "DP800 PG p. 2-57",
+            ":OUTPut:OCP:VALue? CH2": "DP800 PG p. 2-57"
+          }
+        }
+      }
+    },
+    {
+      "id": "output.ocp.state",
+      "header": ":OUTPut:OCP[:STATe]",
+      "page": "2-56",
+      "group": ":OUTPut Commands",
+      "description": "Whether one channel's over-current trip is on.",
+      "pattern": "OUTPut:OCP[:STATe]",
+      "set": {
+        "wire": ":OUTPut:OCP",
+        "effect": "ENERGIZE",
+        "args": [
+          {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
+          {"name": "state", "type": "bool"}
+        ],
+        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "manual_by_profile": {
+          "dp832": {":OUTPut:OCP": "DP800 PG p. 2-56"},
+          "dp822": {":OUTPut:OCP": "DP800 PG p. 2-56"},
+          "dp821": {":OUTPut:OCP": "DP800 PG p. 2-56"}
+        }
+      },
+      "query": {
+        "wire": ":OUTPut:OCP?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut:OCP? CH1": "DP800 PG p. 2-56",
+            ":OUTPut:OCP? CH2": "DP800 PG p. 2-56",
+            ":OUTPut:OCP? CH3": "DP800 PG p. 2-56"
+          },
+          "dp822": {":OUTPut:OCP? CH1": "DP800 PG p. 2-56", ":OUTPut:OCP? CH2": "DP800 PG p. 2-56"},
+          "dp821": {":OUTPut:OCP? CH1": "DP800 PG p. 2-56", ":OUTPut:OCP? CH2": "DP800 PG p. 2-56"}
+        }
+      }
+    },
+    {
+      "id": "output.ocp.tripped",
+      "header": ":OUTPut:OCP:QUES?",
+      "page": "2-54",
+      "group": ":OUTPut Commands",
+      "description": "Whether one channel's over-current trip has tripped and turned it off, YES or NO.",
+      "pattern": "OUTPut:OCP:QUES",
+      "query": {
+        "wire": ":OUTPut:OCP:QUES?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":OUTPut:OCP:QUES? CH1": "DP800 PG p. 2-54",
+            ":OUTPut:OCP:QUES? CH2": "DP800 PG p. 2-54",
+            ":OUTPut:OCP:QUES? CH3": "DP800 PG p. 2-54"
+          },
+          "dp822": {":OUTPut:OCP:QUES? CH1": "DP800 PG p. 2-54", ":OUTPut:OCP:QUES? CH2": "DP800 PG p. 2-54"},
+          "dp821": {":OUTPut:OCP:QUES? CH1": "DP800 PG p. 2-54", ":OUTPut:OCP:QUES? CH2": "DP800 PG p. 2-54"}
+        }
+      }
+    },
+    {
+      "id": "output.ocp.clear",
+      "header": ":OUTPut:OCP:CLEAR",
+      "page": "2-55",
+      "group": ":OUTPut Commands",
+      "description": "Clears what :OUTPut:OCP:QUES? answers for one channel, and doesn't turn the output on. The guide leaves open whether the output can come on again afterwards. CLEAR has no short form here.",
+      "pattern": "OUTPut:OCP:CLEAR",
+      "set": {
+        "wire": ":OUTPut:OCP:CLEAR",
+        "effect": "ENERGIZE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
+        "internal": "Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel",
+        "manual_by_profile": {
+          "dp832": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
+          "dp822": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
+          "dp821": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"}
+        }
+      }
+    },
+    {
+      "id": "source.voltage.protection.clear",
+      "header": "[:SOURce[<n>]]:VOLTage:PROTection:CLEar",
+      "page": "2-93",
+      "group": ":SOURce Commands",
+      "description": "Clears an over-voltage trip and turns the output on.",
+      "pattern": "SOURce<n>:VOLTage:PROTection:CLEar",
+      "infixes": {"n": [1, 3]},
+      "set": {"wire": ":SOURce{n}:VOLTage:PROTection:CLEar", "effect": "ENERGIZE"},
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+    },
+    {
+      "id": "source.voltage.protection.clear.selected",
+      "header": "[:SOURce[<n>]]:VOLTage:PROTection:CLEar",
+      "page": "2-93",
+      "group": ":SOURce Commands",
+      "description": "Clears an over-voltage trip and turns the output on. Without a number it acts on the selected channel.",
+      "pattern": "[SOURce:]VOLTage:PROTection:CLEar",
+      "set": {"wire": ":VOLTage:PROTection:CLEar", "effect": "ENERGIZE"},
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+    },
+    {
+      "id": "source.current.protection.clear",
+      "header": "[:SOURce[<n>]]:CURRent:PROTection:CLEar",
+      "page": "2-86",
+      "group": ":SOURce Commands",
+      "description": "Clears an over-current trip and turns the output on.",
+      "pattern": "SOURce<n>:CURRent:PROTection:CLEar",
+      "infixes": {"n": [1, 3]},
+      "set": {"wire": ":SOURce{n}:CURRent:PROTection:CLEar", "effect": "ENERGIZE"},
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+    },
+    {
+      "id": "source.current.protection.clear.selected",
+      "header": "[:SOURce[<n>]]:CURRent:PROTection:CLEar",
+      "page": "2-86",
+      "group": ":SOURce Commands",
+      "description": "Clears an over-current trip and turns the output on. Without a number it acts on the selected channel.",
+      "pattern": "[SOURce:]CURRent:PROTection:CLEar",
+      "set": {"wire": ":CURRent:PROTection:CLEar", "effect": "ENERGIZE"},
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+    },
+    {
+      "id": "output.track",
+      "header": ":OUTPut:TRACk",
+      "page": "2-66",
+      "group": ":OUTPut Commands",
+      "description": "Whether tracking is on. A channel then copies its voltage setpoint to its partner. Only CH1 and CH2 of a DP832 are a pair.",
+      "pattern": "OUTPut:TRACk",
+      "set": {
+        "wire": ":OUTPut:TRACk",
+        "effect": "ENERGIZE",
+        "refused": "never sent because tracking changes a second channel. Set it at the panel"
+      },
+      "query": {
+        "wire": ":OUTPut:TRACk?",
+        "effect": "PASSIVE",
+        "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {":OUTPut:TRACk? CH1": "DP800 PG p. 2-66", ":OUTPut:TRACk? CH2": "DP800 PG p. 2-66"}
+        }
+      }
+    },
+    {
+      "id": "system.track.mode",
+      "header": ":SYSTem:TRACKMode",
+      "page": "2-126",
+      "group": ":SYSTem Commands",
+      "description": "Whether tracking is switched for both channels of the pair at once (SYNC) or for each alone (INDE).",
+      "pattern": "SYSTem:TRACKMode",
+      "set": {
+        "wire": ":SYSTem:TRACKMode",
+        "effect": "CONFIGURE",
+        "refused": "never sent because tracking changes a second channel. Set it at the panel"
+      },
+      "query": {
+        "wire": ":SYSTem:TRACKMode?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dp832": {":SYSTem:TRACKMode?": "DP800 PG p. 2-126"}}
+      }
+    },
+    {
+      "id": "system.sync",
+      "header": ":SYSTem:ONOFFSync",
+      "page": "2-122",
+      "group": ":SYSTem Commands",
+      "description": "Whether the pair's outputs are switched together.",
+      "pattern": "SYSTem:ONOFFSync",
+      "set": {
+        "wire": ":SYSTem:ONOFFSync",
+        "effect": "ENERGIZE",
+        "refused": "never sent because it makes one switch act on two outputs. Set it at the panel"
+      },
+      "query": {
+        "wire": ":SYSTem:ONOFFSync?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dp832": {":SYSTem:ONOFFSync?": "DP800 PG p. 2-122"}}
+      }
+    },
+    {
+      "id": "timer.state",
+      "header": ":TIMEr[:STATe]",
+      "page": "2-133",
+      "group": ":TIMEr Commands",
+      "description": "Whether the selected channel's timer runs. It puts its own levels on the output in turn. <unit>_status reads every channel.",
+      "pattern": "TIMEr[:STATe]",
+      "set": {
+        "wire": ":TIMEr",
+        "effect": "ENERGIZE",
+        "refused": "never sent because the timer changes an output by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off"
+      },
+      "query": {
+        "wire": ":TIMEr?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {":TIMEr?": "DP800 PG p. 2-133"},
+          "dp822": {":TIMEr?": "DP800 PG p. 2-133"},
+          "dp821": {":TIMEr?": "DP800 PG p. 2-133"}
+        }
+      }
+    },
+    {
+      "id": "delayer.state",
+      "header": ":DELAY[:STATe]",
+      "page": "2-16",
+      "group": ":DELAY Commands",
+      "description": "Whether the selected channel's delayer runs. It switches the output on and off in turn. <unit>_status reads every channel.",
+      "pattern": "DELAY[:STATe]",
+      "set": {
+        "wire": ":DELAY",
+        "effect": "ENERGIZE",
+        "refused": "never sent because the delayer switches an output by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off, but the delayer may turn it on again. The power switch stops it"
+      },
+      "query": {
+        "wire": ":DELAY?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {":DELAY?": "DP800 PG p. 2-16"},
+          "dp822": {":DELAY?": "DP800 PG p. 2-16"},
+          "dp821": {":DELAY?": "DP800 PG p. 2-16"}
+        }
+      }
+    },
+    {
+      "id": "trigger.in.state",
+      "header": ":TRIGger:IN[:ENABle]",
+      "page": "2-145",
+      "group": ":TRIGger Commands",
+      "description": "Whether a trigger input acts on its outputs, for D0 to D3. Only for a supply with the trigger option. Without it the query can go unanswered and stop the link.",
+      "pattern": "TRIGger:IN[:ENABle]",
+      "set": {
+        "wire": ":TRIGger:IN",
+        "effect": "ENERGIZE",
+        "refused": "never sent because a trigger changes outputs by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off, but the trigger may turn it on again. The power switch stops it"
+      },
+      "query": {
+        "wire": ":TRIGger:IN?",
+        "effect": "PASSIVE",
+        "args": [{"name": "line", "type": "enum", "values": ["D0", "D1", "D2", "D3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":TRIGger:IN? D0": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D1": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D2": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D3": "DP800 PG p. 2-145"
+          },
+          "dp822": {
+            ":TRIGger:IN? D0": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D1": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D2": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D3": "DP800 PG p. 2-145"
+          },
+          "dp821": {
+            ":TRIGger:IN? D0": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D1": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D2": "DP800 PG p. 2-145",
+            ":TRIGger:IN? D3": "DP800 PG p. 2-145"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.out.state",
+      "header": ":TRIGger:OUT[:ENABle]",
+      "page": "2-153",
+      "group": ":TRIGger Commands",
+      "description": "Whether a trigger output is on, for D0 to D3. It can drive something else on the bench. Only for a supply with the trigger option. Without it the query can go unanswered and stop the link.",
+      "pattern": "TRIGger:OUT[:ENABle]",
+      "set": {
+        "wire": ":TRIGger:OUT",
+        "effect": "CONFIGURE",
+        "refused": "never sent because a trigger output can drive something else on the bench. Set it at the panel"
+      },
+      "query": {
+        "wire": ":TRIGger:OUT?",
+        "effect": "PASSIVE",
+        "args": [{"name": "line", "type": "enum", "values": ["D0", "D1", "D2", "D3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":TRIGger:OUT? D0": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D1": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D2": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D3": "DP800 PG p. 2-153"
+          },
+          "dp822": {
+            ":TRIGger:OUT? D0": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D1": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D2": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D3": "DP800 PG p. 2-153"
+          },
+          "dp821": {
+            ":TRIGger:OUT? D0": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D1": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D2": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D3": "DP800 PG p. 2-153"
+          }
+        }
+      }
+    },
+    {
+      "id": "instrument.nselect",
+      "header": ":INSTrument:NSELect",
+      "page": "2-32",
+      "group": ":INSTrument Commands",
+      "description": "The selected channel's number. The timer, the delayer and any command without a channel act on it.",
+      "pattern": "INSTrument:NSELect",
+      "set": {
+        "wire": ":INSTrument:NSELect",
+        "effect": "CONFIGURE",
+        "args": [{"name": "channel", "type": "int", "min": 1, "max": 3}],
+        "internal": "Beamfind selects a channel only to read its timer and delayer: use <unit>_status",
+        "manual_by_profile": {
+          "dp832": {":INSTrument:NSELect": "DP800 PG p. 2-32"},
+          "dp822": {":INSTrument:NSELect": "DP800 PG p. 2-32"},
+          "dp821": {":INSTrument:NSELect": "DP800 PG p. 2-32"}
+        }
+      },
+      "query": {
+        "wire": ":INSTrument:NSELect?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {":INSTrument:NSELect?": "DP800 PG p. 2-32"},
+          "dp822": {":INSTrument:NSELect?": "DP800 PG p. 2-32"},
+          "dp821": {":INSTrument:NSELect?": "DP800 PG p. 2-32"}
+        }
+      }
+    },
+    {
+      "id": "system.poweron",
+      "header": ":SYSTem:POWEron",
+      "page": "2-123",
+      "group": ":SYSTem Commands",
+      "description": "What the supply starts up with: its defaults, or with LAST its last settings. LAST doesn't bring the outputs back on.",
+      "pattern": "SYSTem:POWEron",
+      "query": {
+        "wire": ":SYSTem:POWEron?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {":SYSTem:POWEron?": "DP800 PG p. 2-123"},
+          "dp822": {":SYSTem:POWEron?": "DP800 PG p. 2-123"},
+          "dp821": {":SYSTem:POWEron?": "DP800 PG p. 2-123"}
+        }
+      }
+    },
+    {
+      "id": "system.local",
+      "header": ":SYSTem:LOCal",
+      "page": "2-121",
+      "group": ":SYSTem Commands",
+      "description": "Ends remote control, so the panel's keys work again unless they are locked. A display that was switched off comes on again (p. 2-20).",
+      "pattern": "SYSTem:LOCal",
+      "set": {
+        "wire": ":SYSTem:LOCal",
+        "effect": "CONFIGURE",
+        "internal": "Beamfind hands the panel back itself once nobody holds the supply: use bench_release",
+        "manual_by_profile": {
+          "dp832": {":SYSTem:LOCal": "DP800 PG p. 2-121"},
+          "dp822": {":SYSTem:LOCal": "DP800 PG p. 2-121"},
+          "dp821": {":SYSTem:LOCal": "DP800 PG p. 2-121"}
+        }
+      }
+    },
+    {
+      "id": "delayer.cycles",
+      "header": ":DELAY:CYCLEs",
+      "page": "2-12",
+      "group": ":DELAY Commands",
+      "description": "How often the delayer runs through its groups, or without end.",
+      "pattern": "DELAY:CYCLEs",
+      "set": {"wire": ":DELAY:CYCLEs", "effect": "ENERGIZE"},
+      "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+    },
+    {
+      "id": "delayer.end",
+      "header": ":DELAY:ENDState",
+      "page": "2-13",
+      "group": ":DELAY Commands",
+      "description": "How the delayer leaves the output when it finishes.",
+      "pattern": "DELAY:ENDState",
+      "set": {"wire": ":DELAY:ENDState", "effect": "ENERGIZE"},
+      "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+    },
+    {
+      "id": "delayer.groups",
+      "header": ":DELAY:GROUPs",
+      "page": "2-14",
+      "group": ":DELAY Commands",
+      "description": "How many groups the delayer runs.",
+      "pattern": "DELAY:GROUPs",
+      "set": {"wire": ":DELAY:GROUPs", "effect": "ENERGIZE"},
+      "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+    },
+    {
+      "id": "delayer.parameters",
+      "header": ":DELAY:PARAmeter",
+      "page": "2-15",
+      "group": ":DELAY Commands",
+      "description": "One group of the delayer: on or off, and for how long.",
+      "pattern": "DELAY:PARAmeter",
+      "set": {"wire": ":DELAY:PARAmeter", "effect": "ENERGIZE"},
+      "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+    },
+    {
+      "id": "delayer.pattern",
+      "header": ":DELAY:STATe:GEN",
+      "page": "2-16",
+      "group": ":DELAY Commands",
+      "description": "The on and off pattern for groups that the supply fills in.",
+      "pattern": "DELAY:STATe:GEN",
+      "set": {"wire": ":DELAY:STATe:GEN", "effect": "ENERGIZE"},
+      "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+    },
+    {
+      "id": "delayer.stop",
+      "header": ":DELAY:STOP",
+      "page": "2-17",
+      "group": ":DELAY Commands",
+      "description": "The measured value that ends the delayer early.",
+      "pattern": "DELAY:STOP",
+      "set": {"wire": ":DELAY:STOP", "effect": "ENERGIZE"},
+      "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+    },
+    {
+      "id": "delayer.times",
+      "header": ":DELAY:TIME:GEN",
+      "page": "2-18",
+      "group": ":DELAY Commands",
+      "description": "How the supply fills in the groups' times.",
+      "pattern": "DELAY:TIME:GEN",
+      "set": {"wire": ":DELAY:TIME:GEN", "effect": "ENERGIZE"},
+      "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+    },
+    {
+      "id": "timer.cycles",
+      "header": ":TIMEr:CYCLEs",
+      "page": "2-129",
+      "group": ":TIMEr Commands",
+      "description": "How often the timer runs through its groups, or without end.",
+      "pattern": "TIMEr:CYCLEs",
+      "set": {"wire": ":TIMEr:CYCLEs", "effect": "ENERGIZE"},
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+    },
+    {
+      "id": "timer.end",
+      "header": ":TIMEr:ENDState",
+      "page": "2-130",
+      "group": ":TIMEr Commands",
+      "description": "How the timer leaves the output when it finishes.",
+      "pattern": "TIMEr:ENDState",
+      "set": {"wire": ":TIMEr:ENDState", "effect": "ENERGIZE"},
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+    },
+    {
+      "id": "timer.groups",
+      "header": ":TIMEr:GROUPs",
+      "page": "2-131",
+      "group": ":TIMEr Commands",
+      "description": "How many groups the timer runs.",
+      "pattern": "TIMEr:GROUPs",
+      "set": {"wire": ":TIMEr:GROUPs", "effect": "ENERGIZE"},
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+    },
+    {
+      "id": "timer.parameters",
+      "header": ":TIMEr:PARAmeter",
+      "page": "2-132",
+      "group": ":TIMEr Commands",
+      "description": "One group of the timer: volts, amps and seconds.",
+      "pattern": "TIMEr:PARAmeter",
+      "set": {"wire": ":TIMEr:PARAmeter", "effect": "ENERGIZE"},
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+    },
+    {
+      "id": "timer.template.build",
+      "header": ":TIMEr:TEMPlet:CONSTruct",
+      "page": "2-133",
+      "group": ":TIMEr Commands",
+      "description": "Fills the timer's groups from a template.",
+      "pattern": "TIMEr:TEMPlet:CONSTruct",
+      "set": {"wire": ":TIMEr:TEMPlet:CONSTruct", "effect": "ENERGIZE"},
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+    },
+    {
+      "id": "output.timer",
+      "header": ":OUTPut:TIMEr",
+      "page": "2-64",
+      "group": ":OUTPut Commands",
+      "description": "One group of a named channel's timer.",
+      "pattern": "OUTPut:TIMEr",
+      "set": {"wire": ":OUTPut:TIMEr", "effect": "ENERGIZE"},
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+    },
+    {
+      "id": "output.timer.state",
+      "header": ":OUTPut:TIMEr:STATe",
+      "page": "2-65",
+      "group": ":OUTPut Commands",
+      "description": "Turns a named channel's timer on or off.",
+      "pattern": "OUTPut:TIMEr:STATe",
+      "set": {"wire": ":OUTPut:TIMEr:STATe", "effect": "ENERGIZE"},
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off"
+    },
+    {
+      "id": "common.trg",
+      "header": "*TRG",
+      "page": "2-29",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Sets off a trigger that is waiting for the bus.",
+      "pattern": "*TRG",
+      "set": {"wire": "*TRG", "effect": "ENERGIZE"},
+      "refused": "never sent because it sets off a trigger, which changes the channels' levels. To set levels, use <unit>_configure or <unit>_set_live"
+    },
+    {
+      "id": "initiate",
+      "header": ":INITiate",
+      "page": "2-30",
+      "group": ":INITiate Command",
+      "description": "Makes the trigger system ready, or sets it off at once. IMMediate stands only in the syntax on p. 2-30.",
+      "pattern": "INITiate[:IMMediate]",
+      "set": {"wire": ":INITiate", "effect": "ENERGIZE"},
+      "refused": "never sent because it can set off a trigger, which changes the channels' levels. To set levels, use <unit>_configure or <unit>_set_live"
+    },
+    {
+      "id": "trigger.in.immediate",
+      "header": ":TRIGger:IN:IMMEdiate",
+      "page": "2-146",
+      "group": ":TRIGger Commands",
+      "description": "Does the same as INITiate.",
+      "pattern": "TRIGger:IN:IMMEdiate",
+      "set": {"wire": ":TRIGger:IN:IMMEdiate", "effect": "ENERGIZE"},
+      "refused": "never sent because it can set off a trigger, which changes the channels' levels. To set levels, use <unit>_configure or <unit>_set_live"
+    },
+    {
+      "id": "trigger.in.source_type",
+      "header": ":TRIGger:IN:CHTYpe",
+      "page": "2-143",
+      "group": ":TRIGger Commands",
+      "description": "Whether a trigger waits for the bus or comes at once.",
+      "pattern": "TRIGger:IN:CHTYpe",
+      "set": {"wire": ":TRIGger:IN:CHTYpe", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.in.current",
+      "header": ":TRIGger:IN:CURRent",
+      "page": "2-144",
+      "group": ":TRIGger Commands",
+      "description": "The current that a channel takes at a trigger.",
+      "pattern": "TRIGger:IN:CURRent",
+      "set": {"wire": ":TRIGger:IN:CURRent", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.in.response",
+      "header": ":TRIGger:IN:RESPonse",
+      "page": "2-147",
+      "group": ":TRIGger Commands",
+      "description": "What a trigger input does to its outputs: on, off or the other way.",
+      "pattern": "TRIGger:IN:RESPonse",
+      "set": {"wire": ":TRIGger:IN:RESPonse", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.in.sensitivity",
+      "header": ":TRIGger:IN:SENSitivity",
+      "page": "2-148",
+      "group": ":TRIGger Commands",
+      "description": "How easily a trigger input reacts.",
+      "pattern": "TRIGger:IN:SENSitivity",
+      "set": {"wire": ":TRIGger:IN:SENSitivity", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.in.outputs",
+      "header": ":TRIGger:IN:SOURce",
+      "page": "2-148",
+      "group": ":TRIGger Commands",
+      "description": "The channels that a trigger input acts on.",
+      "pattern": "TRIGger:IN:SOURce",
+      "set": {"wire": ":TRIGger:IN:SOURce", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.in.type",
+      "header": ":TRIGger:IN:TYPE",
+      "page": "2-149",
+      "group": ":TRIGger Commands",
+      "description": "The edge or level that a trigger input reacts to.",
+      "pattern": "TRIGger:IN:TYPE",
+      "set": {"wire": ":TRIGger:IN:TYPE", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.in.voltage",
+      "header": ":TRIGger:IN:VOLTage",
+      "page": "2-150",
+      "group": ":TRIGger Commands",
+      "description": "The voltage that a channel takes at a trigger.",
+      "pattern": "TRIGger:IN:VOLTage",
+      "set": {"wire": ":TRIGger:IN:VOLTage", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.delay",
+      "header": ":TRIGger[:SEQuence]:DELay",
+      "page": "2-157",
+      "group": ":TRIGger Commands",
+      "description": "How long a bus trigger waits before it acts.",
+      "pattern": "TRIGger[:SEQuence]:DELay",
+      "set": {"wire": ":TRIGger:DELay", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.source",
+      "header": ":TRIGger[:SEQuence]:SOURce",
+      "page": "2-158",
+      "group": ":TRIGger Commands",
+      "description": "Whether a trigger waits for the bus or comes at once.",
+      "pattern": "TRIGger[:SEQuence]:SOURce",
+      "set": {"wire": ":TRIGger:SOURce", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "trigger.couple",
+      "header": ":INSTrument:COUPle[:TRIGger]",
+      "page": "2-31",
+      "group": ":INSTrument Commands",
+      "description": "The channels that a trigger changes together.",
+      "pattern": "INSTrument:COUPle[:TRIGger]",
+      "set": {"wire": ":INSTrument:COUPle", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "source.voltage.triggered",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+      "page": "2-92",
+      "group": ":SOURce Commands",
+      "description": "The voltage that a channel takes at a trigger.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+      "infixes": {"n": [1, 3]},
+      "set": {"wire": ":SOURce{n}:VOLTage:TRIGgered", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "source.voltage.triggered.selected",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+      "page": "2-92",
+      "group": ":SOURce Commands",
+      "description": "The voltage that a channel takes at a trigger. Without a number it acts on the selected channel.",
+      "pattern": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+      "set": {"wire": ":VOLTage:TRIGgered", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "source.current.triggered",
+      "header": "[:SOURce[<n>]]:CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+      "page": "2-85",
+      "group": ":SOURce Commands",
+      "description": "The current that a channel takes at a trigger.",
+      "pattern": "SOURce<n>:CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+      "infixes": {"n": [1, 3]},
+      "set": {"wire": ":SOURce{n}:CURRent:TRIGgered", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "source.current.triggered.selected",
+      "header": "[:SOURce[<n>]]:CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+      "page": "2-85",
+      "group": ":SOURce Commands",
+      "description": "The current that a channel takes at a trigger. Without a number it acts on the selected channel.",
+      "pattern": "[SOURce:]CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+      "set": {"wire": ":CURRent:TRIGgered", "effect": "ENERGIZE"},
+      "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-27",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Puts back the factory settings, with the outputs off (p. 5-7), and empties the error queue.",
+      "pattern": "*RST",
+      "set": {"wire": "*RST", "effect": "ENERGIZE"},
+      "refused": "never sent because it puts back the factory settings, trips included. To turn off, use <unit>_output_off, or bench_safe for the whole bench. To set levels, use <unit>_configure"
+    },
+    {
+      "id": "common.rcl",
+      "header": "*RCL",
+      "page": "2-26",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Loads a state saved in the supply.",
+      "pattern": "*RCL",
+      "set": {"wire": "*RCL", "effect": "ENERGIZE"},
+      "refused": "never sent because a saved state replaces the present settings. To set levels, use <unit>_configure"
+    },
+    {
+      "id": "memory.load",
+      "header": ":MEMory[:STATe]:LOAD",
+      "page": "2-38",
+      "group": ":MEMory Commands",
+      "description": "Loads a saved state, timer list or delayer list.",
+      "pattern": "MEMory[:STATe]:LOAD",
+      "set": {"wire": ":MEMory:LOAD", "effect": "ENERGIZE"},
+      "refused": "never sent because the file can replace the settings, or the groups that the timer or the delayer runs. To set levels, use <unit>_configure"
+    },
+    {
+      "id": "mass.load",
+      "header": ":MMEMory:LOAD",
+      "page": "2-43",
+      "group": ":MMEMory Commands",
+      "description": "Loads a file from a USB drive.",
+      "pattern": "MMEMory:LOAD",
+      "set": {"wire": ":MMEMory:LOAD", "effect": "ENERGIZE"},
+      "refused": "never sent because the file can replace the settings, or the groups that the timer or the delayer runs. To set levels, use <unit>_configure"
+    },
+    {
+      "id": "recall.local",
+      "header": ":RECAll:LOCal",
+      "page": "2-77",
+      "group": ":RECAll Commands",
+      "description": "Loads a state saved in the supply.",
+      "pattern": "RECAll:LOCal",
+      "set": {"wire": ":RECAll:LOCal", "effect": "ENERGIZE"},
+      "refused": "never sent because a saved state replaces the present settings. To set levels, use <unit>_configure"
+    },
+    {
+      "id": "recall.external",
+      "header": ":RECAll:EXTErnal",
+      "page": "2-77",
+      "group": ":RECAll Commands",
+      "description": "Loads a state from a USB drive.",
+      "pattern": "RECAll:EXTErnal",
+      "set": {"wire": ":RECAll:EXTErnal", "effect": "ENERGIZE"},
+      "refused": "never sent because a saved state replaces the present settings. To set levels, use <unit>_configure"
+    },
+    {
+      "id": "preset.apply",
+      "header": ":PRESet[:APPLy]",
+      "page": "2-68",
+      "group": ":PRESet Commands",
+      "description": "Loads the defaults or a preset, as the panel's Preset key does.",
+      "pattern": "PRESet[:APPLy]",
+      "set": {"wire": ":PRESet", "effect": "ENERGIZE"},
+      "refused": "never sent because a preset replaces levels and trips at once. To set levels, use <unit>_configure"
+    },
+    {
+      "id": "preset.key",
+      "header": ":PRESet:KEY",
+      "page": "2-69",
+      "group": ":PRESet Commands",
+      "description": "Which preset the panel's Preset key loads.",
+      "pattern": "PRESet:KEY",
+      "set": {"wire": ":PRESet:KEY", "effect": "CONFIGURE"},
+      "refused": "never sent because it changes what the panel's Preset key does. Set it at the panel"
+    },
+    {
+      "id": "apply",
+      "header": ":APPLy",
+      "page": "2-9",
+      "group": ":APPLy Command",
+      "description": "Selects a channel and sets its voltage and current.",
+      "pattern": "APPLy",
+      "set": {"wire": ":APPLy", "effect": "ENERGIZE"},
+      "refused": "never sent because it can change the selected channel or depend on it. To set levels, use <unit>_configure or <unit>_set_live"
+    },
+    {
+      "id": "instrument.sele",
+      "header": ":INSTrument[:SELEct]",
+      "page": "2-32",
+      "group": ":INSTrument Commands",
+      "description": "Selects a channel by name. The guide has it in two spellings on one page.",
+      "pattern": "INSTrument[:SELEct]",
+      "set": {"wire": ":INSTrument:SELEct", "effect": "CONFIGURE"},
+      "refused": "never sent because Beamfind selects a channel only by number, to read its timer and delayer. INSTrument:NSELect? reads which one is selected"
+    },
+    {
+      "id": "instrument.sel",
+      "header": ":INSTrument[:SELect]",
+      "page": "2-32",
+      "group": ":INSTrument Commands",
+      "description": "Selects a channel by name. The other spelling of the same command.",
+      "pattern": "INSTrument[:SELect]",
+      "refused": "never sent because Beamfind selects a channel only by number, to read its timer and delayer. INSTrument:NSELect? reads which one is selected"
+    },
+    {
+      "id": "system.keys",
+      "header": ":SYSTem:KLOCk",
+      "page": "2-119",
+      "group": ":SYSTem Commands",
+      "description": "Locks or unlocks one key or all of them, output keys too.",
+      "pattern": "SYSTem:KLOCk",
+      "set": {"wire": ":SYSTem:KLOCk", "effect": "CONFIGURE"},
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
+    },
+    {
+      "id": "system.keys.remote",
+      "header": ":SYSTem:KLOCk:STATe",
+      "page": "2-120",
+      "group": ":SYSTem Commands",
+      "description": "Turns the remote lock on or off.",
+      "pattern": "SYSTem:KLOCk:STATe",
+      "set": {"wire": ":SYSTem:KLOCk:STATe", "effect": "CONFIGURE"},
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
+    },
+    {
+      "id": "system.lock",
+      "header": ":SYSTem:LOCK",
+      "page": "2-121",
+      "group": ":SYSTem Commands",
+      "description": "Locks or unlocks the panel.",
+      "pattern": "SYSTem:LOCK",
+      "set": {"wire": ":SYSTem:LOCK", "effect": "CONFIGURE"},
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
+    },
+    {
+      "id": "system.rwlock",
+      "header": ":SYSTem:RWLock",
+      "page": "2-124",
+      "group": ":SYSTem Commands",
+      "description": "Turns the remote lock on or off. Without an argument it locks. STATe stands only in the syntax on p. 2-124.",
+      "pattern": "SYSTem:RWLock[:STATe]",
+      "set": {"wire": ":SYSTem:RWLock", "effect": "CONFIGURE"},
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
+    },
+    {
+      "id": "licence",
+      "header": ":LIC:SET",
+      "page": "2-33",
+      "group": ":LIC Command",
+      "description": "Installs an option from its licence.",
+      "pattern": "LIC:SET",
+      "set": {"wire": ":LIC:SET", "effect": "FORBIDDEN"},
+      "refused": "never sent. An option is set at the panel"
+    },
+    {
+      "id": "interface.gpib.address",
+      "header": ":SYSTem:COMMunicate:GPIB:ADDRess",
+      "page": "2-109",
+      "group": ":SYSTem Commands",
+      "description": "The GPIB address.",
+      "pattern": "SYSTem:COMMunicate:GPIB:ADDRess",
+      "set": {"wire": ":SYSTem:COMMunicate:GPIB:ADDRess", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.apply",
+      "header": ":SYSTem:COMMunicate:LAN:APPLy",
+      "page": "2-109",
+      "group": ":SYSTem Commands",
+      "description": "Puts new network settings to use.",
+      "pattern": "SYSTem:COMMunicate:LAN:APPLy",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:APPLy", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.autoip",
+      "header": ":SYSTem:COMMunicate:LAN:AUTOip[:STATe]",
+      "page": "2-110",
+      "group": ":SYSTem Commands",
+      "description": "Whether the supply picks its own network address.",
+      "pattern": "SYSTem:COMMunicate:LAN:AUTOip[:STATe]",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:AUTOip", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.dhcp",
+      "header": ":SYSTem:COMMunicate:LAN:DHCP[:STATe]",
+      "page": "2-111",
+      "group": ":SYSTem Commands",
+      "description": "Whether the network gives the address.",
+      "pattern": "SYSTem:COMMunicate:LAN:DHCP[:STATe]",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:DHCP", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.dns",
+      "header": ":SYSTem:COMMunicate:LAN:DNS",
+      "page": "2-112",
+      "group": ":SYSTem Commands",
+      "description": "The name server's address.",
+      "pattern": "SYSTem:COMMunicate:LAN:DNS",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:DNS", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.gateway",
+      "header": ":SYSTem:COMMunicate:LAN:GATEway",
+      "page": "2-113",
+      "group": ":SYSTem Commands",
+      "description": "The gateway's address.",
+      "pattern": "SYSTem:COMMunicate:LAN:GATEway",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:GATEway", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.address",
+      "header": ":SYSTem:COMMunicate:LAN:IPADdress",
+      "page": "2-114",
+      "group": ":SYSTem Commands",
+      "description": "The network address.",
+      "pattern": "SYSTem:COMMunicate:LAN:IPADdress",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:IPADdress", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.manual",
+      "header": ":SYSTem:COMMunicate:LAN:MANualip[:STATe]",
+      "page": "2-115",
+      "group": ":SYSTem Commands",
+      "description": "Whether the network address is typed in.",
+      "pattern": "SYSTem:COMMunicate:LAN:MANualip[:STATe]",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:MANualip", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.lan.mask",
+      "header": ":SYSTem:COMMunicate:LAN:SMASK",
+      "page": "2-116",
+      "group": ":SYSTem Commands",
+      "description": "The subnet mask.",
+      "pattern": "SYSTem:COMMunicate:LAN:SMASK",
+      "set": {"wire": ":SYSTem:COMMunicate:LAN:SMASK", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.rs232.baud",
+      "header": ":SYSTem:COMMunicate:RS232:BAUD",
+      "page": "2-116",
+      "group": ":SYSTem Commands",
+      "description": "The RS-232 speed. In the pattern 232 is the only number that fits.",
+      "pattern": "SYSTem:COMMunicate:RS<n>:BAUD",
+      "infixes": {"n": [232, 232]},
+      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:BAUD", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.rs232.bits",
+      "header": ":SYSTem:COMMunicate:RS232:DATABit",
+      "page": "2-117",
+      "group": ":SYSTem Commands",
+      "description": "The RS-232 data bits. In the pattern 232 is the only number that fits.",
+      "pattern": "SYSTem:COMMunicate:RS<n>:DATABit",
+      "infixes": {"n": [232, 232]},
+      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:DATABit", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.rs232.flow",
+      "header": ":SYSTem:COMMunicate:RS232:FLOWCrl",
+      "page": "2-117",
+      "group": ":SYSTem Commands",
+      "description": "The RS-232 flow control. In the pattern 232 is the only number that fits.",
+      "pattern": "SYSTem:COMMunicate:RS<n>:FLOWCrl",
+      "infixes": {"n": [232, 232]},
+      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:FLOWCrl", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.rs232.parity",
+      "header": ":SYSTem:COMMunicate:RS232:PARItybit",
+      "page": "2-117",
+      "group": ":SYSTem Commands",
+      "description": "The RS-232 parity. In the pattern 232 is the only number that fits.",
+      "pattern": "SYSTem:COMMunicate:RS<n>:PARItybit",
+      "infixes": {"n": [232, 232]},
+      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:PARItybit", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    },
+    {
+      "id": "interface.rs232.stop",
+      "header": ":SYSTem:COMMunicate:RS232:STOPBit",
+      "page": "2-118",
+      "group": ":SYSTem Commands",
+      "description": "The RS-232 stop bits. In the pattern 232 is the only number that fits.",
+      "pattern": "SYSTem:COMMunicate:RS<n>:STOPBit",
+      "infixes": {"n": [232, 232]},
+      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:STOPBit", "effect": "FORBIDDEN"},
+      "refused": "never sent because it can cut the link. An interface is set at the panel"
+    }
+  ]
+}

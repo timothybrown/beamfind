@@ -242,6 +242,7 @@ _COMMANDS = tuple(
         (":TIMEr[:STATe]", ("_s_program", "timer"), ("_q_program", "timer")),
         (":DELAY[:STATe]", ("_s_program", "delayer"), ("_q_program", "delayer")),
         (":TRIGger:IN[:ENABle]", ("_s_line",), ("_q_line",)),
+        (":TRIGger:OUT[:ENABle]", None, ("_q_trigger_output",)),
         (":SYSTem:ERRor", None, ("_q_error",)),
         (":SYSTem:LOCal", ("_s_remote", False), None),
         (":SYSTem:REMote", ("_s_remote", True), None),
@@ -333,6 +334,7 @@ class SimRigolDP800:
         self.sync = False
         self.track_together = True
         self._lines = {name: _Line() for name in TRIGGER_LINES}
+        self.trigger_outputs: set[str] = set()  # those on; tests add to it
         self._bus = _Bus()
 
     # --- What tests read --------------------------------------------------------
@@ -921,6 +923,11 @@ class SimRigolDP800:
         name = self._line_name(args)
         self._end(args)
         return f"{name},{'ON' if self._lines[name].enabled else 'OFF'}"
+
+    def _q_trigger_output(self, args: list[str]) -> str:
+        name = self._line_name(args)
+        self._end(args)
+        return f"{name},{'ON' if name in self.trigger_outputs else 'OFF'}"
 
     def _s_trigger_init(self, args: list[str]) -> None:
         self._needs_trigger_option()
