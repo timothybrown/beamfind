@@ -3329,12 +3329,14 @@ class InstrumentWorker:
         if safe and self._output_bearing and self._reopens:
             # One way for every stop, a due timer's too: a new connection, on which the
             # worker asks who it is. The stop then runs as on a healthy one, so no driver
-            # clears it.
+            # clears it. One that has proved itself stays, and is only asked again.
             ctx._set_aside, delegated = delegated, False
             afresh = not self._identified or (ctx._set_aside and not self._link_proved)
         if afresh:
             self.link_remade = ctx._set_aside
             self._close()
+        elif ctx._set_aside:
+            self._unidentify()
         if delegated:
             # Turning off comes first: emergency_off clears the device and identifies
             # it before any write (ledger ruling R1); on_connect waits for a later
@@ -3361,7 +3363,7 @@ class InstrumentWorker:
         if not delegated:
             if not self._identified:
                 ctx._stage = "identify"
-                if afresh:
+                if afresh or ctx._set_aside:
                     self._identify_for_stop(ctx)
                 else:
                     self._identify(ctx)
@@ -3369,8 +3371,8 @@ class InstrumentWorker:
                 # attempt), and from whatever an item racing start-up left. Start-up
                 # itself stays INITIALIZING until it ends. A quarantined unit never
                 # gets here: its items are refused, or are bench_safe's (delegated).
-                # After a fault, only outputs that read off end that (link_remade).
-                keeps = self.link_remade or (
+                # After a fault, only outputs that read off end that.
+                keeps = ctx._set_aside or (
                     item.startup and health is Health.INITIALIZING
                 )
                 if health is not Health.OK and not keeps:
@@ -3399,7 +3401,7 @@ class InstrumentWorker:
         self._confirm_identity(identity)
 
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
-        """On a new connection, ask who it is. Without the right answer, clear the link
+        """As a stop begins, ask who it is. Without the right answer, clear the link
         once, the last resort, and ask once more. If that fails too, the way to stop it is
         its panel or its power switch. The clear's own time comes on top of the stop's."""
         tried = ""
@@ -3435,8 +3437,10 @@ class InstrumentWorker:
 
         self.link_remade = True  # no further try
         name = self.unit.name
+        how = "opened" if ctx._opened else "used"
+        again = " again" if ctx._opened else ""
         raise ToolError(
-            f"Beamfind opened {name}'s connection again{tried}, and it still didn't say"
+            f"Beamfind {how} {name}'s connection{again}{tried}, and it still didn't say"
             f" who it is ({failed}). Its outputs are unknown.",
             unit=name,
             next_step=self._by_hand(),

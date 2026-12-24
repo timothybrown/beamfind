@@ -248,6 +248,7 @@ def a_reply_behind(b, waiting):
 # its OFF where it stays on.
 # Only the own stop tries again by itself where the connection it opened is lost.
 REPLUG = "is replugged as it's asked"
+HOLDS = "then holds an answer"
 UNKNOWN, OFF_ON = ["unknown", "unknown"], ["off", "on"]
 OFF_OFF = ["off", "off"]
 LINKS = {
@@ -264,7 +265,8 @@ LINKS = {
     # It isn't set aside, and an answer from before the service is still waiting.
     "holds an old answer": ("ask first ask ask all", 1, OFF_ON),
     # A stop before this one found CH2 on, so the instrument is still set aside.
-    "then fails again": ("part-all ask all", 0, OFF_OFF),
+    "then fails again": ("ask part-all ask all", 0, OFF_OFF),
+    HOLDS: ("ask ask all", 1, OFF_ON),
 }
 IDENTITY = b"ACME,AFG9999,1234567,SCPI:99.0 FV:3.0\n"
 # A model that somebody has confirmed keeps this way back.
@@ -314,6 +316,8 @@ async def loses_a_reply(b, link):
         b.tap.rewrite = {garbled: lambda reply: b"5\n"}.get
     elif link in ("is a reply behind", "holds an old answer"):
         a_reply_behind(b, IDENTITY)
+    elif link == HOLDS:
+        a_reply_behind(b, b'0,"No error"\n')
     elif link == "then fails again":
         fails_once(b, "OUTPut1?")
     elif link == REPLUG:
@@ -373,7 +377,7 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
         assert b.sim.cleared == cleared and not recovered
         # No reading on a link that was opened again ends a timer. Once it has proved
         # itself, the next one ends its own channel's.
-        assert timer.view("CH1") and timer.view("CH2")
+        assert bool(timer.view("CH1")) is (link != HOLDS) and timer.view("CH2")
         if link == "is dead" and stop == "timer":  # CH2's try leaves CH1's pause alone
             assert (await timers_try(b, 5)) == sent and timer.wait_s() > 0
         b.sim.clear_helps, b.tap.before = True, None
