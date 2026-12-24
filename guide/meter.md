@@ -8,6 +8,8 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 **To add a meter,** Claude first calls `bench_identify_port`, which needs your approval each time. It opens the port you approve, sends Ctrl-C, asks the meter who it is and closes the port. If you haven't read the speed in the meter's menu, the prompt can list all the speeds it has. Beamfind then sends one Ctrl-C at each, in that order, until the meter answers. Opening it raises DTR and RTS, which resets some boards, so check that the cable goes to the meter.
 
+**The cable.** We use the USB cable that came with our DMM4020, straight from the computer to the meter. Tektronix lists a USB to RS-232 cable as part 174-5813-00 (DMM4020 *Users Manual* 077-0364-02, p. 1-14). An ordinary USB-serial adapter needs a crossed (null-modem) cable between it and the meter, one that joins only pins 2, 3 and 5. The DMM4020 also has +5 V on pin 1 and its trigger output and input on pins 6 and 9 (p. 3-17). It must be crossed, because the DMM4020 receives on pin 2 and sends on pin 3, as a PC does, and the Fluke 45's manual accepts a cable made to join two PCs (Fluke 45 *Users Manual*, p. 5-4). We haven't tried that, and we don't know which cable the 8808A needs.
+
 | Tool | Effect | What to check |
 |---|---|---|
 | `meter_status` | PASSIVE | Identity, profile, panel state, both displays, declared jack, last probe and any mismatch. The last reading is saved. This call takes no new sample. |

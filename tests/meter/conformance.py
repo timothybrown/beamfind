@@ -775,8 +775,10 @@ async def check_a_lost_prompt_recovers_once_and_names_the_menu(
                 await rig.set(panel.setting)
                 panel.take_back(rig.sim)
             panel.open_menu(rig.sim)
-            with pytest.raises(AmbiguousIO):
+            with pytest.raises(AmbiguousIO) as caught:
                 await rig.query(panel.query)
+            step = caught.value.fault.next_step  # the likely cause comes first
+            assert step.index("menu") < step.index("switched on") < step.index("cable")
             assert rig.health is Health.ABSENT and rig.worker.takeovers() == held
             reason = rig.worker.state.health_reason or ""
             for words in ("menu", "power switch", "RS-232"):

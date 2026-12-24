@@ -67,9 +67,15 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
   - AFG2021: the link's bounded resync, `*IDN?` once, then the error-list read every connection makes.
   - Fluke 45 family: on one opening of the port, one Ctrl-C at each approved speed in the order shown, with a wait for `=>` after each. `*IDN?` goes only at the first speed that gave `=>`, and nothing at any other speed after it. No `=>` at any speed means close.
   - OWON OEL: `*IDN?`, once more only if a fault message spoiled the reply.
+  - A model from its manual: `*IDN?` once, with no clear and no status request. Its family is added here by name when it's built.
 
   The device is checked to be the one named before the first byte. A USB instrument that doesn't answer isn't asked again until it's replugged or power-cycled. A new driver takes part only once it declares its sequence, and a built-in one is added to this list.
 - **Only verified commands.** What is sent is the catalog form's own wire text with its arguments rendered, and a query only once the bench has verified its exact text. After ambiguous I/O, nothing more is sent on that descriptor until it is cleared or reopened.
+  The one exception is a model whose commands come from its manual, until a bench report has confirmed that model on that firmware. Until then:
+  - Only commands whose manual page the catalog gives for that model go out, sets included.
+  - Without `unconfirmed = true` in its bench-file entry, every call but a turn-off is refused. That line is the user's decision, and setup asks them for it.
+  - When Beamfind connects by itself, it sends only `*IDN?` and the queries that read whether each output is on, unless a turn-off is due.
+  - No arming grant covers it, only a turn-off may clear its connection after a lost reply, and it shows a standing notice.
 - **The simulator models only what the bench has shown.** Where it must guess, it guesses the stricter way, and the guess goes in `SIM_ASSUMPTIONS`, which says for each behaviour whether the bench has settled it. The simulator of a driver written from its manual models what the manual says instead: each entry cites its page and reads "Not yet settled on the bench" until a bench report settles it.
 - **Never weaken the safety oracle, the property test or the mutation check to make a test pass.** If one of them fails, the code is wrong until shown otherwise.
 

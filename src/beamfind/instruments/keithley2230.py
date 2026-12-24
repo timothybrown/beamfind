@@ -200,6 +200,14 @@ from beamfind.supply.high_voltage import (
     high_voltage_refusal,
     high_voltage_text,
 )
+from beamfind.supply.limits import QUANTITIES as _QUANTITIES
+from beamfind.supply.limits import SUPPLY_FIELDS, above_rating, resolved, unlimited
+from beamfind.supply.voltage import (
+    OFF_VOLTS,
+    about_the_setting,
+    voltage_left,
+    voltage_unread,
+)
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.words import described, listed
@@ -284,35 +292,19 @@ COMBINED_OUTPUTS = frozenset(
     name for layout in LAYOUTS for name in layout.combined_outputs
 )
 
-# A channel's limits (§7.3): volts and amps, each a number or "none" (only the
-# channel's rating bounds it), and the supply's own voltage cap, asked for only
-# with a number for volts. The family has no current cap: the field is declared,
-# so the model's own refusal names it, but no unit's ``limits_model`` takes it.
+# A channel's limits (§7.3): what every supply's have, and the supply's own voltage
+# cap, asked for only with a number for volts. The family has no current cap: the
+# field is declared, so the model's own refusal names it, but no unit's
+# ``limits_model`` takes it.
 SUPPLY_LIMITS = LimitsModel(
     (
-        LimitField("volts", FieldKind.CEILING, minimum=0),
-        LimitField("amps", FieldKind.CEILING, minimum=0),
-        LimitField("high_voltage_v", FieldKind.CEILING, minimum=0, default=30),
+        *SUPPLY_FIELDS,
         LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),
         LimitField("supply_amps_cap", FieldKind.CAP, needs_numeric=("amps",)),
     ),
     caps=frozenset({"supply_volts_cap", "supply_amps_cap"}),
     uncapped=COMBINED_OUTPUTS,
 )
-# volts and amps, with their units, as the limits' fields and every refusal name them.
-_QUANTITIES = (("volts", "V"), ("amps", "A"))
-
-
-def _resolved(layout: Layout, channel: str, policy: ChannelPolicy) -> ChannelLimit:
-    """The bounds ``policy`` sets on ``channel`` of ``layout``: each "none" the
-    channel's rating."""
-    rating = dict(zip(("volts", "amps"), layout.rating(channel), strict=True))
-    return ChannelLimit(
-        **{
-            name: rating[name] if policy[name] == NONE else policy[name]
-            for name, _ in _QUANTITIES
-        }
-    )
 
 
 def _supply_policy_problem(
@@ -330,15 +322,7 @@ def _supply_policy_problem(
             f"{channel}: a {layout.name} supply has no {channel}: use"
             f" {listed(layout.channels)}"
         )
-    rating = dict(zip(("volts", "amps"), layout.rating(channel), strict=True))
-    for name, symbol in _QUANTITIES:
-        value = policy[name]
-        if value != NONE and value > rating[name]:
-            return (
-                f"{channel}.{name}: {value:g} {symbol} is above {channel}'s rating,"
-                f" {rating[name]:g} {symbol}"
-            )
-    return None
+    return above_rating(channel, policy, layout.rating(channel))
 
 
 # The refusal of limits that give no layout: the bench file names the layout.
@@ -411,10 +395,9 @@ KEITHLEY_ROWS: tuple[SupplyRow, ...] = (
 # The published setting resolution, 1 mV and 1 mA: what the 2230 holds.
 QUANTUM = 0.001
 # Builder's numbers (Global Constraints), checked in Task 29: the wait before the
-# readback that verifies turning off, and the voltage left on an output that's off,
-# either way, from which its report says so and its combine mode isn't changed.
+# readback that verifies turning off. OFF_VOLTS (``beamfind.supply.voltage``) also
+# keeps a combine mode from being changed.
 SETTLE_S = 0.5
-OFF_VOLTS = 0.1
 # Builder's number: each tool's sequence deadline. MEASURE takes about 0.66 s a query
 # (bench), and turning off reads six of them; a read that gets no reply fails on its
 # own contract's deadline long before this.
@@ -1713,7 +1696,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
         """The resolver: each "none" in ``policy`` is ``channel``'s rating."""
-        return _resolved(self.layout, channel, policy)
+        return resolved(policy, self.layout.rating(channel))
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         """A channel this unit's layout lacks, or a bound above the rating."""
@@ -2833,14 +2816,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _no_limit(self, channel: str) -> str | None:
         """The warning for ``channel``'s quantities whose limit is "none" (§7.3),
         naming the rating that alone bounds each, or None if each has a number."""
-        policy = self.policy(channel)
-        rating = dict(zip(("volts", "amps"), self.layout.rating(channel), strict=True))
-        unbounded = [(name, unit) for name, unit in _QUANTITIES if policy[name] == NONE]
-        if not unbounded:
-            return None
-        names = " or ".join(name for name, _ in unbounded)
-        ratings = ", ".join(f"{rating[name]:g} {unit}" for name, unit in unbounded)
-        return f"{channel} has no {names} limit: only its {ratings} rating bounds it"
+        return unlimited(channel, self.policy(channel), self.layout.rating(channel))
 
     def limit_notices(self) -> list[str]:
         """Each channel's line for a quantity whose limit is "none" (§7.3), from the
@@ -5257,8 +5233,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _voltage_lines(self, snap: dict[str, Any]) -> dict[str, str]:
         """What to say of the voltage left on each output that reads off, where it was
         asked for with this reading: OFF_VOLTS or more either way, or a voltage
-        that wasn't read. A switch that says off and hasn't opened would show the
-        voltage it was set to, so one within 5% of that is said to be."""
+        that wasn't read."""
         lines = {}
         for name in self.layout.channels:
             channel = snap["channels"][name]
@@ -5266,24 +5241,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if channel["live"] != "off" or not channel["measured"]:
                 continue
             if volts is None:
-                lines[name] = f"{name} is off. Its voltage wasn't read."
+                lines[name] = voltage_unread(name)
             elif abs(volts) >= OFF_VOLTS:
                 lines[name] = (
-                    f"{name} is off, but {volts:g} V is still on its terminals: it may"
-                    " still be discharging, or something else may be driving it."
+                    f"{voltage_left(name, volts)}{self._near_its_setting(name, volts)}"
                 )
-                try:
-                    held = self._readings[name].volts  # as last read back
-                    # The nanovolt keeps exactly 5% in, whatever rounding does.
-                    near = held >= OFF_VOLTS and abs(volts - held) <= 0.05 * held + 1e-9
-                except Exception:  # noqa: BLE001 - never in the way of a turn-off
-                    near = False  # not read back, or a broken notice record
-                if near:
-                    lines[name] += (
-                        " This is about the voltage it was set to, so check at the"
-                        " terminals that it's off."
-                    )
         return lines
+
+    def _near_its_setting(self, name: str, volts: float) -> str:
+        try:
+            return about_the_setting(volts, self._readings[name].volts)
+        except Exception:  # noqa: BLE001 - a broken record never stops a turn-off
+            return ""
 
     def _judge_paired_member(
         self, ctx: SequenceContext, snap: dict[str, Any], *, measure: bool

@@ -1,10 +1,10 @@
-"""Rigol DP800 supplies over USBTMC, simulated from the programming guide alone.
+"""Rigol DP800 supplies over USBTMC, simulated from Rigol's two guides alone.
 
 No DP800 has been on the bench. Each behaviour here is either what Rigol's DP800
-Programming Guide (PGH03109-1110) says or a guess, and where the guide is silent or
-contradicts itself the guess is the one that's harder for a driver, unless its entry
-says otherwise. ``SIM_ASSUMPTIONS`` is the list of them, each with its page, in
-``tests/sim/assumptions/rigol_dp800.txt``.
+Programming Guide (PGH03109-1110) or DP800 User's Guide (UGH04109-1110) says or a guess,
+and where they are silent or contradict themselves the guess is the one that's harder
+for a driver, unless its entry says otherwise. ``SIM_ASSUMPTIONS`` is the list of them,
+each with its page, in ``tests/sim/assumptions/rigol_dp800.txt``.
 
 ``SimRigolDP800`` is a DP832, DP822 or DP821, each with or without the A. The DP831,
 DP811 and DP813 answer ``*IDN?`` and nothing else.
@@ -242,6 +242,7 @@ _COMMANDS = tuple(
         (":TIMEr[:STATe]", ("_s_program", "timer"), ("_q_program", "timer")),
         (":DELAY[:STATe]", ("_s_program", "delayer"), ("_q_program", "delayer")),
         (":TRIGger:IN[:ENABle]", ("_s_line",), ("_q_line",)),
+        (":TRIGger:OUT[:ENABle]", None, ("_q_trigger_output",)),
         (":SYSTem:ERRor", None, ("_q_error",)),
         (":SYSTem:LOCal", ("_s_remote", False), None),
         (":SYSTem:REMote", ("_s_remote", True), None),
@@ -265,6 +266,7 @@ class SimRigolDP800:
 
     ``options`` lists what a model without the A has fitted. Give the port the same
     ``clock``. ``loads`` is ohms per channel, where no entry is an open circuit.
+    ``left_volts`` is what stays on a channel's terminals while its output is off.
 
     The ``panel_`` methods are a person at the front. They raise ValueError for a value
     or a setting that the supply doesn't have.
@@ -302,6 +304,7 @@ class SimRigolDP800:
         self.names = tuple(f"CH{n}" for n in range(1, len(self._row.channels) + 1))
         self._ratings = dict(zip(self.names, self._row.channels, strict=True))
         self.loads: dict[str, float] = {}
+        self.left_volts: dict[str, float] = {}
         self.reply_delay_s = REPLY_DELAY_S
         self.recovers_by: Literal["clear", "reopen", "nothing"] = "clear"
         self.label_only_clear = False
@@ -333,6 +336,7 @@ class SimRigolDP800:
         self.sync = False
         self.track_together = True
         self._lines = {name: _Line() for name in TRIGGER_LINES}
+        self.trigger_outputs: set[str] = set()  # those on; tests add to it
         self._bus = _Bus()
 
     # --- What tests read --------------------------------------------------------
@@ -421,7 +425,7 @@ class SimRigolDP800:
     def _output(self, name: str) -> tuple[float, float, str]:
         channel = self._channels[name]
         if not channel.output:
-            return 0.0, 0.0, "CV"
+            return self.left_volts.get(name, 0.0), 0.0, "CV"
         return self._into_load(name, *(channel.levels or (channel.volts, channel.amps)))
 
     def _into_load(
@@ -454,6 +458,13 @@ class SimRigolDP800:
     def _partner(self, name: str) -> str | None:
         pair = self._row.pair
         return pair[1 - pair.index(name)] if name in pair else None
+
+    def _follows(self, name: str) -> bool:
+        """Whether only its partner is tracked, so that it can't be set by itself."""
+        partner = self._partner(name)
+        return partner is not None and (
+            self._channels[partner].track and not self._channels[name].track
+        )
 
     def _switch(self, name: str, on: bool) -> None:
         """Switch one output, and with sync its partner as well. An ON is copied even
@@ -786,7 +797,8 @@ class SimRigolDP800:
         name = self._name(args)
         value = self._value(args, name, quantity)
         if quantity == "volts":
-            self._set_volts(name, value)
+            if not self._follows(name):
+                self._set_volts(name, value)
         else:
             self._set(name, "amps", value)
             self._back_to_setpoints(name)
@@ -819,7 +831,9 @@ class SimRigolDP800:
 
     def _s_output(self, args: list[str]) -> None:
         name = self._name(args)
-        self._switch(name, _SWITCH[self._last(args, _SWITCH)])
+        on = _SWITCH[self._last(args, _SWITCH)]
+        if not (self.sync and self._follows(name)):
+            self._switch(name, on)
 
     def _s_switch(self, args: list[str], setting: str) -> None:
         name = self._name(args)
@@ -922,6 +936,11 @@ class SimRigolDP800:
         self._end(args)
         return f"{name},{'ON' if self._lines[name].enabled else 'OFF'}"
 
+    def _q_trigger_output(self, args: list[str]) -> str:
+        name = self._line_name(args)
+        self._end(args)
+        return f"{name},{'ON' if name in self.trigger_outputs else 'OFF'}"
+
     def _s_trigger_init(self, args: list[str]) -> None:
         self._needs_trigger_option()
         self._s_init(args)
@@ -960,7 +979,8 @@ class SimRigolDP800:
         """Press a channel's On/Off key, which works in remote as well."""
         with self._acting("panel"):
             self._press(f"{name} on/off")
-            self._switch(name, not self._channels[name].output)
+            if not (self.sync and self._follows(name)):
+                self._switch(name, not self._channels[name].output)
 
     def panel_select(self, name: str) -> None:
         with self._panel(name):
@@ -974,6 +994,8 @@ class SimRigolDP800:
                 self._set(name, "amps", self._checked(name, "amps", Decimal(amps)))
                 self._back_to_setpoints(name)
             if volts is not None:
+                if self._follows(name):
+                    raise ValueError(f"{name} only follows its partner's volts")
                 self._set_volts(name, self._checked(name, "volts", Decimal(volts)))
 
     def panel_set_protection(

@@ -70,7 +70,10 @@ class ParsedCommand:
 class CommandRefused(Exception):
     """Why a command is refused. ``catalog`` marks a reason that is the catalog's
     own text (a refused entry's or form's), which alone may have ``<unit>``
-    rendered (``catalog.model.for_unit``); any other may echo what was typed."""
+    rendered (``catalog.model.for_unit``); any other may echo what was typed.
+    ``internal`` is that form's own reason, where the arguments of a form that only
+    the server sends are refused: it names what does the job, however the command was
+    written."""
 
     def __init__(
         self,
@@ -83,6 +86,7 @@ class CommandRefused(Exception):
         self.reason = reason
         self.suggestions = suggestions or []
         self.catalog = catalog
+        self.internal: str | None = None
 
 
 def quantize(value: float) -> float:
@@ -147,9 +151,12 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
             raise CommandRefused(
                 f"{entry.pattern}: <{name}> is {value}; use {low} to {high}"
             )
-    return ParsedCommand(
-        entry, kind, form, infixes | _arguments(typed, form, arg_text), text
-    )
+    try:
+        args = _arguments(typed, form, arg_text)
+    except CommandRefused as e:
+        e.internal = form.internal
+        raise
+    return ParsedCommand(entry, kind, form, infixes | args, text)
 
 
 def render(form: Form, args: dict[str, Any]) -> str:

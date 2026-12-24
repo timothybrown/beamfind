@@ -804,7 +804,9 @@ class Driver:
     - ``reauthorize_on_quarantine``: whether the worker re-authorizes the USB device
       once per quarantine, to reset its link (``"reenumeration"`` only);
     - ``quarantine_next_step``: what the user can do about the quarantine, in place of
-      the worker's generic words (``"reenumeration"`` only).
+      the worker's generic words (``"reenumeration"`` only);
+    - ``absent_next_step``: what the user can check when the instrument doesn't answer,
+      in place of the worker's generic words.
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
     simulated device (for a serial driver, the instrument at the cable's far end);
@@ -840,6 +842,7 @@ class Driver:
     quarantine_exit: ClassVar[Literal["safe", "reenumeration"]] = "safe"
     reauthorize_on_quarantine: ClassVar[bool] = False
     quarantine_next_step: ClassVar[str | None] = None
+    absent_next_step: ClassVar[str | None] = None
     limits_model: ClassVar[LimitsModel | None] = None
     transport_kind: ClassVar[Literal["usbtmc", "serial"]] = "usbtmc"
     allow_usb_port: ClassVar[bool] = False
@@ -2137,6 +2140,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "reauthorize_on_quarantine": ("True or False", lambda v: type(v) is bool),
     "quarantine_next_step": (
+        "None or non-empty text",
+        lambda v: v is None or _words(v),
+    ),
+    "absent_next_step": (
         "None or non-empty text",
         lambda v: v is None or _words(v),
     ),

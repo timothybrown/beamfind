@@ -1,0 +1,306 @@
+"""The Rigol DP800 family on the supply class, over its simulated supply."""
+
+from dataclasses import replace
+from functools import partial
+
+import pytest
+
+from beamfind.instruments._rigol_dp import RigolDP800
+from beamfind.instruments.base import ToolError
+from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.workers import Authority, Health
+from tests.supply.conformance import CHECKS, Adapter, run_conformance, supply_rig
+from tests.test_server import settle
+
+pytestmark = pytest.mark.anyio
+
+BENCH = """
+[units.psu]
+driver = "rigol_dp800"
+usb_serial = "A1"
+instrument_serial = "1234567"
+wiring_date = 2026-12-24
+unconfirmed = true
+
+[units.psu.limits]
+CH1 = { volts = "none", amps = 2 }
+CH2 = { volts = 12.005, amps = 2 }
+CH3 = { volts = 9, amps = 3 }
+
+[units.psu.wiring]
+CH1 = "nothing"
+"""
+
+
+def track(sim, on, output="CH1"):
+    sim.panel_set_pair(track_together=False)
+    sim.panel_set_track(output, on)
+
+
+def program(sim, on, *, output, which):
+    steps = {"timer": [("1", "1", 60)], "delayer": [(False, 60)]}[which]
+    sim.panel_set_program(output, which, on, steps if on else ())
+
+
+MOVERS = {
+    "CH1's tracking": (track, ":OUTPut:TRACk? CH1"),
+    "CH2's tracking": (partial(track, output="CH2"), ":OUTPut:TRACk? CH2"),
+    "On/off sync": (
+        lambda sim, on: sim.panel_set_pair(sync=on),
+        ":SYSTem:ONOFFSync?",
+    ),
+    **{
+        f"{output}'s {which}": (partial(program, output=output, which=which), query)
+        for output in ("CH1", "CH2", "CH3")
+        for which, query in (("timer", ":TIMEr?"), ("delayer", ":DELAY?"))
+    },
+    **{
+        f"Trigger input {line}": (
+            partial(lambda line, sim, on: sim.panel_set_trigger_input(line, on), line),
+            f":TRIGger:IN? {line}",
+        )
+        for line in ("D0", "D1", "D2", "D3")
+    },
+}
+
+
+def load(sim):
+    sim.panel_set("CH1", volts="5")
+    sim.set_load("CH1", 10)
+
+
+def hold_line(sim):
+    """A trigger input that turns CH1 on for as long as its wire is high."""
+    sim.panel_set_trigger_input("D0", True, type="HIGH", response="ON")
+    sim.drive_line("D0", True)
+
+
+def let_go(sim):
+    sim.drive_line("D0", False)
+    sim.panel_set_trigger_input("D0", False)
+
+
+def start_delayer(sim):
+    steps = [(False, 60), (True, 60)]
+    sim.panel_set_program("CH1", "delayer", True, steps, cycles=None)
+
+
+ADAPTER = Adapter(
+    family=RigolDP800,
+    make_sim=partial(SimRigolDP800, "DP832A"),
+    another_model=partial(SimRigolDP800, "DP821"),
+    not_supported=partial(SimRigolDP800, "DP831A"),
+    bench=BENCH,
+    identify="*IDN?",
+    connected=("*OPT?", ":SYSTem:POWEron?"),
+    comes_back=lambda sim: sim.panel_set_power_on(last=True),
+    said_of_that="a trigger input that was set up may turn one on",
+    state=":OUTPut? {ch}",
+    off=":OUTPut {ch},OFF",
+    volts=":SOURce{n}:VOLTage",
+    amps=":SOURce{n}:CURRent",
+    measure=":MEASure:ALL? {ch}",
+    regulation=":OUTPut:CVCC? {ch}",
+    errors=":SYSTem:ERRor?",
+    local=":SYSTem:LOCal",
+    key=SimRigolDP800.panel_output_key,
+    load=load,
+    cannot_switch="The trigger outputs D0 to D3",
+    leave_volts=lambda sim, output, volts: sim.left_volts.update({output: volts}),
+    movers=MOVERS,
+    spoiled="0,0,0,0,0,DP8-TRIGGE",
+    nothing_fitted="0",
+    restarts=(
+        ("Trigger input D0", hold_line, let_go, True),
+        (
+            "CH1's delayer",
+            start_delayer,
+            lambda sim: sim.panel_set_program("CH1", "delayer", False),
+            False,
+        ),
+    ),
+    ends_on=lambda sim: sim.panel_set_program(
+        "CH1", "delayer", True, [(False, 1)], end="ON"
+    ),
+    slow=":TIMEr?",
+    late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
+    not_asked="A trigger input, if it has any, couldn't be read",
+    is_remote=lambda sim: sim.remote,
+)
+
+
+@pytest.mark.parametrize("check", CHECKS)
+async def test_conformance(check, tmp_path, monkeypatch):
+    await run_conformance(
+        ADAPTER, tmp_path=tmp_path, monkeypatch=monkeypatch, only=check
+    )
+
+
+async def test_an_off_that_only_the_partner_takes_is_told_apart(tmp_path, monkeypatch):
+    """With on/off sync and only CH1 tracked, CH2 takes no OFF of its own and follows
+    CH1's (DP800 UG p. 2-12). If CH1 is off already, nothing turns CH2 off."""
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        await r.call("psu_status")
+        for first in ("CH1", "CH2"):
+            r.on(first)
+            r.sim.panel_set_pair(sync=True, track_together=False)
+            r.sim.panel_set_track("CH1", True)
+            if first == "CH1":
+                r.sim.panel_output_key("CH1")
+                r.sim.panel_output_key("CH1")  # CH2 comes on with it
+            found = await r.call("psu_output_off", channels=["CH2"])
+            stuck = first == "CH2"
+            assert r.sim.channel("CH2").output is stuck
+            assert found.data["outputs"] == {
+                "CH1": "off",
+                "CH2": "on" if stuck else "off",
+                "CH3": "off",
+            }
+            assert "CH2 didn't read off after the first OFF" in found.text
+            assert ("CH2 reads on after this turn-off" in found.text) is stuck
+            r.sim.panel_set_track("CH1", False)
+            r.sim.panel_set_pair(sync=False)
+            await r.stop()
+
+
+async def test_a_delayer_counts_only_for_the_output_that_stayed_selected(
+    tmp_path, monkeypatch
+):
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        r.sim.panel_set_program("CH2", "delayer", True, [(False, 60)])
+        r.sim.panel_select("CH2")
+
+        async def reads(what):
+            status = (await r.call("psu_status", full=True)).data
+            assert f"CH2's delayer {what}" in status["movers"]
+            assert f"CH2's delayer {what}" in (await r.stop()).text
+
+        await reads("is on")
+        assert r.sim.selected == "CH2"
+
+        # Somebody selects another one just before Beamfind asks about CH2.
+        def press(text):
+            chosen = [t for t in r.sent if t.startswith(":INSTrument:NSELect ")]
+            if text == ":INSTrument:NSELect 2" and chosen[-2].endswith("1"):
+                r.sim.panel_select("CH3")
+
+        r.tap.after = press
+        await reads("couldn't be read")
+        assert r.sim.selected == "CH2"
+
+
+@pytest.mark.parametrize("recovers_by", ["clear", "reopen", "nothing"])
+async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
+    tmp_path, monkeypatch, recovers_by
+):
+    """CH2 is on and doesn't take its OFF, and the answer about CH1 comes in place of the
+    one about it. A clear, a new connection or nothing puts the link right."""
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        r.sim.recovers_by = recovers_by
+        truth = {"CH1": "off", "CH2": "on", "CH3": "off"}
+
+        async def stops_tell_the_truth():
+            r.on("CH2")
+            r.tap.drop = lambda text: text == ":OUTPut CH2,OFF"
+            for _ in range(3):
+                found = await r.call("bench_safe")
+                report = found.data["units"]["psu"]["outputs"]
+                assert report in (truth, dict.fromkeys(truth, "unknown")), found.data
+                assert report == truth or recovers_by == "nothing"
+            r.tap.drop = None
+            await r.call("bench_safe")
+            assert not any(r.live().values())
+
+        # One reply too many, with nothing lost, so that nothing says so.
+        await r.call("psu_status")
+        behind = [b"5.00\n"]
+
+        def shifted(text):
+            if text == "*IDN?" and recovers_by != "nothing":
+                behind.clear()
+            if behind and "?" in text:
+                return lambda reply: (behind.append(reply), behind.pop(0))[1]
+
+        r.tap.rewrite = shifted
+        if recovers_by != "nothing":  # a second try says nothing of the first one's
+            r.on("CH2")
+            assert "after this turn-off" not in (await r.stop()).text
+            assert not (await r.call("psu_status")).error
+            behind.append(b"5.00\n")
+        await stops_tell_the_truth()
+        r.tap.rewrite = None
+        await r.stop()
+
+        # A reply that comes after Beamfind has stopped waiting for it.
+        await r.call("psu_status")
+        r.sim.reply_delay_s = 3.0
+        assert (await r.call("psu_status")).error
+        r.sim.reply_delay_s = 0.2
+        r.clock.sleep(3)
+        await stops_tell_the_truth()
+
+
+@pytest.mark.parametrize(
+    "model,limits,missing",
+    [
+        (
+            "DP832",
+            "CH1, CH2, CH3",
+            [
+                ("trigger.in.state", {"line": "D0"}, ":TRIGger:IN? D0", "option"),
+                ("trigger.out.state", {"line": "D0"}, ":TRIGger:OUT? D0", "option"),
+                ("source.voltage", {"n": 1, "volts": 1.234}, None, "steps of 0.01"),
+                ("source.current", {"n": 1, "amps": 0.0015}, None, "steps of 0.001"),
+            ],
+        ),
+        (
+            "DP821",
+            "CH1, CH2",
+            [
+                ("output.state", {"channel": "CH3"}, ":OUTPut? CH3", "only CH1 and"),
+                ("output.state", {"channel": "CH3", "state": False}, None, "only CH1"),
+                ("source.voltage", {"n": 3, "volts": 1.0}, None, "only CH1 and CH2"),
+                ("instrument.nselect", {"channel": 3}, None, "only CH1 and CH2"),
+                ("source.current", {"n": 2, "amps": 0.001}, None, "steps of 0.01"),
+            ],
+        ),
+        (
+            "DP822",
+            "CH1, CH2",
+            [("source.current", {"n": 1, "amps": 0.001}, None, "steps of 0.01")],
+        ),
+    ],
+)
+async def test_what_a_model_lacks_is_never_sent(
+    tmp_path, monkeypatch, model, limits, missing
+):
+    tables = "\n".join(f"{o} = {{ volts = 5, amps = 1 }}" for o in limits.split(", "))
+    start = BENCH.index("CH1 = {")
+    bench = BENCH[:start] + tables + BENCH[BENCH.index("\n\n[units.psu.wiring]") :]
+    adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
+    async with supply_rig(adapter, tmp_path, monkeypatch) as r:
+        full = await r.call("psu_status", full=True)
+        assert ("remote sense" in str(full.data["setup"])) is (model != "DP832")
+        # A selection that the model can't have isn't put back.
+        r.answer(":INSTrument:NSELect?", "3")
+        full = await r.call("psu_status", full=True)
+        assert not full.error, full.text
+        assert (":INSTrument:NSELect 3" in full.sent) is (model == "DP832")
+        r.answer(None, None)
+        authority = Authority(r.people[0][0].token, "test", "none")
+        for entry, arguments, query, why in missing:
+
+            def send(ctx, entry=entry, arguments=arguments, query=query):
+                (ctx.send if query is None else ctx.query)(entry, arguments)
+
+            mark = len(r.sent)
+            with pytest.raises(ToolError, match=why):
+                await r.worker.submit(
+                    send, label="t", authority=authority, writes=True, deadline_s=9
+                )
+            if query is not None:
+                found = await r.call("command_query", instrument="psu", command=query)
+                assert found.error, found.text
+            await settle(r.app)
+            assert {*r.sent[mark:]} <= {ADAPTER.errors, ADAPTER.local}
+        assert r.state.health is Health.OK

@@ -1,0 +1,282 @@
+"""Rigol's DP800 supplies: the DP832, DP822 and DP821, each with or without the A.
+
+Nobody on the project owns one. Every command is from Rigol's DP800 Programming Guide,
+PGH03109-1110 (DP800 PG), and what holds at the panel from its DP800 User's Guide,
+UGH04109-1110 (DP800 UG). The module's name keeps the loader from offering the driver,
+which can't turn an output on yet."""
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Final
+
+from beamfind.catalog.model import Form
+from beamfind.catalog.scpi import render
+from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
+from beamfind.supply.driver import SupplyDriver
+from beamfind.supply.limits import Rated, SupplyModelRow
+from beamfind.supply.types import Connected, Measured, Quantity
+from beamfind.transports.base import ContractViolation
+from beamfind.words import listed
+from beamfind.workers import SequenceContext
+
+FINE: Final = "DP8-ACCURACY"  # finer steps, DP800 PG p. 2-8
+TRIGGER: Final = "DP8-TRIGGER"  # the trigger inputs and outputs, DP800 PG p. 2-142
+
+# The forms of the replies. *OPT? names what's fitted, with a 0 for each place that has
+# nothing, or gives a single 0 (DP800 PG p. 2-25). No other name is taken: a damaged one
+# may be the trigger option's.
+_NUMBER = r"(-?\d+(?:\.\d+)?)"
+_SWITCH = "ON|OFF"
+_OPTION = "(?:0|DP8-(?:ACCURACY|ANALYZER|MONITOR|LAN|RS232|TRIGGER))"
+_OPTIONS = f"0|{_OPTION}(?:,{_OPTION}){{5}}"
+_ERROR = r"([+-]?\d+)[\s,]+\D.*"
+
+
+@dataclass(frozen=True)
+class RigolRow(SupplyModelRow):
+    """Per output: volts, amps, and the step of its amps without and with the
+    high-resolution option. ``pair`` are the outputs that can track each other."""
+
+    profile: str
+    figures: tuple[tuple[float, float, str, str], ...] = ()
+    pair: tuple[str, ...] = ()
+
+
+# The rated values, not the slightly higher ones that can be set. DP800 UG pp. 5-1 and
+# 5-2, and for the DP822, which that guide lacks, DP800 PG p. 2-8. No guide gives the
+# DP822's steps: they're inferred from the decimals printed there. The models without any
+# are refused by name: one has a negative output, and two have outputs with ranges.
+_MA = ("0.001", "0.001")
+_FIGURES = {
+    "DP832": ((30, 3, *_MA), (30, 3, *_MA), (5, 3, *_MA)),
+    "DP822": ((20, 5, "0.01", "0.001"), (5, 16, "0.01", "0.001")),
+    "DP821": ((60, 1, "0.001", "0.0001"), (8, 10, "0.01", "0.001")),
+    **dict.fromkeys(("DP831", "DP813", "DP811"), ()),
+}
+_ROWS = tuple(
+    RigolRow(
+        "RIGOL TECHNOLOGIES",
+        name + a,
+        pid="0e11",  # DP800 PG p. 4-2
+        name_seen=False,
+        bench_checked=frozenset(),
+        channels=tuple(f"CH{n}" for n in range(1, len(figures) + 1)),
+        profile=name.lower(),
+        figures=figures,
+        pair=("CH1", "CH2") if name == "DP832" else (),
+        from_manual=True,
+    )
+    for name, figures in _FIGURES.items()
+    for a in ("", "A")
+)
+
+
+class RigolDP800(SupplyDriver):
+    model = "rigol_dp800"
+    models = _ROWS
+    vid = "1ab1"
+    catalog_file = "rigol_dp800.json"
+    family_label = "Rigol DP800"
+    checked_text = None
+    untested_sentence = "It should work, but stay within reach of its panel."
+    local_key = "Back"  # DP800 UG p. 1-7
+    identity_sequence = IdentitySequence()
+    no_class_requests = (
+        "no USBTMC clear or status-byte read is sent to a DP800 but a stop's last"
+        " resort, since nobody has seen what one does there"
+    )
+
+    # What *OPT? named last, or None if that couldn't be read. A stop goes by it on a new
+    # connection too, where nothing has asked yet.
+    _options = None
+    _sent = None  # the last command's form and arguments (``check_wire``)
+
+    def rated(self, output: str) -> Rated:
+        """The coarser steps until the options are read. They fit either way."""
+        row = self.row
+        volts, amps, *steps = row.figures[row.channels.index(output)]
+        fine = FINE in (self._options or ())
+        return Rated(
+            volts, amps, Decimal("0.001" if fine else "0.01"), Decimal(steps[fine])
+        )
+
+    def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
+        """What a set or a query names that this supply lacks. The catalog's pages
+        can't say so for a set, nor for an option."""
+        self._sent = form, args
+        if self.row is None:
+            return  # only *IDN? goes out
+        problem = None
+        given = args.get("channel", args.get("n"))
+        channel = f"CH{given}" if isinstance(given, int) else given
+        if channel is not None and channel not in self.row.channels:
+            problem = f"it has only {listed(self.row.channels)}"
+        elif form.wire.startswith(":TRIGger") and TRIGGER not in (self._options or ()):
+            problem = "its trigger option isn't fitted, or couldn't be read"
+        elif form.wire.startswith(":SOURce"):
+            for quantity in args.keys() & {"volts", "amps"}:
+                step = getattr(self.rated(channel), f"{quantity}_step")
+                if Decimal(str(args[quantity])) % step:
+                    problem = f"{channel}'s {quantity} go in steps of {step}"
+        if problem is not None:
+            raise ToolError(
+                f"{form.wire} wasn't sent to {self.unit.name}, a {self.row.idn_model}:"
+                f" {problem}.",
+                unit=self.unit.name,
+            )
+
+    # Replies
+
+    def _ask(
+        self,
+        ctx: SequenceContext,
+        entry: str,
+        form: str,
+        args: dict[str, Any] | None = None,
+    ) -> re.Match[str] | None:
+        """The reply, or None if it hasn't this form."""
+        try:
+            reply = ctx.query(entry, args)
+        except ContractViolation as error:
+            reply = str(error)
+        found = re.fullmatch(form, reply)
+        if found is None:
+            self.misread(render(*self._sent), reply)
+        return found
+
+    def _switch(
+        self, ctx: SequenceContext, entry: str, args: dict[str, Any] | None = None
+    ) -> OutputState:
+        found = self._ask(ctx, entry, _SWITCH, args)
+        return "unknown" if found is None else {"ON": "on", "OFF": "off"}[found[0]]
+
+    def connected(self, ctx: SequenceContext) -> Connected:
+        reply = ctx.query("common.opt")
+        if re.fullmatch(_OPTIONS, reply):
+            self._options = frozenset(reply.split(",")) - {"0"}
+            fitted = listed(sorted(self._options)) or "none"
+        else:
+            self._options = None
+            self.misread("*OPT?", reply)
+            fitted = f"unknown, since the supply answered {reply!r}"
+        found = self._ask(ctx, "system.poweron", "DEFAULT|LAST")
+        power_on = f"Power-on setting: {found[0] if found else "couldn't be read"}."
+        first = []
+        if found and found[0] == "LAST":  # DP800 PG p. 2-123
+            power_on += (
+                " The settings from before come back when it's switched on. Rigol says"
+                " that the outputs stay off, but a delayer or a trigger input that was set"
+                " up may turn one on. Nobody has checked."
+            )
+            first.append(power_on)
+        setup = [f"Options fitted: {fitted}.", power_on]
+        if self.row.profile in ("dp821", "dp822"):  # DP800 PG p. 2-63
+            setup.append("CH2's remote sense isn't read. Check it at the panel.")
+        return Connected(setup, first)
+
+    def read_output(self, ctx: SequenceContext, output: str) -> OutputState:
+        return self._switch(ctx, "output.state", {"channel": output})
+
+    def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        for output in outputs:
+            ctx.send("output.state", {"channel": output, "state": False})
+
+    def read_setpoints(
+        self, ctx: SequenceContext, output: str
+    ) -> tuple[float | None, float | None]:
+        at = {"n": int(output[2:])}
+        volts = self._ask(ctx, "source.voltage", _NUMBER, at)
+        amps = self._ask(ctx, "source.current", _NUMBER, at)
+        return volts and float(volts[1]), amps and float(amps[1])
+
+    def write_setpoint(
+        self, ctx: SequenceContext, output: str, quantity: Quantity, value: float
+    ) -> None:
+        entry = {"volts": "source.voltage", "amps": "source.current"}[quantity]
+        ctx.send(entry, {"n": int(output[2:]), quantity: value})
+
+    def read_measured(self, ctx: SequenceContext, output: str, on: bool) -> Measured:
+        at = {"channel": output}
+        found = self._ask(ctx, "measure.all", ",".join([_NUMBER] * 3), at)
+        values = (None, None, None) if found is None else map(float, found.groups())
+        mode = self._ask(ctx, "output.regulation", "CV|CC|UR", at) if on else None
+        return Measured(*values, None if mode is None else mode[0])
+
+    # What can change an output by itself
+
+    def movers(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        """Tracking last, as late as can be before a write that it would copy."""
+        found = self._programs(ctx, "timer", "delayer") | self._trigger_inputs(ctx)
+        if self.row.pair:
+            found["On/off sync"] = self._switch(ctx, "system.sync")
+        for output in self.row.pair:
+            state = self._switch(ctx, "output.track", {"channel": output})
+            found[f"{output}'s tracking"] = state
+        return found
+
+    def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        """A delayer runs on after an OFF, and an input can wait for a level that is
+        still there (DP800 PG pp. 2-12, 2-149)."""
+        return self._programs(ctx, "delayer") | self._trigger_inputs(ctx)
+
+    def _programs(self, ctx: SequenceContext, *names: str) -> dict[str, OutputState]:
+        """Each output's timer or delayer. They answer only for the selected output
+        (DP800 PG pp. 2-16, 2-133), and somebody can select another at the panel, so they
+        count only if this one is still selected after them. The one found is put back,
+        unless it couldn't be read or a stop cut in."""
+        found = {}
+        with ctx.framing():
+            selected = self._ask(ctx, "instrument.nselect", "[1-3]")
+            for output in self.row.channels:
+                ctx.send("instrument.nselect", {"channel": int(output[2:])})
+                states = {
+                    f"{output}'s {n}": self._switch(ctx, f"{n}.state") for n in names
+                }
+                now = self._ask(ctx, "instrument.nselect", "[1-3]")
+                stayed = now is not None and now[0] == output[2:]
+                found |= states if stayed else dict.fromkeys(states, "unknown")
+            if selected and f"CH{selected[0]}" in self.row.channels:
+                ctx.send("instrument.nselect", {"channel": int(selected[0])})
+        return found
+
+    def _trigger_inputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        if self._options is None:
+            return {"A trigger input, if it has any,": "unknown"}
+        if TRIGGER not in self._options:
+            return {}
+        found = {}
+        for line in ("D0", "D1", "D2", "D3"):
+            form = f"{line},({_SWITCH})"
+            reply = self._ask(ctx, "trigger.in.state", form, {"line": line})
+            state = "unknown" if reply is None else reply[1].lower()
+            found[f"Trigger input {line}"] = state
+        return found
+
+    def read_error(self, ctx: SequenceContext) -> str | None:
+        found = self._ask(ctx, "system.error", _ERROR)
+        return None if found is None or int(found[1]) == 0 else found[0]
+
+    # The panel
+
+    def release_panel(self, ctx: SequenceContext) -> None:
+        ctx.send("system.local")
+
+    def panel_stop(self) -> str:
+        """The keys work in remote (DP800 PG p. 2-121), but they can be locked."""
+        return (
+            "Press the On/Off key of each output that's on. If one stays on, switch the"
+            " supply off."
+        )
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        """DP800 PG pp. 2-151 to 2-156, and DP800 UG p. 2-40 for the volts."""
+        if self._options is not None and TRIGGER not in self._options:
+            return {}
+        return {
+            "trigger outputs": (
+                "The trigger outputs D0 to D3 on the rear panel: one that somebody has"
+                " set up goes on giving up to 3.5 V. Beamfind doesn't switch them."
+            )
+        }
