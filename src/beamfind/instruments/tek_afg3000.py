@@ -7,7 +7,8 @@ The commands are the AFG2021's, so ``TekAFGFamily`` runs it. What it knows from 
 AFG2021's bench is only assumed here: how a reply is rounded, which settings move with
 another and the 10 mVpp steps from 10 Vpp up. Each setting is read back, so a wrong
 assumption stops the change. PM p. 2-5 says that a value out of range is set to a default,
-and p. 3-15 lists an error for one, so nothing outside the printed ranges is sent."""
+and p. 3-15 lists an error for one, so Beamfind checks the printed ranges itself before it
+sends anything. Where two manuals disagree, it goes by the narrower one."""
 
 import math
 import time
@@ -53,8 +54,8 @@ class _NamedRow(GeneratorModelRow):
 
 
 # No manual gives the USB ID. Several projects on GitHub use this one for an AFG3021B, and
-# one for an AFG3102. PM's one example of a reply has AFG3021 (p. 2-28), so the name is
-# inferred too. The levels are at TR pp. 8 and 9 and QS p. 23, the loads at PM p. 2-36, the
+# one for an AFG3102. PM has AFG3021 in its description of the reply and in its
+# example (p. 2-28), so the name is inferred too. The levels are at TR pp. 8 and 9 and QS p. 23, the loads at PM p. 2-36, the
 # frequencies at TR pp. 6 and 7 and the narrowest pulse at PM p. 2-70 and TR p. 12.
 AFG3021B = _ManualRow(
     idn_maker="TEKTRONIX",
@@ -95,7 +96,7 @@ _OTHERS = tuple(
         bench_checked=frozenset(),
         channels=("CH1", "CH2")[:count],
         source_ohms=50,
-        open_peak_v=20 if name.startswith("AFG3011") else 10,
+        open_peak_v={"AFG3011": 20, "AFG3251": 5, "AFG3252": 5}.get(name[:7], 10),
         load_range=(1, 10000),
         resolution_v=0.001,
         profile=name.lower(),
@@ -104,10 +105,13 @@ _OTHERS = tuple(
     for name, count in _CHANNELS.items()
 )
 
-_SWEEP_ENDS = {"sweep_start", "sweep_stop", "sweep_center", "sweep_span"}
+# What a sweep, FSK and PM take (PM pp. 2-53, 2-58 and 2-65). PM p. 2-60 and TR pp. 14 to
+# 16 have more shapes.
+_MODE_SHAPES = ("sine", "square", "ramp", *_STORED)
+_MODES = (("sweep", "a sweep"), ("fsk", "FSK"), ("pm", "PM"))
 _SWEEP_TIMES = ("sweep_time", "sweep_hold", "sweep_return")
 _PULSE = {"pulse_period", "pulse_width", "pulse_duty", "pulse_leading"}
-_PULSE |= {"pulse_trailing", "pulse_delay", "pwm_deviation"}
+_PULSE |= {"pulse_trailing", "pulse_delay", "pwm_deviation", "pwm"}
 
 
 class _Unread(Exception):
@@ -151,7 +155,7 @@ class TekAFG3000(TekAFGFamily):
     )
 
     unlisted_ids = (
-        "It may be one of Tektronix's AFG3000 generators. Tektronix doesn't publish"
+        "It may be one of Tektronix's AFG3000 generators. The manuals don't give"
         " their USB IDs, and Beamfind knows only the AFG3021B's. bench_scan's"
         " support_request has this one: please add the model from the front panel."
     )
@@ -196,11 +200,11 @@ class TekAFG3000(TekAFGFamily):
         return f"Trigger Out{to} may run with the main output off"
 
     def fixed_outputs(self) -> dict[str, str]:
-        """TTL pulses (TR p. 16). The manuals don't say that turning the output off stops
-        them."""
+        """TTL pulses (TR p. 16). The manuals give no highest voltage, and don't say that
+        turning the output off stops them."""
         return {
-            "TRIGGER_OUT": f"{self._trigger_out()}. It gives TTL pulses, and Beamfind"
-            " can't switch it."
+            "TRIGGER_OUT": f"{self._trigger_out()}. It gives TTL pulses, so expect up to"
+            " 5 V. Beamfind can't switch it."
         }
 
     def always_live(self) -> list[str]:
@@ -211,11 +215,15 @@ class TekAFG3000(TekAFGFamily):
             value = math.copysign(3.141592, value)  # as for the PM deviation
         return super()._setting_command(name, value)
 
+    def _highest(self, shape: Setting) -> float:
+        return self._afg.shape_max_hz.get(shape, self._afg.max_hz)
+
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
-        """Leave a burst before a frequency that it doesn't take, and shorten a sweep's
-        times before the others grow."""
+        """Leave a burst before a frequency that it doesn't take, shorten a sweep's times
+        before the others grow, and lower its stop first if the old one is past the
+        shape's highest frequency."""
 
         def grows(name: str) -> bool:
             return current[name] is None or changes[name] >= current[name]
@@ -225,6 +233,12 @@ class TekAFG3000(TekAFGFamily):
         order = [next(times) if name in _SWEEP_TIMES else name for name in order]
         if changes.get("burst") is False:
             order.sort(key=lambda name: name != "burst")
+        if {"sweep_start", "sweep_stop"} <= changes.keys():
+            stop = current["sweep_stop"]
+            highest = self._highest(changes.get("shape", current["shape"]))
+            if stop is None or stop > highest:
+                order.remove("sweep_stop")
+                order.insert(order.index("sweep_start"), "sweep_stop")
         return order
 
     # The printed ranges that depend on other settings
@@ -235,6 +249,7 @@ class TekAFG3000(TekAFGFamily):
         after, asked = _After(settings | changes), changes.keys()
         try:
             for rule in (
+                self._shape_problem,
                 self._frequency_problem,
                 self._sweep_problem,
                 self._level_problem,
@@ -249,23 +264,38 @@ class TekAFG3000(TekAFGFamily):
             )
         return None
 
+    def _shape_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
+        if not asked & {"shape", *(name for name, _ in _MODES)}:
+            return None
+        if (shape := after["shape"]) in _MODE_SHAPES:
+            return None
+        for name, mode in _MODES:
+            if asked & {name, "shape"} and after[name]:
+                return (
+                    f"{mode} takes a sine, a square, a ramp or a stored waveform, not the"
+                    f" shape {shape}"
+                )
+        return None
+
     def _frequency_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
         """TR pp. 6 to 8 and 15. No manual gives a range for the FSK hop, and TR says that
         a sweep's depends on the shape, so both get the shape's."""
-        given = {}
+        given = []
         if "frequency" in asked or ("burst" in asked and after["burst"]):
-            given["frequency"] = after.exact("frequency")
-        if "fsk_frequency" in asked or ("fsk" in asked and after["fsk"]):
-            given["fsk_frequency"] = after.exact("fsk_frequency")
+            given.append(("frequency", after.exact("frequency")))
+        if "fsk_frequency" in asked or (asked & {"fsk", "shape"} and after["fsk"]):
+            given.append(("fsk_frequency", after.exact("fsk_frequency")))
+        ends = asked & {"sweep_start", "sweep_stop"}
         if asked & {"sweep_center", "sweep_span"}:
             center, half = after.exact("sweep_center"), after.exact("sweep_span") / 2
-            given |= {"sweep_start": center - half, "sweep_stop": center + half}
-        elif asked & _SWEEP_ENDS or ("sweep" in asked and after["sweep"]):
-            given |= {n: after.exact(n) for n in ("sweep_start", "sweep_stop")}
-        for name, hz in given.items():
-            shape, row = after["shape"], self._afg
+            given += [("sweep_start", center - half), ("sweep_stop", center + half)]
+        elif ends or (asked & {"sweep", "shape"} and after["sweep"]):
+            ends = {"sweep_start", "sweep_stop"}
+        given += [(name, after.exact(name)) for name in sorted(ends)]
+        for name, hz in given:
+            shape = after["shape"]
             low = Decimal("0.001" if shape in ("pulse", *_STORED) else "0.000001")
-            high = Decimal(str(row.shape_max_hz.get(shape, row.max_hz)))
+            high = Decimal(str(self._highest(shape)))
             burst = name == "frequency" and after["burst"]
             if burst and shape in ("sine", *_STORED):
                 high /= 2  # TR p. 8
@@ -319,6 +349,8 @@ class TekAFG3000(TekAFGFamily):
         """PM pp. 2-66 to 2-74 and TR pp. 8, 12 and 15. The pulse settings are kept beside
         another shape, and only a pulse's period follows the frequency."""
         moves = asked & {"frequency", "burst"}
+        if asked == {"pwm"} and not after["pwm"]:
+            return None
         if not (asked & _PULSE or (moves and after["shape"] == "pulse")):
             return None
         if "pulse_period" not in asked and after["shape"] == "pulse":
@@ -343,7 +375,7 @@ class TekAFG3000(TekAFGFamily):
         room = period - width - gap if after["burst"] else period
         if after.exact("pulse_delay") > room:
             return f"the pulse's delay can be up to {room:.6g} s {with_period}"
-        if "pwm_deviation" in asked:
+        if "pwm_deviation" in asked or after["pwm"]:
             spare = min(width, period - width) - max(
                 Decimal(str(self._afg.min_pulse_s)), gap
             )

@@ -139,6 +139,7 @@ get Beamfind's notes on the new instruments. Reconnect brings just their tools.
 
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
   to 3.5 V even with CH1 off.** Connect it only to an input that can take 3.5 V.
+  For an AFG3021B, one that can take 5 V: its manuals say TTL and give no highest voltage.
 - Use `load="high_z"` unless the user confirms a 50 Ω termination at the receiving end.
   Then use `load=50`. **Declaring 50 Ω with a high-impedance input doubles the actual
   voltage relative to the display.**

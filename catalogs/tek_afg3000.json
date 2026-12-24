@@ -32,7 +32,7 @@
       "header": "ABORt",
       "page": "2-19",
       "group": "Trigger",
-      "description": "Resets the trigger system.",
+      "description": "Puts the trigger system back to its start.",
       "pattern": "ABORt",
       "set": {
         "wire": "ABORt",
@@ -202,7 +202,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "DISPlay:TEXT:CLEar": "AFG3000 PM p. 2-25"
+            "DISPlay:TEXT:CLEar": "AFG3000 PM p. 2-26"
           }
         }
       }
@@ -807,7 +807,7 @@
         "internal": "use <unit>_output_on or <unit>_output_off",
         "manual_by_profile": {
           "afg3021b": {
-            "OUTPut1": "AFG3000 PM p. 2-37"
+            "OUTPut1": "AFG3000 PM p. 2-38"
           }
         }
       },
@@ -819,7 +819,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "OUTPut1?": "AFG3000 PM p. 2-37"
+            "OUTPut1?": "AFG3000 PM p. 2-38"
           }
         }
       }
@@ -1038,7 +1038,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:AM:INTernal:FREQuency": "AFG3000 PM p. 2-41"
+            "SOURce1:AM:INTernal:FREQuency": "AFG3000 PM p. 2-42"
           }
         }
       },
@@ -1050,7 +1050,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:AM:INTernal:FREQuency?": "AFG3000 PM p. 2-41"
+            "SOURce1:AM:INTernal:FREQuency?": "AFG3000 PM p. 2-42"
           }
         }
       }
@@ -1177,7 +1177,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:AM:SOURce": "AFG3000 PM p. 2-43"
+            "SOURce1:AM:SOURce": "AFG3000 PM p. 2-44"
           }
         }
       },
@@ -1189,7 +1189,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:AM:SOURce?": "AFG3000 PM p. 2-43"
+            "SOURce1:AM:SOURce?": "AFG3000 PM p. 2-44"
           }
         }
       }
@@ -1269,7 +1269,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:BURSt:MODE": "AFG3000 PM p. 2-44"
+            "SOURce1:BURSt:MODE": "AFG3000 PM p. 2-45"
           }
         }
       },
@@ -1281,7 +1281,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:BURSt:MODE?": "AFG3000 PM p. 2-44"
+            "SOURce1:BURSt:MODE?": "AFG3000 PM p. 2-45"
           }
         }
       }
@@ -1458,7 +1458,7 @@
       "header": "[SOURce[1|2]]:COMBine:FEED",
       "page": "2-47",
       "group": "Source",
-      "description": "Adds noise with \"NOISe\" or removes it with \"\". This model has no input for an external signal.",
+      "description": "Adds noise with \"NOISe\" or removes it with \"\". This model has no input to add an external signal to its own.",
       "pattern": "SOURce<x>:COMBine:FEED",
       "infixes": {
         "x": [
@@ -1587,7 +1587,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:FM:INTernal:FREQuency?": "AFG3000 PM p. 2-48"
+            "SOURce1:FM:INTernal:FREQuency?": "AFG3000 PM p. 2-49"
           }
         }
       }
@@ -1901,7 +1901,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:FREQuency:MODE": "AFG3000 PM p. 2-53"
+            "SOURce1:FREQuency:MODE": "AFG3000 PM p. 2-54"
           }
         }
       },
@@ -1913,7 +1913,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:FREQuency:MODE?": "AFG3000 PM p. 2-53"
+            "SOURce1:FREQuency:MODE?": "AFG3000 PM p. 2-54"
           }
         }
       }
@@ -2042,7 +2042,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:FREQuency:STOP": "AFG3000 PM p. 2-55"
+            "SOURce1:FREQuency:STOP": "AFG3000 PM p. 2-56"
           }
         }
       },
@@ -2054,7 +2054,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:FREQuency:STOP?": "AFG3000 PM p. 2-55"
+            "SOURce1:FREQuency:STOP?": "AFG3000 PM p. 2-56"
           }
         }
       }
@@ -2431,7 +2431,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:PHASe": "AFG3000 PM p. 2-60"
+            "SOURce1:PHASe": "AFG3000 PM p. 2-61"
           }
         }
       },
@@ -2443,7 +2443,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:PHASe?": "AFG3000 PM p. 2-60"
+            "SOURce1:PHASe?": "AFG3000 PM p. 2-61"
           }
         }
       }
@@ -2525,7 +2525,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:PM:INTernal:FREQuency": "AFG3000 PM p. 2-62"
+            "SOURce1:PM:INTernal:FREQuency": "AFG3000 PM p. 2-63"
           }
         }
       },
@@ -2537,7 +2537,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:PM:INTernal:FREQuency?": "AFG3000 PM p. 2-62"
+            "SOURce1:PM:INTernal:FREQuency?": "AFG3000 PM p. 2-63"
           }
         }
       }
@@ -2755,7 +2755,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce3:POWer": "AFG3000 PM p. 2-65"
+            "SOURce3:POWer": "AFG3000 PM p. 2-66"
           }
         }
       },
@@ -2767,7 +2767,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce3:POWer?": "AFG3000 PM p. 2-65"
+            "SOURce3:POWer?": "AFG3000 PM p. 2-66"
           }
         }
       }
@@ -3195,7 +3195,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:PWM:INTernal:FUNCtion": "AFG3000 PM p. 2-71"
+            "SOURce1:PWM:INTernal:FUNCtion": "AFG3000 PM p. 2-72"
           }
         }
       },
@@ -3207,7 +3207,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:PWM:INTernal:FUNCtion?": "AFG3000 PM p. 2-71"
+            "SOURce1:PWM:INTernal:FUNCtion?": "AFG3000 PM p. 2-72"
           }
         }
       }
@@ -3551,7 +3551,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:SWEep:RTIMe": "AFG3000 PM p. 2-76"
+            "SOURce1:SWEep:RTIMe": "AFG3000 PM p. 2-77"
           }
         }
       },
@@ -3563,7 +3563,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:SWEep:RTIMe?": "AFG3000 PM p. 2-76"
+            "SOURce1:SWEep:RTIMe?": "AFG3000 PM p. 2-77"
           }
         }
       }
@@ -3932,7 +3932,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "SOURce1:VOLTage:LIMit:LOW?": "AFG3000 PM p. 2-82"
+            "SOURce1:VOLTage:LIMit:LOW?": "AFG3000 PM p. 2-83"
           }
         }
       }
@@ -4121,7 +4121,7 @@
         "deadline_s": 2.0,
         "manual_by_profile": {
           "afg3021b": {
-            "STATus:QUEStionable:CONDition?": "AFG3000 PM p. 2-86"
+            "STATus:QUEStionable:CONDition?": "AFG3000 PM p. 2-87"
           }
         }
       }
@@ -4395,7 +4395,7 @@
       "header": "SYSTem:PASSword:NEW",
       "page": "2-93",
       "group": "System",
-      "description": "Changes the password.",
+      "description": "Sets a new password.",
       "pattern": "SYSTem:PASSword:NEW",
       "set": {
         "wire": "SYSTem:PASSword:NEW",
@@ -4670,7 +4670,7 @@
         },
         "manual_by_profile": {
           "afg3021b": {
-            "TRACe:DATA:VALue": "AFG3000 PM p. 2-97"
+            "TRACe:DATA:VALue": "AFG3000 PM p. 2-98"
           }
         }
       }
@@ -4982,7 +4982,7 @@
       "header": "TRIGger[:SEQuence][:IMMediate]",
       "page": "2-103",
       "group": "Trigger",
-      "description": "Generates a trigger event.",
+      "description": "Triggers the generator once.",
       "pattern": "TRIGger[:SEQuence][:IMMediate]",
       "set": {
         "wire": "TRIGger:SEQuence:IMMediate",

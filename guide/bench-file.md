@@ -60,7 +60,7 @@ CH1 = "scope CH1"
 TRIGGER_OUT = "scope CH3"
 ```
 
-**Use `load = "high_z"` unless you've confirmed a 50 Ω termination at the receiving end.** For that termination use `load = 50`. The AFG2021 has a 50 Ω source. The load setting scales the displayed voltage without changing the circuit. Declaring 50 Ω for a high-impedance input can put twice the displayed voltage on it. Connect Trigger Out only to an input that can take 3.5 V.
+**Use `load = "high_z"` unless you've confirmed a 50 Ω termination at the receiving end.** For that termination use `load = 50`. The AFG2021 has a 50 Ω source. The load setting scales the displayed voltage without changing the circuit. Declaring 50 Ω for a high-impedance input can put twice the displayed voltage on it. Connect Trigger Out only to an input that can take 3.5 V, or 5 V on an AFG3021B.
 
 Set `low` and `high` to the lowest and highest safe peak voltages at the declared load. The table above gives **CH1 −1 V to +1 V at High Z**. The [example bench](../deploy/bench.example.toml) uses a narrower range, **CH1 −0.5 V to +1 V at High Z**. Each `"none"` allows that end of the full rated window. With both ends set to `"none"`, that's ±10 V at High Z or ±5 V at 50 Ω (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 21 and 59).
 

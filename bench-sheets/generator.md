@@ -24,7 +24,7 @@ The short version is worth sending by itself.
 ## Wiring
 
 - **CH1:** nothing, or one high-impedance input (a scope at 1 MΩ, or a voltmeter). No 50 Ω terminator: with `high_z` declared, the figures here assume there isn't one.
-- **Trigger Out:** nothing, or an input that can take 3.5 V. **It's live whenever the generator is on, even with CH1 off,** and Beamfind can't turn it off.
+- **Trigger Out:** nothing, or an input that can take 3.5 V (5 V on an AFG3021B). **It's live whenever the generator is on, even with CH1 off,** and Beamfind can't turn it off.
 
 ## How to stop
 

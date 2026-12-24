@@ -12,7 +12,7 @@ alone. Not yet settled on the bench.
 
 Identity: *IDN? gives the maker, the model, the serial number and a field such as
 SCPI:99.0 FV:2.0 (PM p. 2-28). Guess: the model reads AFG3021B, though the one reply that
-page prints has AFG3021. That's the easier guess, and setting name plays the other. Not
+page prints has AFG3021, and so has its description of the reply. That's the easier guess, and setting name plays the other. Not
 yet settled on the bench.
 
 Frequencies: a sine goes from 1 uHz to 25 MHz, a square from 1 uHz to 12.5 MHz, a pulse
@@ -28,13 +28,13 @@ shape's highest. Not yet settled on the bench.
 
 Values out of range: PM p. 2-5 says that one is set to a default value, and p. 3-15 lists
 an error for it. Guess: -222, with nothing changed, as on the AFG2021. That's the easier
-guess. Beamfind sends none. Not yet settled on the bench.
+guess. Beamfind sends none that it knows of. Not yet settled on the bench.
 
 Phase: -pi to +pi rad (PM pp. 2-60 and 2-61). TR p. 8 says 360 degrees either way, which
 is wider. Not yet settled on the bench.
 
 Edit memory: a reply names it EMEM1 (PM pp. 2-43, 2-50, 2-60, 2-64, 2-72 and 2-95), and a
-command can call it EMEMory (PM p. B-1). Not yet settled on the bench.
+command can call it EMEMory (PM p. B-1). Guess: a model with one channel says EMEM1 too. Not yet settled on the bench.
 
 Pulses: the period goes from 80 ns to 1000 s, which is 12.5 MHz to 1 mHz (TR p. 7), the
 width from 16 ns to 999.99 s (PM p. 2-70), and an edge from 18 ns to 0.625 of the period
@@ -43,9 +43,12 @@ AFG2021 (PM p. 2-70). Not yet settled on the bench.
 
 Sweeps: the ends go as far as the shape's frequencies do (TR pp. 15 and 16), and a
 sweep's time, hold and return come to 300 s at most (TR p. 16). Guess: one that goes past
-that is refused with -222. Not yet settled on the bench.
+that is refused with -222. PM p. 2-53 lets only a sine, a square, a ramp and a stored
+waveform sweep, and p. 2-60 more shapes. The simulator takes them all, which is easier.
+Beamfind asks only for the four. Not yet settled on the bench.
 
-Modulation: FM deviates by up to 12.5 MHz (TR p. 14), and FSK switches at up to 1 MHz (TR
+Modulation: FM deviates by up to 12.5 MHz (TR p. 14). PM p. 2-48 says that it depends on
+the shape and gives no figures. Guess: every shape takes it all, which is easier. And FSK switches at up to 1 MHz (TR
 p. 15). Guess: the FSK hop takes 1 uHz to 25 MHz. Not yet settled on the bench.
 
 Levels: 10 mVpp to 10 Vpp and +/-5 V into 50 ohms, and twice that at High Z (TR pp. 8 and
@@ -53,16 +56,17 @@ Levels: 10 mVpp to 10 Vpp and +/-5 V into 50 ohms, and twice that at High Z (TR 
 offset. Guess: the readings follow the load setting all the same, as on the AFG2021. Not
 yet settled on the bench.
 
-Output: OUTPut1? reads 1 or 0 (PM p. 2-37). No manual says how it stands after power-on,
+Output: OUTPut1? reads a number (PM p. 2-38). Guess: 1 or 0. No manual says how it stands after power-on,
 *RST or *RCL. A setup read from a file leaves it off (QS p. 80). Guess: it's off after all
 of them. That's the easier guess. Beamfind sends neither *RST nor *RCL, and reads the
 output on each connection. Not yet settled on the bench.
 
 Trigger Out: runs at the output's frequency, divided by 3 above 4.9 MHz, by 5 above 14.7
-MHz and by 7 above 24.5 MHz (QS p. 65). Guess: it runs with the output off too. Not yet
+MHz and by 7 above 24.5 MHz (QS p. 65). In a sweep, a burst or modulation it does something
+else (QS pp. 63 to 65), which isn't modelled. Guess: it runs with the output off too. Not yet
 settled on the bench.
 
-Lost replies: a query that never arrives leaves its read waiting, and later replies go to
+Lost replies: guess: a query that never arrives leaves its read waiting, and later replies go to
 the reads before them, also on a new connection. Guess: a USBTMC clear puts that right.
 That's the easier guess. recovers_by plays the other: "nothing", where only a power cycle
 does. Not yet settled on the bench.

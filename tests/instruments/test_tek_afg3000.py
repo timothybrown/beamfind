@@ -94,6 +94,19 @@ BURST = {"burst": True}
             "FREQ:MODE SWE",
         ),
         (
+            {"shape": "ramp", "sweep_start": 1e3, "sweep_stop": 2e5},
+            {"sweep_center": 1e5, "sweep_span": 1e5, "sweep_stop": 1e6},
+            {"sweep_center": 1e5, "sweep_span": 1e5},
+            None,
+        ),
+        (
+            {"sweep_stop": 1e6, "sweep": True},
+            {"shape": "ramp"},
+            {"shape": "square"},
+            "FUNC RAMP",
+        ),
+        ({"shape": "sinc"}, {"pm": True}, {"am": True}, "PM:STAT ON"),
+        (
             {"shape": "ramp"},
             {"fsk_frequency": 251e3},
             {"fsk_frequency": 250e3},
@@ -123,6 +136,12 @@ BURST = {"burst": True}
             "PULS:DEL 472E-9",
         ),
         (PULSE, {"pwm_deviation": 48}, {"pwm_deviation": 47}, "PWM:DEV:DCYC 48"),
+        (
+            PULSE | {"pwm_deviation": 40, "pwm": True},
+            {"pulse_width": 100e-9},
+            {"pulse_width": 450e-9},
+            "PULS:WIDT 100E-9",
+        ),
     ],
 )
 async def test_nothing_past_a_printed_range_is_sent(
@@ -176,7 +195,7 @@ async def test_a_name_it_doesnt_drive_is_refused_in_words_that_help(
     """The manual's one reply says AFG3021, so the first real AFG3021B may too. What's
     needed to add that name is in the refusal, without the serial number."""
     bus, received = Bus(tmp_path, monkeypatch), []
-    for minor, model in enumerate(("AFG3021", "AFG3022C")):
+    for minor, model in enumerate(("AFG3021", "AFG3102")):
         sim = SimAFG3021B(time.monotonic, serial=f"700000{minor}")
         sim.name, take = f"TEKTRONIX,{model}", sim.handle
         sim.handle = lambda m, take=take: (received.append(m), take(m))
@@ -199,7 +218,7 @@ async def test_a_name_it_doesnt_drive_is_refused_in_words_that_help(
     assert "TEKTRONIX, AFG3021, SCPI:99.0 FV:2.0" in found["support_request"]
     assert "7000000" not in str(unnamed) + str(found)
     assert other["add"] is None
-    assert "Beamfind doesn't support the AFG3022C yet" in other["notes"][-1]
+    assert "Beamfind doesn't support the AFG3102 yet" in other["notes"][-1]
     assert received == [b"*IDN?\n"] * 2
 
     # An entry written by hand doesn't get one driven either.
