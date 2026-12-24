@@ -59,7 +59,6 @@ from beamfind.supply.approval import (
     Ready,
     at,
     exact,
-    ranges,
     reads,
     shown,
     turn_on_notes,
@@ -727,11 +726,7 @@ class SupplyDriver(SupplyHooks, Driver):
         if found:
             given = self._approval(ctx, found, timer_s)
             arguments = OutputOnArgs(channels=channels, timer_s=timer_s, **given)
-        return PreviewOnResult(
-            arguments=arguments,
-            blocked=blocked,
-            shutoffs=[s for o in found for s in ranges(o, self.rated(o.output))],
-        )
+        return PreviewOnResult(arguments=arguments, blocked=blocked)
 
     @tool(
         name="preview_output_on",
@@ -743,8 +738,7 @@ class SupplyDriver(SupplyHooks, Driver):
     ) -> PreviewOnResult:
         """Preview turning on one or more of the supply's outputs, and change nothing.
         Copy arguments exactly to output_on. If there are none, blocked gives the first
-        reason. shutoffs says where the supply's own shutoffs may act, which the prompt
-        leaves out, so tell the user if that matters for their circuit."""
+        reason."""
         channels, timer_s = self._named(args.channels), args.timer_s
         if timer_s is None:
             timer_s = max(MIN_TIMER_S, float(self.unit.timer_default_s))

@@ -179,9 +179,6 @@ class PreviewOnResult(ToolResult):
         description="The exact output_on arguments, or null while blocked"
     )
     blocked: str | None = Field(description="The first reason why output_on won't run")
-    shutoffs: list[str] = Field(
-        description="Where the supply's own shutoffs may act, by its maker's figures"
-    )
 
 
 class LowerArgs(ToolInput):

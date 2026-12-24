@@ -89,20 +89,6 @@ def tolerance(rated: Rated, quantity: Quantity, level: float) -> Decimal | None:
     return None if figure is None else exact(level) * figure[0] + figure[1]
 
 
-def ranges(one: Ready, rated: Rated) -> list[str]:
-    """Where each shutoff that will be on may act."""
-    lines = []
-    for quantity, trip in one.after.items():
-        name, unit, _ = SHUTOFFS[quantity]
-        if trip.on == "on" and (off := tolerance(rated, quantity, trip.level)):
-            low, high = (float(exact(trip.level) + by) for by in (-off, off))
-            lines.append(
-                f"{one.output}'s {name} may act anywhere from {shown(max(low, 0))} to"
-                f" {shown(high)} {unit}."
-            )
-    return lines
-
-
 def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated, maker: str) -> str:
     name, unit, _ = SHUTOFFS[quantity]
     now, then = one.trips[quantity], one.after[quantity]

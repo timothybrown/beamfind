@@ -941,7 +941,7 @@ CH3 comes on at 1 V, limited to 0.5 A.
 
 @check(limits=CAPPED)
 async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
-    a, acts = r.adapter, []
+    a = r.adapter
     for held, asked, lines in PROMPTS:
         for output, (volts, amps, *shutoffs) in held.items():
             a.set(r.sim, output, volts, amps)
@@ -957,10 +957,6 @@ async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
         assert [*given][-1] == "notes" and "null" not in json.dumps(given), found.text
         expect = {o: {"volts": h[0], "amps": h[1]} for o, h in held.items()}
         assert given["expect"] == expect
-        acts += found.data["shutoffs"]
-    # The prompt leaves out where that puts a shutoff, and the preview has it.
-    first = "CH1's over-voltage shutoff may act anywhere from 4.9725 to 6.0275 V."
-    assert acts[0] == first and len(acts) == 4 + 2 + 2 + 1, acts
 
 
 @check(limits=CAPPED)
