@@ -345,10 +345,10 @@ ASK_ABOUT_MANUAL = (
 )
 # The one offer of a bench test, with the add, so that nothing has to remember it.
 BENCH_TEST_OFFER = (
-    "Nobody has confirmed this model and firmware yet. Offer the user its bench sheet,"
-    " once: about 10 minutes for the short version{}. A report is what gets them"
-    " confirmed for everybody. If they say no, don't ask again. The sheets are in"
-    " bench-sheets/README.md."
+    "Nobody has confirmed this model and firmware yet. Offer the user a bench test, once:"
+    " about 10 minutes for the short version{}. A report of it is what gets them confirmed"
+    " for everybody. If they say no, don't ask again. On a yes, tell them to type"
+    " `/mcp__beamfind__bench_test {}` once setup is done, in the fresh conversation."
 )
 
 
@@ -2278,8 +2278,10 @@ def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
             f" {identity.firmware} doesn't need `unconfirmed`.",
             next_step="leave it out of after",
         )
+    if not given or driver.bench_sheet is None:
+        return []
     each = ", and they approve every turn-on" if driver.output_bearing else ""
-    return [BENCH_TEST_OFFER.format(each)] if given else []
+    return [BENCH_TEST_OFFER.format(each, driver.unit.name)]
 
 
 def _check_against_instrument(

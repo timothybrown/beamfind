@@ -904,6 +904,16 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
         lambda units: {"instruments": units},
         st.sampled_from([[UNIT], ["nosuch"], [UNIT, UNIT], []]),
     ),
+    "bench_report": st.fixed_dictionaries(
+        {
+            "instrument": st.sampled_from([UNIT, "nosuch"]),
+            "began": st.sampled_from(["2026-12-23T10:00:00+01:00", "nosuch"]),
+            "parts": st.just("1"),
+            "mismatch": st.just("None"),
+            "result": st.just("matched"),
+            "safety_problem": st.booleans(),
+        }
+    ),
     "bench_reserve": st.fixed_dictionaries(
         {
             "instruments": st.sampled_from([[UNIT], ["nosuch"]]),

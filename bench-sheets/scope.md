@@ -204,4 +204,4 @@ scope_configure(
 2. If it was running before, `scope_configure(run=true)`.
 3. **Ask:** "Does the scope look as it did before we started?" The restore's notes name any setting that came back different, for the person to set at the scope.
 4. `bench_release(instruments=["scope"])`.
-5. Fill in [result.md](result.md) and give it to the person to send.
+5. Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.

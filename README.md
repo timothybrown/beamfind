@@ -144,7 +144,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 
 ## Contributing
 
-- **Tried your model, or want another supported?** [Tell us](https://github.com/timothybrown/beamfind/issues/new/choose), with serial numbers removed. The [bench sheets](bench-sheets/README.md) take you and Claude through a short test of a supported model, step by step.
+- **Tried your model, or want another supported?** [Tell us](https://github.com/timothybrown/beamfind/issues/new/choose), with serial numbers removed. The [bench sheets](bench-sheets/README.md) take you and Claude through a short test of a supported model, step by step. To test it with Claude in about 10 minutes, type `/mcp__beamfind__bench_test` and the instrument's name in Claude Code.
 - **Want to add one, or change something?** Open an issue first, then see [DRIVERS.md](DRIVERS.md) and [DEVELOPMENT.md](DEVELOPMENT.md).
 - **Found a safety problem?** Don't open a public issue for anything that could turn on an output without approval, pass a limit, leave an output on, report unknown as off or let one session change an instrument another holds. Use **Report a vulnerability** in the repository's **Security** tab ([SECURITY.md](SECURITY.md)).
 

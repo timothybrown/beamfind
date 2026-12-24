@@ -181,4 +181,4 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 4. If you did step 17, the power cycle may have loaded the generator's default settings. Tell the person, since anything that step 2 didn't write down is then at its default.
 5. `afg_status()`: CH1 is off, and the settings match step 2.
 6. `bench_release(instruments=["afg"])`.
-7. Fill in [result.md](result.md) and give it to the person to send.
+7. Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.

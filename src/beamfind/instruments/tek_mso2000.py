@@ -680,6 +680,7 @@ class TekMSO2000Family(ScopeDriver):
     identity_sequence = IdentitySequence()
     simulator = _simulator
     family_label = "Tek MSO/DPO2000"
+    bench_sheet = "scope"
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     quarantine_exit = "reenumeration"
     reauthorize_on_quarantine = True

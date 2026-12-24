@@ -445,6 +445,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     idn_padding = _SPACE
     catalog_file = "tek_afg.json"
     family_label = "Tek AFG"
+    bench_sheet = "generator"
     checked_text = "an AFG2021 on firmware 1.1.9"
     untested_sentence = (
         "Watch the first outputs you turn on and report any refused command."

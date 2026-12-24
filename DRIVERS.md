@@ -430,6 +430,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
   leaves it out of the supported models.
 - Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.
+- Set the class's `bench_sheet` to the name of the [bench sheet](bench-sheets/README.md) that suits every
+  model in the table, such as `"supply"`. `/mcp__beamfind__bench_test` gives it to Claude.
 
 **When you add a model to a family Beamfind has,** change these with it:
 
@@ -762,6 +764,8 @@ flag to false. All shipped catalogs turn it on.
    ordinary sets and `ctx.request` for sets returning data. Pass entry IDs and arguments. Let
    `src/beamfind/catalog/scpi.py` render the catalog wire. Never forward a direct command as
    typed.
+   Give the query that reads the instrument's own error list the ID `system.error`, or `events.all` as on
+   the scope. A bench test's report finds errors by these two IDs, and would miss any under another.
 4. Give `internal` a reason when only the worker or driver may send a form. Use `refused` for an
    entry or form nobody may send. Test the direct paths in `src/beamfind/command_tools.py`. A 2220
    must reject CH3 both before queuing (`check_parsed`) and before sending (`check_wire`).
@@ -1008,6 +1012,24 @@ Seeing the name establishes only `name_seen`. For example, in `KEITHLEY_ROWS` th
 has been seen but its firmware remains unchecked. Add a version to `bench_checked` only after
 bench verification. List every checked model and firmware combination in `checked_text`, or use
 `None` if there are none. The two have to agree, so change them and the notice tests together.
+
+### Confirm a model from a report
+
+A model whose commands come from its manual (`from_manual`) is confirmed on one firmware by a
+[bench sheet result](bench-sheets/README.md) for that model. The report ends with the commands.
+
+1. Read the last line. **Only "Every cited query was answered, with no error" confirms the model.**
+   "Every other" means that a line above names queries that weren't seen and that `command_query` doesn't
+   take: only a tool may send them, or the catalog cites them without their argument. Look at each.
+   Otherwise it says INCOMPLETE and why, such as an error, a gap in the log or a query that's missing, and
+   it takes another run.
+2. Check the steps, and read the line "Settings not tried". Nobody has seen those work on this model: they
+   still rest on the manual's page. If one of them matters, ask for it before you confirm the model.
+3. In the catalog, copy each query's text into `verified_by_profile` under the row's profile, with the issue's
+   number as its record.
+4. Add the report's firmware, exactly as it stands there, to the row's `bench_checked`. Change
+   `checked_text` with it.
+5. Release it. The `unconfirmed` line in people's bench files is then no longer needed.
 
 ## 11. Leave hardware and approvals to the person at the bench
 
