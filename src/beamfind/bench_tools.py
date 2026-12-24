@@ -1714,8 +1714,9 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     if call.authority.waited() >= APPROVED_WAIT_S:
         # As the worker refuses an approved call: an armed call could follow at once.
         refused = Refused(
-            f"bench_arm waited over {APPROVED_WAIT_S:g} s for"
-            f" {listed(sorted(generations))}, so nothing was granted, and {ENDED}."
+            f"bench_arm waited over {APPROVED_WAIT_S:g} s while identifying"
+            f" {listed(sorted(generations))}, so it granted nothing. This session's"
+            " grant from before the call, if it had one, has ended."
             " If it's still wanted, call it again: it asks the user by itself"
         )
         raise _notes_first(refused, _connection_notes(app, generations))
