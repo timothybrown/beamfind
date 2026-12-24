@@ -887,8 +887,8 @@ Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and
 stay on if Beamfind, the computer or USB fails.
 CH1's over-voltage shutoff goes from off to 5.5 V. {maker} ±0.53 V.
 CH1's over-current shutoff goes from off to 1 A. {maker} ±0.51 A.
-CH2's over-voltage shutoff stays at 11.2 V, set at the supply. {maker} ±0.56 V.
-CH2's over-current shutoff stays at 0.1 A, set at the supply. {maker} ±0.51 A.
+CH2's over-voltage shutoff stays at 11.2 V, tighter than your limit. {maker} ±0.56 V.
+CH2's over-current shutoff stays at 0.1 A, tighter than your limit. {maker} ±0.51 A.
 CH1 is set to 5 V, so it may shut off at once.
 CH2 is set to 11 V, so it may shut off at once.
 If one doesn't come on, the others stay on without it.
@@ -1084,7 +1084,7 @@ async def only_what_was_approved_goes_on(r):
         "amps": (lambda: a.set(r.sim, "CH1", 5, 0.4), "CH1 at 5 V, 0.4 A"),
         "a tighter shutoff": (
             lambda: shutoff("volts", on=True, level=5.3),
-            "stays at 5.3 V, set at the supply",
+            "stays at 5.3 V, tighter than your limit",
         ),
         "a shutoff that's gone": (
             lambda: shutoff("amps", on=False),

@@ -96,10 +96,12 @@ def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated, maker: str) -> s
     if now[:2] != then[:2]:
         before = f"{shown(now.level)} {unit}" if now.on == "on" else "off"
         what = f"goes from {before} to {level}"
-    elif then.level == one.caps[quantity]:
-        what = f"stays at {level}"
     else:
-        what = f"stays at {level}, set at the supply"
+        what, cap = f"stays at {level}", one.caps[quantity]
+        if cap is None:
+            what += ", set at the supply"
+        elif then.level < cap:
+            what += ", tighter than your limit"
     off = tolerance(rated, quantity, then.level)
     how = "no figure for how exact it is"
     if off is not None:
