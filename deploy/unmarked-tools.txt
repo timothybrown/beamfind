@@ -11,6 +11,7 @@ bench_file_read
 bench_identify
 bench_log
 bench_release
+bench_report
 bench_reserve
 bench_restart
 bench_safe

@@ -4,26 +4,29 @@ body:
   - type: markdown
     attributes:
       value: >-
-        This issue is public. Remove all serial numbers, the instrument's and the USB one, and any personal details.
+        This issue is public. If Beamfind's link filled it in, read it through before you send it.
+        Remove all serial numbers, the instrument's and the USB one, and any personal details.
         If an output turned on or changed without your approval, or was shown as off while it was on, don't post it here.
         Report it privately using the [security policy](https://github.com/timothybrown/beamfind/blob/main/SECURITY.md).
-  - type: dropdown
+  - type: input
     id: sheet
     attributes:
       label: Which sheet?
-      options:
-        - Supply
-        - Scope
-        - Meter
-        - Generator
-        - Load
+      description: Supply, scope, meter, generator or load.
     validations:
       required: true
   - type: input
-    id: identity
+    id: model
     attributes:
-      label: Model and firmware
-      description: As Beamfind's status shows them. Leave out the serial number.
+      label: Model
+      description: As Beamfind's status shows it.
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware
+      description: Exactly as Beamfind's status shows it. Leave out the serial number.
     validations:
       required: true
   - type: input
@@ -38,8 +41,8 @@ body:
     attributes:
       label: Beamfind version and Linux (optional)
       description: >-
-        In a shell on the lab machine, `cat ~/.local/share/beamfind/current/RELEASE` gives the version
-        and `grep PRETTY_NAME /etc/os-release` gives the Linux.
+        Beamfind's link fills this in. By hand, in a shell on the lab machine, `cat ~/.local/share/beamfind/current/RELEASE`
+        gives the version and `grep PRETTY_NAME /etc/os-release` gives the Linux.
   - type: textarea
     id: mismatch
     attributes:
@@ -51,6 +54,12 @@ body:
     id: result
     attributes:
       label: The filled-in result
-      description: Paste the form that Claude filled in from bench-sheets/result.md. Check again that every serial number is blanked.
+      description: The form that Claude filled in from bench-sheets/result.md. Check again that every serial number is blanked.
     validations:
       required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: The commands (optional)
+      description: What Beamfind sent to the instrument, from its report. For a model that nobody has confirmed yet, this is what confirms it.
+      render: text

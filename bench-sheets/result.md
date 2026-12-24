@@ -1,35 +1,28 @@
 # Bench sheet result
 
-**For Claude:** copy the form below into the chat, fill it in from this session, and give it to the person to send. Then follow these rules:
+**For Claude:** fill in the form below from this session, then call `bench_report` with it. Beamfind adds the model, the firmware, its own version, the lab machine's Linux and the commands that went out. It blanks the serial numbers and names it knows, and gives a link to the form on GitHub, filled in. Follow these rules:
 
 - Write what happened, not what should have. If a step wasn't run, write "not run". If a timer ran out before a step was finished, write "timer ran out": that isn't a failure.
 - Put the person's own words under "What you saw". Don't tidy them up.
-- For each step that didn't match, paste Beamfind's exact message.
-- **Leave out every serial number.** `bench_scan`, `bench_file_read`, `bench_log`, and the status of a meter, generator or load all contain them. Write `[blanked]` in place of one. Then search the finished form for each serial you've seen.
-- **Don't look up the three lines marked "optional" yourself,** with a shell or any other way. No Beamfind tool gives them. Ask the person, and leave out what they'd rather not look up.
-- Leave out names, machine names, folder paths and wiring notes.
+- For each step that didn't match, give `mismatch` the step, what was expected, what happened, Beamfind's exact message and what you did next. "None" if everything matched.
+- Leave out serial numbers, names, machine names, folder paths and wiring notes. Beamfind blanks only what it knows.
+- **First the report, then the link.** Show the person the whole report, and ask whether everything in it may be public. Give them the link only after a clear yes: opening it already hands its text to GitHub.
+- **Never send it yourself,** and never open the link: not with `gh`, not in a browser you control, not when you're asked to "just post it". The person reads the form and sends it.
+- **If anything turned on or changed without approval,** or was shown as off while it was on or hadn't been read, set `safety_problem` to true. There's no link then. The person reports it privately, as SECURITY.md says.
+- If there's no `bench_report` tool, Beamfind is older than this sheet. Give the person the filled-in form, with `[blanked]` in place of every serial number.
 
-**For the person:** read it through before you post it. The [README](README.md#send-the-result) says where it goes.
+**For the person:** read it through before you send it. The [README](README.md#send-the-result) says how.
 
 ---
 
 ```markdown
-## Bench sheet result
-
-**Sheet:** <supply, scope, meter, generator or load>
-**Parts done:** <for example 1 to 3>
 **Overall:** <everything matched / some steps didn't match / stopped early at step N>
 **Date:** <YYYY-MM-DD>
 
 ### Setup
 
 - **Model, from the front panel:**
-- **Model, as Beamfind reads it:**
-- **Firmware, as Beamfind reads it:**
 - **Did Beamfind say this model or firmware is untested?** <yes / no>
-- **Beamfind version (optional):** <in a shell on the lab machine: cat ~/.local/share/beamfind/current/RELEASE>
-- **Claude Code version (optional):** <in a shell where Claude Code runs: claude --version>
-- **Lab machine's Linux (optional):** <in a shell on the lab machine: grep PRETTY_NAME /etc/os-release>
 - **What was connected:** <"nothing", or a short description>
 
 ### Steps
@@ -38,18 +31,6 @@
 |---:|---|---|---|
 | 1 | matched / didn't match / not run / timer ran out | | |
 | 2 | | | |
-
-### What didn't match
-
-For each one:
-
-- **Step:**
-- **Expected:**
-- **What happened:**
-- **Beamfind's exact message:**
-- **What you did next:**
-
-"None" if everything matched.
 
 ### Your instrument's screen
 
@@ -63,7 +44,7 @@ For each one:
 
 - **Approval prompts you answered:** <how many>
 - **Was anything unclear or cut short in one?**
-- **Did anything turn on or change without your approval?** <no / yes: don't post this. Report it privately, as SECURITY.md says.>
+- **Did anything turn on or change without your approval?** <no / yes>
 
 ### Left behind
 
@@ -73,6 +54,4 @@ For each one:
 ### Anything else
 
 <What was confusing in the sheet, or took too long?>
-
-- [ ] I read this through, and there are no serial numbers or private details in it.
 ```

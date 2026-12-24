@@ -14,6 +14,7 @@
       "mcp__beamfind__bench_identify",
       "mcp__beamfind__bench_log",
       "mcp__beamfind__bench_release",
+      "mcp__beamfind__bench_report",
       "mcp__beamfind__bench_reserve",
       "mcp__beamfind__bench_restart",
       "mcp__beamfind__bench_safe",

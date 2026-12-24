@@ -174,6 +174,7 @@ from beamfind.kernlog import kernel_lines
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
+from beamfind.report import report_tool_specs
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
 from beamfind.service_timer import (
@@ -431,6 +432,7 @@ class App:
             *setup_tool_specs(self),
             *command_tool_specs(self),
             *capture_tool_specs(),
+            *report_tool_specs(self),
         ]:
             self.registry.add(spec)
         from beamfind.server import check_instructions  # server imports this module
