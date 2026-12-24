@@ -805,12 +805,14 @@ def test_compare_reports_the_latest_reading_only_while_enabled():
 
 @pytest.mark.parametrize("echo", [False, True])
 def test_serial_transport_recovers_from_dropped_or_garbled_lines(echo):
-    # Run 1 with echo off. SIM_ASSUMPTIONS "Echo" for the other case.
+    # Run 1 with echo off, and SIM_ASSUMPTIONS "Echo" for the other case.
     meter = Meter(echo=echo)
     if echo:
         assert meter.line("*idn?") == ["*idn?", IDENTITY, "=>"]
         assert meter.line("FOO") == ["FOO", "?>"]
-        assert meter.write(b"\x03") == b"=>\r\n"  # a Ctrl-C isn't echoed
+        # Byte by byte, as on the bench: Ctrl-C too, and a line's own end.
+        assert meter.write(b"\x03") == b"\x03=>\r\n"
+        assert meter.write(b"FUNC1?\n") == b"FUNC1?\nVDC\r\n=>\r\n"
     t = meter.transport()
     t.echo = echo
     assert meter.transact(t, "SERIAL?") == b"1234567"
@@ -1770,7 +1772,8 @@ SETTLED_BY = {
     "RELCLR and MMCLR:": None,
     "Relative base:": None,
     "Compare:": None,
-    "Echo:": None,
+    "Echo:": "2026-12-24",
+    "Echo with a menu open:": None,
     "Line settings:": None,
     "Readings:": "2026-12-13 runs 1, 2, 3 and 4",
     "Reading guesses:": None,

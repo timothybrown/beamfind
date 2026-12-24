@@ -372,7 +372,7 @@ class _Checker:
         return grant if self.now < grant["expires"] else None
 
     def on_report(self, detail: dict) -> None:
-        if detail["input"] != "off":
+        if detail["input"] not in ("off", "last_read_off"):
             return
         source, reading = detail["source"], self.reading
         why = f"though its last reading on this connection is {reading}"

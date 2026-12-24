@@ -289,7 +289,8 @@ def test_fluke45_profile_notice_names_the_range_table():
         )
 
 
-async def test_identity_sets_aside_stream_and_echo_lines(tmp_path):
+@pytest.mark.parametrize("repeats_ctrl_c", [True, False])
+async def test_identity_sets_aside_stream_and_echo_lines(tmp_path, repeats_ctrl_c):
     meter = driver()
     # A meter with echo on repeats the line first; one streaming (PRINT) puts
     # readings anywhere, in format 1 or 2, one display or two, overload included.
@@ -307,14 +308,17 @@ async def test_identity_sets_aside_stream_and_echo_lines(tmp_path):
             meter.check_identity(reply)
     # Through the worker: echo on (a Fluke 45's factory setting, F45 p. 5-2) and readings
     # streaming at rate M, as PRINT 1 leaves them. The transport sets the readings
-    # aside and the family the echo; once identity shows the echo, the transport
-    # drops it from every reply, so later replies are plain.
+    # aside. The repeat of Ctrl-C shows it the echo, which it then drops from every
+    # reply. If a meter doesn't repeat that, the family finds the echo of *IDN?.
     async with meter_rig(
         FAMILY,
         lambda **o: make_sim(echo=True, **o),
         tmp_path,
         initialize=False,
     ) as rig:
+        if not repeats_ctrl_c:
+            send = rig.sim._send
+            rig.sim._send = lambda due, data: data == b"\x03" or send(due, data)
         rig.sim.turn("rate", "M")
         rig.sim.turn("print_rate", 1)
         rig.clock.sleep(10.0)  # readings have begun

@@ -69,7 +69,10 @@ FIELDS = {
 LITERAL = ("mismatch", "result", "commands")
 # Those that Claude wrote.
 CLAUDES = ("parts", "mismatch", "result")
-# GitHub names no limit for a link. What's left out of one that's longer, in order.
+# Signed in, GitHub's form took every link tried. Signed out, its login page loses a link
+# somewhere between 5,200 and 5,600 characters, and from about 7,000 GitHub answers with
+# an error 500 (tried 2026-12-24). Opening the link again after signing in fills in the
+# form. What's left out of a link that's longer, in order.
 LINK_MAX = 6000
 LEFT_OUT = ("commands", "result", "mismatch", "versions")
 # How much of the audit log is read, from its end, and how many commands are shown.
@@ -501,8 +504,9 @@ NEXT = (
     " person's name or another computer's. If something isn't, leave it out and call this"
     " again. If it's still there, give no link, but the text for them to clean up by"
     " hand. Only after a clear yes, give them the link: opening it already hands its text"
-    " to GitHub. They read the form there and send it themselves. Never open the link or"
-    " post any of this for them, in any way, even if they ask."
+    ' to GitHub. Say with it: "Sign in to GitHub first. If the form comes up empty, open'
+    ' the link again." They read the form there and send it themselves. Never open the'
+    " link or post any of this for them, in any way, even if they ask."
 )
 MISSING = (
     "The report names queries that are missing. If the sheet ended normally, first send"

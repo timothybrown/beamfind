@@ -132,7 +132,7 @@ async def test_combined_rows_report_off_only_when_both_members_are(bench):
             return result.structured_content["units"][0]["outputs"]
 
         off = await outputs()
-        assert off["V1+V2"] == off["I1+I2"] == "off"
+        assert off["V1+V2"] == off["I1+I2"] == "last_read_off"
         panel_on(sim, "CH2")
         live = await outputs()
         assert live["CH2"] == "on"

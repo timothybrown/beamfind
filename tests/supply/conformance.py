@@ -324,7 +324,9 @@ async def the_panel_is_given_back_last(r):
         assert not found.error, found.text
         assert found.sent[-1] == a.local and found.sent.count(a.local) == 1
         assert not a.is_remote(r.sim), name
-        assert (await r.bench())["outputs"] == dict.fromkeys(OUTPUTS, "off"), name
+        # The panel could be used since, so none is off in bench_status.
+        last = dict.fromkeys(OUTPUTS, "last_read_off")
+        assert (await r.bench())["outputs"] == last, name
 
 
 # Writing
@@ -466,7 +468,8 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         found = await r.call(tool)
         assert f"CH3 is off, but {volts} V is still on its terminals" in found.text
         psu = await r.bench()
-        assert psu["outputs"]["CH3"] == "off" and f"{volts} V" in psu["voltages"]["CH3"]
+        assert psu["outputs"]["CH3"] == "last_read_off"
+        assert f"{volts} V" in psu["voltages"]["CH3"]
     a.leave_volts(r.sim, "CH3", 0.0)
     for lost in (1, 2):  # how many of its OFFs CH1 doesn't take
         r.on("CH1", "CH2")
@@ -482,7 +485,8 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         live = {o: "on" if on else "off" for o, on in r.live().items()}
         assert found.data["outputs"] == live, found.text
         assert live["CH1"] == ("off" if lost == 1 else "on")
-        assert (await r.bench())["outputs"] == live
+        last = {o: "last_read_off" if s == "off" else s for o, s in live.items()}
+        assert (await r.bench())["outputs"] == last
         # It says that it went further than asked, and what to do if that didn't help.
         assert "CH1 didn't read off after the first OFF" in found.text
         assert "CH2 and CH3 too" in found.text

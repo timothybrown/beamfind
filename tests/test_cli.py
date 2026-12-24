@@ -30,6 +30,7 @@ import fcntl
 import json
 import logging
 import os
+import re
 import shlex
 import signal
 import socket
@@ -644,8 +645,9 @@ async def test_status_prints_bench_status(bench_app, short_socket_path, capsys):
         assert code == 0, err
         assert "supply" in out
         assert "health ok" in out
-        assert "CH1 off" in out and "as read at" in out
-        assert "panel was handed back after the last output reading" in out
+        names = "CH1, CH2, CH3, I1+I2, V1+V2"
+        assert re.search(rf"outputs: {re.escape(names)} last read off at \d", out), out
+        assert "supply's panel could be used after its last reading" in out
         assert RESERVE["label"] in out and RESERVE["purpose"] in out
         code, out, err = await run_async(capsys, "status", "--json", "--socket", path)
         assert code == 0, err
@@ -653,7 +655,7 @@ async def test_status_prints_bench_status(bench_app, short_socket_path, capsys):
     [unit] = status["units"]
     assert unit["name"] == "supply"
     assert unit["outputs"] == dict.fromkeys(
-        ("CH1", "CH2", "CH3", "V1+V2", "I1+I2"), "off"
+        ("CH1", "CH2", "CH3", "V1+V2", "I1+I2"), "last_read_off"
     )
     assert [lease["label"] for lease in status["leases"]] == [RESERVE["label"]]
 
