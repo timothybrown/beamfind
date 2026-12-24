@@ -516,7 +516,8 @@ one sequence: the worker refuses one that hasn't begun 15 seconds after the call
 sequence would be refused too, with the first already done.
 
 1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
-   `identify(ctx)` reads `*IDN?`. The only exception is one audited Ctrl-C before `*IDN?` on a
+   `identify(ctx)` reads `*IDN?`. Until that reply is accepted, the worker refuses every other
+   command, queries included. The only exception is one audited Ctrl-C before `*IDN?` on a
    Fluke 45-family meter, to get a fresh prompt (Fluke 45 *Users Manual*, p. 5-20).
    `check_identity(reply)` checks the row, the configured
    `instrument_serial` and the firmware without I/O. The `parse_firmware(field)` classmethod

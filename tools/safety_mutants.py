@@ -420,6 +420,7 @@ _LOCAL_TESTS = _on_each_layout(
 # whose catalog has none, so regressions in the worker's tests judge them.
 _WORKERS = "src/beamfind/workers.py"
 _WORKER_TESTS = "tests/test_workers.py"
+_HEALTH_TESTS = "tests/test_workers_health.py"
 # With its raise: the bare test also guards _read's unidentify and _query_reply.
 _IDENTITY_GATE = "        if entry_id == IDN_ENTRY:\n            raise Refused(\n"
 _SEND_REQUEST_GATE = (
@@ -429,6 +430,7 @@ _SEND_REQUEST_GATE = (
     "            )\n"
 )
 _REQUEST_IDENTITY = '        self._check_identity(form, "set")\n'
+_IDENTITY_FORM = '        if kind == "query" and self._identity_form(form):\n'
 _REQUEST_RENDER = "        text = self._render(form, args)\n"
 _REQUEST_VERIFIED = (
     _REQUEST_IDENTITY
@@ -1102,6 +1104,21 @@ MUTANTS = (
         ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY + _REQUEST_RENDER),),
         (f"{_WORKER_TESTS}::test_unverified_request_is_refused",),
         "assert unverified_sent == []",
+    ),
+    Mutant(
+        "QUERY_BEFORE_IDENTITY",
+        "a read-only query goes out before the connection is identified, to whatever"
+        " instrument answers there",
+        None,
+        (
+            (
+                _WORKERS,
+                _IDENTITY_FORM,
+                '        if kind == "query" and form.effect is Effect.PASSIVE:\n',
+            ),
+        ),
+        (f"{_HEALTH_TESTS}::test_only_the_identity_query_goes_out_before_identity",),
+        "assert rig.device.received == []",
     ),
     Mutant(
         "E",
