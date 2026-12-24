@@ -746,6 +746,12 @@ class SequenceContext:
         return self._identity_delegated or self._set_aside
 
     @property
+    def link_cleared(self) -> bool:
+        """Whether this stop lost the answer to its own ``*IDN?`` and cleared the link to
+        ask again. That isn't a reason to cover every output, as ``set_aside`` is."""
+        return self._cleared
+
+    @property
     def out_of_step(self) -> str | None:
         """Why nothing that this stop read counts, if a reply showed that."""
         return self._out_of_step

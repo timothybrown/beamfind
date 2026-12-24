@@ -825,6 +825,13 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         assert not (await r.call(tool, **arguments)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])
+    # So does a stop that loses the answer to its own *IDN? on a new connection.
+    assert not (await r.call("psu_status")).error
+    r.sim.gone, first = True, ["*IDN?"]
+    r.sim.gone = False
+    r.tap.drop = lambda text: text in first and first.pop()
+    found = await r.stop()
+    assert "didn't read" in found.text and not first, found.text
     # The service then stops with nothing to turn off and the supply set aside. The supply
     # check sees that it asks only who is there.
     r.tap.drop = lambda text: text == fill(a.state)
