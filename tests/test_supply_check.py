@@ -439,6 +439,15 @@ BROKEN = [
     ("S8", "sent CH2 no OFF", lambda s: s.stop(OFF, STATE, only=["CH2"])),
     ("S8", "sent CH1 no OFF", lambda s: s.stop(STATE, "lost", only=["CH1"])),
     ("S8", "sent CH1 no OFF", lambda s: s.stop(*AGAIN, STATE, only=["CH1"])),
+    ("S8", "sent CH2 no OFF", lambda s: s.stop(OFF, "lost", *AGAIN[1:], OFF, *EVERY)),
+    (
+        "S8",
+        "sent CH2 no OFF",
+        lambda s: (
+            s.call("status", STATE, "lost"),
+            s.stop("open", "*IDN?", OFF, *EVERY, only=["CH1"]),
+        ),
+    ),
     ("S8", "only one OFF", lambda s: s.stop(OFF, key, STATE, only=["CH1"])),
     (
         "S8",

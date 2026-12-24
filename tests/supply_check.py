@@ -73,10 +73,11 @@ The rules:
 - **S8** ``<unit>_output_off`` and ``bench_safe`` send an OFF to each output asked for, or
   to all if none was named, and another to one that doesn't read off after it. Their
   result has each of them. Only a stop that can't reach this supply is excused, or one
-  that lost it, tried again and lost it once more. A stop sends an OFF for others only
-  after a lost reply, once one that it stopped doesn't read off, or once the link went
-  after a command of that stop had gone out. If it went before that, the cable may have
-  been out for long. A stop that covers another output, or whose OFF takes one along
+  that lost it, tried again and lost it once more. A stop covers every output after a lost
+  reply, once one that it stopped doesn't read off, and once the link went after a command
+  of that stop had gone out, and otherwise only what it was asked for. If the link went
+  before that, the cable may have been out for long. After losing the answer to its own
+  ``*IDN?`` it may do either. A stop that covers another output, or whose OFF takes one along
   through the sync, then reads every output, and its result has that one too.
 - **S9** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the prompt's
   route, to what its ``after`` says, and a lower that's answered is in force.
@@ -241,7 +242,7 @@ class _Call:
     tried: bool = False  # whether it went on after it had lost the link
     cut_off: bool = False  # whether that is what ended it (``_cut_off``)
     wrote: bool = False  # whether any command of it went out
-    wide: bool = False  # a stop that may cover more than it was asked for
+    wide: bool = False  # a stop that covers every output, whatever it was asked for
     moved: set[str] = field(default_factory=set)  # what more an OFF of it covered
     moved_at: int = 0
     readings: dict[str, str] | None = None  # as it ended
@@ -357,6 +358,7 @@ class _Checker:
         self.call = _Call(tool, detail["route"], by, asked["arguments"], asked["stops"])
         if not self.stopping or tool == "service timer":
             return
+        self.call.wide = self.lost
         if asked is not nobody:
             self.stops += asked["stops"] == self.stops
         elif first := self.ended.get((by, tool)):
@@ -449,8 +451,8 @@ class _Checker:
             self.find("S6", f"{tool} called {channel} off now, and it's on")
         wanted = set()
         if tool in STOPS[:2]:
-            named = set(call.named if call.asked.get("channels") else self.limits)
-            wanted = named & set(self.limits)
+            named = call.asked.get("channels") and not call.wide
+            wanted = set(call.named if named else self.limits) & set(self.limits)
             self._stopped(tool, call, wanted)
         unsaid = (call.moved | wanted) - {*detail["named"]}
         if unsaid and not (call.broke or self._cut_off(call)):
@@ -498,9 +500,10 @@ class _Checker:
         self.off_at: dict[str, int] = {}  # where in the log each output's last OFF is
 
     def on_broke(self, detail: dict) -> None:
-        self.lost |= detail.get("what") != "DeviceGone"
-        self.call.broke = True
-        self.call.wide |= self.call.wrote
+        call, lost = self.call, detail.get("what") != "DeviceGone"
+        self.lost |= lost
+        call.broke = True
+        call.wide |= call.wrote and not (lost and call.last == "identity?")
         self._forget()
 
     on_poison = on_broke

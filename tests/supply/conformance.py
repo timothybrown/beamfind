@@ -275,6 +275,15 @@ class Rig:
 
         self.tap.after = pull
 
+    def replug(self):
+        self.sim.gone = True
+        self.sim.gone = False
+
+    def replug_after(self, message):
+        """Pull the cable and put it back, once, as soon as this has gone out."""
+        left = [message]
+        self.tap.after = lambda text: text in left and (left.clear(), self.replug())
+
     def stop_after(self, query, tool="psu_output_off", **arguments):
         """Ask for a stop as soon as this query has gone out. Returns a list that gets
         the call's task."""
@@ -827,8 +836,8 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         await r.call("bench_release", instruments=["psu"])
     # So does a stop that loses the answer to its own *IDN? on a new connection.
     assert not (await r.call("psu_status")).error
-    r.sim.gone, first = True, ["*IDN?"]
-    r.sim.gone = False
+    first = ["*IDN?"]
+    r.replug()
     r.tap.drop = lambda text: text in first and first.pop()
     found = await r.stop()
     assert "didn't read" in found.text and not first, found.text
@@ -1639,10 +1648,6 @@ async def what_only_the_supply_check_judges(r):
     """Nothing here asserts anything. The supply check has to find what goes wrong."""
     a = r.adapter
 
-    def replug():
-        r.sim.gone = True
-        r.sim.gone = False
-
     async def change(**wanted):
         given = {"expect_before": {"volts": 3.0, "amps": 0.5}, "timer_s": 60.0}
         await r.call("psu_set_live", channel="CH3", **given | wanted)
@@ -1660,8 +1665,8 @@ async def what_only_the_supply_check_judges(r):
     await r.turn_on("CH1")
     await r.stop()
     # The link goes once during a turn-on, whose approval was for that connection.
-    given, left = await r.propose("CH1"), [fill(a.state)]
-    r.tap.after = lambda text: text in left and (left.clear(), replug())
+    given = await r.propose("CH1")
+    r.replug_after(fill(a.state))
     await r.call("psu_output_on", **given)
     r.undo()
     await r.stop()
@@ -1670,16 +1675,33 @@ async def what_only_the_supply_check_judges(r):
     await r.call("psu_limits_lower", limits={"CH3": {"amps": 1.5}})
     await change(amps=2.0)
     await change(amps=0.6, expect_before={"volts": 2.0, "amps": 0.5})
-    # A stop of CH1 loses its link before it has sent anything, and then after its OFF.
-    for last in (None, fill(a.off)):
-        await r.stop()
-        r.on("CH1", "CH3")
-        r.tap.after = lambda text, last=last: text == last and replug()
-        if last is None:
-            replug()
-        await r.call("psu_output_off", channels=["CH1"])
-        r.tap.after = None
     await r.stop()
+
+
+@check
+async def what_only_the_supply_check_judges_of_a_stop(r):
+    """Nothing here asserts anything either. CH1 is stopped, and CH3 is on too: somebody
+    turned both on at the panel after everything had read off."""
+    off, state = fill(r.adapter.off), fill(r.adapter.state)
+    await r.call("psu_status")
+    # The link goes before the stop has sent anything, after its OFF, and after each OFF
+    # that it sends. Or an answer was lost before it.
+    for how in ("before", "once", "always", "set aside"):
+        r.on("CH1", "CH3")
+        await r.call("bench_status")
+        if how == "before":
+            r.replug()
+        elif how == "once":
+            r.replug_after(off)
+        elif how == "always":
+            r.tap.after = lambda text: text == off and r.replug()
+        else:
+            r.lose(state)
+            await r.call("psu_status")
+            r.undo()
+        await r.call("psu_output_off", channels=["CH1"])
+        r.undo()
+        await r.call("bench_safe")
 
 
 @check(limits=CAPPED)
@@ -1688,12 +1710,11 @@ async def a_promised_timer_turns_its_output_off_whatever_came_before(r):
     then past the slack that the supply check gives it."""
     off, state = fill(r.adapter.off), fill(r.adapter.state)
 
-    async def runs_out():
+    async def runs_out(*waits):
         r.undo()
-        await r.wait(61)
-        await r.wait(50)
+        for seconds in (*waits, 61, 50):
+            await r.wait(seconds)
         assert not any(r.live().values())
-        await r.stop()
 
     # The answer after CH1's ON is lost, so the call can't say that it's done.
     r.set_up()
@@ -1711,8 +1732,12 @@ async def a_promised_timer_turns_its_output_off_whatever_came_before(r):
     await r.turn_on("CH1")
     r.lose(off)
     await r.wait(61)
-    r.undo()
-    await r.wait(11)
+    await runs_out(11)
+    # Somebody turns it off and on again at the panel, and it's read in between.
+    await r.turn_on("CH1")
+    r.adapter.key(r.sim, "CH1")
+    await r.call("psu_status")
+    r.on("CH1")
     await runs_out()
     # Of two that came on together one is stopped.
     await r.turn_on("CH1", "CH3")
