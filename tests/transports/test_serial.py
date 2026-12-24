@@ -569,10 +569,12 @@ def test_an_echoed_ctrl_c_before_its_prompt_shows_that_echo_is_on():
     poison(t, clock)
     t.clear(clock.now + 5)
     assert t.echo is True and transact(t, clock, "FUNC1?") == b"VDC"
-    # Echo switched off at the panel since: the next clear shows that too.
-    port.answers[b"\x03"] = READY
+    # A plain => doesn't show that echo is off, and a line that isn't repeated is read
+    # as well.
+    port.answers |= {b"\x03": READY, b"X?\r\n": b"VDC\r\n=>\r\n"}
     t.clear(clock.now + 5)
-    assert t.echo is False
+    assert t.echo is True
+    assert transact(t, clock, "FUNC1?") == transact(t, clock, "X?") == b"VDC"
     # Nothing else passes for the prompt.
     for line in ("\x03\x03=>", " \x03=>", "\x03 =>", "\x04=>", "\x03?>", "=>\x03"):
         port.answers[b"\x03"] = line.encode() + b"\r\n"
