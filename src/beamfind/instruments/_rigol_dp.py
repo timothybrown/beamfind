@@ -30,7 +30,7 @@ _NUMBER = r"(-?\d+(?:\.\d+)?)"
 _SWITCH = "ON|OFF"
 _OPTION = "(?:0|DP8-[A-Z0-9]+)"
 _OPTIONS = f"0|{_OPTION}(?:,{_OPTION}){{5}}"
-_ERROR = r"([+-]?\d+)\s*,\s*\D.*"
+_ERROR = r"([+-]?\d+)[\s,]+\D.*"
 
 
 @dataclass(frozen=True)

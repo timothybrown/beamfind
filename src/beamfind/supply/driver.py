@@ -167,7 +167,8 @@ class SupplyDriver(SupplyHooks, Driver):
 
     def on_connect(self, ctx: SequenceContext) -> None:
         ctx.unit.connection_notes.extend(self.connected(ctx).first)
-        self._set_up = ctx.unit.generation
+        self._set_up = ctx.unit.generation  # from now on ``hand_back`` follows
+        ctx.edit_notices(lambda notices: [n for n in notices if n != self._in_remote()])
         self._read_outputs(ctx)
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
@@ -180,7 +181,6 @@ class SupplyDriver(SupplyHooks, Driver):
         self.release_panel(ctx)
         ctx.skip_error_collection()
         ctx.record_remote("local")
-        ctx.edit_notices(lambda notices: [n for n in notices if n != self._in_remote()])
 
     def _in_remote(self) -> str:
         return (
