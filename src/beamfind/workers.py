@@ -4963,7 +4963,7 @@ class InstrumentWorker:
                         " the drain ended; the write its intent gates (such as the"
                         " master's OUTPUT ON) was never sent, nor was a raise's bench"
                         " file written, and its commit refuses; what it wrote before"
-                        " its commit (such as output_on's caps, timers and enables)"
+                        " its commit (such as output_on's caps and timers)"
                         " may already have been sent, and its clean-up may undo some"
                         " of it; if the process ends first, the next start lists the"
                         " intent as unfinished",

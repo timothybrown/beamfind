@@ -385,7 +385,8 @@ async def test_output_on_refuses_when_master_on(make_rig):
         await call(rig, "output_on", on_args({"CH2": {"volts": 1.0, "amps": 0.1}}))
     assert e.value.what == (
         "the master is on: output_on works only with every output off; turn them off"
-        " with supply_output_off, then turn on every channel you want in one call"
+        " with supply_output_off and no channels, then turn on every channel you want in"
+        " one call"
     )
     fields = ("enabled", "timer_on", "timer_delay", "master", "vlimit", "vlimit_on")
     assert not server_writes(rig, fields)
@@ -714,17 +715,24 @@ async def test_error_before_master_on_refuses(make_rig, prefix):
     assert not server_writes(rig, ("enabled",))
 
 
-async def test_change_during_preparation_refused_at_the_recheck(make_rig):
-    # Brief step 8: the whole transition is checked again after the preparation.
+@pytest.mark.parametrize("change", ["setpoint", "enable"])
+async def test_change_during_preparation_refused_at_the_recheck(make_rig, change):
+    # The whole transition is checked again after the preparation.
     rig = await ready(make_rig)
     release = rig.hold_next("OUTPUT:TIMER ON")
     task = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER ON"])
-    rig.sim.panel_set("CH1", volts=6)
+    now = {"CH1": {"volts": 5.0, "amps": 0.2}}
+    if change == "setpoint":
+        rig.sim.panel_set("CH1", volts=6)
+        now["CH1"]["volts"] = 6.0
+    else:
+        set_up(rig.sim, "CH2")
+        now["CH2"] = {"volts": 1.0, "amps": 0.1}
     release.set()
     with pytest.raises(ToolError) as e:
         await task
-    assert expect_text({"CH1": {"volts": 6.0, "amps": 0.2}}) in str(e.value)
+    assert expect_text(now) in str(e.value)
     assert "OUTPUT ON" not in rig.sim.received
     assert ops(rig) == []
 
@@ -774,7 +782,8 @@ async def test_a_refusal_after_the_preparation_says_what_it_left(make_rig, maste
     with pytest.raises(ToolError) as e:
         await task
     text, notes = str(e.value), notes_of(e.value)
-    assert "begun setting the output timer of CH1 to 3600 s (on)" in notes
+    assert "begun setting CH1's output timer (3600 s, on)" in notes
+    assert "every enabled channel came on and stays on" in notes
     if master == "off":
         assert READ_OFF in text
     elif master == "on":
@@ -895,7 +904,7 @@ async def test_a_deadline_before_the_commit_leaves_a_note(make_rig):
     release.set()
     with pytest.raises(DeadlineExceeded) as e:
         await task
-    assert "begun setting the output timer of CH1" in notes_of(e.value)
+    assert "begun setting CH1's output timer" in notes_of(e.value)
     assert not server_writes(rig, ("enabled",))
     assert rig.sim.live() == set()
     assert "OUTPUT ON" not in rig.sim.received

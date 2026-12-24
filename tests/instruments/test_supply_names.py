@@ -106,7 +106,7 @@ CASES = {
     ),
     "an enable under the master": (
         [on("CH1"), configure("CH2", enabled=True)],
-        "use psu_output_on, which asks the user",
+        "turn every output off first (psu_output_off with no channels)",
     ),
     "set_live turned off": ([set_live_off, SET_LIVE], "(psu_preview_output_on gives"),
     "a write in TRACK": (

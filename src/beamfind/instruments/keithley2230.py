@@ -4478,8 +4478,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         ]
         if advise and disabled:
             ctx.note(
-                f"this left {', '.join(disabled)} disabled. {self.unit.name}_configure"
-                " enables it again, once every output is off"
+                f"this left {', '.join(disabled)} disabled. To enable it again, turn"
+                f" every output off first ({self.unit.name}_output_off with no channels),"
+                f" then use {self.unit.name}_configure"
             )
         if advise:
             # Use the scope of the actual stop, including any widening above.
@@ -5117,8 +5118,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if setpoints.enabled is True and master is not False:
                 state = "unreadable" if master is None else "on"
                 problems.append(
-                    f"the master is {state}: enabling {name} would turn it on; use"
-                    f" {self.unit.name}_output_on, which asks the user"
+                    f"the master is {state}: enabling {name} would turn it on; turn"
+                    f" every output off first ({self.unit.name}_output_off with no"
+                    " channels), then enable it"
                 )
             if setting and live == "on":
                 # Refused for being on; set_live judges its setpoints, so neither
@@ -5175,8 +5177,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
     # Each energizing write passes ctx.commit first, under the worker's lock, with
     # every check it depends on read in the same sequence just before (Design 9.2).
     # What these sequences write before their commit can't energize anything: caps
-    # only tighten, and a channel's output timer is armed, and then the channel
-    # enabled, each only with the master read off just before.
+    # only tighten, and a channel's output timer is armed, each only with the master
+    # read off just before.
 
     def _framed(self) -> dict[str, Any]:
         """A blank snapshot with what begin_write read: the selection and combine."""
@@ -5300,8 +5302,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _master_on_text(self) -> str:
         return (
             "the master is on: output_on works only with every output off; turn them"
-            f" off with {self.unit.name}_output_off, then turn on every channel you"
-            " want in one call"
+            f" off with {self.unit.name}_output_off and no channels, then turn on every"
+            " channel you want in one call"
         )
 
     def _limit_problems(
@@ -5401,7 +5403,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if channel["vlimit"] is None or channel["vlimit_on"] is None:
                 problems.append(f"{name}'s cap couldn't be read")
         enabled = {name for name in outputs if states[name]["enabled"] is True}
-        dark = [name for name in channels if states[name]["enabled"] is False]
+        dark = self._disabled(snap, channels)
         live = [n for n in outputs if n in enabled or (n in channels and n not in dark)]
         if dark:
             one = len(dark) == 1
@@ -5411,7 +5413,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" enable {'it' if one else 'them'} with {self.unit.name}_configure"
                 " first"
             )
-            live = []  # nothing to copy into a call until that is settled
         held: dict[str, tuple[float, float]] = {}
         for name in live:
             volts, amps = states[name]["volts_set"], states[name]["amps_set"]
@@ -5426,7 +5427,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if stated is None:
             stated = held
         others = [name for name in live if name not in channels]
-        if others:
+        if others and not dark:  # first settle what is disabled
             one = len(others) == 1
             them = "it" if one else "them"
             problems.append(
@@ -5480,13 +5481,20 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     )
         return list(dict.fromkeys(problems)), live, held, values
 
-    def _stays_off(self, snap: Mapping[str, Any]) -> list[str]:
-        """A line on the outputs that are disabled, which no turn-on lights."""
-        off = [
+    def _disabled(self, snap: Mapping[str, Any], names: Iterable[str]) -> list[str]:
+        """Those of ``names`` usable in the mode whose enable read off."""
+        usable = usable_outputs(self.layout, snap["combine"])
+        return [
             name
-            for name in usable_outputs(self.layout, snap["combine"])
-            if snap["channels"][self._carrier(name)]["enabled"] is False
+            for name in names
+            if name in usable
+            and snap["channels"][self._carrier(name)]["enabled"] is False
         ]
+
+    def _stays_off(self, snap: Mapping[str, Any]) -> list[str]:
+        """A line on the channels that are disabled, which no turn-on lights. A joined
+        pair isn't named: not all of its enables can be read."""
+        off = self._disabled(snap, self.layout.channels)
         if not off:
             return []
         return [f"disabled, so a turn-on leaves it off: {', '.join(off)}"]
@@ -5529,9 +5537,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if snap["master"] is False:
             done = "nothing was written; " if timer_s is None else ""
             done += NOT_SENT
+            if any(c["channel_output"] is True for c in snap["channels"].values()):
+                done += (
+                    ", but a channel read on after that, so it may have been turned on"
+                    f" at the panel: {unit}_output_off turns it off"
+                )
         else:
             done = f"OUTPUT ON wasn't sent; {self._master_text(snap['master'])}"
-        if live:
+        if live and not self._disabled(snap, channels):
             done += (
                 f"; {self._name(ctx)} now holds channels={json.dumps(live)} and"
                 f" expect={_expect_json(held)}: a call with them asks the user again"
@@ -5555,12 +5568,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
 
     def _prepare_cap(
-        self, ctx: SequenceContext, name: str, snap: dict[str, Any]
+        self, ctx: SequenceContext, name: str, snap: dict[str, Any], begun: list[str]
     ) -> None:
         """output_on's managed cap on ``name``, as at connect: written only
         where none is installed, so never loosened, then read back; a readback that
         differs refuses (ToolError). A cap installed before is kept. The cap is the
-        bench limit floored to the 2230's resolution (``cap_volts``, F20)."""
+        bench limit floored to the 2230's resolution (``cap_volts``, F20). ``begun``
+        gets it before the write."""
         channel = snap["channels"][name]
         bench, _ = self._limit(name)
         limit = cap_volts(bench)
@@ -5578,6 +5592,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 command="VOLTAGE:LIMIT",
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
+        begun.append(f"{name}'s cap ({limit:g} V, on)")
         try:
             self._write_cap_read_setpoint(ctx, name, channel, limit, master, bench)
         except _CapEnableRefused as e:
@@ -5660,13 +5675,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
         name: str,
         channel: dict[str, Any],
         timer_s: int | str,
-        armed: list[str],
+        begun: list[str],
         seen: dict[str, bool | None],
     ) -> None:
         """Arm ``name``'s output timer, read back; a readback that differs refuses
         (ToolError). OUTPUT? must read 0 just before the timer writes: had the front
         panel turned the master on, they would reach a live channel before the commit.
-        ``armed`` gets ``name`` before the first of them, and ``seen["master"]`` keeps
+        ``begun`` gets the timer before the first of them, and ``seen["master"]`` keeps
         the reading."""
         self._select(ctx, name)
         # For timer_s "none" the timer is turned off only after the commit (fix
@@ -5679,7 +5694,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f"{name}'s output timer was to be set",
                 "its timer wasn't written",
             )
-            armed.append(name)
+            begun.append(f"{name}'s output timer ({timer_s} s, on)")
             self._arm_timer(ctx, name, channel, timer_s)
 
     def _output_on(
@@ -5702,7 +5717,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             name: (expect[name].volts, expect[name].amps) for name in sorted(expect)
         }
         snap = None
-        armed: list[str] = []
+        begun: list[str] = []
         try:
             # 1. Remote confirmed, errors drained, combine NONE, or a combination's
             # mode with its output asked for by name or by its carrier (design §5).
@@ -5745,12 +5760,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     # Paired members' caps aren't Beamfind's (design §7).
                     for name in self._outputs(self._combine):
                         if self._managed(name):
-                            self._prepare_cap(ctx, name, snap)
+                            self._prepare_cap(ctx, name, snap, begun)
                     snap = self._mark_unknown(ctx, snap, carriers)
                     for name in carriers:
                         ctx.check_cancelled()
                         self._prepare_channel(
-                            ctx, name, snap["channels"][name], timer_s, armed, seen
+                            ctx, name, snap["channels"][name], timer_s, begun, seen
                         )
                     # 7. Any error since the start refuses.
                     errors = self._drain_errors(ctx)
@@ -5795,18 +5810,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         values=values,
                         timer_s=timer_s,
                     )
-                except BaseException as e:
-                    if not isinstance(e, Refused):  # a stop, or the grant's refusal
+                except BaseException:
+                    ctx.note(
+                        "If the main switch was turned on at the panel during this call,"
+                        " every enabled channel came on and stays on:"
+                        f" {unit}_output_off turns them off"
+                    )
+                    if begun:
                         ctx.note(
-                            "If the main switch was turned on at the panel during this"
-                            " call, every enabled channel came on and stays on:"
-                            f" {unit}_output_off turns them off"
-                        )
-                    if armed:
-                        ctx.note(
-                            f"Before it stopped, output_on had begun setting the output"
-                            f" timer of {', '.join(armed)} to {timer_s} s (on). It"
-                            " changed no enable."
+                            "Before it stopped, output_on had begun setting"
+                            f" {', '.join(begun)}. What it set stays. It changed no"
+                            " enable."
                         )
                     raise
                 timers_off: list[str] = []
@@ -6039,9 +6053,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         judged = {name: v for name, (v, _) in held.items()}
         if proposed is not None:
             targets = dict(zip(self._mapped(list(proposed)), proposed.values()))
-            if not targets or not targets.keys() <= set(live):
+            if not targets or (lacking := targets.keys() - set(live)):
+                which = f", not {', '.join(sorted(lacking))}" if targets else ""
                 raise ToolError(
-                    "proposed must name outputs in will_go_live", unit=self.unit.name
+                    f"proposed must name outputs that are enabled{which}",
+                    unit=self.unit.name,
                 )
             if master is True:
                 judged = {
@@ -6053,6 +6069,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 # As in _on_problems, judge the larger of stated and held.
                 for name, target in targets.items():
                     judged[name] = max(target.volts, quantized(target.volts))
+        if self._disabled(snap, channels):
+            live, held = [], {}  # nothing to copy into a call until that is settled
         return PreviewOnResult(
             high_voltage=self._high_voltage(judged),
             expect={
