@@ -48,13 +48,13 @@ class SupplyHooks(ABC):
         """What the output gives, and how it regulates if it reads ``on``."""
 
     @abstractmethod
-    def movers(self, ctx: SequenceContext) -> list[str]:
-        """Everything that is on, or couldn't be read, and could change an output by
-        itself, one line each, such as "CH1's timer is on"."""
+    def movers(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        """Each thing that could change an output by itself, such as "CH1's timer", and
+        whether it's on, off or unknown."""
 
-    def restarters(self, ctx: SequenceContext) -> list[str]:
+    def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """Those of the ``movers`` that can turn an output on again after an OFF."""
-        return []
+        return {}
 
     @abstractmethod
     def read_errors(self, ctx: SequenceContext) -> list[str]:

@@ -486,7 +486,8 @@ async def nothing_goes_out_before_a_stop(r):
         switch(r.sim, True)
     first = await r.stop()
     assert r.sent[4:10] == [*r.all(a.off), *r.all(a.state)]
-    assert not set(a.connected) & set(r.sent) and a.not_asked in first.text
+    assert not set(a.connected) & set(r.sent)
+    assert f"{a.not_asked}. If it's on, it can turn an output on" in first.text
     for switch, _ in a.movers.values():
         switch(r.sim, False)
 

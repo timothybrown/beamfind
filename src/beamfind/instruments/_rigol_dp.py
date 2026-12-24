@@ -211,51 +211,52 @@ class RigolDP800(SupplyDriver):
 
     # What can change an output by itself
 
-    def movers(self, ctx: SequenceContext) -> list[str]:
-        found = []
+    def movers(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        found = {}
         for output in self.row.pair:
             state = self._switch(ctx, "output.track", {"channel": output})
-            found += _said(f"{output}'s tracking", state)
+            found[f"{output}'s tracking"] = state
         if self.row.pair:
-            found += _said("On/off sync", self._switch(ctx, "system.sync"))
-        found += self._programs(ctx, "timer", "delayer")
-        return found + self._trigger_inputs(ctx)
+            found["On/off sync"] = self._switch(ctx, "system.sync")
+        found |= self._programs(ctx, "timer", "delayer")
+        return found | self._trigger_inputs(ctx)
 
-    def restarters(self, ctx: SequenceContext) -> list[str]:
+    def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """A delayer runs on after an OFF, and an input can wait for a level that is
         still there (DP800 PG pp. 2-12, 2-149)."""
-        return self._programs(ctx, "delayer") + self._trigger_inputs(ctx)
+        return self._programs(ctx, "delayer") | self._trigger_inputs(ctx)
 
-    def _programs(self, ctx: SequenceContext, *names: str) -> list[str]:
+    def _programs(self, ctx: SequenceContext, *names: str) -> dict[str, OutputState]:
         """Each output's timer or delayer. They answer only for the selected output
         (DP800 PG pp. 2-16, 2-133), and somebody at the panel can select another. So the
         selection is read after them, and they count only if it is still this one. The
         one found at first is put back, unless it couldn't be read or a stop cut in."""
-        found = []
+        found = {}
         with ctx.framing():
             selected = self._ask(ctx, "instrument.nselect", "[1-3]")
             for output in self.row.channels:
                 ctx.send("instrument.nselect", {"channel": int(output[2:])})
-                states = {n: self._switch(ctx, f"{n}.state") for n in names}
+                states = {
+                    f"{output}'s {n}": self._switch(ctx, f"{n}.state") for n in names
+                }
                 now = self._ask(ctx, "instrument.nselect", "[1-3]")
                 stayed = now is not None and now[0] == output[2:]
-                for name, state in states.items():
-                    found += _said(f"{output}'s {name}", state if stayed else "unknown")
+                found |= states if stayed else dict.fromkeys(states, "unknown")
             if selected and f"CH{selected[0]}" in self.row.channels:
                 ctx.send("instrument.nselect", {"channel": int(selected[0])})
         return found
 
-    def _trigger_inputs(self, ctx: SequenceContext) -> list[str]:
+    def _trigger_inputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
         if self._options is None:
-            return ["The trigger inputs couldn't be read"]
+            return {"A trigger input": "unknown"}
         if TRIGGER not in self._options:
-            return []
-        found = []
+            return {}
+        found = {}
         for line in ("D0", "D1", "D2", "D3"):
             form = f"{line},({_SWITCH})"
             reply = self._ask(ctx, "trigger.in.state", form, {"line": line})
             state = "unknown" if reply is None else reply[1].lower()
-            found += _said(f"Trigger input {line}", state)
+            found[f"Trigger input {line}"] = state
         return found
 
     def read_errors(self, ctx: SequenceContext) -> list[str]:
@@ -291,10 +292,3 @@ class RigolDP800(SupplyDriver):
                 " set up goes on giving up to 3.5 V. Beamfind doesn't switch them."
             )
         }
-
-
-def _said(what: str, state: OutputState) -> list[str]:
-    """Its line, unless it's off."""
-    if state == "off":
-        return []
-    return [f"{what} is on" if state == "on" else f"{what} couldn't be read"]

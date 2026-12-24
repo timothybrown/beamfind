@@ -55,6 +55,17 @@ from beamfind.workers import Health, SequenceContext, TurnOffFirst, UnitState
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
 TURN_OFF_S = 30.0
+# What to say of something that can move an output by itself, by how it read.
+MOVES = {"on": "is on", "unknown": "couldn't be read"}
+_TURNS_ON = "can turn an output on again by itself. Stop it at the panel or switch the supply off."
+TURNS_ON = {
+    "on": f"is on and {_TURNS_ON}",
+    "unknown": f"couldn't be read. If it's on, it {_TURNS_ON}",
+}
+
+
+def _lines(found: Mapping[str, OutputState], words: Mapping[str, str]) -> list[str]:
+    return [f"{what} {words[live]}" for what, live in found.items() if live != "off"]
 
 
 @equipment_class
@@ -198,7 +209,7 @@ class SupplyDriver(SupplyHooks, Driver):
         self._odd = None
         with ctx.optional_io([]):
             errors = self.read_errors(ctx)
-            moving = self.movers(ctx)
+            moving = _lines(self.movers(ctx), MOVES)
         if self._odd is None:
             self._unanswered = False
         if moving:
@@ -330,7 +341,7 @@ class SupplyDriver(SupplyHooks, Driver):
             with ctx.optional_io([]):
                 outputs = {o: self._output_status(ctx, o) for o in self.unit.limits}
                 if full:
-                    movers = self.movers(ctx)
+                    movers = _lines(self.movers(ctx), MOVES)
                     setup = self.connected(ctx).setup
                 errors = self.read_errors(ctx)
         except TurnOffFirst:
@@ -522,7 +533,7 @@ class SupplyDriver(SupplyHooks, Driver):
         """What a stop could do without: the voltage left on its outputs, and what can
         turn one on again. Returns whether it was all asked."""
         self._unanswered = True  # until every reply has come
-        left, again = {}, []
+        left, again = {}, {}
         try:
             with ctx.optional_io([]):
                 for output in [o for o, live in readings.items() if live == "off"]:
@@ -537,11 +548,7 @@ class SupplyDriver(SupplyHooks, Driver):
         self._unanswered = self._odd is not None
         self._record(ctx, readings, left)
         notes += left.values()
-        notes += [
-            f"{line} and can turn an output on again by itself. Stop that at the panel or"
-            " switch the supply off."
-            for line in again
-        ]
+        notes += _lines(again, TURNS_ON)
         return True
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
