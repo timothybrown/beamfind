@@ -1,0 +1,305 @@
+# What the simulator in src/beamfind/sim/rigol_dp800.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. The pages are those of the
+# DP800 Programming Guide, PGH03109-1110, as it prints them (DP800 PG). What the guide
+# doesn't say is marked as a guess. It's the one that's harder for a driver, except
+# where the entry says otherwise. Two guesses have a setting that plays another supply,
+# and a driver's tests run each way: recovers_by (Clears) and label_only_clear (What
+# that clears).
+
+Identity: *IDN? gives the maker, the model, the serial number and the digital board's
+version, with commas between (DP800 PG p. 2-24). Guess: the maker reads RIGOL
+TECHNOLOGIES, in capitals, and the version looks like the guide's own software version,
+00.01.17 (p. I). Not yet settled on the bench.
+
+Other models: a DP831, DP813 or DP811, with or without the A, answers *IDN? and nothing
+else. That's the simulator's limit, so that a driver can be seen to refuse them. The
+guide covers them too (DP800 PG p. 2-8). Not yet settled on the bench.
+
+Options: *OPT? names what's fitted and puts 0 for what isn't, and an A model has all six
+options (DP800 PG p. 2-25). Guess: there are always six places, in the order of the
+guide's two examples, so with nothing fitted it gives six zeros. The text there can also
+mean a single 0. Neither is clearly the harder. Not yet settled on the bench.
+
+High resolution: with DP8-ACCURACY, a model without the A has the ranges, defaults and
+steps of the one with it (DP800 PG pp. 2-8, 2-52, 2-84, 2-91). Not yet settled on the
+bench.
+
+Spelling: any case will do, and a shortened word needs all its capitals (DP800 PG p.
+1-5). A space comes before the first parameter and commas between them (pp. 1-3, 1-4).
+Guess: a word is exactly its long or its short form, and nothing looser is taken, such
+as a space after a comma or a missing first colon, which the guide only calls usual. Not
+yet settled on the bench.
+
+End of a command: the guide's own programs send one over USB with a line feed after it
+(DP800 PG p. 4-12) and with nothing after it (p. 4-5). Guess: the end of a USB message
+therefore ends a command too, and a carriage return counts as part of the command, which
+is then refused. Not yet settled on the bench.
+
+Joined commands: the guide never joins two with a semicolon. Guess: such a message is
+refused whole and does nothing. Not yet settled on the bench.
+
+End of a reply: guess: one line feed, all in one transfer. A program in the guide
+compares a reply with the bare word (DP800 PG p. 4-12), which is a weak hint at no line
+feed. Neither is clearly the harder. Not yet settled on the bench.
+
+Reply time: guess: 0.2 s, the pause that a program in the guide leaves between a query
+and its read (DP800 PG p. 4-17). It tells how things stood when the query came, after
+everything that acts by itself had settled. A timed change can still come while the
+reply is on its way. Commands act at once and need no pause between them, which is the
+easier guess. Not yet settled on the bench.
+
+Unknown commands: the guide prints one error, -113, for a header it can't find (DP800 PG
+p. 2-118). Guess: every command that isn't known gets it and does nothing, and a query
+that is refused, for this or any other reason, gets no reply. Not yet settled on the
+bench.
+
+Left out, so unknown here: :APPLy, *RST and *RCL (DP800 PG pp. 2-9, 2-26, 2-27),
+presets, stored files, the recorder, analyzer and monitor, status registers, key locks,
+remote sense, the single :MEASure queries, the :SOURce spellings for a trip level, for
+protection on or off and for tripped, MIN, MAX, UP and DOWN for a value (p. 2-90) and a
+channel's voltage name such as P30V (p. 2-10). The simulator can't show what these would
+do. Not yet settled on the bench.
+
+A read with nothing to read: the guide calls it a query error (DP800 PG p. 1-12). Guess:
+it wedges the link too. Every write then fails, also through a new descriptor, until a
+clear, a replug or a power cycle. The Clears entry has the other choices. Not yet
+settled on the bench.
+
+Unread replies: a command that arrives before the last reply was read is a query error
+(DP800 PG p. 1-12). Guess: the command still acts, and the old reply stays in front, so
+the next read gets it in place of its own, also through a new descriptor. Not yet
+settled on the bench.
+
+Clears: the guide says only that a device clear leaves the event registers alone (DP800
+PG p. 2-22). Guess: it drops unread replies and ends a wedge, and leaves the outputs,
+the settings and the queued errors as they were. Ending a wedge is the easier guess.
+recovers_by plays the others: "nothing", where a clear does nothing and a late reply
+stays late, and "reopen", where opening the port again does what a clear does. Not yet
+settled on the bench.
+
+USB status byte: the guide has a status byte with a bit for a waiting reply (DP800 PG p.
+1-13), but says nothing of asking for it by a USB request. Guess: that request fails.
+Not yet settled on the bench.
+
+Error queue: :SYSTem:ERRor? reads and removes (DP800 PG p. 2-118). Guess: one error at a
+time, the oldest first, with room for 20. Any more turn the last into -350. An empty
+queue gives 0,"No error". All of that is what the DP900's guide says of its own series
+(DP900 PG p. 89). The DP800's can also mean that one query empties the queue. Not yet
+settled on the bench.
+
+*CLS: it clears the event registers (DP800 PG p. 2-22), which aren't modelled. Guess:
+queued errors stay, since the guide names only *RST for clearing those (pp. 2-27,
+2-118). Not yet settled on the bench.
+
+Error codes: a wrong value, one out of range, a conflict and an ignored trigger are all
+execution errors (DP800 PG p. 1-12), with no codes given. Guess: SCPI's own codes and
+texts, -224, -222, -221 and -211, and -410 and -420 for two of the three query errors
+listed there. The third, both buffers full, isn't modelled. Not yet settled on the
+bench.
+
+No channel named: the command goes to the selected channel (DP800 PG pp. 2-34, 2-57,
+2-63, 2-82). For :SOURce the parameter tables give channel 1 as the default instead (pp.
+2-83, 2-90). Guess: the selected channel there too, as the text beside those tables
+says. Not yet settled on the bench.
+
+Selection: :INSTrument:NSELect sets and gives the selected channel (DP800 PG p. 2-32),
+CH1 from the factory (pp. 5-7, 5-8). Guess: naming a channel in another command doesn't
+select it, and neither is clearly the harder. A person can select another at any moment.
+Not yet settled on the bench.
+
+Switch words: the output takes and gives ON and OFF (DP800 PG p. 2-63). Page 1-4 puts 1
+and 0 beside them, but only the key lock's syntax offers digits next to the words (p.
+2-119). Guess: the digits are refused. The guide has no form for all outputs at once, so
+ALL is refused as well. Not yet settled on the bench.
+
+Setpoint ranges: those of table 2-1 (DP800 PG p. 2-8). It prints 0 to -5.3 V for a
+DP832's CH3, whose trip level and preset voltages are positive (pp. 2-52, 2-67). Guess:
+0 to 5.3 V, with a negative value refused. Not yet settled on the bench.
+
+A value out of range: the guide counts it as an execution error (DP800 PG p. 1-12) and
+doesn't say what the setting becomes. Guess: it stays as it was, and -222 is queued. The
+value is judged before it's rounded. A supply that took its limit instead, with no
+error, would be harder on a driver. Not yet settled on the bench.
+
+Setpoint steps: guess: the default steps for UP and DOWN (DP800 PG pp. 2-84, 2-91),
+which match the decimals in table 2-1 (p. 2-8). A value between two steps goes up to the
+next, so a setpoint can end above what was asked. The guide gives no rule, and trip
+levels do the same. Not yet settled on the bench.
+
+Setpoint replies: the guide's are 7.500 and 1.5000 on a model with 1 mV and 0.1 mA steps
+(DP800 PG pp. 2-83, 2-90). Guess: as many decimals as the step has on every model, so
+5.00 on a DP832. Not yet settled on the bench.
+
+Units: V, mV, A and mA may follow a value (DP800 PG p. 2-1). Not yet settled on the
+bench.
+
+Trip level range: that of table 2-2, with the highest level and both protections off
+from the factory (DP800 PG pp. 2-52, 5-7, 5-8). Guess: a level's step is the lowest
+level in the table. For OCP that's 10 mA on a DP821's CH1, though its default is printed
+to 1 mA, and 0.1 mA on a DP822A's CH1, whose current goes in steps of 1 mA. That one is
+read back with four decimals. Not yet settled on the bench.
+
+Factory setpoints: 0 V and the rated current (DP800 PG pp. 2-8, 5-7, 5-8). Not yet
+settled on the bench.
+
+Readings: the guide's examples have four, four and three decimals for volts, amps and
+watts (DP800 PG p. 2-34, and the picture on p. 4-6). Guess: the same on every model.
+They are exact and settle at once, and an output that is off reads zero, which are
+easier guesses: a load can hold a charge. Not yet settled on the bench.
+
+Output modes: constant voltage, constant current, or UR between them (DP800 PG p. 2-53).
+Guess: UR when the load draws exactly the current set, and CV when the output is off, so
+the mode never proves an output on. Every load is a resistor. Not yet settled on the
+bench.
+
+Live setpoints: the guide says that :APPLy moves a live output at once (DP800 PG p.
+2-8). Guess: so does a setpoint sent by itself. Not yet settled on the bench.
+
+Output keys: they work in remote as well as local, unlike every other key but Back and
+the power switch (DP800 PG pp. 2-121, 2-123). Guess: they toggle. Any other change at
+the panel takes the supply to local first. Not yet settled on the bench.
+
+Remote: :SYSTem:REMote and :SYSTem:LOCal move it there and back (DP800 PG pp. 2-121,
+2-123). Guess: any command at all also puts it in remote, so the panel stays locked if a
+driver never hands it back. Not yet settled on the bench.
+
+An output that goes off by itself: the monitor (DP800 PG pp. 2-48, 2-49) and the
+protection against heat (p. 2-122) can each turn one off. Neither is modelled, but
+shut_off() plays it. Guess: no reply then says why. Not yet settled on the bench.
+
+Trips: with its protection on, an output that exceeds the level goes off (DP800 PG pp.
+2-54, 2-56, 2-58, 2-60). At the level it stays on. Guess: the output is off, and reads
+off, at once. No tolerance, delay or overshoot is modelled, since the guide gives none,
+and that's the easier guess. Not yet settled on the bench.
+
+A setpoint above the trip level: guess: the supply takes it without an error, and the
+output trips if it's on and really exceeds the level. Not yet settled on the bench.
+
+An ON while tripped: the guide doesn't say. Guess: it does nothing and queues no error,
+and neither does the key, until the trip is cleared. Turning the protection off or
+raising the level doesn't clear it. Not yet settled on the bench.
+
+Clearing a trip: :OUTPut:OVP:CLEAR and :OUTPut:OCP:CLEAR leave the output off, and the
+guide asks for the cause to be removed first (DP800 PG pp. 2-55, 2-59). Guess: they also
+work with the cause still there, and the next ON trips again. Not yet settled on the
+bench.
+
+What that clears: the guide says those two clear the trip's label, and that the :SOURce
+spelling clears its circuit too (DP800 PG pp. 2-55, 2-59, 2-86, 2-93). Guess: an ON
+works after either. That's the easier reading. In the harder one QUES? answers NO and
+the output stays blocked, which label_only_clear=True plays. That block is one for the
+channel, not one for each protection, so the :SOURce spelling for the other protection
+ends it as well, which is an easier guess. Not yet settled on the bench.
+
+Clearing that turns on: the :SOURce spelling clears the trip and turns the output on,
+and is invalid while the cause is there (DP800 PG pp. 2-86, 2-93). Guess: the cause is
+there if the output would trip again as it's set now, and -221 is queued. It also turns
+on an output that never tripped. Not yet settled on the bench.
+
+Tracking: of the models here only a DP832's CH1 and CH2 have it, and other channels
+answer NONE. It copies the voltage setting, and no other (DP800 PG p. 2-66). From the
+factory, turning it on or off for one does so for both. In the other mode each has its
+own, and only changes to a channel whose own is on are copied (pp. 2-66, 2-126, 5-9).
+Not yet settled on the bench.
+
+A live partner: page 2-66 of the DP800 PG says that tracking doesn't affect the actual
+output, though :APPLy moves a live one (p. 2-8). Guess: a live partner's output moves.
+Not yet settled on the bench.
+
+When tracking copies: the guide says when the setting changes (DP800 PG p. 2-66). Guess:
+writing the value it already has copies it too. Turning tracking on copies nothing,
+which is the easier guess. Not yet settled on the bench.
+
+On/off sync: it follows the switch of the channels that can track (DP800 PG p. 2-122).
+Guess: without tracking on, both ways, and whatever switched the output: a command, a
+key, a trip, the delayer or a trigger. An ON is copied even if that channel was on, but
+not if a trip blocks it. An OFF is copied only if it was on. Copying an OFF at all is
+easier, since a driver that stops one channel gets both. So is this: turning sync on
+with one channel on leaves the other off. Not yet settled on the bench.
+
+Models with no pair: guess: they don't know :SYSTem:ONOFFSync? and :SYSTem:TRACKMode?,
+which the guide describes for models that track (DP800 PG pp. 2-122, 2-126). Not yet
+settled on the bench.
+
+Delayer: it switches one channel through its groups of a state and a time, for a number
+of cycles or without end (DP800 PG pp. 2-12 to 2-16). Guess: it starts with its first
+group at once. An OFF, a key or a trip doesn't stop it, so its next ON group turns the
+output on again, unless a trip blocks it. Turning the delayer off leaves the output as
+it is, which is the easier guess. Its stop condition isn't modelled (p. 2-17). Not yet
+settled on the bench.
+
+End of the delayer: it leaves the output on, off or as the last group had it (DP800 PG
+p. 2-13). An end state of ON turns it on. Guess: LAST does so too if the last group was
+ON, even after an OFF during that group. The delayer then reads OFF. Not yet settled on
+the bench.
+
+Timer: it runs its own volts and amps, group by group, while it and the output are both
+on (DP800 PG pp. 2-65, 2-133). The same pages warn that turning it on changes the
+output's state. Guess: it never turns an output on. That's the easier guess, though it
+hides the timer until the next ON brings its levels and not the setpoints. Not yet
+settled on the bench.
+
+What the timer hides: guess: the setpoint queries go on giving the setpoints, so only a
+reading shows the timer's levels. A setpoint written while it runs is kept for later.
+Its levels can trip the output. Not yet settled on the bench.
+
+Start and end of the timer: it ends with the output off or at the last group (DP800 PG
+p. 2-130). Guess: an ON starts at the first group if the output was off, though going on
+from where it was is no easier. After its last group, or if it's turned off halfway, the
+output keeps those levels until a setpoint is written or the output goes off. The timer
+then reads OFF. Not yet settled on the bench.
+
+Timer or delayer: never both on (DP800 PG pp. 2-16, 2-133). Guess: that holds for one
+channel, and the second is refused with -221. Each channel has its own two, and several
+channels can run at once. Not yet settled on the bench.
+
+Asking about them: :TIMEr? and :DELAY? speak of the selected channel only (DP800 PG pp.
+2-16, 2-133). :OUTPut:TIMEr:STATe? names a channel, but only by a DP831's voltage names
+(p. 2-65), some of which other models share (p. 2-10). Guess: the other models don't
+know it. Not yet settled on the bench.
+
+Trigger inputs: D0 to D3 each turn chosen channels on, off or over when the wire does
+what they wait for (DP800 PG pp. 2-145, 2-147 to 2-149). A model without the A needs the
+trigger option (p. 2-142). Guess: without it the query is unknown and gets no reply. A
+command that leaves the line out means the selected one, which isn't modelled, so it's
+refused. Not yet settled on the bench.
+
+A trigger level that stays: an input can wait for a high or a low level (DP800 PG p.
+2-149). Guess: while the level is there it goes on acting, so an OFF is undone at once,
+or an ON is. Turning such an input on acts too. A wire with nothing on it counts as low,
+though it may be pulled high. If two such inputs disagree, about a channel or about a
+pair in sync, the ON wins. An input that toggles acts once. Not yet settled on the
+bench.
+
+Bus trigger: with the source at BUS, as from the factory, *TRG acts after :INITiate and
+a delay. With IMM, :INITiate acts by itself at once (DP800 PG pp. 2-29, 2-30, 2-143,
+2-157, 2-158). :TRIGger:IN:IMMEdiate does what :INITiate does (p. 2-146). It moves the
+selected channel and those coupled with it to their trigger volts and amps, 0 V and 0.1
+A from the factory (pp. 2-31, 2-85, 2-92). Page 2-31 can mean that it acts on outputs
+that are on, or that it turns them on. Guess: it turns them on. The channel is the one
+selected at *TRG. *TRG alone is ignored, with -211. A second trigger before the first
+one's delay is over takes its place without an error. Not yet settled on the bench.
+
+Several things at one moment: guess: they go one after another, the bus trigger first
+and then channel by channel. So an input that toggles both channels of a pair in sync
+ends where it began, only the first of two trips is flagged, and a timer that ends just
+as sync turns its output off starts again at the next ON. Not yet settled on the bench.
+
+Power-up: the outputs come up off. With DEFault every setting but the marked ones is the
+factory's, so OVP and OCP are off. With LAST everything but the outputs' switches comes
+back (DP800 PG pp. 2-123, 5-7 to 5-11). Not yet settled on the bench.
+
+Power-up with LAST: guess: a delayer that was on starts again at its first group, and
+its ON groups turn the output on with nobody at the panel, unless a trip blocks it. A
+trigger level that's there turns on too. A trip is still there as well. An input that
+toggles does nothing at power-up, even if its level is there, which is the easier guess.
+Not yet settled on the bench.
+
+After any power-up: guess: the error queue is empty and the supply is in local. It
+answers at once, which is the easier guess. Not yet settled on the bench.
+
+Replug: guess: the supply keeps every setting, and its outputs stay on. A wedge and
+unread replies are gone. The timer, delayer and trigger inputs run on meanwhile. A read
+that was waiting when the cable or the power went fails, and leaves nothing behind. Not
+yet settled on the bench.

@@ -142,6 +142,7 @@ async def test_menu_then_output_is_the_users_stop(make_rig):
     report = await rig.call("output_off")
     check_off(rig.sim, report.outputs)
     assert report.outputs == ALL_OFF
+    await rig.settle()  # a stop answers before it records the takeover
     assert len(rig.takeovers) == 1
     assert rig.sim.remote is False
     status = await rig.call("status")
