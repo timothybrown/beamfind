@@ -6293,6 +6293,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
             ),
         )
 
+    def _sooner(
+        self, snap: Mapping[str, Any], changed: str, due_wall: float, base: float
+    ) -> list[str]:
+        """A line for each other live output whose own timer ends before the one that
+        ``changed`` now has: a live change moves one deadline, not the others'."""
+        lines = []
+        for name in self._outputs(self._combine):
+            channel = snap["channels"][self._carrier(name)]
+            seen = self._live_since.get(self._carrier(name))
+            if name == changed or seen is None or channel["timer_on"] is not True:
+                continue
+            if channel["live"] != "on" or channel["timer_s"] is None:
+                continue
+            due = base + seen.at + channel["timer_s"]
+            if due < due_wall:
+                lines.append(
+                    f"{name} keeps its own timer and turns off sooner, by {due_text(due)}"
+                )
+        return lines
+
     def _timer_note(
         self,
         ctx: SequenceContext,
@@ -6615,6 +6635,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     notes.append(
                         self._timer_note(ctx, channel, timer, timer_s, due_wall, base)
                     )
+                    notes += self._sooner(snap, output, due_wall, base)
                 elif armed and timer.delay is None and after["live"] == "off":
                     notes.append(
                         f"{channel} reads off after the change. Its output timer is off,"
