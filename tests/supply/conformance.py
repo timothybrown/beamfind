@@ -245,10 +245,14 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
         (a.measure, ["volts", "amps", "watts"]),
         (a.regulation, ["regulation"]),
     ):
-        whole = (await r.call("psu_status")).data["outputs"]["CH1"]
+        status = await r.call("psu_status")
+        assert "another question" not in status.text
+        whole = status.data["outputs"]["CH1"]
         assert whole["output"] == "on" and None not in whole.values()
         r.answer(fill(query), "?!")
-        found = (await r.call("psu_status")).data["outputs"]
+        status = await r.call("psu_status")
+        assert "with '?!'" in status.text and "another question" in status.text
+        found = status.data["outputs"]
         lost = {name: "unknown" if name == "output" else None for name in fields}
         if "output" in fields:
             lost["regulation"] = None  # asked only of one that's on

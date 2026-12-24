@@ -232,6 +232,12 @@ class SupplyDriver(SupplyHooks, Driver):
     def misread(self, entry_id: str, reply: str) -> None:
         self._odd = self._odd or f"{self.unit.name} answered {entry_id} with {reply!r}"
 
+    def _doubt(self) -> list[str]:
+        """What to say of values that stand, though a reply had the wrong form."""
+        if self._odd is None:
+            return []
+        return [f"{self._odd}. Values read after it may belong to another question."]
+
     def _record(
         self,
         ctx: SequenceContext,
@@ -310,7 +316,7 @@ class SupplyDriver(SupplyHooks, Driver):
     def _status(self, ctx: SequenceContext, full: bool) -> SupplyStatus:
         identity = ctx.unit.identity
         assert identity is not None
-        movers = setup = None
+        movers = setup = self._odd = None
         try:
             with ctx.optional_io([]):
                 outputs = {o: self._output_status(ctx, o) for o in self.unit.limits}
@@ -339,7 +345,7 @@ class SupplyDriver(SupplyHooks, Driver):
             movers=movers,
             setup=setup,
             errors=errors,
-            notes=list(left.values()),
+            notes=[*left.values(), *self._doubt()],
         )
 
     def _output_status(self, ctx: SequenceContext, output: str) -> OutputStatus:
