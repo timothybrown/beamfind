@@ -16,7 +16,7 @@ the real ``SerialTransport``, as ``SimKernelPort`` does for USBTMC. What it mode
 - **Line settings:** a byte crosses only if the port's settings (baud, data bits,
   parity, stop bits, flow control) match the device's when it is sent: a write while
   they differ never reaches the device, and what the device sent while they differed
-  never arrives, even once they match again.
+  never arrives, even once they match again. Setting ``baudrate`` changes the port's.
 - **Unplugging:** while ``device.gone`` is set, every call but ``close`` raises
   ``OSError(ENODEV)``, which the transport reports as the device gone. ``close``
   always works; a closed port refuses everything with ``EBADF``.
@@ -29,6 +29,7 @@ Ctrl-C bytes (0x03) handed to the device.
 
 import errno
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Protocol
 
 from beamfind.transports.serial import LineSettings
@@ -92,6 +93,16 @@ class SimSerialPort:
         port_opened = getattr(device, "port_opened", None)
         if port_opened is not None:
             port_opened(clock())
+
+    @property
+    def baudrate(self) -> int:
+        return self.settings.baud
+
+    @baudrate.setter
+    def baudrate(self, baud: int) -> None:
+        self._check()
+        self._take_output()  # what came before crossed at the speed before
+        self.settings = replace(self.settings, baud=baud)
 
     @property
     def in_waiting(self) -> int:
