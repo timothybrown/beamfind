@@ -1017,6 +1017,18 @@ def test_history_that_cant_all_be_read_keeps_the_timers_it_shows(tmp_path):
     assert len(problems) == 2
     assert problems[0].startswith("operation B: its timer detail has no channel")
     assert problems[1] == "operation C names CH9, which afg doesn't have"
+    # It concerns only the instrument whose serial it gives.
+    other = make_book(tmp_path, clock, serial="7654321", unit="load")
+    assert other.restore(broken.operations()) == [] and other.notices() == []
+    # One that gives none may be anybody's.
+    journal_intent(broken, "D", detail | {TIMER_DETAIL: {}})
+    [problem] = other.restore(broken.operations())
+    assert "operation D" in problem and problem in other.notices()[0]
+    # Once a confirmed stop has covered it, no start names it again.
+    other.verified_off("CH1", other.before_off("CH1"))
+    assert other.write_end_record() is None
+    other = make_book(tmp_path, clock, serial="7654321", unit="load")
+    assert other.restore(broken.operations()) == [] and other.notices() == []
     problem = "; ".join(problems)
     assert standing(book) == ["A"] and book.obligations("CH9") == []
     assert book.notices() == [
@@ -1026,6 +1038,38 @@ def test_history_that_cant_all_be_read_keeps_the_timers_it_shows(tmp_path):
             " bench_safe. Only a confirmed stop clears the timer."
         )
     ]
+
+
+def test_a_damaged_line_that_a_confirmed_stop_covered_stays_covered(tmp_path):
+    clock, journal = FakeClock(), Journal(tmp_path)
+
+    def started(serial=SERIAL):
+        """The service starts again: what the notices name for each channel."""
+        book = make_book(tmp_path, clock, serial=serial, channels=("CH1", "CH2"))
+        assert book.restore_from(Journal(tmp_path)) == []
+        return book, [line.split(" may have")[0][-3:] for line in book.notices()]
+
+    def damage():
+        with (tmp_path / "intents.jsonl").open("a") as f:
+            f.write('{"type": "intent", "op_id": "B", "torn\n')
+
+    journal_op(journal, make_book(tmp_path, clock), "A", "none", "done")
+    damage()
+    book, named = started()
+    assert named == ["CH1", "CH2"]
+    # Only a stop that reads off covers it, and only for its own channel.
+    book.verified_off("CH1", book.before_off("CH1"))
+    assert book.write_end_record() is None
+    _, named = started()
+    assert named == ["CH2"]
+    _, named = started("7654321")  # another instrument in its place
+    assert named == ["CH1", "CH2"]
+    # A line damaged since then may hide a timer of any channel's.
+    damage()
+    book, named = started()
+    assert named == ["CH1", "CH2"]
+    assert "line 4" in book.notices()[0] and "line 3" not in book.notices()[0]
+    assert "line 3" in book.notices()[1]
 
 
 async def test_the_end_record_is_written_after_off_never_before(tmp_path):
