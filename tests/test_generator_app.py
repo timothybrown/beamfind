@@ -10,14 +10,9 @@ import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig, load_bench
-from beamfind.generator.timer import (
-    TIMER_LABEL,
-    TimerBook,
-    TimerPlan,
-    Wakeup,
-    run_due,
-)
+from beamfind.generator.live import TimerBook
 from beamfind.journal import Journal
+from beamfind.service_timer import TIMER_LABEL, TimerPlan, Wakeup, run_due
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
 from beamfind.transports.base import DeviceGone

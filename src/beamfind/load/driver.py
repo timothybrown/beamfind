@@ -105,6 +105,7 @@ from beamfind.load.types import (
     StatusArgs,
 )
 from beamfind.output import readings as output_readings
+from beamfind.output.approved import ApprovedChange
 from beamfind.service_timer import (
     OffMark,
     TimerBook,
@@ -1768,18 +1769,8 @@ class LoadDriver(LoadHooks, Driver):
             )
         self._require_off(live)
 
-    def _why_not_now(self, plan: TimerPlan) -> str:
-        """The checks right before the turn-on, empty if it may go: the paced writes
-        since the commit take a while. ``optional_io`` adds one more check, for a
-        turn-off that is waiting or a stop that ran."""
-        if plan.deadline is not None and self._sent_by() >= plan.deadline:
-            return "the timer's deadline passed"
-        if self.timer.is_stopped():
-            return "the service timer stopped"
-        return ""
-
     def _set_up_and_send(
-        self, ctx: SequenceContext, on: TurnOn
+        self, ctx: SequenceContext, on: TurnOn, change: ApprovedChange
     ) -> Levels | FailedRaise:
         """After the commit: the mode first, since a load can drop a setpoint for
         another mode, then the setpoint, the trip levels and the turn-on. A waiting
@@ -1793,7 +1784,13 @@ class LoadDriver(LoadHooks, Driver):
                 self._write_mode(ctx, on.mode)
                 self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
                 levels = self._write_levels(ctx, on.levels)
-                why = self._why_not_now(on.plan)
+                # The paced writes since the commit took a while. ``optional_io`` adds
+                # one more check, for a turn-off that is waiting or a stop that ran.
+                why = change.stop_line(
+                    "the timer's deadline passed",
+                    "the service timer stopped",
+                    SEND_WAIT_S,
+                )
                 if not why:
                     sending = True
                     self._send_on(ctx)
@@ -1819,7 +1816,7 @@ class LoadDriver(LoadHooks, Driver):
         what = f"{NOT_SENT} {_sentence(why)} {earlier}"
         if not ctx.turn_off_waiting:
             what += self._read_after_failure(ctx, what)
-        ctx.set_outcome("failed", {"reason": why, "sent": sent})
+        change.outcome("failed", {"reason": why, "sent": sent})
         return FailedRaise(ToolError(what, unit=self.unit.name, next_step=next_step))
 
     def _read_after_failure(self, ctx: SequenceContext, what: str) -> str:
@@ -1852,12 +1849,13 @@ class LoadDriver(LoadHooks, Driver):
         ctx: SequenceContext,
         on: TurnOn,
         levels: Levels,
-        op_id: str,
-    ) -> tuple[InputOnResult, Literal["done", "unknown"]]:
+        change: ApprovedChange,
+    ) -> InputOnResult:
         """Read what the turn-on did, and say how it settles. Only a reading of on
         leaves a cover and is done, and not beside a trip flag: a change to a tripped
         load has crashed one (the bench), and its earlier timers still stand."""
-        ctx.unit.turned_on_by = {INPUT: op_id}  # an off reading takes it away
+        # An off reading takes it away.
+        ctx.unit.turned_on_by = {INPUT: change.op_id}
         self._on_for = ctx.authority.session
         try:
             live, local = self._ask(ctx)
@@ -1872,7 +1870,7 @@ class LoadDriver(LoadHooks, Driver):
             live = "unknown"
             self._record(ctx, live)
         result = InputOnResult(
-            op_id=op_id,
+            op_id=change.op_id,
             outputs={INPUT: live},
             mode=on.mode,
             setpoint=on.setpoint,
@@ -1884,22 +1882,15 @@ class LoadDriver(LoadHooks, Driver):
             result.readings = sample.values()
         done = live == "on" and not tripped
         if done:
-            grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
-            self._cover_book().covers[INPUT] = Cover(
-                channel=INPUT,
-                session=ctx.authority.session,
-                op_id=op_id,
-                generation=ctx.unit.generation,
-                safe_epoch=ctx.safe_epoch,
-                deadline=on.plan.deadline,
-                envelope=Approved(on.mode, levels),
-                grant_id=grant,
-            )
+            approved = Approved(on.mode, levels)
+            self._cover_book().covers[INPUT] = change.cover(INPUT, approved)
         self._note_reading(ctx, live, "turn-on", tripped=bool(tripped))
         if tripped:
             ctx.note("The approval has ended.")
         # Done would drop an earlier timer, and with it a turn-off it has queued.
-        return result, "done" if done and not ctx.turn_off_waiting else "unknown"
+        status = "done" if done and not ctx.turn_off_waiting else "unknown"
+        change.outcome(status, {"outputs": result.outputs})
+        return result
 
     def _wait_for_off(
         self, ctx: SequenceContext, live: OutputState, local: bool
@@ -1945,50 +1936,34 @@ class LoadDriver(LoadHooks, Driver):
     ) -> InputOnResult | FailedRaise:
         """Check, commit, start the timer, set the load up, turn the input on, read it.
 
-        The timer is settled whatever happens: "failed", which drops it, only if the
-        turn-on never went out. Anything raised after the commit is journaled as
-        unknown, so a failure that is known is returned instead (``FailedRaise``)."""
-        op_id: str | None = None
-        status = "unknown"
-        try:
-            with self._sequence(ctx, "change"):
-                try:
-                    with ctx.optional_io([]):
-                        on = self._ready_to_turn_on(ctx, args)
-                except TurnOffFirst:
-                    raise ToolError(
-                        f"A turn-off is waiting. {NOT_SENT}",
-                        next_step=AFTER_STOP,
-                    ) from None
-                identity = ctx.unit.identity
-                assert identity is not None
-                detail = {
-                    "mode": on.mode,
-                    "setpoint": on.setpoint,
-                    "levels": asdict(on.levels),
-                    "timer_s": args.timer_s,
-                    "serial": identity.serial,
-                    **on.plan.detail(),
-                }
-                envelope = ChannelLimit(volts=on.levels.volts, amps=on.levels.amps)
-                op_id = ctx.commit(
-                    Effect.ENERGIZE, detail, {INPUT: envelope}, timer_s=args.timer_s
-                )
-                self.timer.begin(op_id, on.plan)
-                self._record(ctx, "unknown")  # until it is read again
-                levels = self._set_up_and_send(ctx, on)
-                if isinstance(levels, FailedRaise):
-                    status, result = "failed", levels
-                else:
-                    result, status = self._confirm_on(ctx, on, levels, op_id)
-                    ctx.set_outcome(status, {"outputs": result.outputs})
-            return result
-        except BaseException:
-            status = "unknown"  # as the worker journals it
-            raise
-        finally:
-            if op_id is not None:
-                self.timer.settle(op_id, status)
+        The timer settles as "failed", which drops it, only if the turn-on never went
+        out. Anything raised after the commit is journaled as unknown, so a failure
+        that is known is returned instead (``FailedRaise``)."""
+        with ApprovedChange(ctx, self.timer) as change, self._sequence(ctx, "change"):
+            try:
+                with ctx.optional_io([]):
+                    on = self._ready_to_turn_on(ctx, args)
+            except TurnOffFirst:
+                raise ToolError(
+                    f"A turn-off is waiting. {NOT_SENT}",
+                    next_step=AFTER_STOP,
+                ) from None
+            identity = ctx.unit.identity
+            assert identity is not None
+            detail = {
+                "mode": on.mode,
+                "setpoint": on.setpoint,
+                "levels": asdict(on.levels),
+                "timer_s": args.timer_s,
+                "serial": identity.serial,
+            }
+            envelope = ChannelLimit(volts=on.levels.volts, amps=on.levels.amps)
+            change.commit(on.plan, detail, {INPUT: envelope})
+            self._record(ctx, "unknown")  # until it is read again
+            levels = self._set_up_and_send(ctx, on, change)
+            if isinstance(levels, FailedRaise):
+                return levels
+            return self._confirm_on(ctx, on, levels, change)
 
     # The preview
 

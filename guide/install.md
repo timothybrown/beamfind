@@ -161,7 +161,7 @@ To set up by hand instead, start from the small example for each instrument you 
 Claude Code would otherwise ask before every Beamfind call. On the lab machine, print the allow rules for your bench file:
 
 ```sh
-beamfindd --print-permissions
+~/.local/bin/beamfindd --print-permissions
 ```
 
 **Review what these can do before you allow them.** They're ordinary settings, but they can act on a live circuit:
@@ -201,7 +201,7 @@ A new version that keeps crashing as it starts can use up the number of starts s
 ```sh
 systemctl --user reset-failed beamfind.socket beamfind.service
 systemctl --user start beamfind.socket
-beamfind status
+~/.local/bin/beamfind status
 ```
 
 If it still doesn't answer, `journalctl --user -u beamfind.service` says why.

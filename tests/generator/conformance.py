@@ -28,10 +28,10 @@ from beamfind.daemon import build_app
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.generator.levels import Levels, format_range, resolve_limits
-from beamfind.generator.live import approval_notes
-from beamfind.generator.timer import TIMER_LABEL, TimerBook
+from beamfind.generator.live import TimerBook, approval_notes
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
+from beamfind.service_timer import TIMER_LABEL
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.workers import (
