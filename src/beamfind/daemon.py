@@ -841,6 +841,7 @@ async def _idle_reads(app: App) -> dict[str, dict]:
                 authority=Authority(None, "idle", "none"),
                 writes=False,
                 deadline_s=OWN_ITEM_S,
+                only_reads_outputs=True,
             )
             if snapshot is not None:
                 fresh[name] = snapshot

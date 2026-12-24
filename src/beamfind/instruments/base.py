@@ -51,16 +51,16 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import FunctionType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
 import anyio
 import anyio.to_thread
 from mcp_types import ImageContent
-from pydantic import BaseModel, ConfigDict, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from beamfind.arming import LevelRange
 from beamfind.bridge import is_turn_off
-from beamfind.catalog.model import Form
+from beamfind.catalog.model import PROFILE_NAME, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
     BAUD_RATES,
@@ -89,8 +89,11 @@ from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
 from beamfind.words import described, listed
 from beamfind.workers import (
+    ASKS_EACH_TIME,
+    FROM_MANUAL,
     IDN_ENTRY,
     TURN_OFF_FALLBACK,
+    TURN_OFF_UNTESTED,
     UNTESTED,
     Authority,
     Health,
@@ -271,20 +274,22 @@ def live_in(snapshot: dict | None, name: str) -> OutputState:
     return live if live in ("on", "off") else "unknown"
 
 
-def stopped_answering(report: SafeReport, unit: UnitState) -> None:
+def stopped_answering(report: SafeReport, ctx: SequenceContext) -> None:
     """The instrument stopped answering after its outputs were read: report each one
     that read off as unknown, unless recovery went well and read it again. One that
-    read on stays on. Once any has changed, the details of every output that wasn't
+    read on stays on, unless its reply may have been another question's
+    (``ctx.out_of_step``). Once any has changed, the details of every output that wasn't
     read again say that its reading is from before."""
+    unit, doubt = ctx.unit, ctx.out_of_step
     # After a failed recovery the snapshot can still be the one from before.
     now = unit.snapshot if unit.health is Health.OK else None
-    lost = "read off, then stopped answering before the check finished"
+    lost = doubt or "read off, then stopped answering before the check finished"
     changed = []
     old = {}
     for name, state in report.outputs.items():
         live = live_in(now, name)
         reading = report.details.get(name, state)
-        if state == "off" and live != "off":
+        if (state == "off" and live != "off") or (state == "on" and doubt):
             changed.append(name)
             report.outputs[name] = live
             old[name] = f"{live}: {lost}. The reading was: {reading}"
@@ -295,7 +300,8 @@ def stopped_answering(report: SafeReport, unit: UnitState) -> None:
         # A line about the voltage left on an output that's off no longer holds.
         off = tuple(f"{name} is off" for name in changed)
         report.notes = [note for note in report.notes if not note.startswith(off)]
-        report.notes.append(f"{listed(changed)} {lost}")
+        if not doubt:  # which has a note of its own
+            report.notes.append(f"{listed(changed)} {lost}")
 
 
 @dataclass(frozen=True)
@@ -308,13 +314,21 @@ class ModelRow:
     ``name_seen`` says the name was seen on a real unit, not inferred from the
     manual; ``bench_checked`` holds the firmware versions, as ``parse_firmware``
     gives them, the driver was checked with on a bench (empty for none). A family
-    subclasses it for its own data, such as a supply's channels."""
+    subclasses it for its own data, such as a supply's channels.
+
+    ``from_manual`` says that the model's commands were taken from its manual, as
+    nobody on the project owns one. An instrument on a firmware that isn't in
+    ``bench_checked`` is then held to stricter rules (``Identity.unconfirmed``). Such a
+    row needs a ``profile``, by which the catalog cites the manual's pages."""
 
     idn_maker: str
     idn_model: str
     pid: str | None
     name_seen: bool
     bench_checked: frozenset[str]
+    from_manual: Annotated[bool, Field(exclude_if=lambda given: not given)] = (
+        dataclasses.field(default=False, kw_only=True)
+    )
 
     @property
     def supported(self) -> bool:
@@ -340,6 +354,20 @@ class Identity:
     def bench_checked(self) -> bool:
         """Whether the driver was checked on a bench with this model and firmware."""
         return self.firmware in self.row.bench_checked
+
+    @property
+    def unconfirmed(self) -> bool:
+        """Whether the driver's commands come from the manual, and nobody has confirmed
+        them on this model and firmware. Everything stricter goes by this."""
+        return self.row.from_manual and not self.bench_checked
+
+    @property
+    def named(self) -> str:
+        """An unconfirmed instrument, as the user is told what they'd accept."""
+        return (
+            f"model {self.row.idn_model} on firmware {self.firmware}. Its commands come"
+            " from the manual, and nobody has confirmed them on this model and firmware"
+        )
 
     @property
     def notes(self) -> list[str]:
@@ -406,11 +434,13 @@ def untested_notice(
     sentence: str,
     model_name: str | None = None,
     instrument: str = "instrument",
+    outputs: bool = True,
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
     ``checked`` what the driver was checked with (None for nothing yet), then the
-    unit's model and firmware, the driver's own ``sentence``, and where to report.
+    unit's model and firmware, the driver's own ``sentence``, where to report, and what
+    holds for one that nobody has confirmed (``FROM_MANUAL``), with ``outputs`` or not.
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``."""
@@ -420,11 +450,15 @@ def untested_notice(
         else f"has been checked only with {checked}"
     )
     model = identity.row.idn_model if model_name is None else model_name
+    manual = [FROM_MANUAL] if identity.unconfirmed else []
+    if manual and outputs:
+        manual += [TURN_OFF_UNTESTED, ASKS_EACH_TIME]
     return (
         f"{UNTESTED} Beamfind's {family} driver {so_far}; this {instrument} is"
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
+        + "".join(f" {line}" for line in manual)
     )
 
 
@@ -756,6 +790,10 @@ class Driver:
       (``IdentitySequence``). Setup identifies only through a driver that declares its
       own: a subclass doesn't take part with the one it inherits. None, the default,
       asks ``*IDN?`` once on each connection, and setup sends nothing.
+    - ``no_class_requests``: a sentence saying that a USBTMC instrument gets no clear or
+      status-byte read, and why. Every transport to it, setup's too, is then barred from
+      them before it opens, and must be a plain ``UsbtmcTransport``. None, the default,
+      bars nothing. A scope's class declares it.
 
     How a quarantine ends:
 
@@ -808,6 +846,7 @@ class Driver:
     menu_speeds: ClassVar[Mapping[str, tuple[int, ...]]] = {}
     wiring_keys: ClassVar[frozenset[str] | None] = None
     identity_sequence: ClassVar[IdentitySequence | None] = None
+    no_class_requests: ClassVar[str | None] = None
     simulator: ClassVar[
         Callable[
             [UnitConfig, Path | None, str | None, str | None],
@@ -982,7 +1021,8 @@ class Driver:
     def _check_replacement(self, unit: UnitConfig) -> None:
         """Check that a candidate can be used by this running driver."""
         old = self.unit
-        for field in ("name", "driver", "usb_serial", "instrument_serial"):
+        kept = ("name", "driver", "usb_serial", "instrument_serial", "unconfirmed")
+        for field in kept:
             if getattr(unit, field) != getattr(old, field):
                 raise ConfigError(
                     f"instrument {old.name}: a running instrument can't change {field}"
@@ -1124,8 +1164,9 @@ class Driver:
         caller leaves. It ends no lease and no grant.
 
         ``stop`` runs on the worker with the outputs named, or None for all of them.
-        On an instrument set aside after a fault (``ctx.identity_delegated``) that is
-        always None, and it must clear the link and check the identity first."""
+        On an instrument set aside after a fault (``ctx.set_aside``) that is always
+        None. If ``ctx.identity_delegated`` is true then, it must clear the link and
+        check the identity first."""
         unit = self.unit.name
         by_name = {name.casefold(): name for name in known}
         asked = [name.strip() for name in names or ()]
@@ -1143,7 +1184,7 @@ class Driver:
         connection = 0  # as this stop was asked for; 0 for none yet
 
         def sequence(ctx: SequenceContext) -> SafeReport:
-            whole = ctx.identity_delegated or again or not named
+            whole = ctx.set_aside or again or not named
             report = stop(ctx, None if whole else named)
             if again:
                 ctx.note(
@@ -1151,7 +1192,7 @@ class Driver:
                     f" connection and covered every output{only}. Every grant for it has"
                     " ended"
                 )
-            if ctx.identity_delegated:
+            if ctx.set_aside:
                 ctx.note(
                     f"{unit} was set aside after a fault, so this stop covered every"
                     f" output{only}. Every grant for it has ended"
@@ -1164,7 +1205,7 @@ class Driver:
 
             def link_failed() -> None:
                 before = dict(report.outputs)
-                stopped_answering(report, ctx.unit)
+                stopped_answering(report, ctx)
                 if report.outputs != before:
                     report.notes.append(self.stop_failed())
 
@@ -1363,6 +1404,7 @@ class Driver:
             identity=identity,
             sentence=cls.untested_sentence,
             instrument=cls.instrument_label,
+            outputs=cls.output_bearing,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:
@@ -1697,6 +1739,7 @@ def _check_framework(cls: type[Driver]) -> None:
     check_hooks(cls, Driver, _HOOKS)
     _check_transport(cls, name)
     _check_identity_sequence(cls, name)
+    _check_from_manual(cls, name)
     if cls.local_key is not None and inherits(cls, Driver, "hand_back"):
         raise TypeError(
             f"{name} has a local_key ({cls.local_key!r}), so it has a remote mode to"
@@ -1767,6 +1810,8 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append(
             f"use StbMode.NONE, not {cls.stb_mode!r}: RS-232 has no status byte"
         )
+    if cls.no_class_requests is not None:
+        problems.append("leave no_class_requests None: RS-232 has no class requests")
     if problems:
         raise TypeError(f"{name} is a serial driver, so it must {'; '.join(problems)}")
 
@@ -1796,6 +1841,39 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     if problems:
         raise TypeError(
             f"{name} declares an identity_sequence, so it must {'; '.join(problems)}"
+        )
+
+
+def _check_from_manual(cls: type[Driver], name: str) -> None:
+    """What a driver with a model from its manual must declare, so that no more goes to
+    one than the manual gives, and as little as possible while nobody is there."""
+    rows = [row for row in cls.models if row.from_manual]
+    if not rows:
+        return
+    problems = []
+    if declared_sequence(cls) != IdentitySequence():
+        problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
+    others = {getattr(row, "profile", None) for row in cls.models if row not in rows}
+    for row in rows:
+        profile = getattr(row, "profile", "")
+        if not PROFILE_NAME.fullmatch(str(profile)):
+            problems.append(
+                f"give {row.idn_model} a profile, by which the catalog cites the manual"
+            )
+        elif profile in others:  # whose records would count for this one
+            problems.append(
+                f"give {row.idn_model} another profile than {profile}, which a model"
+                " that isn't from its manual has"
+            )
+    if cls.transport_kind == "usbtmc" and cls.no_class_requests is None:
+        problems.append("declare no_class_requests, and say why")
+    if cls.reauthorize_on_quarantine:
+        problems.append("leave reauthorize_on_quarantine False")
+    if cls.output_bearing and inherits(cls, Driver, "idle_read"):
+        problems.append("implement idle_read, which is all that start-up asks of it")
+    if problems:
+        raise TypeError(
+            f"{name} has a model from its manual, so it must {'; '.join(problems)}"
         )
 
 
@@ -1965,6 +2043,7 @@ def _model_row(row: object) -> bool:
         and type(row.name_seen) is bool
         and isinstance(row.bench_checked, frozenset)
         and all(map(_idn_field, row.bench_checked))
+        and type(row.from_manual) is bool
     )
 
 
@@ -1993,7 +2072,8 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         (
             "a non-empty tuple of ModelRow, each with idn_maker and idn_model"
             f" {_IDN_FIELD}, pid four hex digits or None, name_seen True or False,"
-            f" and bench_checked a frozenset, each {_IDN_FIELD}"
+            f" bench_checked a frozenset, each {_IDN_FIELD}, and from_manual True or"
+            " False"
         ),
         lambda v: isinstance(v, tuple) and bool(v) and all(map(_model_row, v)),
     ),
@@ -2090,6 +2170,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
             " given or neither"
         ),
         lambda v: v is None or (isinstance(v, IdentitySequence) and _sequence(v)),
+    ),
+    "no_class_requests": (
+        "None or non-empty text: why the instrument gets no USBTMC class request",
+        lambda v: v is None or _words(v),
     ),
     "wiring_keys": (
         (

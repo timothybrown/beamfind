@@ -16,6 +16,8 @@ its page, and the status of its set and of its query form, each one of
 - ``refused: <reason>``: nobody sends it;
 - ``unverified``: a query the catalog requires to be verified on the bench, not yet
   verified (on any profile);
+- for a form that cites its manual's page, that page for each profile. It lets the form
+  go to a model that nobody has confirmed, and to no other;
 - ``-``: the entry has no such form.
 """
 
@@ -29,6 +31,18 @@ from beamfind.config import ConfigError
 
 def form_status(catalog: Catalog, entry: Entry, kind: Literal["set", "query"]) -> str:
     """The status of ``entry``'s set or query form, as the matrix shows it."""
+    form = getattr(entry, kind)
+    status = _status(catalog, entry, kind)
+    if form is None or not form.manual_by_profile:
+        return status
+    cited = "; ".join(
+        f"{profile}: " + ", ".join(f"{text} ({page})" for text, page in pages.items())
+        for profile, pages in sorted(form.manual_by_profile.items())
+    )
+    return f"{status}; from the manual on {cited}"
+
+
+def _status(catalog: Catalog, entry: Entry, kind: Literal["set", "query"]) -> str:
     form = getattr(entry, kind)
     if entry.refused is not None:  # refused as a whole, with or without forms
         return f"refused: {entry.refused}"

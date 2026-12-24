@@ -423,6 +423,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   anything to the instrument. Only the identity check can confirm the model.
 - Set `name_seen` only for a name reported by a real instrument. Start `bench_checked` at `frozenset()`
   until you have evidence for that model.
+- Set `from_manual=True` for a model whose commands you could only take from its manual. See
+  [below](#a-model-from-its-manual).
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
   analog channel count, bandwidth and record lengths.
 - Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
@@ -439,6 +441,48 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - nothing for access to a new USBTMC product ID: `beamfind udev-rule` takes it from the driver's `models`.
   Anyone who has the instrument runs `beamfind doctor` after the update. A serial instrument has no `pid`:
   check the USB IDs of its cable or port, and that the service can open it.
+
+### A model from its manual
+
+A driver can be written for an instrument that nobody on the project owns. `from_manual=True` on its
+row holds it to stricter rules until an instrument's firmware is in the row's `bench_checked`
+(`Identity.unconfirmed`). [The safety guide](guide/safety.md#an-instrument-that-nobody-has-confirmed)
+says what they are for the person at the bench. It's a fact about a model, so a family can have
+confirmed models beside it. For the driver they mean this:
+
+- **Give the new model a catalog of its own.** A form in a shared one has a `verified_on_bench` record of
+  the other model, and can't take the `verified_by_profile` record that confirming this one needs.
+- **Cite the manual for every command, sets included,** in the form's `manual_by_profile`: for the row's
+  `profile`, each text and its page, such as `{"dp800": {"OUTPut:STATe? CH1": "DP800 PG p. 2-63"}}`. Name
+  a query by its exact text, and a set by what comes before its arguments, with each infix filled:
+  `OUTPut1` covers on and off. Nothing else goes out. A `verified_by_profile` record of the same
+  profile counts too, but `verified_on_bench` names no profile, so it doesn't.
+- **Every command that a stop sends must be cited,** its error read too, or the stop fails in the middle.
+  Run each kind of stop in the simulator.
+- **Declare these on the class,** or `check_driver` refuses it: a `profile` on the row,
+  `identity_sequence = IdentitySequence()`, `no_class_requests` with the reason, for USBTMC, and `idle_read`
+  if it has outputs. Leave `reauthorize_on_quarantine` false.
+- **Open a plain `UsbtmcTransport`.** One of your own can't be barred from class requests, so nothing
+  would open it. A family that resyncs its link as it opens, like the AFG2021's, can't take part: give the
+  new model a small class of its own.
+- **Beamfind doesn't call your `recover` or `emergency_off` for it.** After a lost reply the worker opens
+  the connection again for a stop, checks the identity and then runs `make_safe`, your own turn-off or the
+  timer's, with `ctx.identity_delegated` false. `ctx.set_aside` is true then. That goes by
+  `no_class_requests` and the outputs, so it stays once the model is confirmed.
+- **On such a connection every reply has to make sense,** or the stop reports each output as unknown: an
+  output reads on or off, and `SYSTem:ERRor?` answers a number, a comma or space, then the message.
+  Beamfind doesn't look at an error query of another name. No reading there ends a timer.
+- **An output that never reads on or off leaves no way back after a lost reply.** Every stop then reports
+  each output as unknown, a pending timer tries for good, and only `beamfind restart --force` helps. So a
+  bench sheet reads each output on and off first.
+- **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
+  outputs and nothing else.
+
+**To confirm a model,** a person reads a bench report that covers every form the driver sends on that
+profile. Copy those texts into `verified_by_profile`, then add the firmware to `bench_checked`. From then
+on a query needs its bench record: a page in the manual doesn't count any more. So the service doesn't
+start with a query that's cited for a confirmed model's profile and has no record there. It says which.
+Nor does it start if a model that isn't from its manual has the same profile, or if a raw form is cited.
 
 ### Find a serial instrument
 
@@ -629,8 +673,10 @@ entering or leaving current except where the [10 A rules](guide/meter.md#using-t
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
 clear hung a busy scope on the bench, so the class never sends one, and requires
-`stb_mode=StbMode.NONE`. `src/beamfind/app.py` calls the transport's `bar_class_requests` to block
-USBTMC clears and status-byte reads. Tek uses `quarantine_exit="reenumeration"` and
+`stb_mode=StbMode.NONE`. It declares `no_class_requests`, the reason in words, which no family can take
+back. Beamfind then calls the transport's `bar_class_requests` to block USBTMC clears and status-byte
+reads, on every connection and in setup. Another class whose instruments mustn't get them declares the
+same. Tek uses `quarantine_exit="reenumeration"` and
 `reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine
 (`src/beamfind/scope/incident.py`).
 
@@ -701,7 +747,8 @@ flag to false. All shipped catalogs turn it on.
 2. Verify the exact text on the bench before allowing a query. Record the date and firmware in the
    form's `verified_on_bench`. Omit that field for an unverified query so the worker refuses it.
    A set form that returns data must be internal and never ENERGIZE or DESTRUCTIVE; with
-   verification on, it must also be verified.
+   verification on, it must also be verified. A [model from its manual](#a-model-from-its-manual) cites
+   pages instead.
    Simulator replies never count as bench evidence.
 
    For a family with command profiles, use `verified_by_profile` in place of

@@ -314,6 +314,10 @@ def test_raw_form_shape():
         (raw_entry(drop=("internal",)), "a raw form must be internal"),
         (raw_entry(reply="binary"), "a raw form answers nothing"),
         (raw_entry(reply="prompt"), "a raw form answers nothing"),
+        (
+            raw_entry(manual_by_profile={"a": {"SETUP:RESTORE": "PG p. 9"}}),
+            "a raw form can't cite a manual",
+        ),
         # A query needs a reply kind, and a raw form answers nothing.
         (raw_entry(kind="query"), "a raw form answers nothing"),
         (raw_entry(kind="query", reply="none"), "the query needs a reply kind"),
@@ -480,6 +484,15 @@ def test_verification_per_profile_names_exact_rendered_texts():
         entry = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", bad)
         with pytest.raises(ValidationError, match=re.escape(message)):
             catalog_of(entry, queries_require_verification=True)
+    # A manual's page is cited by a query's exact text or by a set's header alone.
+    for text, page, message in (
+        ("HARDCOPY START", "PG p. 9", "what comes before its arguments, 'HARDCOPY'"),
+        ("HARDCOP", "PG p. 9", "cited text 'HARDCOP' isn't a rendering of HARDCOPY"),
+        ("HARDCOPY", "Acme PG", "'Acme PG' isn't a citation"),
+    ):
+        entry = request_entry(manual_by_profile={"a": {text: page}})
+        with pytest.raises(ValidationError, match=re.escape(message)):
+            catalog_of(entry, queries_require_verification=True)
     both = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", RANGE_RECORDS)
     both["query"]["verified_on_bench"] = "run 1"
     with pytest.raises(ValidationError, match="not both"):
@@ -494,9 +507,12 @@ def test_coverage_lists_verification_per_profile():
     COMP? will be (EXPECTED_UNVERIFIED)."""
     from tools.coverage import coverage
 
+    pages = {"a": {"SLOW:READING?": "PG p. 7"}, "b": {"SLOW:READING?": "PG p. 8"}}
     cat = catalog_of(
         per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", RANGE_RECORDS),
         per_profile_entry("compare", "COMP", "COMP?", {"a": {}, "b": {}}),
+        request_entry(manual_by_profile={"a": {"HARDCOPY": "PG p. 9"}}),
+        query_entry(verified_on_bench=None, manual_by_profile=pages),
         queries_require_verification=True,
     )
     rows = {row.split("`")[1]: row for row in coverage(cat).splitlines()[2:]}
@@ -504,6 +520,12 @@ def test_coverage_lists_verification_per_profile():
         "| - | executable (PASSIVE; verified on a: RANGE1?, RANGE2?; b: RANGE1?) |"
     )
     assert rows["COMP?"].endswith("| - | unverified |")
+    # A manual's page is shown beside that, and never makes one verified.
+    assert rows["SLOW:READing?"].endswith(
+        "| - | unverified; from the manual on a: SLOW:READING? (PG p. 7);"
+        " b: SLOW:READING? (PG p. 8) |"
+    )
+    assert "the screen; from the manual on a: HARDCOPY (PG p. 9)" in rows["HARDCopy"]
 
 
 def test_catalog_notes_are_optional_and_short():

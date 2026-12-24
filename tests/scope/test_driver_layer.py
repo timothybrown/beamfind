@@ -274,11 +274,14 @@ def test_a_scope_family_cannot_take_outputs_on():
         check_driver(outputs)
 
 
-def test_class_refuses_a_status_byte_poll():
+@pytest.mark.parametrize(
+    ("attribute", "value"), [("stb_mode", StbMode.POLL), ("no_class_requests", None)]
+)
+def test_class_refuses_a_status_byte_poll(attribute, value):
     """READ_STB is a class control request, as a clear is, and the class sends a
-    scope neither."""
-    polls = type("Polls", (MiniScope,), {"stb_mode": StbMode.POLL})
-    with pytest.raises(TypeError, match="stb_mode"):
+    scope neither. No family can take back what the class declares."""
+    polls = type("Polls", (MiniScope,), {attribute: value})
+    with pytest.raises(TypeError, match=rf"Polls\.{attribute} must"):
         check_driver(polls)
 
 
