@@ -1,5 +1,5 @@
-"""A bench test's report: the commands it gives as evidence, what is blanked in it
-and the link to the form."""
+"""A bench test's report: the commands it gives as evidence, what is blanked in it, the
+link to the form, and the sheet that ``/mcp__beamfind__bench_test`` gives."""
 
 import json
 import re
@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from beamfind import report
+from beamfind.instruments.tek_afg import TekAFGFamily
 from tests.from_manual import acme_bench
 from tests.test_app_swap import from_file
 from tests.test_benchfile import write_bench
@@ -236,6 +237,27 @@ async def test_the_link(tmp_path):
         assert "Report a vulnerability" in out.next
 
 
+async def test_the_prompt_gives_each_instrument_its_sheet(tmp_path, monkeypatch):
+    async with example_bench(tmp_path) as b:
+
+        async def given(**arguments):
+            got = await b.client.get_prompt("bench_test", arguments)
+            return got.messages[0].content.text
+
+        prompts = {p.name: p for p in (await b.client.list_prompts()).prompts}
+        assert [a.name for a in prompts["bench_test"].arguments] == ["instrument"]
+        for unit, sheet in SHEETS.items():
+            said = await given(instrument=unit)
+            assert f"# {sheet.capitalize()} sheet" in said
+            assert "# Bench sheet result" in said and f"`{unit}`" in said
+        for arguments in ({}, {"instrument": "nosuch"}):
+            said = await given(**arguments)
+            assert all(unit in said for unit in SHEETS) and " sheet\n" not in said
+        monkeypatch.setattr(TekAFGFamily, "bench_sheet", None)
+        said = await given(instrument="afg")
+        assert "no bench sheet" in said and "# Generator sheet" not in said
+
+
 def test_the_form_has_every_field_that_the_link_fills():
     form = FORM.read_text(encoding="utf-8")
     found = re.findall(
@@ -244,3 +266,14 @@ def test_the_form_has_every_field_that_the_link_fills():
     assert {i: label for _, i, label in found} == report.FIELDS
     # GitHub fills only text fields from a link.
     assert {kind for kind, *_ in found} <= {"input", "textarea"}
+
+
+async def test_every_tool_that_a_sheet_names_exists(tmp_path):
+    async with example_bench(tmp_path) as b:
+        tools = {spec.name for spec in b.app.registry.specs()}
+    for unit, sheet in SHEETS.items():
+        said = (ROOT / "bench-sheets" / f"{sheet}.md").read_text(encoding="utf-8")
+        said += (ROOT / "bench-sheets" / "result.md").read_text(encoding="utf-8")
+        named = set(re.findall(rf"\b(?:bench|command|{unit})_[a-z_]+(?=[(`])", said))
+        assert f"{unit}_status" in named and "bench_report" in named
+        assert named <= tools

@@ -1,5 +1,7 @@
 """A bench test's report, and the link to the form that's filled in with it.
 
+- **The sheet** comes from ``/mcp__beamfind__bench_test`` (``bench_test``): the bench
+  sheet that the instrument's driver names, with the rules for its result.
 - **The report** comes from ``bench_report``, which only reads: what Claude filled in
   from the sheet, the instrument's model and firmware, and the commands that went to it
   in that time, from the audit log (``_Commands``). It says what's missing from them and
@@ -32,6 +34,7 @@ from beamfind.catalog.model import ArgType, Catalog, Entry, match_pattern
 from beamfind.config import BAUD_RATES
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
+    CATALOG_DIR,
     CallContext,
     Identity,
     ToolError,
@@ -47,6 +50,7 @@ from beamfind.workers import IDN_ENTRY
 if TYPE_CHECKING:
     from beamfind.app import App
 
+SHEETS = CATALOG_DIR.parent / "bench-sheets"
 NEW_ISSUE = "https://github.com/timothybrown/beamfind/issues/new"
 FORM = "bench-sheet-result.yml"
 # The form's fields by ID, in its order, each with its label there.
@@ -611,3 +615,43 @@ def report_tool_specs(app: App) -> list[ToolSpec]:
             targets=lambda args: [],
         )
     ]
+
+
+# The sheet
+
+
+def bench_test(app: App, instrument: str | None) -> str:
+    """What ``/mcp__beamfind__bench_test`` tells Claude: the instrument's sheet and the
+    rules for its result, from this release. Reads the disk."""
+    command = "/mcp__beamfind__bench_test"
+    name = (instrument or "").strip()
+    if not name and len(app.drivers) == 1:
+        [name] = app.drivers
+    if name not in app.drivers:
+        if not app.drivers:
+            return "No instruments are set up yet. Offer /mcp__beamfind__setup."
+        return (
+            "The user wants to run a bench test and hasn't named one of their"
+            f" instruments: {listed(app.drivers, 'or')}. Ask which, and have them type"
+            f" the command with its name, such as `{command} {next(iter(app.drivers))}`."
+        )
+    sheet = app.drivers[name].bench_sheet
+    if sheet is None:
+        return f"There's no bench sheet for {name}'s driver yet. Tell the user."
+    try:
+        said, rules = (
+            (SHEETS / f"{file}.md").read_text(encoding="utf-8")
+            for file in (sheet, "result")
+        )
+    except OSError as e:
+        return (
+            f"The bench sheet for {name} can't be read ({e.strerror}). Tell the user."
+        )
+    began = time.strftime("%H:%M", time.localtime(app.wall()))
+    return (
+        f"Run this bench sheet with the user, on the instrument named `{name}`. It begins"
+        f" now, at {began} by the lab machine's clock. Ask whether they want the short"
+        " version or the whole sheet, then take one step at a time. At the end, fill in"
+        " the form after it and call `bench_report`.\n\n"
+        f"{said}\n\n---\n\n{rules}"
+    )

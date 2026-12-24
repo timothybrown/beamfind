@@ -188,6 +188,7 @@ class OwonOELFamily(LoadDriver):
     vid = None
     catalog_file = "owon_oel.json"
     family_label = "OWON OEL"
+    bench_sheet = "load"
     checked_text = "an OEL1520 on firmware V1.5.0"
     # On the bench (2026-12-21, an OEL1520 on V1.5.0, one try each), current and
     # voltage tripped at their level, in up to half a second. Power held at its level

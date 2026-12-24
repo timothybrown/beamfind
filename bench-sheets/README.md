@@ -32,9 +32,9 @@ Every sheet goes in the same order: read the instrument with nothing connected, 
 ## Run one
 
 1. Open Claude Code and check that `/mcp` shows `beamfind` as connected.
-2. Tell Claude: "Follow `bench-sheets/supply.md` with me on my supply. Do parts 1 to 3." If Claude can't open the files, paste the sheet into the chat, and [result.md](result.md) at the end.
+2. Type `/clear`, then `/mcp__beamfind__bench_test` and the instrument's name, such as `/mcp__beamfind__bench_test supply`. Claude gets the sheet for that instrument from Beamfind.
 3. Answer its questions with what you really see, even when it isn't what you'd expect. "It says 0.98" is better than "yes". Take your time: a timer that runs out while you answer isn't a failure.
-4. At the end, Claude fills in [result.md](result.md) for you to send.
+4. At the end, Claude fills in [result.md](result.md), and Beamfind makes a report of it for you to send.
 
 If Beamfind's tools go missing after a restart, type `/mcp`, reconnect `beamfind`, and carry on.
 
@@ -61,8 +61,14 @@ Then end the sheet, and send what you have.
 
 ## Send the result
 
-1. **Check it for private details.** The issue is public. Remove every serial number, the instrument's and the USB one, and anything about your wiring or workplace that you'd rather not share.
-2. Open a [**Bench sheet result**](https://github.com/timothybrown/beamfind/issues/new?template=bench-sheet-result.yml) issue. Use it whether everything matched or not.
-3. Pick the sheet, enter the model and firmware, say what didn't match, and paste the filled-in form.
+Send it whether everything matched or not. **Beamfind and Claude send nothing: you do.**
+
+1. **Read the report that Claude shows you.** The issue will be public. Beamfind blanks the serial numbers in your bench file and in the instruments' own replies, and the lab machine's and account's names. It can't know what else is private, such as a person's name, your workplace, or the name of another computer. Ask Claude to leave out anything you'd rather not share.
+2. **Then ask for the link.** It opens the form on GitHub, filled in. Opening it already hands its text to GitHub, so read the report first. If Claude says that something didn't fit in the link, copy it from the chat into the field it names.
+3. **Read the form once more, and send it.**
+
+The report includes the commands that Beamfind sent to your instrument, each with a reply. For a model that nobody has confirmed yet, they're what confirms it.
+
+**Without the link,** open a [**Bench sheet result**](https://github.com/timothybrown/beamfind/issues/new?template=bench-sheet-result.yml) issue and fill it in by hand.
 
 **Report a safety problem privately instead,** through [SECURITY.md](../SECURITY.md). That means an output that turned on or changed without your approval, a turn-off that said "off" while the output was still on, or anything unread that was shown as off.

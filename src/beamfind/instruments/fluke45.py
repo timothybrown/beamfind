@@ -321,6 +321,7 @@ class Fluke45Family(MeterDriver):
     vid = None
     catalog_file = "fluke45.json"
     family_label = "Fluke 45 dialect"
+    bench_sheet = "meter"
     instructions_paragraph = (
         "Meter: bench_safe skips the meter. It has no output-off tool. Check the"
         " leads with the user. Never connect both current jacks. Never recall a setup"

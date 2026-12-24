@@ -418,6 +418,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
   leaves it out of the supported models.
 - Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.
+- Set the class's `bench_sheet` to the name of the [bench sheet](bench-sheets/README.md) that suits every
+  model in the table, such as `"supply"`. `/mcp__beamfind__bench_test` gives it to Claude.
 
 **When you add a model to a family Beamfind has,** change these with it:
 
@@ -953,6 +955,20 @@ Seeing the name establishes only `name_seen`. For example, in `KEITHLEY_ROWS` th
 has been seen but its firmware remains unchecked. Add a version to `bench_checked` only after
 bench verification. List every checked model and firmware combination in `checked_text`, or use
 `None` if there are none. The two have to agree, so change them and the notice tests together.
+
+### Confirm a model from a report
+
+A model whose commands come from its manual (`from_manual`) is confirmed on one firmware by a
+[bench sheet result](bench-sheets/README.md) for that model. The report ends with the commands.
+
+1. Read the last line. **Only "Nothing is missing" confirms the model.** If the report says INCOMPLETE,
+   or names what's missing, the commands that went out still count, and the rest need another run.
+2. Check the steps and every error among the commands.
+3. In the catalog, copy each text into `verified_by_profile` under the row's profile, with the issue's
+   number as its record.
+4. Add the report's firmware, exactly as it stands there, to the row's `bench_checked`. Change
+   `checked_text` with it.
+5. Release it. The `unconfirmed` line in people's bench files is then no longer needed.
 
 ## 11. Leave hardware and approvals to the person at the bench
 

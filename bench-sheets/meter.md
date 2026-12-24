@@ -214,4 +214,4 @@ meter_current_path(
 4. **Tell the person what else was on in step 2,** such as REL, MIN MAX, dB, Touch Hold or another trigger type, so they can set it again at the panel. A change of function or the power cycle can clear these.
 5. If Beamfind says the panel was taken back, it can't change settings until the person approves `bench_reclaim(instruments=["meter"])` in its own prompt. Or they can set the meter at the panel.
 6. `meter_status()`: it matches step 2, apart from what the person was told. Then `bench_release(instruments=["meter"])`.
-7. Fill in [result.md](result.md) and give it to the person to send.
+7. Fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.

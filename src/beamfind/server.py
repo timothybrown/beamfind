@@ -65,6 +65,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib.resources import files
 
+import anyio.to_thread
 from mcp import MCPError
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import NotificationOptions, Server
@@ -80,6 +81,7 @@ from mcp_types import (
     ListToolsResult,
     PaginatedRequestParams,
     Prompt,
+    PromptArgument,
     PromptMessage,
     TextContent,
 )
@@ -91,6 +93,7 @@ from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.leases import LeaseHeld
+from beamfind.report import bench_test
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.words import listed
@@ -110,6 +113,18 @@ SETUP_PROMPT = Prompt(
     title="Set up the bench",
     description="Find instruments and add them to the bench with wiring and limits.",
     arguments=[],
+)
+BENCH_TEST_PROMPT = Prompt(
+    name="bench_test",
+    title="Run a bench test",
+    description="Run an instrument's bench sheet with Claude and report the result.",
+    arguments=[
+        PromptArgument(
+            name="instrument",
+            description="The instrument's name in the bench file, such as supply",
+            required=False,
+        )
+    ],
 )
 SETUP_GUIDE = (
     files("beamfind").joinpath("guides", "setup.md").read_text(encoding="utf-8")
@@ -265,15 +280,24 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
     async def list_prompts(
         ctx: ServerRequestContext, params: PaginatedRequestParams | None
     ) -> ListPromptsResult:
-        return ListPromptsResult(prompts=[SETUP_PROMPT])
+        return ListPromptsResult(prompts=[SETUP_PROMPT, BENCH_TEST_PROMPT])
 
     async def get_prompt(
         ctx: ServerRequestContext, params: GetPromptRequestParams
     ) -> GetPromptResult:
-        if params.name != SETUP_PROMPT.name:
+        if params.name == SETUP_PROMPT.name:
+            text = SETUP_GUIDE
+        elif params.name == BENCH_TEST_PROMPT.name:
+            text = await anyio.to_thread.run_sync(
+                bench_test,
+                app,
+                (params.arguments or {}).get("instrument"),
+                limiter=app.disk_read_limiter,
+            )
+        else:
             raise MCPError(INVALID_PARAMS, "unknown prompt")
         return GetPromptResult(
-            messages=[PromptMessage(role="user", content=TextContent(text=SETUP_GUIDE))]
+            messages=[PromptMessage(role="user", content=TextContent(text=text))]
         )
 
     async def list_tools(
