@@ -23,8 +23,9 @@ it can reach the other instruments too. **Don't turn anything on with a new driv
 - **Others could use it too:** [a new family to contribute](#a-new-family-to-contribute).
 
 The instrument has to connect through Linux's `usbtmc` driver or a serial port. For loads, generators,
-scopes and meters, a shared equipment class holds most of the safety rules. Supplies have none yet, so
-a new family of supplies is a bigger job.
+scopes, meters and supplies with a switch for each output, a shared equipment class holds most of the
+safety rules. A supply with one main switch brings its own sequences, so it's a bigger job:
+see [supply families](#supply-families).
 
 ### A new model in a family we support
 
@@ -181,7 +182,7 @@ file's `driver` key and a `catalog_file` naming a JSON file in `catalogs/`. Set 
 from step 10 even if no model has been checked yet.
 For other names the bench file can use, declare a tuple of unique driver names in `aliases` on the family class.
 
-- `src/beamfind/instruments/keithley2230.py` defines `Keithley2230(SupplyLimitsTools, Driver)`,
+- `src/beamfind/instruments/keithley2230.py` defines `Keithley2230(SupplyLimitsTools, MainSwitchSupply)`,
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
@@ -372,6 +373,36 @@ The timer's own turn-off, the turn-off as the service stops and restored timers 
 `tests/test_load_app.py`, and armed turn-ons in `tests/test_load_arming.py`. Both use the OWON load.
 
 Keep tests of literal replies, the transport and the model rows in the family's own suite.
+
+### Supply families
+
+Every supply is a `SupplyDriver` (`src/beamfind/supply/base.py`). It has no sequence of its own. Its
+`check_class` holds each family to the same eight tools and effects, and to the fields of
+`SUPPLY_LIMITS`. A supply with one main switch may leave out a cap it lacks. The separate type's
+sequences need both for now. Subclass one of its two types, by how the outputs are switched:
+
+| | `SeparateSwitchSupply` (`supply/driver.py`) | `MainSwitchSupply` (`supply/main_switch.py`) |
+|---|---|---|
+| **On is** | what the output's own switch reads | the output's live state, which needs the main switch and its enable both on |
+| **An ON lights** | the outputs named, each of which reads off | every enabled output, so the call must name them all |
+| **It is sent** | once for each, with nothing asked in between | once, with every output off before it |
+| **An OFF reaches** | the outputs named, then all of them if one doesn't read off or comes on again | the outputs named, by their own switches, or everything by the main switch, which it also uses when an output named is or may be joined to another. No second round |
+| **The sequences** | the type's. A family gives the commands (`supply/hooks.py`), as `RigolDP800` does | the family's, as in `Keithley2230` |
+
+What holds for both, whoever writes the sequence:
+
+- **A stop asks as little as it can before its OFFs.** The separate type asks nothing. The Keithley
+  obeys no OFF in local mode, so its stop first enters remote and proves it, trying twice. If it
+  can't, no OFF goes out, and the call says so.
+- **Off is what the switches read.** Voltage left on an output that's off is said beside it.
+- **A lower ends grants:** all of them on a supply with separate switches, and on the Keithley those
+  above the new limits.
+- **They share** the limits (`supply/limits.py`), the high-voltage line, the words on leftover voltage
+  and `Driver.own_stop`. The separate type also uses the modules in the next section, all but
+  `cover.py`, and the Keithley `supply/combine.py` for its series and parallel outputs.
+
+Don't set `instrument_label` in `SupplyDriver` or `MainSwitchSupply`: it would change what the
+Keithley's reports call the instrument.
 
 ### Share what the output classes share
 

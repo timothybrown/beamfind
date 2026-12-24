@@ -64,6 +64,7 @@ from beamfind.supply.approval import (
     turn_on_notes,
     turned_on_notes,
 )
+from beamfind.supply.base import TOOLS, SupplyDriver
 from beamfind.supply.high_voltage import (
     crosses,
     high_voltage_refusal,
@@ -126,7 +127,7 @@ def _lines(found: Mapping[str, OutputState], words: Mapping[str, str]) -> list[s
 
 
 @equipment_class
-class SupplyDriver(SupplyHooks, Driver):
+class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     """A bench supply with a switch for each output.
 
     After a lost reply the worker opens the link again for a stop and asks who it is
@@ -134,8 +135,7 @@ class SupplyDriver(SupplyHooks, Driver):
 
     models: ClassVar[tuple[SupplyModelRow, ...]]
     instrument_label = "supply"
-    output_bearing = True
-    quarantine_exit = "safe"
+    switches = "separate"
     limits_model = SUPPLY_LIMITS
 
     timer: TimerBook | None = None
@@ -153,9 +153,6 @@ class SupplyDriver(SupplyHooks, Driver):
 
     @classmethod
     def check_class(cls) -> None:
-        for name in ("output_bearing", "quarantine_exit", "limits_model"):
-            if getattr(cls, name) is not getattr(SupplyDriver, name):
-                raise TypeError(f"a supply keeps the class's {name}")
         if cls.local_key is None or cls.no_class_requests is None:
             raise TypeError(
                 "set local_key, and no_class_requests, since the class has no recovery"
@@ -168,12 +165,14 @@ class SupplyDriver(SupplyHooks, Driver):
         check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, *optional))
         check_kept(
             cls,
-            SupplyDriver,
-            own_methods(SupplyDriver),
+            SeparateSwitchSupply,
+            own_methods(SeparateSwitchSupply),
             "which belongs to the supply class: a family doesn't change it",
         )
-        if tool_effects(cls) != tool_effects(SupplyDriver):
+        if tool_effects(cls) != TOOLS:
             raise TypeError("the supply class declares all supply tools")
+        if cls.limits_model is not SUPPLY_LIMITS:
+            raise TypeError("a separate-switch supply keeps SUPPLY_LIMITS, both caps")
 
     # Limits. A turn-off never reads them.
 

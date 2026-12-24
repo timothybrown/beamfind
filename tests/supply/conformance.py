@@ -26,7 +26,7 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.journal import JournalError
 from beamfind.server import current_session
 from beamfind.sim import kernel
-from beamfind.supply.driver import SupplyDriver
+from beamfind.supply.driver import SeparateSwitchSupply
 from beamfind.workers import Authority, Health, Refused
 from tests.conftest import FakeClock
 from tests.scope.conformance import DeviceTap
@@ -66,7 +66,7 @@ def with_limits(bench, limits):
 
 @dataclass(frozen=True)
 class Adapter:
-    family: type[SupplyDriver]
+    family: type[SeparateSwitchSupply]
     make_sim: Callable  # takes the clock, and what the family's own tests add
     another_model: Callable  # the same, for one whose outputs aren't the bench file's
     not_supported: Callable  # one that the family only knows by name
