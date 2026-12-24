@@ -124,7 +124,7 @@ The probes add a little more. On the bench, D0 trailed the same signal on a chan
 
 ## Decoding GPIB from a digital record
 
-One GPIB conversation has been [decoded on the bench](../INSTRUMENTS.md#what-the-bench-has-shown), but with its lines wired in another order, and these exact steps haven't been run.
+On our bench, a GPIB conversation [has been decoded](../INSTRUMENTS.md#what-the-bench-has-shown), and the state trigger below caught the right bytes, but with the lines wired in another order. These steps with exactly this wiring haven't been run.
 
 **Wire** the probe like this, with its grounds on the bus ground:
 
@@ -212,4 +212,4 @@ The script prints:
 0.000220000 0x0a data, last byte
 ```
 
-Check your first decode against bytes you know were sent, such as the instrument's own address command. The bench has told only D0 and D8 apart, so this is also the first check of the other lines' order. If DAV was already low when the record began, that byte is missed.
+Check your first decode against bytes you know were sent, such as the instrument's own address command. On our bench, the bytes decoded from all sixteen lines were those sent (2026-12-22), so this mostly checks your own wiring. If DAV was already low when the record began, that byte is missed.
