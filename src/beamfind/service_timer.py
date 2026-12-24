@@ -876,9 +876,11 @@ class TimerBook:
             log.error("%s: %s", self.unit, problem)
             return problem
         with self._lock:
-            if self._version == version:
-                self._dirty = False
-        return None
+            self._dirty = self._version != version
+            if not self._dirty:
+                return None
+        # Another writer may have been faster, with more. Its record is the one to keep.
+        return self.write_end_record()
 
     # The App's wake
 
@@ -1193,9 +1195,10 @@ class TimerItem:
     obligation, it turns that channel off, by the emergency route where the
     worker delegated identity. A read of off after an OFF ends the channel's
     obligations; anything else is tried again in ``RETRY_S``, recorded once, here,
-    against its operation and the connection it ran on. Every channel is sent
-    OFF before the end record is written, so no disk wait comes before an OFF. After
-    a failure the worker may run the item again, so ``run_due`` writes it then.
+    against its operation and the connection it ran on. Once every channel was
+    sent OFF, the end record is written. After a failure the worker may run the item
+    again, so ``run_due`` writes it then, and only a channel that the item never reached
+    waits for that.
 
     It is stamped as one sessionless stimulus whatever happens to the OFFs:
     dated as the last OFF's send began, or None if no OFF went out. ``ran`` says
