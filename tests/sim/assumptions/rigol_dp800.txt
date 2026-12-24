@@ -41,12 +41,15 @@ compares a reply with the bare word (DP800 PG p. 4-12), which hints at no line f
 Neither is clearly the harder. Not yet settled on the bench.
 
 Reply time: guess: 0.2 s, the pause that a program in the guide leaves between a query
-and its read (DP800 PG p. 4-17). Commands act at once and need no pause between them,
-which is the easier guess. Not yet settled on the bench.
+and its read (DP800 PG p. 4-17). It tells how things stood when the query came, after
+everything that acts by itself had settled. A timed change can still come while the
+reply is on its way. Commands act at once and need no pause between them, which is the
+easier guess. Not yet settled on the bench.
 
-Unknown commands: they do nothing and queue -113 with the one error text the guide
-prints (DP800 PG p. 2-118). Guess: a query that is refused, for this or any other
-reason, gets no reply. Not yet settled on the bench.
+Unknown commands: the guide prints one error, -113, for a header it can't find (DP800 PG
+p. 2-118). Guess: every command that isn't known gets it and does nothing, and a query
+that is refused, for this or any other reason, gets no reply. Not yet settled on the
+bench.
 
 Left out, so unknown here: :APPLy, *RST and *RCL (DP800 PG pp. 2-9, 2-26, 2-27),
 presets, stored files, the recorder, analyzer and monitor, status registers, key locks,
@@ -203,8 +206,9 @@ which is the easier guess. Not yet settled on the bench.
 On/off sync: it follows the switch of the channels that can track (DP800 PG p. 2-122).
 Guess: without tracking on, both ways, and whatever switched the output: a command, a
 key, a trip, the delayer or a trigger. An ON is copied even if that channel was on, but
-not if a trip blocks it. An OFF is copied only if it was on. Not yet settled on the
-bench.
+not if a trip blocks it. An OFF is copied only if it was on. Copying an OFF at all is
+easier, since a driver that stops one channel gets both. So is this: turning sync on
+with one channel on leaves the other off. Not yet settled on the bench.
 
 Models with no pair: guess: they don't know :SYSTem:ONOFFSync? and :SYSTem:TRACKMode?,
 which the guide describes for models that track (DP800 PG pp. 2-122, 2-126). Not yet
@@ -213,27 +217,30 @@ settled on the bench.
 Delayer: it switches one channel through its groups of a state and a time, for a number
 of cycles or without end (DP800 PG pp. 2-12 to 2-16). Guess: it starts with its first
 group at once. An OFF, a key or a trip doesn't stop it, so its next ON group turns the
-output on again, unless a trip blocks it. Its stop condition isn't modelled (p. 2-17).
-Not yet settled on the bench.
+output on again, unless a trip blocks it. Turning the delayer off leaves the output as
+it is, which is the easier guess. Its stop condition isn't modelled (p. 2-17). Not yet
+settled on the bench.
 
 End of the delayer: it leaves the output on, off or as the last group had it (DP800 PG
-p. 2-13). An end state of ON turns it on. Guess: the delayer then reads OFF. Not yet
-settled on the bench.
+p. 2-13). An end state of ON turns it on. Guess: LAST does so too if the last group was
+ON, even after an OFF during that group. The delayer then reads OFF. Not yet settled on
+the bench.
 
 Timer: it runs its own volts and amps, group by group, while it and the output are both
 on (DP800 PG pp. 2-65, 2-133). The same pages warn that turning it on changes the
-output's state. Guess: it never turns an output on, so nothing shows until the next ON
-brings its levels and not the setpoints. Not yet settled on the bench.
+output's state. Guess: it never turns an output on. That's the easier guess, though it
+hides the timer until the next ON brings its levels and not the setpoints. Not yet
+settled on the bench.
 
 What the timer hides: guess: the setpoint queries go on giving the setpoints, so only a
 reading shows the timer's levels. A setpoint written while it runs is kept for later.
 Its levels can trip the output. Not yet settled on the bench.
 
 Start and end of the timer: it ends with the output off or at the last group (DP800 PG
-p. 2-130). Guess: each ON starts at the first group, though going on from where it was
-is no easier. After its last group, or if it's turned off halfway, the output keeps
-those levels until a setpoint is written or the output goes off. The timer then reads
-OFF. Not yet settled on the bench.
+p. 2-130). Guess: an ON starts at the first group if the output was off, though going on
+from where it was is no easier. After its last group, or if it's turned off halfway, the
+output keeps those levels until a setpoint is written or the output goes off. The timer
+then reads OFF. Not yet settled on the bench.
 
 Timer or delayer: never both on (DP800 PG pp. 2-16, 2-133). Guess: that holds for one
 channel, and the second is refused with -221. Each channel has its own two, and several
@@ -245,28 +252,40 @@ Asking about them: :TIMEr? and :DELAY? speak of the selected channel only (DP800
 
 Trigger inputs: D0 to D3 each turn chosen channels on, off or over when the wire does
 what they wait for (DP800 PG pp. 2-145, 2-147 to 2-149). A model without the A needs the
-trigger option (p. 2-142). Guess: without it the query is unknown and gets no reply. Not
-yet settled on the bench.
+trigger option (p. 2-142). Guess: without it the query is unknown and gets no reply. A
+command that leaves the line out means the selected one, which isn't modelled, so it's
+refused. Not yet settled on the bench.
 
 A trigger level that stays: an input can wait for a high or a low level (DP800 PG p.
 2-149). Guess: while the level is there it goes on acting, so an OFF is undone at once,
 or an ON is. Turning such an input on acts too. A wire with nothing on it counts as low,
-though it may be pulled high. An input that toggles acts once. Not yet settled on the
+though it may be pulled high. If two such inputs disagree, about a channel or about a
+pair in sync, the ON wins. An input that toggles acts once. Not yet settled on the
 bench.
 
-Bus trigger: *TRG after :INITiate, or :INITiate alone, moves the selected channel and
-those coupled with it to their trigger volts and amps, 0 V and 0.1 A from the factory
-(DP800 PG pp. 2-29 to 2-31, 2-85, 2-92). Page 2-31 can mean that it acts on outputs that
-are on, or that it turns them on. Guess: it turns them on. *TRG alone is ignored, with
--211. Not yet settled on the bench.
+Bus trigger: with the source at BUS, as from the factory, *TRG acts after :INITiate and
+a delay. With IMM, :INITiate acts by itself at once (DP800 PG pp. 2-29, 2-30, 2-143,
+2-157, 2-158). :TRIGger:IN:IMMEdiate does what :INITiate does (p. 2-146). It moves the
+selected channel and those coupled with it to their trigger volts and amps, 0 V and 0.1
+A from the factory (pp. 2-31, 2-85, 2-92). Page 2-31 can mean that it acts on outputs
+that are on, or that it turns them on. Guess: it turns them on. The channel is the one
+selected at *TRG. *TRG alone is ignored, with -211. A second trigger before the first
+one's delay is over takes its place without an error. Not yet settled on the bench.
+
+Several things at one moment: guess: they go one after another, the bus trigger first
+and then channel by channel. So an input that toggles both channels of a pair in sync
+ends where it began, only the first of two trips is flagged, and a timer that ends just
+as sync turns its output off starts again at the next ON. Not yet settled on the bench.
 
 Power-up: the outputs come up off. With DEFault every setting but the marked ones is the
 factory's, protection off included. With LAST everything but the outputs' switches comes
 back (DP800 PG pp. 2-123, 5-7 to 5-11). Not yet settled on the bench.
 
-Power-up with LAST: guess: a delayer that was on starts again at its first group and
-turns the output on, with nobody at the panel. So does a trigger level that's there. A
-trip is still there as well. Not yet settled on the bench.
+Power-up with LAST: guess: a delayer that was on starts again at its first group, and
+its ON groups turn the output on with nobody at the panel, unless a trip blocks it. A
+trigger level that's there turns on too. A trip is still there as well. An input that
+toggles does nothing at power-up, even if its level is there, which is the easier guess.
+Not yet settled on the bench.
 
 After any power-up: guess: the error queue is empty and the supply is in local. It
 answers at once, which is the easier guess. Not yet settled on the bench.

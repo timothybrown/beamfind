@@ -35,6 +35,7 @@ OPTIONS = (
 )
 TRIGGER_LINES = ("D0", "D1", "D2", "D3")
 REPLY_DELAY_S = 0.2
+SETTLE_ROUNDS = 8  # more than trips and held inputs ever need
 ERROR_QUEUE_SIZE = 20
 
 # Only the first text is the guide's. The others are SCPI's own.
@@ -177,6 +178,7 @@ class _Bus:
     coupled: tuple[str, ...] = ()
     armed: bool = False
     due: float | None = None
+    targets: tuple[str, ...] = ()  # what it will act on then
 
 
 class _Refused(Exception):
@@ -205,6 +207,7 @@ _COMMANDS = tuple(
         ("*CLS", ("_s_nothing",), None),
         ("*TRG", ("_s_trg",), None),
         (":INITiate[:IMMediate]", ("_s_init",), None),
+        (":TRIGger:IN:IMMEdiate", ("_s_trigger_init",), None),
         (":INSTrument:NSELect", ("_s_select",), ("_q_select",)),
         (
             "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
@@ -365,9 +368,17 @@ class SimRigolDP800:
             yield
             if self._powered:
                 self._origin = "supply"
-                self._trip()
-                self._hold_lines()
-                self._trip()
+                self._settle()
+
+    def _settle(self) -> None:
+        """Let trips and held inputs act until nothing more changes, so that whatever
+        is asked next gets the state that lasts."""
+        for _ in range(SETTLE_ROUNDS):
+            changes = len(self._log)
+            self._trip()
+            self._hold_lines()
+            if len(self._log) == changes:
+                return
 
     def _event(self, kind: str, detail: str = "") -> None:
         self._log.append(SimEvent(self._t, self._origin, kind, detail))
@@ -400,7 +411,7 @@ class SimRigolDP800:
             with self._acting("supply", t):
                 if which == "bus":
                     self._bus.due = None
-                    self._bus_fires()
+                    self._bus_fires(self._bus.targets)
                 else:
                     self._next_group(name, which)
 
@@ -519,6 +530,8 @@ class SimRigolDP800:
         self._set(name, which, False)
         if program.end != "LAST":
             self._switch(name, program.end == "ON")
+        elif which == "delayer":
+            self._switch(name, program.steps[-1][0])
 
     # --- Triggers ---------------------------------------------------------------
 
@@ -543,17 +556,26 @@ class SimRigolDP800:
                 self._line_acts(line)
 
     def _hold_lines(self) -> None:
-        """A level that is still there goes on switching what it controls."""
+        """A level that is still there goes on switching what it controls. If two
+        inputs disagree about a channel, or with sync about a pair, the ON wins."""
+        held: dict[str, bool] = {}
         for name, line in self._lines.items():
             if self._level_met(name) and line.response != "ALTER":
-                on = line.response == "ON"
                 for channel in line.channels:
-                    if self._channels[channel].output != on:
-                        self._switch(channel, on)
+                    held[channel] = held.get(channel, False) or line.response == "ON"
+        pair = self._row.pair if self.sync else ()
+        if any(held.get(channel) for channel in pair):
+            held = {name: on for name, on in held.items() if on or name not in pair}
+        for channel, on in held.items():
+            if self._channels[channel].output != on:
+                self._switch(channel, on)
 
-    def _bus_fires(self) -> None:
+    def _bus_targets(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((self.selected, *self._bus.coupled)))
+
+    def _bus_fires(self, targets: tuple[str, ...]) -> None:
         """Every triggered channel takes its trigger levels and comes on."""
-        for name in dict.fromkeys((self.selected, *self._bus.coupled)):
+        for name in targets:
             volts, amps = self._channels[name].trigger_levels
             self._set(name, "amps", amps)
             self._set_volts(name, volts)
@@ -876,10 +898,15 @@ class SimRigolDP800:
         self._end(args)
         return "ON" if getattr(self._channels[self.selected], which) else "OFF"
 
-    def _line_name(self, args: list[str]) -> str:
+    def _needs_trigger_option(self) -> None:
         if "DP8-TRIGGER" not in self.options:
             raise _Refused(-113)
-        return args.pop(0) if args and args[0] in TRIGGER_LINES else "D0"
+
+    def _line_name(self, args: list[str]) -> str:
+        self._needs_trigger_option()
+        if not args or args[0] not in TRIGGER_LINES:
+            raise _Refused(-224)
+        return args.pop(0)
 
     def _s_line(self, args: list[str]) -> None:
         name = self._line_name(args)
@@ -890,10 +917,14 @@ class SimRigolDP800:
         self._end(args)
         return f"{name},{'ON' if self._lines[name].enabled else 'OFF'}"
 
+    def _s_trigger_init(self, args: list[str]) -> None:
+        self._needs_trigger_option()
+        self._s_init(args)
+
     def _s_init(self, args: list[str]) -> None:
         self._end(args)
         if self._bus.immediate:
-            self._bus_fires()
+            self._bus_fires(self._bus_targets())
         else:
             self._bus.armed = True
 
@@ -902,6 +933,7 @@ class SimRigolDP800:
         if not self._bus.armed:
             raise _Refused(-211)
         self._bus.armed = False
+        self._bus.targets = self._bus_targets()
         self._bus.due = self._t + self._bus.delay_s
 
     # --- The panel, the wires and the power switch --------------------------------

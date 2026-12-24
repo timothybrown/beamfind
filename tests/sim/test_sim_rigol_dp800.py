@@ -198,9 +198,10 @@ def test_a_trip_blocks_an_on_until_it_is_cleared(which, source, level, over):
     assert supply.on() == ["CH3"] and supply.ask(tripped) == "YES"
     assert supply.changes("output")[-1] == ("supply", "CH1", False)
     # Neither an ON, a key nor turning the protection off gets past it.
+    assert supply.ask(f"{protection}? CH1") == "ON"
     supply.send(":OUTP CH1,ON", f"{protection} CH1,OFF", ":OUTP CH1,ON")
     supply.sim.panel_output_key("CH1")
-    assert supply.on() == ["CH3"]
+    assert supply.on() == ["CH3"] and supply.ask(f"{protection}? CH1") == "OFF"
 
     # With the cause still there, the spelling that also turns on is refused and the
     # other lets the output trip again.
@@ -290,6 +291,8 @@ def test_a_delayer_and_a_timer_go_on_by_themselves(end, ends_on):
     supply.send(":DELAY ON")
     clock.sleep(1.5)
     assert supply.on() == ["CH1"]
+    if ends_on:
+        supply.send(":OUTP CH1,OFF")  # halfway through the last group
     clock.sleep(10)
     assert supply.on() == ["CH1"] * ends_on and supply.ask(":DELAY?") == "OFF"
 
@@ -329,6 +332,8 @@ def test_a_trigger_input_switches_an_output(kind, response, wire, expected):
         "D1", True, channels=("CH2", "CH3"), type=kind, response=response
     )
     assert supply.ask(":TRIG:IN? D1") == "D1,ON"
+    for unnamed in (":TRIG:IN?", ":TRIG:IN OFF"):
+        assert supply.error_after(unnamed) == BAD_VALUE
     for high, reads in zip(wire, expected, strict=True):
         sim.drive_line("D1", high)
         assert supply.on() == (["CH2", "CH3"] if reads else [])
@@ -348,10 +353,20 @@ def test_a_trigger_input_switches_an_output(kind, response, wire, expected):
     # The bus trigger moves the levels, and turns the outputs on.
     sim.set_bus_trigger("CH3", "2", "0.2", delay_s=3, coupled=("CH3",))
     assert supply.error_after("*TRG") == '-211,"Trigger ignored"'
-    supply.send(":INIT", "*TRG")
+    supply.send(":INIT" if kind == "RISE" else ":TRIG:IN:IMME", "*TRG", ":INST:NSEL 2")
     assert supply.on() == []
     supply.clock.sleep(3)
     assert supply.on() == ["CH1", "CH3"] and supply.ask(":SOUR3:VOLT?") == "2.00"
+
+    # CH1 is held on. An OFF brings CH2 on with it, which trips and takes CH1 along.
+    supply.send(":SOUR2:VOLT 2", ":OUTP:OVP:VAL CH2,1", ":OUTP:OVP CH2,ON")
+    sim.panel_set_trigger_input("D2", True, type="LOW", response="ON")
+    sim.panel_set_pair(sync=True)
+    supply.write(":OUTP CH1,OFF")
+    assert [sim.channel(name).output for name in sim.names] == [True, False, True]
+    assert supply.ask(":OUTP? CH1") == "ON"
+    sim.panel_set_trigger_input("D3", True, type="LOW", response="OFF")
+    assert supply.ask(":OUTP? CH1") == "ON"  # the two disagree
 
 
 @pytest.mark.parametrize(
