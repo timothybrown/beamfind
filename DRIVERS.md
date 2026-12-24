@@ -379,7 +379,8 @@ The generator and load classes use four shared modules. Use them for a new class
 
 - **`src/beamfind/output/readings.py`** keeps what each output last read, on the instrument's
   `UnitState`. Pass `store` the fresh readings after every read, with `whole=True` if one that isn't
-  among them is no longer known. `not_off` and `not_idle` answer the checks before a removal and a
+  among them is no longer known, and always on the first read after someone may have used the panel:
+  a reading that's kept gets the new time. `not_off` and `not_idle` answer the checks before a removal and a
   restart. The class adds its own words, and says who turned an output on.
 - **`src/beamfind/service_timer.py`** turns an output off at a deadline, retries until it reads off
   and restores pending timers after a restart. Return `TimerHooks` from `service_timer()`, with

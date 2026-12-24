@@ -23,7 +23,9 @@ def store(
 ) -> dict[str, str]:
     """Store fresh readings as the snapshot, each with its ``details``. With ``whole``,
     every output not in ``readings`` becomes unknown; otherwise it keeps its last
-    reading on this connection. One that is off leaves ``turned_on_by``.
+    reading on this connection, under the new time. So the first read once the panel
+    may have been used must be of every output, or ``whole``: an off from before would
+    pass for one read since. One that is off leaves ``turned_on_by``.
 
     Returns the timer's operation for each output that is on with one pending. The
     class decides whether it goes before an operation already in ``turned_on_by``."""
