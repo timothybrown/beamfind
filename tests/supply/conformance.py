@@ -338,24 +338,26 @@ async def only_an_output_that_reads_off_is_set(r):
 @check
 async def no_value_gets_past_a_limit(r):
     a = r.adapter
-    for output, asked, sent in (
-        ("CH1", 30.0, "30"),  # "none" is the rating, though 32 V can be set
-        ("CH1", 30.0004, None),
-        ("CH1", 31.0, None),
-        ("CH2", 12.005, "12.005"),
-        ("CH2", 12.0059, None),  # rounded down it would pass
-        ("CH3", 1.2349, "1.234"),
-        ("CH3", 5.001, None),  # above its rating, though the bench file allows 9 V
-        ("CH3", -1.0, None),
+    for output, quantity, asked, sent in (
+        ("CH1", "volts", 30.0, "30"),  # "none" is the rating, though 32 V can be set
+        ("CH1", "volts", 30.0004, None),
+        ("CH1", "volts", 31.0, None),
+        ("CH2", "volts", 12.005, "12.005"),
+        ("CH2", "volts", 12.0059, None),  # rounded down it would pass
+        ("CH3", "volts", 1.2349, "1.234"),
+        ("CH3", "volts", 5.001, None),  # above its rating, though 9 V is allowed
+        ("CH3", "volts", -1.0, None),
+        ("CH1", "amps", 2.0, "2"),
+        ("CH1", "amps", 2.5, None),  # within its rating
     ):
-        volts = f"{fill(a.volts, output)} "
-        found = await r.call("psu_configure", output=output, volts=asked)
+        command = fill({"volts": a.volts, "amps": a.amps}[quantity], output)
+        found = await r.call("psu_configure", output=output, **{quantity: asked})
         assert found.error is (sent is None), (asked, found.text)
         assert [t for t in found.sent if t.startswith(":SOUR") and "?" not in t] == (
-            [] if sent is None else [volts + sent]
+            [] if sent is None else [f"{command} {sent}"]
         )
         if sent is not None:
-            assert found.data["volts"] == float(sent)
+            assert found.data[quantity] == float(sent)
             assert ("from 1.2349 to 1.234" in found.text) == (asked == 1.2349)
 
 
