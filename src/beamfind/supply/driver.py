@@ -98,7 +98,6 @@ from beamfind.supply.types import (
     StatusArgs,
     SupplyLimitsResult,
     SupplyStatus,
-    Trip,
 )
 from beamfind.supply.voltage import voltage_line, voltage_unread
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
@@ -814,41 +813,23 @@ class SupplyDriver(SupplyHooks, Driver):
             raise
 
     def _set_shutoffs(self, ctx: SequenceContext, one: Ready, cleared: list) -> None:
-        """Set what has to change and read it back. Only then clear what has tripped, as
-        the cause should be gone by then (DP800 PG p. 2-55)."""
-        output, now, then = one.output, one.trips, one.after
-        kept = {q: trip._replace(tripped=now[q].tripped) for q, trip in then.items()}
-        if kept != now:
-            with self._energizing(ctx):
-                for quantity, trip in kept.items():
-                    if trip != now[quantity]:
-                        self.write_trip(ctx, output, quantity, trip.level)
-            self._check_trips(ctx, output, kept)
-        if then != kept:
-            with self._energizing(ctx), ctx.optional_io(cleared):
-                for quantity, trip in then.items():
-                    if trip != kept[quantity]:
+        """Set what has to change, and only then clear what has tripped: the cause should
+        be gone first (DP800 PG p. 2-55). The last look reads both back."""
+        output = one.output
+        with self._energizing(ctx):
+            for quantity, trip in one.after.items():
+                if trip[:2] != one.trips[quantity][:2]:
+                    self.write_trip(ctx, output, quantity, trip.level)
+            with ctx.optional_io(cleared):
+                for quantity, trip in one.trips.items():
+                    if trip.tripped:
                         self.clear_trip(ctx, output, quantity)
-            self._check_trips(ctx, output, then)
-
-    def _check_trips(
-        self, ctx: SequenceContext, output: str, wanted: Mapping[Quantity, Trip]
-    ) -> None:
-        held = self.read_trips(ctx, output)
-        self._refuse_unread(output, *chain(*held.values()))
-        for quantity, trip in wanted.items():
-            if held[quantity] != trip:
-                raise ToolError(
-                    f"{output}'s {SHUTOFFS[quantity][0]} reads"
-                    f" {reads(quantity, held[quantity])}. It should be"
-                    f" {reads(quantity, trip)}."
-                )
 
     def _switch_on(
         self, ctx: SequenceContext, change: ApprovedChange, found: Sequence[Ready]
     ) -> OutputOnResult | FailedRaise:
-        """After the commit: the shutoffs, one more look at each output, then the ONs
-        with nothing asked in between.
+        """After the commit: the shutoffs, one look at everything that was approved, then
+        the ONs with nothing asked in between.
 
         ``failed`` drops the timers, so it's only for a call that sent neither an ON nor
         a clear: that a clear leaves the output off is one sentence in a manual."""
@@ -858,15 +839,15 @@ class SupplyDriver(SupplyHooks, Driver):
             for one in found:
                 self._set_shutoffs(ctx, one, cleared)
             for one in found:
-                live = self._read_one(ctx, one.output)
-                held = live, *self.read_setpoints(ctx, one.output)
-                self._refuse_unread(one.output, *held)
-                if held != ("off", one.volts, one.amps):
-                    raise ToolError(
-                        f"{one.output} isn't off and set as approved any more."
-                    )
+                now = [f"reads {self._read_one(ctx, one.output)}"]
+                held = self._read_ready(ctx, one.output)
+                now += held.unlike(replace(one, trips=one.after))
+                if now != ["reads off"]:
+                    what = f"{one.output} isn't as you approved it. It {listed(now)}."
+                    raise ToolError(what)
             stopped = change.stop_line(*TIMER_GONE)
             if not stopped:
+                self._withdraw(ctx)  # or an off would count if the link goes now
                 with self._energizing(ctx), ctx.optional_io(sent):
                     self.send_on(ctx, outputs)
         except NOT_SENT as error:

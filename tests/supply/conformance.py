@@ -1058,51 +1058,52 @@ async def nothing_that_can_energize_goes_out_before_the_commit(r):
 
 @check(limits=CAPPED)
 async def only_what_was_approved_goes_on(r):
-    a = r.adapter
-    level = fill(a.trips["volts"][0])
+    a, intent = r.adapter, r.app.journal.intent
+    shutoff = partial(a.shutoff, r.sim, "CH1")
 
-    def set_volts():
-        a.set(r.sim, "CH1", 5.2, 0.5)
+    def at_commit(change):
+        """Have this happen once the first look is over and nothing has been sent."""
 
-    def fuse():
-        a.shutoff(r.sim, "CH1", "volts", on=True, level=5.3)
+        def commit(*what, **how):
+            intent(*what, **how)
+            change()
+
+        r.app.journal.intent = commit
 
     changes = {
-        "volts": (set_volts, "CH1 at 5.2 V, 0.5 A"),
+        "volts": (lambda: a.set(r.sim, "CH1", 5.2, 0.5), "CH1 at 5.2 V, 0.5 A"),
         "amps": (lambda: a.set(r.sim, "CH1", 5, 0.4), "CH1 at 5 V, 0.4 A"),
-        "a shutoff": (fuse, "stays at 5.3 V, set at the supply"),
+        "a tighter shutoff": (
+            lambda: shutoff("volts", on=True, level=5.3),
+            "stays at 5.3 V, set at the supply",
+        ),
+        "a shutoff that's gone": (
+            lambda: shutoff("amps", on=False),
+            "shutoff goes from off to 1 A",
+        ),
         "tripped": (lambda: a.trip(r.sim), "has tripped"),
         "its key": (lambda: a.key(r.sim, "CH1"), "CH1 reads on"),
     }
     for name, (change, said) in changes.items():
-        for late in (False, True):  # before the call, or once it has committed
+        for late in (False, True):
             await r.stop()
-            for quantity in a.trips:
-                a.shutoff(r.sim, "CH1", quantity, on=False)
             r.set_up()
             r.sim.panel_clear_trip("CH1")
+            for quantity, level in (("volts", 5.5), ("amps", 1)):  # nothing to write
+                shutoff(quantity, on=True, level=level)
             given = await r.propose("CH1")
-            if late:
-                once = [change]
-                r.tap.after = lambda text, once=once: (
-                    text.startswith(level) and once and once.pop()()
-                )
-            else:
-                change()
+            at_commit(change) if late else change()
             found = await r.call("psu_output_on", **given)
-            r.tap.after = None
-            assert found.error and fill(a.on) not in found.sent, (name, found.text)
+            r.app.journal.intent = intent
+            assert found.error and not r.sets(found.sent), (name, found.text)
             if late:
-                assert "Nothing was turned on" in found.text, found.text
+                assert "CH1 isn't as you approved it" in found.text, found.text
                 assert r.outcome() == "failed" and not r.timed()
             else:
-                assert said in found.text and not r.sets(found.sent), found.text
+                assert said in found.text, found.text
             live = {o: "on" if on else "off" for o, on in r.live().items()}
             assert (await r.bench())["outputs"]["CH1"] in (live["CH1"], "unknown")
     await r.stop()
-    a.shutoff(r.sim, "CH1", "volts", on=False)
-    r.set_up()
-    r.sim.panel_clear_trip("CH1")
     given = await r.propose("CH1")
     for other in (
         {"timer_s": 600.0},
@@ -1114,15 +1115,12 @@ async def only_what_was_approved_goes_on(r):
         assert found.error and "word for word" in found.text, found.text
         assert not r.sets(found.sent)
     # Its time runs out before the ON, or nothing would turn it off any more.
-    for change in (lambda: r.clock.sleep(60), r.driver.timer.stopped):
-        given = await r.propose("CH1")
-        once = [change]
-        r.tap.after = lambda text, once=once: (
-            text.startswith(level) and once and once.pop()()
-        )
+    for change in (lambda: r.clock.sleep(30), r.driver.timer.stopped):
+        given = await r.propose("CH1", timer_s=30.0)
+        at_commit(change)
         found = await r.call("psu_output_on", **given)
-        assert found.error and fill(a.on) not in found.sent, found.text
-        a.shutoff(r.sim, "CH1", "volts", on=False)
+        r.app.journal.intent = intent
+        assert found.error and not r.sets(found.sent), found.text
 
 
 @check(limits=CAPPED)
@@ -1240,6 +1238,15 @@ async def an_output_is_on_only_if_it_reads_on(r):
         r.set_up()
         a.no_load(r.sim)
         r.sim.panel_clear_trip("CH1")
+    # USB goes right after an ON with no timer. Nothing may call that idle.
+    given = await r.propose("CH1", timer_s="none")
+    r.lose_link_after(fill(a.on))
+    assert (await r.call("psu_output_on", **given)).error and r.live()["CH1"]
+    r.tap.after = None
+    assert "CH1" in r.state.maybe_on
+    assert not (await daemon.idle_answer(r.app, drain=False))["idle"]
+    r.sim.gone = False
+    await r.stop()
     # The answer that would say so never comes.
     await r.call("psu_status")
     given = await r.propose("CH1")
@@ -1316,7 +1323,7 @@ async def its_own_shutoffs_are_set_before_an_on_and_never_loosened(r):
         assert (fill(a.on) in found.sent) is (lost is None)
         for quantity in ("volts", "amps"):
             if lost is not None:
-                assert r.outcome() == "failed" and "should be" in found.text
+                assert r.outcome() == "failed" and "isn't as you" in found.text
                 a.shutoff(r.sim, "CH1", quantity, on=False, level=3)
     assert r.sets(found.sent) == all_of_it
     # Right already, so nothing is written.
@@ -1349,7 +1356,7 @@ async def a_trip_is_cleared_only_if_the_prompt_said_so(r):
         r.tap.drop = lambda text: text == clear
         found = await r.call("psu_output_on", **given)
         r.tap.drop = None
-        assert found.error and "tripped" in found.text, found.text
+        assert found.error and "5.5 V, on, tripped" in found.text, found.text
         assert fill(a.on) not in found.sent and clear in found.sent
 
         found = await r.turn_on("CH1")

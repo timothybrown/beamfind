@@ -58,6 +58,17 @@ class Ready:
             found[quantity] = Trip(*(now[:2] if stays else (cap, "on")), False)
         return found
 
+    def unlike(self, wanted: Ready) -> list[str]:
+        """What of this isn't as ``wanted``."""
+        found = []
+        if (self.volts, self.amps) != (wanted.volts, wanted.amps):
+            found.append(f"is set {at(self.volts, self.amps)}")
+        for quantity, trip in self.trips.items():
+            if trip != wanted.trips[quantity]:
+                name = SHUTOFFS[quantity][0]
+                found.append(f"has its {name} at {reads(quantity, trip)}")
+        return found
+
     def check_shutoffs(self, rated: Rated, keys: str) -> None:
         """Refuse volts that aren't a step below the over-voltage shutoff, or either
         value if it isn't a step below what the bench file asks a shutoff for. An
