@@ -11,7 +11,6 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from functools import partial
 from types import SimpleNamespace
 
 from beamfind import app as app_module
@@ -123,6 +122,14 @@ class Rig:
         """Answer this query with other text, or with its own for None."""
         changed = None if reply is None else lambda _: reply.encode("ascii") + b"\n"
         self.tap.rewrite = lambda text: changed if text == query else None
+
+    def lose_link_after(self, message):
+        """Pull the cable as soon as this has gone out."""
+
+        def pull(text):
+            self.sim.gone = self.sim.gone or text == message
+
+        self.tap.after = pull
 
     def stop_after(self, query, tool="psu_output_off", **arguments):
         """Ask for a stop as soon as this query has gone out. Returns a list that gets
@@ -264,6 +271,13 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
         live = (await r.bench())["outputs"]
         assert live["CH1"] == found["CH1"]["output"]
         r.answer(None, None)
+    # What read on still counts if the link goes before the last output is read.
+    await r.stop()
+    r.on("CH1")
+    r.lose_link_after(fill(a.volts) + "?")
+    assert (await r.call("psu_status")).error
+    answer = await daemon.idle_answer(r.app, drain=False)
+    assert "CH1 last read on" in str(answer), answer
 
 
 @check
@@ -391,6 +405,11 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         assert found.sent[: len(on)] == [fill(a.off, output) for output in on]
         assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off")
         assert not any(r.live().values())
+    # However many errors wait, a stop takes one, and says it.
+    r.answer(a.errors, '-113,"Undefined header"')
+    found = await r.stop()
+    assert found.sent.count(a.errors) == 1 and "Undefined header" in found.text
+    r.answer(None, None)
     # Voltage left on an output doesn't make it on, and it's said.
     a.leave_volts(r.sim, "CH3", 3.7)
     for tool in ("psu_output_off", "psu_status"):
@@ -420,28 +439,14 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         assert ("CH1 reads on" in found.text) == (lost == 2)
         await r.stop()
 
-    # The link goes in the middle. What read on before that still counts, and what read
-    # off before a later OFF doesn't.
-    def lose(text, last):
-        r.sim.gone = r.sim.gone or text == last
-
+    # If the link goes in a second round of OFFs, what read off in the first doesn't count.
     r.on("CH1", "CH2")
-    r.tap.after = partial(lose, last=a.volts.format(n=1) + "?")
-    assert (await r.call("psu_status")).error
-    assert r.state.maybe_on == {"CH1"}
-    answer = await daemon.idle_answer(r.app, drain=False)
-    assert "CH1 last read on" in str(answer), answer
-    r.tap.after, r.sim.gone = None, False
     await r.call("psu_status")
-    assert r.state.maybe_on == {"CH1", "CH2"}
     a.key(r.sim, "CH2")
     r.tap.drop = lambda text: text == fill(a.off)
-    r.tap.after = partial(lose, last=fill(a.off, "CH3"))
+    r.lose_link_after(fill(a.off, "CH3"))
     assert (await r.call("psu_output_off", channels=["CH1"])).error
     assert r.state.maybe_on == {"CH1", "CH2"}
-    r.tap.after = r.tap.drop = None
-    r.sim.gone = False
-    await r.stop()
 
 
 @check
@@ -470,6 +475,7 @@ async def every_stop_goes_past_a_hold_a_drain_and_a_fault(r):
         found = await r.call(stop, who=1)
         assert not found.error and not any(r.live().values())
         assert a.identify in found.sent and r.state.health is Health.OK
+        assert fill(a.measure) not in found.sent  # it does no more than it must
         # Nothing gives the panel back on that connection yet, so it says how.
         assert "Press" in found.text and a.is_remote(r.sim)
         await r.call("bench_release", instruments=["psu"])
@@ -567,7 +573,12 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
             # Set the connection up, so that only the earlier loss is a reason not to ask.
             r.tap.drop = None
             assert not (await r.call("psu_status")).error
-            r.tap.drop = lambda text, lost=lost: text == lost
+            first = [fill(a.off)]  # nor does CH1 take its first OFF
+
+            def drop(text, lost=lost, first=first):
+                return text == lost or (text in first and first.pop() == text)
+
+            r.tap.drop = drop
             r.on("CH1", "CH3")
             found = await r.stop()
             assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off"), found.text
