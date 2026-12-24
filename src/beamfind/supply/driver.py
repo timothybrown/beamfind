@@ -188,6 +188,13 @@ class SupplyDriver(SupplyHooks, Driver):
         ctx.skip_error_collection()
         ctx.record_remote("local")
 
+    def _give_back(self, ctx: SequenceContext) -> None:
+        """End a sequence with the panel back, held or not, unless a turn-off waits. A
+        panel that may be in remote makes bench_status call every output unknown."""
+        ctx.skip_error_collection()
+        if self._set_up == ctx.unit.generation and not ctx.turn_off_waiting:
+            self.hand_back(ctx)
+
     def _in_remote(self) -> str:
         return (
             f"{self.unit.name} may still be in remote. Press {self.local_key} there to"
@@ -223,7 +230,7 @@ class SupplyDriver(SupplyHooks, Driver):
             with suppress(TurnOffFirst), ctx.optional_io([]):
                 for text in [*self.collect_errors(ctx), *self._doubt()]:
                     ctx.note(text)
-        ctx.skip_error_collection()
+        self._give_back(ctx)
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         found = []
@@ -283,13 +290,9 @@ class SupplyDriver(SupplyHooks, Driver):
         return self._idle_snapshot
 
     def _idle_snapshot(self, ctx: SequenceContext) -> dict | None:
-        """The outputs and nothing else. An error in the list waits for a call. The
-        panel goes back at once: the worker's own hand-back would come while the check
-        before a restart looks whether anything still runs."""
+        """The outputs and nothing else. An error in the list waits for a call."""
         snapshot = None if ctx.turn_off_waiting else self.snapshot(ctx)
-        if snapshot and self._set_up == ctx.unit.generation:
-            self.hand_back(ctx)
-        ctx.skip_error_collection()
+        self._give_back(ctx)
         return snapshot
 
     def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
@@ -334,9 +337,9 @@ class SupplyDriver(SupplyHooks, Driver):
                 if full and self._odd is None:
                     self._unanswered = False
         except TurnOffFirst:
-            raise self._gave_way("status") from None
-        finally:
             ctx.skip_error_collection()
+            raise self._gave_way("status") from None
+        self._give_back(ctx)
         left = {
             output: line
             for output, found in outputs.items()

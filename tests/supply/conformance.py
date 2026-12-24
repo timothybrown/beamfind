@@ -282,17 +282,22 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
 
 @check
 async def the_panel_is_given_back_last(r):
+    """Also while a session holds the supply, as it does after a write. Until then
+    bench_status calls every output unknown."""
     a = r.adapter
-    for name, arguments in (
+    calls = (
         ("psu_status", {}),
         ("command_query", {"instrument": "psu", "command": fill(a.state)}),
         ("psu_output_off", {}),
         ("bench_safe", {}),
-    ):
+    )
+    write = "psu_configure", {"output": "CH1", "volts": 1.0}
+    for name, arguments in (*calls, write, *calls):
         found = await r.call(name, **arguments)
         assert not found.error, found.text
         assert found.sent[-1] == a.local and found.sent.count(a.local) == 1
         assert not a.is_remote(r.sim), name
+        assert (await r.bench())["outputs"] == dict.fromkeys(OUTPUTS, "off"), name
 
 
 # Writing
