@@ -94,11 +94,13 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limit_changes import (
+    CheckedRaise,
     FailedRaise,
     complete_policies,
+    lower_limits,
     lower_policies,
-    prepare_limits,
-    yield_to_turn_off,
+    raise_limits,
+    settled,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.output import readings as output_readings
@@ -107,7 +109,6 @@ from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.words import listed
 from beamfind.workers import (
-    Cancelled,
     Health,
     Refused,
     SequenceContext,
@@ -1937,11 +1938,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         except OSError as error:
             raise self._link_error(error, "the turn-on") from error
-        if isinstance(result, FailedRaise):
-            for note in result.notes:
-                result.error.add_note(note)
-            raise result.error
-        return result
+        return settled(result)
 
     # Live writes
 
@@ -2413,11 +2410,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         except OSError as error:
             raise self._link_error(error, "the live change") from error
-        if isinstance(result, FailedRaise):
-            for note in result.notes:
-                result.error.add_note(note)
-            raise result.error
-        return result
+        return settled(result)
 
     def _checked_change(
         self, call: CallContext, change: SignalChange
@@ -2575,57 +2568,35 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
     ) -> LimitsResult:
-        yield_to_turn_off(ctx)
-        call.app.check_writable_bench()
         unit = self.unit.name
         row = self._configured_row(self.unit)
-        before, after = self._lower_policies(args.limits)
-        change = format_change(row, unit, before, after)
-        for ch, policy in after.items():
-            output = self.output_now(ctx, ch)
-            if output == "off":
-                continue
-            bounds = resolve_limits(row, policy)
-            current = self._channel(ctx, ch, output=output)
-            if current.peaks is None:
-                raise ToolError(
-                    f"{ch} output is {output} and its peaks are unknown. {change}",
-                    next_step=f"Check {unit}_status. Use {unit}_configure with an "
-                    "empty change to restore the declared load and Vpp display, "
-                    "even while the output is on.",
-                )
-            if not current.within(row, bounds.limits):
-                raise ToolError(
-                    f"{ch} output is {output} and its peaks are outside the proposed "
-                    f"range. {change}",
-                    next_step=f"Turn it off with {unit}_output_off or narrow its levels "
-                    f"first with {unit}_configure while off.",
-                )
-        yield_to_turn_off(ctx)
-        pending = prepare_limits(call, unit, "limits_lower", before, after, change)
-        yield_to_turn_off(ctx)
-        op_id = ctx.record_change("limits_lower", pending.record())
-        outcome = {"file": "unchanged"}
-        status = "unknown"
-        try:
-            ctx.check_cancelled()
-            result = pending.publish(
-                ctx,
-                call,
-                op_id,
-                outcome,
-                revoke="limits lowered",
-                result=LimitsResult,
-            )
-            status = "done"
-            return result
-        except (Cancelled, ToolError) as e:
-            if outcome["file"] == "unchanged":
-                status = "failed"
-            outcome["reason"] = str(e)
-            raise
-        finally:
-            ctx.record_outcome(op_id, status, outcome)
+
+        def read() -> tuple[LimitTables, LimitTables, str]:
+            before, after = self._lower_policies(args.limits)
+            change = format_change(row, unit, before, after)
+            for ch, policy in after.items():
+                output = self.output_now(ctx, ch)
+                if output == "off":
+                    continue
+                bounds = resolve_limits(row, policy)
+                current = self._channel(ctx, ch, output=output)
+                if current.peaks is None:
+                    raise ToolError(
+                        f"{ch} output is {output} and its peaks are unknown. {change}",
+                        next_step=f"Check {unit}_status. Use {unit}_configure with an "
+                        "empty change to restore the declared load and Vpp display, "
+                        "even while the output is on.",
+                    )
+                if not current.within(row, bounds.limits):
+                    raise ToolError(
+                        f"{ch} output is {output} and its peaks are outside the proposed "
+                        f"range. {change}",
+                        next_step=f"Turn it off with {unit}_output_off or narrow its levels "
+                        f"first with {unit}_configure while off.",
+                    )
+            return before, after, change
+
+        return lower_limits(ctx, call, read, result=LimitsResult)
 
     @tool(
         name="limits_lower",
@@ -2665,66 +2636,41 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def _raise(
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> LimitsResult | FailedRaise:
-        app, unit = call.app, self.unit.name
-        yield_to_turn_off(ctx)
-        app.check_writable_bench()
-        before = self._complete_policies(args.before)
-        after = self._complete_policies(args.after)
-        # Refuse stale or unapproved requests before preparing a file. The
-        # commit gate runs the same checks on both sides of the synced intent.
-        app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
-        change = format_change(self._configured_row(self.unit), unit, before, after)
-        if problem := checked_text_problem(
-            [args.change],
-            [change],
-            mismatch=f"Copy the change line exactly from {unit}_status. Expected {change}",
-        ):
-            raise ToolError(problem)
-        load_changed = any(before[ch]["load"] != after[ch]["load"] for ch in before)
-        if load_changed:
-            self._check_load_change(self._read_outputs(ctx))
-        yield_to_turn_off(ctx)
-        pending = prepare_limits(call, unit, "limits_raise", before, after, change)
+        unit = self.unit.name
 
-        def recheck() -> str | None:
-            self._recheck_identity(ctx)
-            outputs = self._read_outputs(ctx)
-            if before != {ch: self.policy(ch) for ch in self.unit.limits}:
-                return (
-                    f"Current limits for {unit} {' '.join(self.limit_lines())}."
-                    " The limits changed while Beamfind was checking this call."
-                    f" Read {unit}_status with the proposed settings again."
-                )
+        def check(before: LimitTables, after: LimitTables) -> CheckedRaise:
+            change = format_change(self._configured_row(self.unit), unit, before, after)
+            if problem := checked_text_problem(
+                [args.change],
+                [change],
+                mismatch=f"Copy the change line exactly from {unit}_status. Expected {change}",
+            ):
+                raise ToolError(problem)
+            load_changed = any(before[ch]["load"] != after[ch]["load"] for ch in before)
             if load_changed:
-                self._check_load_change(outputs)
-            return None
+                self._check_load_change(self._read_outputs(ctx))
 
-        cleared = tuple(app.hand_raised.get(unit, ()))
-        yield_to_turn_off(ctx)
-        op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
-        outcome = {"file": "unchanged"}
-        try:
-            result = pending.publish(
-                ctx,
-                call,
-                op_id,
-                outcome,
-                revoke="load changed" if load_changed else None,
-                result=LimitsResult,
+            def recheck() -> str | None:
+                self._recheck_identity(ctx)
+                outputs = self._read_outputs(ctx)
+                if before != {ch: self.policy(ch) for ch in self.unit.limits}:
+                    return (
+                        f"Current limits for {unit} {' '.join(self.limit_lines())}."
+                        " The limits changed while Beamfind was checking this call."
+                        f" Read {unit}_status with the proposed settings again."
+                    )
+                if load_changed:
+                    self._check_load_change(outputs)
+                return None
+
+            return CheckedRaise(
+                change, recheck, "load changed" if load_changed else None
             )
-        except ToolError as e:
-            outcome["reason"] = str(e)
-            ctx.set_outcome(
-                "failed" if outcome["file"] == "unchanged" else "unknown", outcome
-            )
-            return FailedRaise(e)
-        ctx.set_outcome("done", outcome)
-        for line in cleared:
-            ctx.note(
-                f"This raise cleared the notice '{line}'. "
-                "Beamfind recorded the new limits as its own."
-            )
-        return result
+
+        tables = args.before, args.after
+        return raise_limits(
+            self, ctx, call, tables, LIMITS_WORDS, check, result=LimitsResult
+        )
 
     @tool(
         name="limits_raise",
@@ -2750,8 +2696,4 @@ class GeneratorDriver(GeneratorHooks, Driver):
             writes=True,
             deadline_s=30,
         )
-        if isinstance(result, FailedRaise):
-            for note in result.notes:
-                result.error.add_note(note)
-            raise result.error
-        return result
+        return settled(result)

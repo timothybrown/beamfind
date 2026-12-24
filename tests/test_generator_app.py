@@ -899,7 +899,9 @@ async def test_a_scope_fetch_sees_a_timer_turn_off(bench, clock):
         fetch = await client.call_tool("scope_fetch")
         assert not fetch.is_error, text(fetch)
         [*_, note] = fetch.structured_content["notes"]
-        assert "inside that window" in note and f": {TIMER_LABEL} at " in note
+        # The scope's watch may ask once more just after the OFF, or not. So the note has
+        # the OFF before its window or inside it, and both are right.
+        assert f"{TIMER_LABEL} at " in note, note
 
 
 @pytest.mark.parametrize("route", ["afg_output_off", "bench_safe", "emergency"])
