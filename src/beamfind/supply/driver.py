@@ -6,9 +6,10 @@ covers every output or leaves the others unknown, and off is only what read off.
 
 import time
 from collections.abc import Callable, Mapping
-from contextlib import suppress
+from contextlib import AbstractContextManager, suppress
 from decimal import Decimal
-from typing import ClassVar
+from pathlib import Path
+from typing import Any, ClassVar
 
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
@@ -31,6 +32,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.limits import ChannelPolicy, LimitsError
 from beamfind.output import readings as output_readings
+from beamfind.service_timer import OffMark, TimerBook, TimerHooks
 from beamfind.supply.hooks import SupplyHooks
 from beamfind.supply.limits import (
     SUPPLY_LIMITS,
@@ -78,6 +80,7 @@ class SupplyDriver(SupplyHooks, Driver):
     quarantine_exit = "safe"
     limits_model = SUPPLY_LIMITS
 
+    timer: TimerBook | None = None
     # The model identified last. It outlives the connection: the limits go by it.
     row: SupplyModelRow | None = None
     # The connection ``on_connect`` ran on. Before that, nothing gives the panel back.
@@ -263,9 +266,11 @@ class SupplyDriver(SupplyHooks, Driver):
         voltages: Mapping[str, str] | None = None,
     ) -> None:
         """Store fresh readings, and what to say of the voltage on those that are off."""
-        output_readings.store(
-            ctx.unit, self.unit.limits, readings, None, time.time(), whole=True
+        timed = output_readings.store(
+            ctx.unit, self.unit.limits, readings, self.timer, time.time(), whole=True
         )
+        # A new connection forgets what turned an output on. Its timer doesn't.
+        ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, **timed}
         if voltages:
             ctx.unit.snapshot = {**ctx.unit.snapshot, "voltage_lines": dict(voltages)}
 
@@ -315,6 +320,8 @@ class SupplyDriver(SupplyHooks, Driver):
             if live == "off":
                 found += ", but its key may have been pressed since"
             reasons.append(f"{unit} {output} {found}: {way}")
+        if self.timer is not None:
+            reasons.extend(self.timer.busy_reasons())
         return reasons
 
     @tool(name="status", title="Supply status", effect=Effect.PASSIVE)
@@ -362,6 +369,7 @@ class SupplyDriver(SupplyHooks, Driver):
             serial=identity.serial,
             notices=[*ctx.unit.notices, *self.limit_notices(), *frozen],
             outputs=outputs,
+            timers={o: view for o in outputs if (view := self.timer.view(o))},
             movers=movers,
             setup=setup,
             errors=errors,
@@ -475,15 +483,86 @@ class SupplyDriver(SupplyHooks, Driver):
                 next_step=f"Turn it off with {self.unit.name}_output_off first.",
             )
 
+    # The service timer
+
+    def service_timer(self) -> TimerHooks:
+        """A stop of the service ends a timer early: nothing would turn the output off
+        after that."""
+        return TimerHooks(
+            new_book=self._new_timer,
+            turn_off=self._timer_off,
+            clean_stop=self._clean_stop,
+        )
+
+    def _new_timer(
+        self, unit: str, state_dir: Path, *, state: UnitState, **given: Any
+    ) -> TimerBook:
+        """The supply's timer book, kept as ``timer``. ``given`` is what the App gives
+        every book alike."""
+        self.timer = TimerBook(
+            unit,
+            self.unit.instrument_serial,
+            self.unit.limits,
+            state_dir,
+            instrument=self.instrument_label,
+            off_tool=f"{unit}_output_off",
+            on_update=lambda: output_readings.refresh_timers(state, self.timer),
+            **given,
+        )
+        return self.timer
+
+    def _timer_off(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        *,
+        emergency: bool,
+        sending: Callable[[], AbstractContextManager[None]],
+    ) -> OutputState:
+        """The timer's own turn-off (``ChannelTurnOff``). It is no other in an emergency:
+        the worker has opened the link again by then."""
+        return self._turn_off(ctx, [channel], sending).outputs[channel]
+
+    def _clean_stop(self, ctx: SequenceContext) -> bool:
+        """Turn off what has a timer pending. An output on without one was left on by
+        choice, or turned on at the panel."""
+        timed = [o for o in self.unit.limits if self.timer.pending_op(o) is not None]
+        if timed:
+            self._turn_off(ctx, timed)
+        return bool(timed)
+
     # Turning off. Nothing refuses it.
 
-    def _turn_off(self, ctx: SequenceContext, named: list[str]) -> SafeReport:
+    def _turn_off(
+        self,
+        ctx: SequenceContext,
+        named: list[str],
+        sending: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> SafeReport:
         """Every turn-off, bench_safe's too. The OFFs go out before anything is asked,
-        and the last reading of the outputs, after everything else, is the verdict."""
+        and the last reading of the outputs, after everything else, is the verdict. A
+        timer pending as an output's last OFF went out ends if that reads it off, and only
+        then does the disk hear of it: a stop that starts again must not wait for that.
+
+        ``sending`` marks each OFF of the timer's own stop, whose item ends the timer
+        itself. That stop asks no more than it must, since another output's may wait."""
         everything, stopped = list(self.unit.limits), named
         notes: list[str] = []
+        marks: dict[str, OffMark] = {}
+
+        def send_off(outputs: list[str]) -> dict[str, OutputState]:
+            self._withdraw(ctx)
+            if sending is not None:
+                with sending():
+                    self.send_off(ctx, outputs)
+            else:
+                if self.timer is not None:
+                    marks.update({o: self.timer.before_off(o) for o in outputs})
+                self.send_off(ctx, outputs)
+            return self._read_outputs(ctx)
+
         with self.write_sequence(ctx, turning_off=True):
-            readings = self._send_off(ctx, named)
+            readings = send_off(named)
             if left := [output for output in named if readings[output] != "off"]:
                 # One output can hold another on.
                 others = [output for output in everything if output not in named]
@@ -491,14 +570,14 @@ class SupplyDriver(SupplyHooks, Driver):
                     f"{listed(left)} didn't read off after the first OFF, so every"
                     f" output got another{f', {listed(others)} too' if others else ''}."
                 )
-                readings, stopped = self._send_off(ctx, everything), everything
+                readings, stopped = send_off(everything), everything
             stopped = [output for output in stopped if readings[output] == "off"]
-            voltages = self._look_further(ctx, readings, notes)
+            voltages = {} if sending else self._look_further(ctx, readings, notes)
             if back := [output for output in stopped if readings[output] == "on"]:
                 notes.append(
                     f"{listed(back)} came on again after its OFF. All got one more."
                 )
-                readings = self._send_off(ctx, everything)
+                readings = send_off(everything)
                 voltages |= {output: voltage_unread(output) for output in back}
             voltages = {o: s for o, s in voltages.items() if readings[o] == "off"}
         if self._odd is not None:
@@ -510,6 +589,11 @@ class SupplyDriver(SupplyHooks, Driver):
         elif all(live == "off" for live in readings.values()):
             ctx.unit.off_verified = True
         self._record(ctx, readings, voltages)
+        for output, mark in marks.items():
+            if readings[output] == "off":
+                self.timer.verified_off(output, mark)
+        if marks and (problem := self.timer.write_end_record()):
+            notes.append(problem)
         if self._in_remote() in ctx.unit.notices:
             notes.append(self._in_remote())
         return SafeReport(
@@ -519,13 +603,6 @@ class SupplyDriver(SupplyHooks, Driver):
             cannot_switch=list(self.fixed_outputs().values()),
             notes=[*notes, *voltages.values()],
         )
-
-    def _send_off(
-        self, ctx: SequenceContext, outputs: list[str]
-    ) -> dict[str, OutputState]:
-        self._withdraw(ctx)
-        self.send_off(ctx, outputs)
-        return self._read_outputs(ctx)
 
     def _look_further(
         self, ctx: SequenceContext, readings: dict[str, OutputState], notes: list[str]

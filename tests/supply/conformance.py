@@ -22,7 +22,15 @@ from beamfind.workers import Authority, Health
 from tests.conftest import FakeClock
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
-from tests.test_server import connected, new_session, running, settle, text
+from tests.test_server import (
+    connected,
+    idle,
+    new_session,
+    running,
+    settle,
+    text,
+    wait_for,
+)
 
 OUTPUTS = ("CH1", "CH2", "CH3")
 
@@ -120,6 +128,28 @@ class Rig:
 
     def live(self):
         return {output: self.sim.channel(output).output for output in OUTPUTS}
+
+    def arm(self, seconds, *outputs):
+        """Give these a timer, as an approved turn-on that's done leaves it."""
+        book = self.driver.timer
+        op_id = f"op-{seconds}-{outputs}"
+        book.begin(op_id, book.plan(outputs, seconds))
+        book.settle(op_id, "done")
+
+    def timed(self):
+        return [o for o in OUTPUTS if self.driver.timer.pending_op(o) is not None]
+
+    async def wait(self, seconds):
+        """Let this much time pass, and what comes due with it finish. Returns what went
+        over the wire."""
+        mark, book = len(self.sent), self.driver.timer
+        self.clock.sleep(seconds)
+        book._changed()  # the timer's loop looks at the clock again
+        now = self.clock.now
+        await wait_for(
+            lambda: idle(self.app) and not (book.next_wake() or now + 1) <= now
+        )
+        return self.sent[mark:]
 
     def answer(self, query, reply):
         """Answer this query with other text, or with its own for None."""
@@ -659,3 +689,108 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         assert not (await r.call(tool, **arguments)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])
+
+
+# The timer
+
+
+@check
+async def a_timer_turns_its_output_off_and_stays_until_it_reads_off(r):
+    a = r.adapter
+    r.on(*OUTPUTS)
+    await r.call("psu_status")
+    r.arm(60, "CH1", "CH2")
+    assert (await r.bench())["no_timer"] == ["CH3"]
+    assert await r.wait(59) == []
+    assert [*(await r.call("psu_status")).data["timers"]] == ["CH1", "CH2"]
+    psu = await r.bench()
+    assert psu["no_timer"] == psu["found_on"] == ["CH3"]
+    # Two that came on together go off together, with nothing asked but the outputs.
+    rest = *r.all(a.state), a.local
+    assert await r.wait(1) == [fill(a.off), *rest, fill(a.off, "CH2"), *rest]
+    assert r.live() == {"CH1": False, "CH2": False, "CH3": True} and not r.timed()
+
+    a.key(r.sim, "CH3")
+    r.on("CH1")
+    r.arm(60, "CH1")
+    r.tap.drop = lambda text: text == fill(a.off)
+    await r.wait(60)
+    assert r.live()["CH1"] and r.timed() == ["CH1"]
+    psu = await r.bench()
+    assert "psu CH1 was due to turn off" in str(psu["notices"]), psu
+    assert "psu CH1's timer was due" in str(
+        await daemon.idle_answer(r.app, drain=False)
+    )
+    r.tap.drop = None
+    await r.wait(10)
+    assert not r.live()["CH1"] and not r.timed()
+
+
+@check
+async def a_stop_of_the_service_turns_off_what_has_a_timer(r):
+    a = r.adapter
+    await r.call("psu_status")
+    r.on("CH1", "CH2")
+    r.arm(600, "CH1")
+    r.arm("none", "CH2")
+    stopped = await r.app.stop(30)
+    assert stopped, r.app.unfinished
+    assert r.live() == {"CH1": False, "CH2": True, "CH3": False} and not r.timed()
+    a.key(r.sim, "CH2")
+
+
+@check
+async def a_stop_ends_the_timer_of_what_reads_off_and_no_other(r):
+    a = r.adapter
+    await r.call("psu_status")
+    off = fill(a.off)
+    for lost in (0, 1, 9):  # how many of its OFFs CH1 doesn't take
+        r.on("CH1", "CH2")
+        r.arm(600, "CH1", "CH2")
+        left = [off] * lost
+        r.tap.drop = lambda text, left=left: text in left and bool(left.pop())
+        found = await r.stop(*(["CH1"] if lost else []))
+        on = [output for output, live in r.live().items() if live]
+        assert r.timed() == on == (["CH1"] if lost == 9 else []), (lost, found.text)
+        r.tap.drop = None
+        await r.stop()
+        assert not r.timed()
+    # It read off at first and then came on again, and takes no OFF after that.
+    r.on("CH1")
+    r.arm(600, "CH1")
+    a.ends_on(r.sim)
+    seen = []
+    r.tap.drop = lambda text: text == off and bool(seen.append(1) or len(seen) > 1)
+    found = await r.stop("CH1")
+    assert found.data["outputs"]["CH1"] == "on" and r.timed() == ["CH1"], found.text
+    r.tap.drop = None
+    await r.stop()
+
+
+@check
+async def a_stop_writes_to_disk_only_after_its_last_off(r):
+    """Also if it has to start again on a new connection."""
+    a, book = r.adapter, r.driver.timer
+    written, write = [], book._write
+    book._write = lambda *what: written.append(len(r.sent)) or write(*what)
+    for again in (False, True):
+        await r.call("psu_status")
+        r.on("CH1", "CH2")
+        r.arm(600, "CH1", "CH2")
+        # CH2 doesn't take its first OFF, or somebody pulls the cable and puts it back.
+        lost, pulled = [fill(a.off, "CH2")] * (not again), [fill(a.measure)] * again
+        r.tap.drop = lambda text, lost=lost: text in lost and bool(lost.pop())
+
+        def pull(text, pulled=pulled):
+            if text in pulled:
+                r.sim.gone = bool(pulled.pop())
+                r.sim.gone = False
+
+        r.tap.after = pull
+        written.clear()
+        found = await r.stop()
+        assert ("on a new connection" in found.text) is again, found.text
+        assert not r.timed() and not any(r.live().values())
+        last = max(i for i, text in enumerate(r.sent) if text.endswith(",OFF"))
+        assert found.sent.count(fill(a.off)) == 2
+        assert len(written) == 1 and written[0] > last + len(OUTPUTS), (again, written)

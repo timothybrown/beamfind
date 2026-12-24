@@ -56,6 +56,9 @@ class SupplyStatus(ToolResult):
     serial: str
     notices: list[str]
     outputs: dict[str, OutputStatus]
+    timers: dict[str, dict] = Field(
+        description="When Beamfind tries to turn an output off, for each with a timer"
+    )
     movers: list[str] | None = Field(
         description="What is on, or couldn't be read, and can change an output by itself"
     )
