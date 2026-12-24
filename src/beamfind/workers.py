@@ -2953,6 +2953,8 @@ class InstrumentWorker:
                     and (item.authority is not HAND_BACK or ctx._sent)
                 )
                 collected = self._collect_errors(ctx, error) if collect else None
+                if collect:  # an answer to that read may show a link out of step too
+                    ctx._end_stop()
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
         finally:
             ctx._closed = True

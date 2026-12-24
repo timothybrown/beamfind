@@ -345,6 +345,9 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
         start_timer(timer, "later", 607, channels=("CH2",))
         recovered = []
         monkeypatch.setattr(b.driver, "recover", lambda ctx, e: recovered.append(e))
+        if stop == "bench_safe" and link == "garbles the errors":
+            # Some drivers leave the errors to the worker, which reads them afterwards.
+            monkeypatch.setattr(b.driver, "end_write", b.driver.leave_write)
         await loses_a_reply(b, link)
         if stop == "timer":
             if link == "fails as its time runs out":  # it tries again, its time anew
