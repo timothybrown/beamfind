@@ -102,6 +102,7 @@ from beamfind.limit_changes import (
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.output import readings as output_readings
+from beamfind.output.approved import ApprovedChange
 from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.words import listed
@@ -1356,12 +1357,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             return f"{error.what} {error.next_step}"
         return None
 
-    def _plan(
-        self, book: TimerBook, channels: list[str], timer_s: float | str
-    ) -> TimerPlan:
+    def _plan(self, channels: list[str], timer_s: float | str) -> TimerPlan:
         """The commit's timer, refused once the timer loop has stopped."""
         try:
-            return book.plan(channels, timer_s)
+            return self.timer.plan(channels, timer_s)
         except TimerStopped:
             raise self._timer_stopped() from None
 
@@ -1776,13 +1775,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         signal, check the envelope and the server's text, commit, record the
         timer and the unknown state, then send ON and read it back. Nothing the
         call asks for is sent before the commit."""
-        book = self._book()
         row = self._configured_row(self.unit)
         unit = self.unit.name
         channels = list(args.channels)
-        op_id: str | None = None
-        status = "unknown"
-        try:
+        with ApprovedChange(ctx, self._book()) as change:
             with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
                 currents: dict[str, ChannelStatus] = {}
                 for channel in channels:
@@ -1841,7 +1837,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 assert identity is not None
                 # The one clock reading: the obligation's deadline, the cover's
                 # and the stop line before ON.
-                plan = self._plan(book, channels, args.timer_s)
+                plan = self._plan(channels, args.timer_s)
                 detail = {
                     "channels": channels,
                     "envelope": {
@@ -1852,65 +1848,43 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     "expect": expect,
                     "timer_s": args.timer_s,
                     "serial": identity.serial,
-                    **plan.detail(),
                 }
                 values = {
                     ch: LevelRange(high=e.high, low=e.low)
                     for ch, e in envelopes.items()
                 }
-                op_id = ctx.commit(
-                    Effect.ENERGIZE, detail, values, timer_s=args.timer_s
-                )
-                book.begin(op_id, plan)
+                change.commit(plan, detail, values)
                 # Until read on, each channel is unknown.
                 self._record(ctx, dict.fromkeys(channels, "unknown"))
                 sent = []
-                stop = ""
                 for channel in channels:
-                    # The stop line: the deadline, and a timer loop that has
-                    # stopped since the plan, checked again before each ON.
-                    if book.expired(plan):
-                        stop = "the timer's deadline passed"
-                    elif book.is_stopped():
-                        stop = "the service timer stopped"
-                    if stop:
+                    if stop := change.stop_line(
+                        "the timer's deadline passed", "the service timer stopped"
+                    ):
                         break
                     self._send_on(ctx, channel)
                     sent.append(channel)
                 if not sent:
-                    status = "failed"
                     reason = f"{stop} before ON was sent"
-                    ctx.set_outcome("failed", {"reason": reason})
+                    change.outcome("failed", {"reason": reason})
                     return FailedRaise(
                         ToolError(
                             f"{reason.capitalize()}, so nothing was turned on.",
                             unit=unit,
                             next_step=self._timer_stopped().next_step
-                            if book.is_stopped()
+                            if self.timer.is_stopped()
                             else f"{unit}_preview_output_on proposes a new call.",
                         )
                     )
                 readings = {ch: self.output_now(ctx, ch) for ch in channels}
                 on = [ch for ch in channels if readings[ch] == "on"]
                 status = "done" if on == channels else "unknown"
-                ctx.set_outcome(status, {"outputs": readings})
-                grant_id = (
-                    ctx.authority.grant_id if ctx.authority.route == "arming" else None
-                )
+                change.outcome(status, {"outputs": readings})
                 for channel in on:
-                    self._covers()[channel] = Cover(
-                        channel=channel,
-                        session=ctx.authority.session,
-                        op_id=op_id,
-                        generation=ctx.unit.generation,
-                        safe_epoch=ctx.safe_epoch,
-                        deadline=plan.deadline,
-                        envelope=envelopes[channel],
-                        grant_id=grant_id,
-                    )
+                    self._covers()[channel] = change.cover(channel, envelopes[channel])
                 ctx.unit.turned_on_by = {
                     **ctx.unit.turned_on_by,
-                    **dict.fromkeys(on, op_id),
+                    **dict.fromkeys(on, change.op_id),
                 }
                 for channel in channels:
                     if channel not in sent:
@@ -1920,21 +1894,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
                             f"{channel} reads {readings[channel]} after ON;"
                             f" {self.stop_failed()}"
                         )
-                result = OutputOnResult(
-                    op_id=op_id,
+                return OutputOnResult(
+                    op_id=change.op_id,
                     outputs=readings,
                     envelope=args.envelope,
                     timer_s=args.timer_s,
                     deadline=clock_text(plan.deadline_wall),
                     notes=list(found),
                 )
-            return result
-        except BaseException:
-            status = "failed" if ctx.unsent else "unknown"  # as the worker journals it
-            raise
-        finally:
-            if op_id is not None:
-                book.settle(op_id, status)
 
     @tool(
         name="output_on",
@@ -2341,7 +2308,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._check_errors(ctx)
                 identity = ctx.unit.identity
                 assert identity is not None
-                plan = self._plan(book, [channel], args.timer_s)
+                plan = self._plan([channel], args.timer_s)
                 detail = {
                     "channels": [channel],
                     "before": text,

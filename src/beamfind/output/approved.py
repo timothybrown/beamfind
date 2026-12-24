@@ -1,0 +1,65 @@
+"""The frame of an approved change: a turn-on, or a live change that asks first."""
+
+from typing import Self
+
+from beamfind.cover import Cover
+from beamfind.effects import Effect
+from beamfind.service_timer import TimerBook, TimerPlan
+from beamfind.workers import SequenceContext, Status
+
+
+class ApprovedChange:
+    """One such call, opened around its write sequence. As it closes, whatever happened,
+    it settles the timer once, with what the worker journals."""
+
+    def __init__(self, ctx: SequenceContext, timer: TimerBook | None) -> None:
+        self.ctx, self.timer = ctx, timer
+        self.op_id: str | None = None
+        self.status: Status = "unknown"
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, _: object, error: BaseException | None, __: object) -> None:
+        if error is not None:
+            self.status = "failed" if self.ctx.unsent else "unknown"
+        if self.op_id is not None:
+            self.timer.settle(self.op_id, self.status)
+
+    def commit(self, plan: TimerPlan, detail: dict, values: dict) -> None:
+        """Commit, then start the timer, with nothing sent between. ``plan`` is made last
+        before this, on every output that the change makes live: that can be more than the
+        call named. Each needs its final values, since the gate judges only those."""
+        if missing := [name for name in plan.channels if name not in values]:
+            raise ValueError(f"no final values for {', '.join(missing)}")
+        self.plan = plan
+        self.op_id = self.ctx.commit(
+            Effect.ENERGIZE, {**detail, **plan.detail()}, values, timer_s=plan.timer_s
+        )
+        self.timer.begin(self.op_id, plan)
+
+    def stop_line(self, passed: str, stopped: str, wait_s: float = 0.0) -> str:
+        """Asked right before each ON or live write: ``passed`` if the deadline is no more
+        than ``wait_s`` away, ``stopped`` if the timer loop has, else empty."""
+        if self.timer.expired(self.plan, wait_s):
+            return passed
+        return stopped if self.timer.is_stopped() else ""
+
+    def outcome(self, status: Status, detail: dict) -> None:
+        self.status = status
+        self.ctx.set_outcome(status, detail)
+
+    def cover[Envelope](self, channel: str, envelope: Envelope) -> Cover[Envelope]:
+        """The cover to leave on ``channel``. Its count of stops is the call's own, so a
+        stop accepted since the call was made ends it."""
+        by, unit = self.ctx.authority, self.ctx.unit
+        return Cover(
+            channel=channel,
+            session=by.session,
+            op_id=self.op_id,
+            generation=unit.generation,
+            safe_epoch=self.ctx.safe_epoch,
+            deadline=self.plan.deadline,
+            envelope=envelope,
+            grant_id=by.grant_id if by.route == "arming" else None,
+        )

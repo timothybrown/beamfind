@@ -585,10 +585,7 @@ _GEN_AFG_TESTS = "tests/instruments/test_tek_afg.py"
 _GEN_COVER_ENDS = (
     f"{_GEN_AFG_TESTS}::test_a_cover_ends_on_any_stop_or_a_reconnect_alone"
 )
-_GEN_COMMIT = (
-    "                op_id = ctx.commit(\n"
-    "                    Effect.ENERGIZE, detail, values, timer_s=args.timer_s\n"
-)
+_GEN_COMMIT = "                change.commit(plan, detail, values)\n"
 _GEN_SEND_ON = (
     "        if ctx.op_id is None:\n"
     '            raise Refused("The output is turned on only after the call\'s commit.")\n'
