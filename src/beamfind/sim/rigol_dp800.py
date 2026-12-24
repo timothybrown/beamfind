@@ -3,8 +3,8 @@
 No DP800 has been on the bench. Each behaviour here is either what Rigol's DP800
 Programming Guide (PGH03109-1110) or DP800 User's Guide (UGH04109-1110) says or a guess,
 and where they are silent or contradict themselves the guess is the one that's harder
-for a driver, unless its entry says otherwise. ``SIM_ASSUMPTIONS`` is the list of them, each with its page, in
-``tests/sim/assumptions/rigol_dp800.txt``.
+for a driver, unless its entry says otherwise. ``SIM_ASSUMPTIONS`` is the list of them,
+each with its page, in ``tests/sim/assumptions/rigol_dp800.txt``.
 
 ``SimRigolDP800`` is a DP832, DP822 or DP821, each with or without the A. The DP831,
 DP811 and DP813 answer ``*IDN?`` and nothing else.
