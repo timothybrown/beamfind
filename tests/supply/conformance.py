@@ -1,0 +1,322 @@
+"""Run a supply family's contract through the service: its tools, a real worker and a
+simulated supply on the family's own link.
+
+The adapter supplies the simulator and what goes over the wire. The bench file names the
+supply psu, with outputs CH1, CH2 and CH3. They start off, at 0 V."""
+
+import asyncio
+import time
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+from beamfind import app as app_module
+from beamfind import daemon, setup_tools
+from beamfind.instruments.loader import load_drivers
+from beamfind.supply.driver import SupplyDriver
+from beamfind.workers import Health
+from tests.conftest import FakeClock
+from tests.scope.conformance import DeviceTap
+from tests.test_benchfile import write_bench
+from tests.test_server import connected, new_session, running, settle, text
+
+OUTPUTS = ("CH1", "CH2", "CH3")
+
+
+@dataclass(frozen=True)
+class Adapter:
+    family: type[SupplyDriver]
+    make_sim: Callable  # takes the clock, and what the family's own tests add
+    another_model: Callable  # the same, for one whose outputs aren't the bench file's
+    not_supported: Callable  # one that the family only knows by name
+    bench: str
+    identify: str
+    connected: tuple[str, ...]  # what is read once per connection, before the outputs
+    state: str  # each with {ch} for the output, or {n} for its number
+    off: str
+    volts: str
+    amps: str
+    measure: str
+    regulation: str
+    errors: str
+    local: str
+    key: Callable  # press an output's own key
+    is_remote: Callable
+
+
+def fill(text: str, output: str = "CH1") -> str:
+    return text.format(ch=output, n=output[2:])
+
+
+class Rig:
+    def __init__(self, adapter, app, sim, tap, clock, clients):
+        self.adapter, self.app, self.sim, self.tap = adapter, app, sim, tap
+        self.clock, self.clients = clock, clients
+        self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
+        self.state = self.worker.state
+
+    @property
+    def sent(self):
+        return self.tap.received
+
+    def all(self, text):
+        return [fill(text, output) for output in OUTPUTS]
+
+    async def call(self, name, /, *, who=0, **arguments):
+        """A tool call by one of the two sessions, with what went over the wire until
+        everything it led to was over."""
+        mark = len(self.sent)
+        result = await self.clients[who].call_tool(name, arguments)
+        await settle(self.app)
+        return SimpleNamespace(
+            error=result.is_error,
+            text=text(result),
+            data=result.structured_content or {},
+            sent=self.sent[mark:],
+        )
+
+    async def stop(self, *channels, **how):
+        given = {"channels": list(channels)} if channels else {}
+        found = await self.call("psu_output_off", **given, **how)
+        assert not found.error, found.text
+        return found
+
+    async def bench(self):
+        """What bench_status says of the supply."""
+        [psu] = (await self.call("bench_status")).data["units"]
+        return psu
+
+    def on(self, *outputs):
+        """Turn these on at the panel."""
+        for output in outputs:
+            self.adapter.key(self.sim, output)
+        assert self.live() == {o: o in outputs for o in OUTPUTS}
+
+    def live(self):
+        return {output: self.sim.channel(output).output for output in OUTPUTS}
+
+    def answer(self, query, reply):
+        """Answer this query with other text, or with its own for None."""
+        changed = None if reply is None else lambda _: reply.encode("ascii") + b"\n"
+        self.tap.rewrite = lambda text: changed if text == query else None
+
+    def stop_after(self, query, tool="psu_output_off", **arguments):
+        """Ask for a stop as soon as this query has gone out. Returns a list that gets
+        the call's future."""
+        loop, asked = asyncio.get_running_loop(), []
+
+        def ask(text):
+            if text != query or asked:
+                return
+            call = self.call(tool, who=1, **arguments)
+            asked.append(asyncio.run_coroutine_threadsafe(call, loop))
+            until = time.monotonic() + 10
+            while self.worker._turn_off_waiting() is None:
+                assert time.monotonic() < until
+                time.sleep(0.001)
+
+        self.tap.after = ask
+        return asked
+
+
+@asynccontextmanager
+async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
+    """The service with one simulated supply. The driver is handed to it, since the
+    loader doesn't offer one whose name starts with an underscore."""
+    drivers = load_drivers(None) | {adapter.family.model: adapter.family}
+    for module in (app_module, setup_tools):
+        monkeypatch.setattr(module, "load_drivers", lambda drivers_dir: drivers)
+    clock = FakeClock()
+    sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
+    tap = DeviceTap(sim)
+    app = daemon.build_app(
+        write_bench(tmp_path, adapter.bench),
+        drivers_dir=tmp_path / "drivers",
+        simulate=True,
+        sims={"psu": tap},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    sessions = new_session(), new_session("session B")
+    async with (
+        running(app, *sessions),
+        connected(app, "legacy", sessions[0]) as first,
+        connected(app, "legacy", sessions[1]) as second,
+    ):
+        await settle(app)
+        yield Rig(adapter, app, sim, tap, clock, [first, second])
+
+
+CHECKS = {}
+
+
+def check(function=None, **how):
+    """A check, run on the adapter's own simulated supply unless ``how`` says."""
+
+    def add(function):
+        CHECKS[function.__name__] = function, how
+        return function
+
+    return add if function is None else add(function)
+
+
+async def run_conformance(adapter, *, tmp_path, monkeypatch, only):
+    function, how = CHECKS[only]
+    make = getattr(adapter, how.get("make", "make_sim"))
+    async with supply_rig(adapter, tmp_path, monkeypatch, make) as rig:
+        await function(rig)
+
+
+# Connecting
+
+
+async def nothing_but_the_identity_goes_to_another_model(r):
+    for tool, arguments in (
+        ("psu_status", {}),
+        ("psu_output_off", {}),
+        ("bench_safe", {}),
+    ):
+        found = await r.call(tool, **arguments)
+        assert r.sim.model in f"{found.text}{found.data}", found.text
+        assert set(found.sent) == {r.adapter.identify}
+    assert set(r.sent) == {r.adapter.identify}
+
+
+check(make="another_model")(nothing_but_the_identity_goes_to_another_model)
+CHECKS["nothing_but_the_identity_goes_to_a_model_it_only_knows"] = (
+    nothing_but_the_identity_goes_to_another_model,
+    {"make": "not_supported"},
+)
+
+
+@check
+async def connecting_reads_no_more_than_it_needs(r):
+    a, outputs = r.adapter, r.all(r.adapter.state)
+    assert r.sent == [a.identify, *outputs]  # with nobody there
+    first = await r.call("psu_status")
+    assert first.sent[: len(a.connected) + 3] == [*a.connected, *outputs]
+    assert not set(a.connected) & set((await r.call("psu_status")).sent)
+    mark = len(r.sent)
+    answer = await daemon.idle_answer(r.app, drain=False)
+    assert answer["idle"], answer
+    await settle(r.app)
+    assert r.sent[mark:] == [*outputs, a.local]
+
+
+# Reading
+
+
+@check
+async def a_reading_that_is_not_one_is_never_a_value(r):
+    a = r.adapter
+    r.on("CH1")
+    for query, fields in (
+        (a.state, ["output"]),
+        (a.volts + "?", ["volts_set"]),
+        (a.amps + "?", ["amps_set"]),
+        (a.measure, ["volts", "amps", "watts"]),
+        (a.regulation, ["regulation"]),
+    ):
+        whole = (await r.call("psu_status")).data["outputs"]["CH1"]
+        assert whole["output"] == "on" and None not in whole.values()
+        r.answer(fill(query), "?!")
+        found = (await r.call("psu_status")).data["outputs"]
+        lost = {name: "unknown" if name == "output" else None for name in fields}
+        if "output" in fields:
+            lost["regulation"] = None  # asked only of one that's on
+        assert found["CH1"] == whole | lost
+        assert found["CH2"]["output"] == "off"
+        live = (await r.bench())["outputs"]
+        assert live["CH1"] == found["CH1"]["output"]
+        r.answer(None, None)
+
+
+@check
+async def the_panel_is_given_back_last(r):
+    a = r.adapter
+    for name, arguments in (
+        ("psu_status", {}),
+        ("command_query", {"instrument": "psu", "command": fill(a.state)}),
+        ("psu_output_off", {}),
+        ("bench_safe", {}),
+    ):
+        found = await r.call(name, **arguments)
+        assert not found.error, found.text
+        assert found.sent[-1] == a.local and found.sent.count(a.local) == 1
+        assert not a.is_remote(r.sim), name
+
+
+# Turning off
+
+
+@check
+async def off_is_only_what_read_off_after_the_last_off(r):
+    a = r.adapter
+    await r.call("psu_status")
+    for on in (["CH2"], ["CH1", "CH3"], ["CH1", "CH2", "CH3"]):
+        r.on(*on)
+        found = await r.stop(*on)
+        assert found.sent[: len(on)] == [fill(a.off, output) for output in on]
+        assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off")
+        assert not any(r.live().values())
+    for lost in (1, 2):  # how many of its OFFs CH1 doesn't take
+        r.on("CH1", "CH2")
+        dropped = [0]
+
+        def drop(text, lost=lost, dropped=dropped):
+            dropped[0] += text == fill(a.off)
+            return text == fill(a.off) and dropped[0] <= lost
+
+        r.tap.drop = drop
+        found = await r.stop("CH1")
+        r.tap.drop = None
+        live = {o: "on" if on else "off" for o, on in r.live().items()}
+        assert found.data["outputs"] == live, found.text
+        assert live["CH1"] == ("off" if lost == 1 else "on")
+        assert (await r.bench())["outputs"] == live
+        # It says that it went further than asked, and what to do if that didn't help.
+        assert "CH1 didn't read off after its OFF" in found.text
+        assert "CH2 and CH3 too" in found.text
+        assert ("CH1 reads on" in found.text) == (lost == 2)
+        await r.stop()
+
+
+@check
+async def every_stop_goes_past_a_hold_a_drain_and_a_fault(r):
+    a = r.adapter
+    for stop in ("psu_output_off", "bench_safe"):
+        held = await r.call(
+            "bench_reserve",
+            instruments=["psu"],
+            minutes=5.0,
+            purpose="a test",
+            label="A",
+        )
+        assert not held.error, held.text
+        r.on("CH1")
+        assert not (await r.call(stop, who=1)).error
+        assert not any(r.live().values())
+
+        # A reply that never comes: nothing but a stop opens it again.
+        r.tap.drop = lambda text: text == fill(a.state)
+        assert (await r.call("psu_status")).error
+        r.tap.drop = None
+        assert r.state.health is Health.QUARANTINED
+        r.on("CH2")
+        assert (await r.call("psu_status")).error
+        found = await r.call(stop, who=1)
+        assert not found.error and not any(r.live().values())
+        assert a.identify in found.sent and r.state.health is Health.OK
+        # Nothing gives the panel back on that connection yet, so it says how.
+        assert "Press" in found.text and a.is_remote(r.sim)
+        await r.call("bench_release", instruments=["psu"])
+        assert not (await r.call("psu_status")).error and not a.is_remote(r.sim)
+        assert not any("remote" in n for n in (await r.bench())["notices"])
+    r.on("CH3")
+    r.worker.drain()
+    await r.stop()
+    assert not any(r.live().values())

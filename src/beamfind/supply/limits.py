@@ -4,9 +4,12 @@ A channel's limits are volts and amps, each a number or "none", which leaves onl
 rating to bound it, and the line above which a turn-on needs the person's extra
 confirmation. A supply that can be asked for a cap of its own adds that field."""
 
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Final
 
 from beamfind.config import ChannelLimit
+from beamfind.instruments.base import ModelRow
 from beamfind.limits import NONE, ChannelPolicy, FieldKind, LimitField
 
 SUPPLY_FIELDS: Final = (
@@ -56,3 +59,27 @@ def unlimited(output: str, policy: ChannelPolicy, rating: Rating) -> str | None:
     names = " or ".join(name for name, _ in unbounded)
     ratings = ", ".join(rated for _, rated in unbounded)
     return f"{output} has no {names} limit: only its {ratings} rating bounds it"
+
+
+@dataclass(frozen=True)
+class Rated:
+    """What an output is rated for, and the steps that its settings go in."""
+
+    volts: float
+    amps: float
+    volts_step: Decimal
+    amps_step: Decimal
+
+
+@dataclass(frozen=True)
+class SupplyModelRow(ModelRow):
+    """One supply model, with its outputs. One without any is only recognised."""
+
+    channels: tuple[str, ...]
+
+    @property
+    def supported(self) -> bool:
+        return bool(self.channels)
+
+    def channel_names(self) -> tuple[str, ...]:
+        return self.channels
