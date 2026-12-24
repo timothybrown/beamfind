@@ -11,6 +11,10 @@ The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User 
 **2.** Press **Channel On/Off** only if CH1 shows on. The key toggles (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 23 and 33).<br>
 **Trigger Out can still drive 3.5 V with CH1 off.**
 
+### The AFG3021B
+
+**Nobody has confirmed the AFG3021B's driver on a real one yet.** It was written from Tektronix's manuals, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it, and no grant covers it. The rest of this page applies too, with these differences. A sine goes up to 25 MHz, a square wave, a pulse or a stored waveform to 12.5 MHz, and the other standard shapes to 250 kHz. In a burst, a sine goes up to 12.5 MHz and a stored waveform to 6.25 MHz (Tektronix *AFG3000 Series Specifications and Performance Verification*, 077-0691-01, pp. 6 to 8). Phase goes from −180° to +180° (*AFG3000 Series Programmer Manual*, 077-0743-02, p. 2-61). Beamfind refuses anything outside the ranges in the manuals before it sends it. **To stop it at the panel,** press **Cancel** twice if the panel is locked, then press the channel's **On** key, but only if it's lit (*AFG3000 Series Quick Start User Manual*, 077-0957-02, pp. 25 and 38). The manuals don't say whether Trigger Out stops with CH1, so treat it as live. The other AFG3000 models aren't supported yet.
+
 ## Set up a signal and turn it on
 
 For a generator named `afg`, try a 1 kHz sine wave only after checking the [wiring and load](bench-file.md#generator-wiring-and-limits). Reserve the generator for the job, read `afg_status` and verify CH1 is off. Beamfind releases a panel lock it finds on connection. The panel stays usable during USB control, so leave it alone while Beamfind works.

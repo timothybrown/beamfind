@@ -1,0 +1,68 @@
+# What the simulator in src/beamfind/sim/tek_afg3000.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. It's an AFG3021B by its
+# manuals: PM is the AFG3000 Series Programmer Manual (077-0743-02), QS the Quick Start
+# User Manual (077-0957-02) and TR the Specifications and Performance Verification
+# (077-0691-01), with the pages as printed. What none of them says is marked as a guess.
+# It's the one that's harder for a driver, except where the entry says otherwise.
+
+What isn't here: guess: everything that no entry below names works as on the AFG2021,
+whose own list is tek_afg.txt. What the bench settled there, it settled for the AFG2021
+alone. Not yet settled on the bench.
+
+Identity: *IDN? gives the maker, the model, the serial number and a field such as
+SCPI:99.0 FV:2.0 (PM p. 2-28). Guess: the model reads AFG3021B, though the one reply that
+page prints has AFG3021. That's the easier guess, and setting name plays the other. Not
+yet settled on the bench.
+
+Frequencies: a sine goes from 1 uHz to 25 MHz, a square from 1 uHz to 12.5 MHz, a pulse
+or a stored waveform from 1 mHz to 12.5 MHz, and the other shapes from 1 uHz to 250 kHz
+(TR pp. 6 and 7). Guess: noise and DC take what a sine does. Not yet settled on the
+bench.
+
+Bursts: in one, a sine goes up to 12.5 MHz and a stored waveform to 6.25 MHz (TR p. 8).
+Guess: turning a burst on above that is refused with -221. Not yet settled on the bench.
+
+Changing shape: it can change the frequency (PM p. 2-53). Guess: only down, to the new
+shape's highest. Not yet settled on the bench.
+
+Values out of range: PM p. 2-5 says that one is set to a default value, and p. 3-15 lists
+an error for it. Guess: -222, with nothing changed, as on the AFG2021. That's the easier
+guess. Beamfind sends none. Not yet settled on the bench.
+
+Phase: -pi to +pi rad (PM pp. 2-60 and 2-61). TR p. 8 says 360 degrees either way, which
+is wider. Not yet settled on the bench.
+
+Edit memory: a reply names it EMEM1 (PM pp. 2-43, 2-50, 2-60, 2-64, 2-72 and 2-95), and a
+command can call it EMEMory (PM p. B-1). Not yet settled on the bench.
+
+Pulses: the period goes from 80 ns to 1000 s, which is 12.5 MHz to 1 mHz (TR p. 7), the
+width from 16 ns to 999.99 s (PM p. 2-70), and an edge from 18 ns to 0.625 of the period
+(TR p. 12). The width has to leave room for both edges, by the same rule as on the
+AFG2021 (PM p. 2-70). Not yet settled on the bench.
+
+Sweeps: the ends go as far as the shape's frequencies do (TR pp. 15 and 16), and a
+sweep's time, hold and return come to 300 s at most (TR p. 16). Guess: one that goes past
+that is refused with -222. Not yet settled on the bench.
+
+Modulation: FM deviates by up to 12.5 MHz (TR p. 14), and FSK switches at up to 1 MHz (TR
+p. 15). Guess: the FSK hop takes 1 uHz to 25 MHz. Not yet settled on the bench.
+
+Levels: 10 mVpp to 10 Vpp and +/-5 V into 50 ohms, and twice that at High Z (TR pp. 8 and
+9, QS p. 23). QS p. 21 says that the load doesn't affect this model's amplitude and
+offset. Guess: the readings follow the load setting all the same, as on the AFG2021. Not
+yet settled on the bench.
+
+Output: OUTPut1? reads 1 or 0 (PM p. 2-37). No manual says how it stands after power-on,
+*RST or *RCL. A setup read from a file leaves it off (QS p. 80). Guess: it's off after all
+of them. That's the easier guess. Beamfind sends neither *RST nor *RCL, and reads the
+output on each connection. Not yet settled on the bench.
+
+Trigger Out: runs at the output's frequency, divided by 3 above 4.9 MHz, by 5 above 14.7
+MHz and by 7 above 24.5 MHz (QS p. 65). Guess: it runs with the output off too. Not yet
+settled on the bench.
+
+Lost replies: a query that never arrives leaves its read waiting, and later replies go to
+the reads before them, also on a new connection. Guess: a USBTMC clear puts that right.
+That's the easier guess. recovers_by plays the other: "nothing", where only a power cycle
+does. Not yet settled on the bench.

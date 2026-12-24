@@ -1,0 +1,346 @@
+"""Tektronix's AFG3021B generator, from its manuals. Nobody on the project owns one.
+
+PM is the AFG3000 Series Programmer Manual (077-0743-02), QS the Quick Start User Manual
+(077-0957-02) and TR the Specifications and Performance Verification (077-0691-01).
+
+The commands are the AFG2021's, so ``TekAFGFamily`` runs it. What it knows from the
+AFG2021's bench is only assumed here: how a reply is rounded, which settings move with
+another and the 10 mVpp steps from 10 Vpp up. Each setting is read back, so a wrong
+assumption stops the change. PM p. 2-5 says that a value out of range is set to a default,
+and p. 3-15 lists an error for one, so nothing outside the printed ranges is sent."""
+
+import math
+import time
+from collections.abc import Callable
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+
+from beamfind.config import UnitConfig
+from beamfind.generator.levels import (
+    GeneratorModelRow,
+    Load,
+    Setting,
+    Settings,
+    at_load,
+    load_text,
+)
+from beamfind.instruments.base import SUPPORT_FORM, Driver, IdentitySequence
+from beamfind.instruments.tek_afg import _SLOTS, TekAFGFamily, _AFGRow, _pulse_fits
+from beamfind.sim.tek_afg3000 import SimAFG3021B
+from beamfind.transports.usbtmc import UsbtmcTransport
+
+_STORED = ("edit", "file", *_SLOTS.values())  # the shapes of stored waveforms
+_SLOW = ("ramp", "sinc", "gaussian", "lorentz", "haversine")
+_SLOW += ("exponential_rise", "exponential_decay")
+
+
+@dataclass(frozen=True)
+class _ManualRow(_AFGRow):
+    profile: str
+
+
+@dataclass(frozen=True)
+class _NamedRow(GeneratorModelRow):
+    """A model that Beamfind only knows by name."""
+
+    profile: str
+
+    @property
+    def supported(self) -> bool:
+        return False
+
+
+# No manual gives the USB ID. Several projects on GitHub use this one for an AFG3021B, and
+# one for an AFG3102. PM's one example of a reply has AFG3021 (p. 2-28), so the name is
+# inferred too. The levels are at TR pp. 8 and 9 and QS p. 23, the loads at PM p. 2-36, the
+# frequencies at TR pp. 6 and 7 and the narrowest pulse at PM p. 2-70 and TR p. 12.
+AFG3021B = _ManualRow(
+    idn_maker="TEKTRONIX",
+    idn_model="AFG3021B",
+    pid="0346",
+    name_seen=False,
+    bench_checked=frozenset(),
+    channels=("CH1",),
+    source_ohms=50,
+    open_peak_v=10,
+    load_range=(1, 10000),
+    resolution_v=0.001,
+    max_hz=25e6,
+    shape_max_hz={
+        **dict.fromkeys(("square", "pulse", *_STORED), 12.5e6),
+        **dict.fromkeys(_SLOW, 250e3),
+    },
+    min_pulse_s=16e-9,
+    profile="afg3021b",
+    from_manual=True,
+)
+
+# How many channels each other model has (QS pp. 1 and 2). Their USB IDs aren't known. On
+# two channels, a level, unit or limit set on one can change the other too (PM pp. 2-79
+# to 2-83). Their figures, which nothing uses, are at PM p. 2-36, QS p. 23 and TR p. 9.
+_CHANNELS = {
+    **dict.fromkeys(("AFG3011", "AFG3101", "AFG3251"), 1),
+    **dict.fromkeys(("AFG3011C", "AFG3021C", "AFG3051C", "AFG3101C", "AFG3251C"), 1),
+    **dict.fromkeys(("AFG3022B", "AFG3102", "AFG3252"), 2),
+    **dict.fromkeys(("AFG3022C", "AFG3052C", "AFG3102C", "AFG3252C"), 2),
+}
+_OTHERS = tuple(
+    _NamedRow(
+        idn_maker="TEKTRONIX",
+        idn_model=name,
+        pid=None,
+        name_seen=False,
+        bench_checked=frozenset(),
+        channels=("CH1", "CH2")[:count],
+        source_ohms=50,
+        open_peak_v=20 if name.startswith("AFG3011") else 10,
+        load_range=(1, 10000),
+        resolution_v=0.001,
+        profile=name.lower(),
+        from_manual=True,
+    )
+    for name, count in _CHANNELS.items()
+)
+
+_SWEEP_ENDS = {"sweep_start", "sweep_stop", "sweep_center", "sweep_span"}
+_SWEEP_TIMES = ("sweep_time", "sweep_hold", "sweep_return")
+_PULSE = {"pulse_period", "pulse_width", "pulse_duty", "pulse_leading"}
+_PULSE |= {"pulse_trailing", "pulse_delay", "pwm_deviation"}
+
+
+class _Unread(Exception):
+    pass
+
+
+class _After(dict):
+    """The settings as a change would leave them. One that wasn't read can't be used."""
+
+    def __getitem__(self, name: str) -> Setting:
+        value = super().__getitem__(name)
+        if value is None:
+            raise _Unread(name)
+        return value
+
+    def exact(self, name: str) -> Decimal:
+        return Decimal(str(self[name]))
+
+
+def _plain(value: float | Decimal) -> str:
+    return f"{Decimal(str(value)).normalize():f}"
+
+
+class TekAFG3000(TekAFGFamily):
+    model = "tek_afg3000"
+    models = (AFG3021B, *_OTHERS)
+    catalog_file = "tek_afg3000.json"
+    family_label = "Tek AFG3000"
+    checked_text = None
+    # The instructions stay the AFG2021's word for word, so that they come once: a bench
+    # with every family has no room for more (``beamfind.server``).
+
+    # A plain link: nobody has seen the AFG2021's resync on one.
+    sim_transport = UsbtmcTransport
+    identity_sequence = IdentitySequence()
+    open_transport = classmethod(Driver.open_transport.__func__)
+    transport_to = classmethod(Driver.transport_to.__func__)
+    no_class_requests = (
+        "no USBTMC clear or status-byte read is sent to an AFG3021B but a stop's last"
+        " resort, since nobody has seen what one does there"
+    )
+
+    @staticmethod
+    def simulator(
+        unit: UnitConfig,
+        state_file: Path | None,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SimAFG3021B:
+        return SimAFG3021B(clock=clock, serial=unit.instrument_serial)
+
+    @classmethod
+    def unlisted(cls, maker: str, model: str, reply: str) -> str:
+        said = super().unlisted(maker, model, reply)
+        if model != "AFG3021":
+            return said
+        fields = reply.split(",")
+        fields[2] = "<serial>"
+        return (
+            f"{said}. That's probably just how an AFG3021B gives its name: the one reply"
+            " that its manual prints says AFG3021 too, and nobody has reported a real one"
+            " yet. To support it, Beamfind needs exactly this line, here with the serial"
+            f" number left out: {','.join(fields)!r}. Please send it, with the model on"
+            f" the front panel, at {SUPPORT_FORM}"
+        )
+
+    def panel_stop(self) -> str:
+        """The key is lit while the output is on (QS p. 38). Cancel frees a locked panel
+        (QS p. 25)."""
+        return (
+            "Press Cancel twice if locked. Press the channel's On key only if it's lit. If"
+            " unsure, switch off the generator."
+        )
+
+    def _trigger_out(self) -> str:
+        wiring = self.unit.wiring.get("TRIGGER_OUT")
+        to = f" (to {wiring})" if wiring else ""
+        return f"Trigger Out{to} may run with the main output off"
+
+    def fixed_outputs(self) -> dict[str, str]:
+        """TTL pulses (TR p. 16). The manuals don't say that turning the output off stops
+        them."""
+        return {
+            "TRIGGER_OUT": f"{self._trigger_out()}. It gives TTL pulses, and Beamfind"
+            " can't switch it."
+        }
+
+    def always_live(self) -> list[str]:
+        return [self._trigger_out()]
+
+    def _setting_command(self, name: str, value: Setting) -> tuple[str, dict]:
+        if name == "phase" and 3.141592 < abs(value) <= math.pi:
+            value = math.copysign(3.141592, value)  # as for the PM deviation
+        return super()._setting_command(name, value)
+
+    def setting_order(
+        self, changes: dict[str, Setting], current: Settings
+    ) -> list[str]:
+        """Leave a burst before a frequency that it doesn't take, and shorten a sweep's
+        times before the others grow."""
+
+        def grows(name: str) -> bool:
+            return current[name] is None or changes[name] >= current[name]
+
+        order = super().setting_order(changes, current)
+        times = iter(sorted((n for n in order if n in _SWEEP_TIMES), key=grows))
+        order = [next(times) if name in _SWEEP_TIMES else name for name in order]
+        if changes.get("burst") is False:
+            order.sort(key=lambda name: name != "burst")
+        return order
+
+    # The printed ranges that depend on other settings
+
+    def range_problem(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        after, asked = _After(settings | changes), changes.keys()
+        try:
+            for rule in (
+                self._frequency_problem,
+                self._sweep_problem,
+                self._level_problem,
+                self._pulse_problem,
+            ):
+                if (problem := rule(asked, after)) is not None:
+                    return f"The generator's manual doesn't allow that: {problem}."
+        except _Unread as unread:
+            return (
+                f"{unread} couldn't be read, so Beamfind can't tell whether the"
+                " generator's manual allows that."
+            )
+        return None
+
+    def _frequency_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
+        """TR pp. 6 to 8 and 15. No manual gives a range for the FSK hop, and TR says that
+        a sweep's depends on the shape, so both get the shape's."""
+        given = {}
+        if "frequency" in asked or ("burst" in asked and after["burst"]):
+            given["frequency"] = after.exact("frequency")
+        if "fsk_frequency" in asked or ("fsk" in asked and after["fsk"]):
+            given["fsk_frequency"] = after.exact("fsk_frequency")
+        if asked & {"sweep_center", "sweep_span"}:
+            center, half = after.exact("sweep_center"), after.exact("sweep_span") / 2
+            given |= {"sweep_start": center - half, "sweep_stop": center + half}
+        elif asked & _SWEEP_ENDS or ("sweep" in asked and after["sweep"]):
+            given |= {n: after.exact(n) for n in ("sweep_start", "sweep_stop")}
+        for name, hz in given.items():
+            shape, row = after["shape"], self._afg
+            low = Decimal("0.001" if shape in ("pulse", *_STORED) else "0.000001")
+            high = Decimal(str(row.shape_max_hz.get(shape, row.max_hz)))
+            burst = name == "frequency" and after["burst"]
+            if burst and shape in ("sine", *_STORED):
+                high /= 2  # TR p. 8
+            if not low <= hz <= high:
+                return (
+                    f"{name} would be {_plain(hz)} Hz, and for the shape {shape}"
+                    f"{' in a burst' if burst else ''} it goes from {_plain(low)} to"
+                    f" {_plain(high)} Hz"
+                )
+        return None
+
+    def _sweep_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
+        """TR p. 16."""
+        if asked & set(_SWEEP_TIMES):
+            total = sum(after.exact(name) for name in _SWEEP_TIMES)
+            if total > 300:
+                return (
+                    "a sweep's time, hold and return can come to 300 s together, not"
+                    f" {_plain(total)} s"
+                )
+        return None
+
+    def _level_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
+        """TR pp. 8 and 9. ``after`` is at the declared load and in Vpp."""
+        if not asked & {"amplitude", "offset", "high", "low"}:
+            return None
+        if asked & {"high", "low"}:
+            high, low = after.exact("high"), after.exact("low")
+            swing, center = high - low, (high + low) / 2
+        else:
+            swing, center = after.exact("amplitude"), after.exact("offset")
+        load: Load = after["load"]
+        rated = at_load(self._afg, self._afg.open_peak_v, "high_z", load)
+        peak = Decimal(str(rated))
+        least = Decimal(str(self._afg.minimum_amplitude(load)))
+        at = f"at {load_text(load)}"
+        if asked != {"offset"} and not least <= swing <= 2 * peak:
+            return (
+                f"the amplitude goes from {_plain(least)} to {_plain(2 * peak)} Vpp {at},"
+                f" not {_plain(swing)} Vpp"
+            )
+        half = 0 if after["shape"] == "dc" else swing / 2
+        if abs(center) + half > peak:
+            return (
+                f"the signal's peaks can reach ±{_plain(peak)} V {at}, not"
+                f" {_plain(abs(center) + half)} V"
+            )
+        return None
+
+    def _pulse_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
+        """PM pp. 2-66 to 2-74 and TR pp. 8, 12 and 15. The pulse settings are kept beside
+        another shape, and only a pulse's period follows the frequency."""
+        moves = asked & {"frequency", "burst"}
+        if not (asked & _PULSE or (moves and after["shape"] == "pulse")):
+            return None
+        if "pulse_period" not in asked and after["shape"] == "pulse":
+            period = 1 / after.exact("frequency")
+        else:
+            period = after.exact("pulse_period")
+        held = after["pulse_hold"] == "width" and "pulse_duty" not in asked
+        if held or "pulse_width" in asked:
+            width = after.exact("pulse_width")
+        else:
+            width = period * after.exact("pulse_duty") / 100
+        lead, trail = after.exact("pulse_leading"), after.exact("pulse_trailing")
+        duty = after.exact("pulse_duty") if "pulse_duty" in asked else None
+        gap = Decimal("0.8") * (lead + trail)
+        with_period = f"with a period of {period:.6g} s"
+        if max(lead, trail) > Decimal("0.625") * period:
+            return f"an edge can take up to 0.625 of the period, {with_period}"
+        if width > Decimal("999.99") or not _pulse_fits(
+            self._afg, period, width, duty, lead + trail
+        ):
+            return f"a pulse {width:.6g} s wide doesn't fit {with_period} and its edges"
+        room = period - width - gap if after["burst"] else period
+        if after.exact("pulse_delay") > room:
+            return f"the pulse's delay can be up to {room:.6g} s {with_period}"
+        if "pwm_deviation" in asked:
+            spare = min(width, period - width) - max(
+                Decimal(str(self._afg.min_pulse_s)), gap
+            )
+            if period * after.exact("pwm_deviation") / 100 > spare:
+                return f"that PWM deviation leaves the pulse no room, {with_period}"
+        return None

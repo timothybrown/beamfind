@@ -251,7 +251,7 @@ that transport in simulation too. The AFG panel stays local during USB control.
 | What the class needs | What the family supplies |
 |---|---|
 | Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
-| Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. |
+| Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. Override `range_problem` for a model from its manual, whose ranges can depend on other settings: nobody has seen it refuse a value outside them. |
 | Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries. The class also calls `read_output` before a restart. If that interrupts your family's panel, say so in its guide page, as [the load's](guide/load.md#the-loads-panel) does. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
 | Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `panel_stop` gives the physical stop action. |
 | Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
@@ -493,6 +493,8 @@ confirmed models beside it. For the driver they mean this:
   profile counts too, but `verified_on_bench` names no profile, so it doesn't.
 - **Every command that a stop sends must be cited,** its error read too, or the stop fails in the middle.
   Run each kind of stop in the simulator.
+- **The name in `*IDN?` is often a guess too.** Override `unlisted` if the manual gives another name than
+  the row's, so that the refusal asks for the reply. `src/beamfind/instruments/tek_afg3000.py` does.
 - **Declare these on the class,** or `check_driver` refuses it: a `profile` on the row,
   `identity_sequence = IdentitySequence()`, `no_class_requests` with the reason, for USBTMC, and `idle_read`
   if it has outputs. Leave `reauthorize_on_quarantine` false.

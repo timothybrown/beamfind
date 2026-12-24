@@ -148,6 +148,7 @@ from beamfind.first_contact import (
     not_alike,
 )
 from beamfind.instruments.base import (
+    SUPPORT_FORM,
     CallContext,
     Driver,
     Identity,
@@ -511,11 +512,6 @@ def _short_name(*names: str) -> str:
 
 def _printable(text: str) -> str:
     return "".join(c for c in text if c.isprintable())
-
-
-SUPPORT_FORM = (
-    "https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml"
-)
 
 
 def _support_request(node: ScannedNode, said: Asked | None = None) -> str:

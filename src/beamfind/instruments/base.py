@@ -139,6 +139,11 @@ IDENTITY_NEXT_STEP = (
     " port; a model the driver doesn't list is refused"
 )
 
+# Where a request for a new model goes.
+SUPPORT_FORM = (
+    "https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml"
+)
+
 # Where @tool records its declaration on the function.
 _MARK = "__beamfind_tool__"
 _POSITIONAL = (
@@ -1399,6 +1404,17 @@ class Driver:
         attributes."""
         return field.strip() or None
 
+    @classmethod
+    def unlisted(cls, maker: str, model: str, reply: str) -> str:
+        """Why no row fits ``*IDN?``'s ``reply``: the model under another maker, or not
+        listed at all. A family may say more. What it takes from ``reply`` mustn't have
+        the serial number in it. A classmethod, as ``parse_firmware`` is."""
+        makers = sorted({row.idn_maker for row in cls.models if row.idn_model == model})
+        if makers:
+            expected = " or ".join(repr(known) for known in makers)
+            return f"maker: expected {expected} for model {model!r}, found {maker!r}"
+        return f"model {model!r} isn't one this driver lists"
+
     def row_problem(self, row: ModelRow) -> str | None:
         """Why this unit can't be the row's model, such as a channel layout the bench
         file doesn't give it, or None. Its text joins the identity's refusal. The
@@ -1659,7 +1675,7 @@ def _identity_in(
     wrong = []
     row = driver.row_for(maker, model)
     if row is None:
-        wrong.append(_unlisted(driver, maker, model))
+        wrong.append(driver.unlisted(maker, model, reply))
     problem = serial_problem(serial)
     if problem is not None:
         wrong.append(problem)
@@ -1682,15 +1698,6 @@ def _identity_in(
             next_step=next_step,
         )
     return Identity(row, serial, firmware)
-
-
-def _unlisted(driver: Driver | type[Driver], maker: str, model: str) -> str:
-    """Why no row fits: the model under another maker, or not listed at all."""
-    makers = sorted({row.idn_maker for row in driver.models if row.idn_model == model})
-    if makers:
-        expected = " or ".join(repr(known) for known in makers)
-        return f"maker: expected {expected} for model {model!r}, found {maker!r}"
-    return f"model {model!r} isn't one this driver lists"
 
 
 def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:

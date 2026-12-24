@@ -11,7 +11,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [supply.md](supply.md) | Keithley 2220 and 2230 supplies | 10 min | 30 min | Nothing |
 | [scope.md](scope.md) | Tektronix MSO/DPO2000 and 2000B scopes | 10 min | 35 to 45 min | A probe |
 | [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
-| [generator.md](generator.md) | Tektronix AFG2021 | 10 min | 30 min | Nothing |
+| [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [load.md](load.md) | OWON OEL15, OEL30 and OEL60 loads | 15 min | 40 min | A bench supply with a current limit |
 
 The times are estimates. **The short version, parts 1 to 3, is worth sending by itself.** You can do the rest another day.

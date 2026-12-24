@@ -176,6 +176,7 @@ _SHARED = {
     "PRN": "noise",
     "RAMP": "ramp",
     "EMEM": "edit",
+    "EMEM1": "edit",  # AFG3000 Programmer p. 2-60
     **_SLOTS,
 }
 _SHAPES = {
@@ -188,6 +189,7 @@ _SHAPES = {
     "ERIS": "exponential_rise",
     "EDEC": "exponential_decay",
     "HAV": "haversine",
+    "HARV": "haversine",  # as both manuals print it
 }
 _INTERNAL = {**_SHARED, "TRI": "triangle", "NRAM": "negative_ramp"}
 
@@ -304,7 +306,12 @@ _FIELDS = {
         mode: _Field(f"{mode}.state", "state", _SWITCH)
         for mode in (*_MODULATION, "burst")
     },
-    "sweep": _Field("frequency.mode", "mode", {"CW": False, "FIX": False, "SWE": True}),
+    # Both manuals print FIXed and SWEep. The AFG2021 answers with the short form.
+    "sweep": _Field(
+        "frequency.mode",
+        "mode",
+        {"CW": False, "FIX": False, "SWE": True, "FIXED": False, "SWEEP": True},
+    ),
     **{
         f"sweep_{key}": _Field(f"frequency.{key}", "frequency")
         for key in ("start", "stop", "center", "span")
@@ -335,6 +342,20 @@ _FIELDS = {
         "output.trigger.mode", "mode", {"TRIG": "trigger", "SYNC": "sync"}, None
     ),
 }
+
+
+def _by_name(parsed: ParsedCommand) -> dict[str, Setting]:
+    """The setting that a direct set changes, by configure's name for it, if it has one."""
+    for name, setting in _FIELDS.items():
+        value = parsed.args.get(setting.argument)
+        if setting.entry != parsed.entry.id or value is None:
+            continue
+        if setting.words is None or setting.words is _SWITCH:
+            return {name: value}
+        words = [word for word in setting.words if value.upper().startswith(word)]
+        return {name: setting.words[max(words, key=len)]} if words else {}
+    return {}
+
 
 # Reply precision from the run 1 setup, with the simulator's assumptions
 # beyond those readings. Each pair gives significant digits and decimal places.
@@ -1009,5 +1030,6 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             )
             self.require_off(channel, current.output)
             self.require_basis(current)
+            self.require_range(_by_name(parsed), current)
             if enable:
                 self.require_internal(current, mode)
