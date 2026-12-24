@@ -1123,8 +1123,8 @@ async def only_what_was_approved_goes_on(r):
                 assert r.outcome() == "failed" and not r.timed()
             else:
                 assert said in found.text, found.text
-            live = {o: "on" if on else "off" for o, on in r.live().items()}
-            assert (await r.bench())["outputs"]["CH1"] in (live["CH1"], "unknown")
+            last = "on" if r.live()["CH1"] else "last_read_off"
+            assert (await r.bench())["outputs"]["CH1"] == last, (name, late)
     await r.stop()
     given = await r.propose("CH1")
     for other in (
@@ -1358,7 +1358,7 @@ async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
     r.tap.after = None
     assert found.error and "Beamfind sent no ON" in found.text, found.text
     assert r.outcome() == "unknown" and r.timed() == ["CH1"]
-    assert (await r.bench())["outputs"]["CH1"] == "off"
+    assert (await r.bench())["outputs"]["CH1"] == "last_read_off"
     assert "CH1 may be on" not in found.text, found.text
     await r.stop()
     # And if nothing can be read any more, it may.
