@@ -578,9 +578,10 @@ class Catalog(_Model):
                 raise ValueError(f"duplicate entry ID {entry.id!r}")
             by_id[entry.id] = entry
             for kind, form in _forms(entry):
-                # Headers aren't case-sensitive, so wires that differ only in case
-                # are the same command.
-                first = wires.setdefault((kind, form.wire.upper()), entry.id)
+                # Headers aren't case-sensitive, and a leading colon changes nothing,
+                # so wires that differ only in these are the same command.
+                same = form.wire.upper().removeprefix(":")
+                first = wires.setdefault((kind, same), entry.id)
                 if first != entry.id:
                     raise ValueError(
                         f"{first} and {entry.id} have the same {kind} wire {form.wire!r}"
@@ -624,13 +625,14 @@ class Catalog(_Model):
 
         The wire may be in any case, such as Tek's capitals for the short form
         (``HORizontal:RECOrdlength?``): it is sent as written, and its upper case is
-        what is compared with the long form.
+        what is compared with the long form. One colon may lead it, as some manuals
+        print it; ``scpi.parse`` takes it as well.
         """
         for filled in _infix_samples(entry.infixes):
             header = WIRE_INFIX.sub(lambda m, f=filled: str(f[m[1]]), form.wire)
             if header.isascii():  # beyond ASCII, upper case can make ASCII: "ſ" → "S"
                 header = header.upper()
-            words = header.removesuffix("?").split(":")
+            words = header.removeprefix(":").removesuffix("?").split(":")
             if match_pattern(entry.pattern, words, long_only=True) != filled:
                 raise ValueError(
                     f"{entry.id}: the {kind} wire {form.wire!r} doesn't spell"

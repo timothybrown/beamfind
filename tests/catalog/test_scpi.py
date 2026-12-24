@@ -809,7 +809,9 @@ def test_render_refuses_refused_forms(tmp_path, cat):
         # Any case of the long form is allowed (Plan 2, Task 1), but not the short form.
         (setting("source.voltage", "set.wire", "Volt"), "doesn't spell"),
         (setting("source.voltage", "set.wire", "VOLTage:LEV"), "doesn't spell"),
-        (setting("source.voltage", "set.wire", ":VOLTAGE"), "doesn't spell"),
+        # One colon may lead, as some manuals print it. No other may be extra.
+        (setting("source.voltage", "set.wire", "::VOLTAGE"), "doesn't spell"),
+        (setting("source.voltage", "set.wire", "VOLTAGE:"), "doesn't spell"),
         (setting("voltage.triggered", "set.wire", "VOLTAGE:LEVEL"), "doesn't spell"),
         (
             setting(
@@ -1125,22 +1127,25 @@ def test_mixed_case_wire_loads_and_renders_as_written():
 
 
 @pytest.mark.parametrize(
-    "wire", ["Voltage", "VOLTage", "voltage", "SOURce:VOLTage:LEVel"]
+    "wire", ["Voltage", "VOLTage", "voltage", "SOURce:VOLTage:LEVel", ":VOLTage"]
 )
 def test_wires_may_use_any_case_of_the_long_form(tmp_path, wire):
-    form = (
-        load_changed(tmp_path, setting("source.voltage", "set.wire", wire))
-        .entry("source.voltage")
-        .set
-    )
+    cat = load_changed(tmp_path, setting("source.voltage", "set.wire", wire))
+    form = cat.entry("source.voltage").set
     assert render(form, {"volts": 5.0}) == f"{wire} 5"
+    assert parse(cat, f"{wire} 5").form is form
 
 
-def test_wires_that_differ_only_in_case_are_the_same_wire(tmp_path):
-    change = setting(
-        "status.operation.instrument.event",
-        "query.wire",
+@pytest.mark.parametrize(
+    "wire",
+    [
         "STATUS:OPERATION:INSTRUMENT:Enable?",
-    )
+        ":STATUS:OPERATION:INSTRUMENT:ENABLE?",
+    ],
+)
+def test_wires_that_differ_only_in_case_or_the_leading_colon_are_the_same(
+    tmp_path, wire
+):
+    change = setting("status.operation.instrument.event", "query.wire", wire)
     with pytest.raises(ConfigError, match="same query wire"):
         load_changed(tmp_path, change)
