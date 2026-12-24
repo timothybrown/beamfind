@@ -6111,9 +6111,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     put_back()
                     if timers_off:
                         ctx.note(
-                            "Output timers this call turned off, and left off:"
-                            f" {', '.join(timers_off)}. If one of those is turned on at"
-                            " the panel, no timer turns it off."
+                            f"No output timer is on for {', '.join(timers_off)} now. If"
+                            " one of those is turned on at the panel, no timer turns it"
+                            " off."
                         )
                     raise
                 on = _bit(ctx.query("output.state")) is True
@@ -6752,8 +6752,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     timer_s=timer_s,
                 )
                 # 7. With the selection verified again: the timer, read back armed;
-                # then the setpoints. A timer turned off goes last instead, so a
-                # stop between the writes leaves the channel on with the old one.
+                # then the setpoints. A timer is turned off last instead, once both
+                # read back, so the channel keeps the old one if a stop comes between
+                # the writes or a setpoint doesn't take.
                 try:
                     self._select(ctx, channel)
                 except ToolError as e:
@@ -6779,7 +6780,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
                 if timer.delay is None:
                     write_setpoints()
-                    ctx.send("output.timer", {"state": False})
+                    # If one didn't take, the old timer is what still bounds it.
+                    volts_read = _number(ctx.query("source.voltage"))
+                    amps_read = _number(ctx.query("source.current"))
+                    if _within(final_v, volts_read) and _within(final_a, amps_read):
+                        ctx.send("output.timer", {"state": False})
                 else:
                     ctx.send("output.timer.delay", {"seconds": timer.delay})
                     ctx.send("output.timer", {"state": True})
@@ -6886,6 +6891,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 if due_wall is not None:
                     notes.append(
                         self._timer_note(ctx, channel, timer, timer_s, due_wall, base)
+                    )
+                elif armed and timer.delay is None and after["live"] == "off":
+                    notes.append(
+                        f"{channel} reads off after the change. Its output timer is off,"
+                        " as approved (timer_s none), but may have run out before that"
                     )
                 elif armed and timer.delay is None:
                     notes.append(

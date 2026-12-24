@@ -943,7 +943,7 @@ async def test_a_stopped_turn_on_names_the_timers_that_it_left_off(make_rig):
     with pytest.raises(Refused, match="a stop ran after this call was made") as e:
         await on
     assert [rig.sim.channels[n].timer_on for n in ("CH1", "CH2")] == [False, True]
-    assert "Output timers this call turned off, and left off: CH1." in notes_of(e.value)
+    assert "No output timer is on for CH1 now." in notes_of(e.value)
 
 
 async def test_a_put_back_that_fails_names_the_channel_left_enabled(make_rig):
@@ -1590,6 +1590,17 @@ async def test_set_live_with_no_timer_turns_the_channels_timer_off(make_rig):
     op = ops(rig)[-1]
     assert (op["status"], op["detail"]["timer_s"]) == ("done", "none")
     assert any("output timer is off, as approved" in n for n in result.notes)
+
+
+@pytest.mark.usefixtures("set_live_enabled")
+async def test_a_setpoint_that_does_not_take_keeps_the_old_timer(make_rig):
+    rig = await ready(make_rig)
+    await call(rig, "output_on", on_args(CH1_5V, timer_s=60))
+    rig.sim.ignore_next("CURRENT 0.1")
+    change = live_args(volts=8.0, amps=0.1, timer_s="none")
+    result = await call(rig, "set_live", change)
+    assert rig.sim.channels["CH1"].timer_on and ops(rig)[-1]["status"] == "failed"
+    assert any("its timer 60 s (on), not 8 V and 0.1 A" in n for n in result.notes)
 
 
 @pytest.mark.usefixtures("set_live_enabled")

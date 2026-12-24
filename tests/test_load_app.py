@@ -17,7 +17,7 @@ from beamfind.generator import timer as generator_timer
 from beamfind.instruments.base import ToolError
 from beamfind.service_timer import TIMER_LABEL, TimerBook
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import Authority, Health, Refused
+from beamfind.workers import Authority, Health
 from tests.generator.test_timer import turn_on as start_timer
 from tests.instruments.test_owon_oel import ADAPTER
 from tests.load.conformance import Rig, Tap
@@ -82,8 +82,8 @@ class Bench(Rig):
         assert self.state.remote == "held"
         return op_id
 
-    async def input_on_in_flight(self, before_the_timer, timer_s=600):
-        """A turn-on that a stop overtakes between its commit and its timer."""
+    async def input_on_in_flight(self, once_sent, timer_s=600):
+        """A turn-on that waits in ``once_sent`` after its INP 1 went out."""
         driver, book = self.driver, self.book
 
         def sequence(ctx):
@@ -97,11 +97,11 @@ class Bench(Rig):
                         {"INPUT": ChannelLimit(volts=5, amps=0.5)},
                         timer_s=timer_s,
                     )
-                    before_the_timer()
                     book.begin(op_id, plan)
                     # The family lets this out only for the class's own turn-on.
                     with patch.object(driver, "check_wire", lambda form, args: None):
                         ctx.send("input", {"state": 1})
+                    once_sent()
                     live, _ = driver._ask(ctx)
                     status = "done" if live == "on" else "unknown"
                     ctx.set_outcome(status, {"outputs": {"INPUT": live}})
@@ -487,16 +487,15 @@ async def test_a_clean_stop_catches_an_input_on_that_was_in_flight(bench):
         r.mark()
         stopping = asyncio.create_task(stop(r))
         try:
-            # The stop waits behind the input-on, which hasn't recorded its timer.
+            # The stop waits behind the input-on, which hasn't read its input yet.
             await wait_for(lambda: r.worker.state.queued == 1)
-            assert r.pending is None and r.sent == []
+            assert r.pending is not None and r.sent == []
         finally:
             resume.set()
         assert await stopping is True, r.app.unfinished
-        with pytest.raises(Refused, match=r"turn-off was waiting \(service stop\)"):
+        with pytest.raises(AssertionError):  # by now the input is off again
             await call
-        # Its outcome is unknown, so its timer stands, and the stop turns it off.
-        assert r.sent == [ASK, OFF, ASK, MEASURE, LOCAL]
+        assert r.sent == [ASK, ASK, OFF, ASK, MEASURE, ASK, LOCAL]
         assert not r.sim.input_on and r.pending is None and len(r.ended) == 1
 
 

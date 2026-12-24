@@ -1805,8 +1805,8 @@ class LoadDriver(LoadHooks, Driver):
 
     def _why_not_now(self, plan: TimerPlan) -> str:
         """The checks right before the turn-on, empty if it may go: the paced writes
-        since the commit take a while. The worker's own check before each write refuses
-        it for a stop that ran or one that waits."""
+        since the commit take a while. ``optional_io`` adds one more check, for a
+        turn-off that is waiting or a stop that ran."""
         if plan.deadline is not None and self._sent_by() >= plan.deadline:
             return "the timer's deadline passed"
         if self.timer.is_stopped():
@@ -1817,20 +1817,25 @@ class LoadDriver(LoadHooks, Driver):
         self, ctx: SequenceContext, on: TurnOn
     ) -> Levels | FailedRaise:
         """After the commit: the mode first, since a load can drop a setpoint for
-        another mode, then the setpoint, the trip levels and the turn-on. Return the
-        levels as read back, or the failure if the turn-on never went out."""
+        another mode, then the setpoint, the trip levels and the turn-on. A waiting
+        turn-off goes before each of them, and before each read-back, which can take a
+        while. Return the levels as read back, or the failure if the turn-on never went
+        out."""
         sending = False
         next_step = f"{self.unit.name}_preview_input_on proposes a new call"
         try:
-            self._write_mode(ctx, on.mode)
-            self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
-            levels = self._write_levels(ctx, on.levels)
-            why = self._why_not_now(on.plan)
-            if not why:
-                sending = True
-                self._send_on(ctx)
-                return levels
+            with ctx.optional_io([]):
+                self._write_mode(ctx, on.mode)
+                self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
+                levels = self._write_levels(ctx, on.levels)
+                why = self._why_not_now(on.plan)
+                if not why:
+                    sending = True
+                    self._send_on(ctx)
+                    return levels
         # Each of these was raised before the command it stopped went out.
+        except TurnOffFirst:
+            why = "a turn-off was waiting"
         except ToolError as error:
             why, next_step = error.what, error.next_step or next_step
         except (Refused, DeadlineExceeded) as error:
