@@ -829,10 +829,14 @@ async def test_arm_refuses_a_unit_with_no_outputs(app, session, monkeypatch):
     assert "supply has no outputs to arm" in text(result)
 
 
-async def test_arm_identifies_units_before_granting(tmp_path, clock, session):
+@pytest.mark.parametrize("takes_s", [0, 16])
+async def test_arm_identifies_units_before_granting(
+    tmp_path, clock, session, monkeypatch, takes_s
+):
     """Brief: bench_arm identifies each unit first, so a grant is never issued
     against a device that hasn't been identified; one made before any open still
-    covers the first armed call (Global Constraints: arming grants)."""
+    covers the first armed call (Global Constraints: arming grants). If that takes
+    too long, the user's Yes is too old to use."""
     sim = sim_on(clock)
     sim.gone = True  # unplugged at start-up: the unit is never opened
     built = App(
@@ -848,7 +852,18 @@ async def test_arm_identifies_units_before_granting(tmp_path, clock, session):
         worker = built.workers["supply"]
         assert worker.state.generation == 0 and not worker.state.connected
         sim.gone = False
+        driver = built.drivers["supply"]
+        identify = driver.identify
+        monkeypatch.setattr(
+            driver, "identify", lambda ctx: clock.sleep(takes_s) or identify(ctx)
+        )
         async with Client(server=build_server(built), mode="legacy") as c:
+            if takes_s:
+                asked = {"envelope": CH1_GRANT, "minutes": 10, "label": "x"}
+                late = await c.call_tool("bench_arm", asked)
+                assert late.is_error and "waited over 15 s for supply" in text(late)
+                assert built.arming.active(session.token) is None
+                return
             grant = await arm(c)
             assert worker.state.generation == 1
             await configure_ch1(c)
