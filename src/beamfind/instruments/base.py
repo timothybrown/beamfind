@@ -51,16 +51,16 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import FunctionType
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
 import anyio
 import anyio.to_thread
 from mcp_types import ImageContent
-from pydantic import BaseModel, ConfigDict, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from beamfind.arming import LevelRange
 from beamfind.bridge import is_turn_off
-from beamfind.catalog.model import Form
+from beamfind.catalog.model import PROFILE_NAME, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
     BAUD_RATES,
@@ -308,13 +308,21 @@ class ModelRow:
     ``name_seen`` says the name was seen on a real unit, not inferred from the
     manual; ``bench_checked`` holds the firmware versions, as ``parse_firmware``
     gives them, the driver was checked with on a bench (empty for none). A family
-    subclasses it for its own data, such as a supply's channels."""
+    subclasses it for its own data, such as a supply's channels.
+
+    ``from_manual`` says that the model's commands were taken from its manual, as
+    nobody on the project owns one. An instrument on a firmware that isn't in
+    ``bench_checked`` is then held to stricter rules (``Identity.unconfirmed``). Such a
+    row needs a ``profile``, by which the catalog cites the manual's pages."""
 
     idn_maker: str
     idn_model: str
     pid: str | None
     name_seen: bool
     bench_checked: frozenset[str]
+    from_manual: Annotated[bool, Field(exclude_if=lambda given: not given)] = (
+        dataclasses.field(default=False, kw_only=True)
+    )
 
     @property
     def supported(self) -> bool:
@@ -340,6 +348,12 @@ class Identity:
     def bench_checked(self) -> bool:
         """Whether the driver was checked on a bench with this model and firmware."""
         return self.firmware in self.row.bench_checked
+
+    @property
+    def unconfirmed(self) -> bool:
+        """Whether the driver's commands come from the manual, and nobody has confirmed
+        them on this model and firmware. Everything stricter goes by this."""
+        return self.row.from_manual and not self.bench_checked
 
     @property
     def notes(self) -> list[str]:
@@ -1702,6 +1716,7 @@ def _check_framework(cls: type[Driver]) -> None:
     check_hooks(cls, Driver, _HOOKS)
     _check_transport(cls, name)
     _check_identity_sequence(cls, name)
+    _check_from_manual(cls, name)
     if cls.local_key is not None and inherits(cls, Driver, "hand_back"):
         raise TypeError(
             f"{name} has a local_key ({cls.local_key!r}), so it has a remote mode to"
@@ -1803,6 +1818,32 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     if problems:
         raise TypeError(
             f"{name} declares an identity_sequence, so it must {'; '.join(problems)}"
+        )
+
+
+def _check_from_manual(cls: type[Driver], name: str) -> None:
+    """What a driver with a model from its manual must declare, so that no more goes to
+    one than the manual gives, and as little as possible while nobody is there."""
+    rows = [row for row in cls.models if row.from_manual]
+    if not rows:
+        return
+    problems = []
+    if declared_sequence(cls) != IdentitySequence():
+        problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
+    for row in rows:
+        if not PROFILE_NAME.fullmatch(str(getattr(row, "profile", ""))):
+            problems.append(
+                f"give {row.idn_model} a profile, by which the catalog cites the manual"
+            )
+    if cls.transport_kind == "usbtmc" and cls.no_class_requests is None:
+        problems.append("declare no_class_requests, and say why")
+    if cls.reauthorize_on_quarantine:
+        problems.append("leave reauthorize_on_quarantine False")
+    if cls.output_bearing and inherits(cls, Driver, "idle_read"):
+        problems.append("implement idle_read, which is all that start-up asks of it")
+    if problems:
+        raise TypeError(
+            f"{name} has a model from its manual, so it must {'; '.join(problems)}"
         )
 
 
@@ -1972,6 +2013,7 @@ def _model_row(row: object) -> bool:
         and type(row.name_seen) is bool
         and isinstance(row.bench_checked, frozenset)
         and all(map(_idn_field, row.bench_checked))
+        and type(row.from_manual) is bool
     )
 
 
@@ -2000,7 +2042,8 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         (
             "a non-empty tuple of ModelRow, each with idn_maker and idn_model"
             f" {_IDN_FIELD}, pid four hex digits or None, name_seen True or False,"
-            f" and bench_checked a frozenset, each {_IDN_FIELD}"
+            f" bench_checked a frozenset, each {_IDN_FIELD}, and from_manual True or"
+            " False"
         ),
         lambda v: isinstance(v, tuple) and bool(v) and all(map(_model_row, v)),
     ),

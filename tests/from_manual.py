@@ -1,0 +1,212 @@
+"""An instrument that nobody on the project owns, on a driver written from its manual.
+
+It's the AFG2021's simulator under an invented name, with a second output. ``Acme`` runs
+the generator class's real stops over a plain USBTMC link, as a new family would. Its
+catalog has every bench record of the AFG2021's, which count for nothing here, and cites
+a manual's page for each command but those in ``NOT_CITED``."""
+
+import json
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, fields
+from itertools import product
+from types import SimpleNamespace
+
+from beamfind import app as app_module
+from beamfind import daemon
+from beamfind.instruments.base import Driver, IdentitySequence
+from beamfind.instruments.tek_afg import AFG2021, TekAFGFamily, _AFGRow
+from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.transports.usbtmc import UsbtmcTransport
+from tests.conftest import FakeClock
+from tests.scope.conformance import DeviceTap
+from tests.test_benchfile import write_bench
+from tests.test_server import connected, new_session, running, settle
+
+PAGE = "Acme PG p. 7"
+FIRMWARE = "3.0"
+# The form's entry and kind -> what it has in place of its page.
+NOT_CITED = {
+    ("source.phase", "set"): {},
+    ("system.version", "query"): {},
+    ("common.opt", "query"): {"another": {"*OPT?": "Another PG p. 9"}},
+    ("trace.data", "set"): {},
+    ("screen.read", "query"): {},
+    ("screen.print", "set"): {},
+}
+ENTRY = """
+[units.acme]
+driver = "acme"
+usb_serial = "A1"
+instrument_serial = "1234567"
+wiring_date = 2026-12-23
+{line}
+[units.acme.limits]
+CH1 = {{ high = 1.0, low = -1.0, load = "high_z" }}
+CH2 = {{ high = 1.0, low = -1.0, load = "high_z" }}
+
+[units.acme.wiring]
+CH1 = "scope CH1"
+"""
+
+
+@dataclass(frozen=True)
+class AcmeRow(_AFGRow):
+    profile: str
+
+
+ROW = AcmeRow(
+    **{field.name: getattr(AFG2021, field.name) for field in fields(AFG2021)}
+    | {
+        "idn_maker": "ACME",
+        "idn_model": "AFG9999",
+        "pid": "9999",
+        "name_seen": False,
+        "bench_checked": frozenset(),
+        "channels": ("CH1", "CH2"),
+        "from_manual": True,
+        "profile": "acme",
+    }
+)
+
+
+class SimAcme(SimTekAFG):
+    """``second_on`` is its second output. ``cleared`` counts the USBTMC clears, and one
+    puts the link back in step if ``clear_helps``."""
+
+    second_on = False
+    cleared = 0
+    clear_helps = True
+
+    def handle(self, message):
+        if not message.startswith(b"OUTPut2"):
+            return super().handle(message)
+        first, self.output_on = self.output_on, self.second_on
+        super().handle(message.replace(b"OUTPut2", b"OUTPut1"))
+        self.second_on, self.output_on = self.output_on, first
+
+    def _q_idn(self, unit):
+        return super()._q_idn(unit).replace("TEKTRONIX,AFG2021", "ACME,AFG9999")
+
+    def in_step(self):
+        self._requests.clear()
+        self._endpoint.clear()
+        self._reply = None
+
+    def clear(self):
+        self.cleared += 1
+        if self.clear_helps:
+            self.in_step()
+
+
+class Acme(TekAFGFamily):
+    model = "acme"
+    models = (ROW,)
+    family_label = "Acme"
+    checked_text = None
+    sim_transport = UsbtmcTransport
+    identity_sequence = IdentitySequence()
+    no_class_requests = "no clear is sent to it: nobody has seen what one does there"
+    open_transport = classmethod(Driver.open_transport.__func__)
+    transport_to = classmethod(Driver.transport_to.__func__)
+
+    def _check_channel(self, channel):
+        assert channel in ROW.channels
+
+    def read_output(self, ctx, channel):
+        return self.output_state(ctx.query("output.state", {"x": int(channel[-1])}))
+
+    def send_off(self, ctx, channel):
+        ctx.send("output.state", {"x": int(channel[-1]), "state": False})
+
+    def output_entry(self, entry_id):
+        return None  # one entry reads either output
+
+
+def write_catalog(folder):
+    """The AFG2021's catalog with Acme's pages, and its index, in ``folder``."""
+    source = TekAFGFamily.catalog_path()
+    catalog = json.loads(source.read_text())
+    form = {"effect": "PASSIVE", "reply": "block", "verified_on_bench": "an AFG2021"}
+    entry = {"page": "9", "group": "Screen", "description": "A test form."}
+    catalog["entries"] += [
+        {
+            **entry,
+            "id": "screen.read",
+            "header": "SCReen",
+            "pattern": "SCReen",
+            "query": form | {"wire": "SCReen?"},
+        },
+        {
+            **entry,
+            "id": "screen.print",
+            "header": "SCReen:PRINt",
+            "pattern": "SCReen:PRINt",
+            "set": form | {"wire": "SCReen:PRINt", "internal": "a test form"},
+        },
+    ]
+    for entry in catalog["entries"]:
+        if entry["id"] == "output.state":
+            entry["infixes"] = {"x": [1, 2]}
+        infixes = entry.get("infixes", {})
+        ends = [sorted(set(ends)) for ends in infixes.values()]
+        for kind in ("set", "query"):
+            if not (form := entry.get(kind)):
+                continue
+            pages = {}
+            for at in product(*ends):
+                text = form["wire"]
+                for name, number in zip(infixes, at, strict=True):
+                    text = text.replace(f"{{{name}}}", str(number))
+                pages[text] = PAGE
+            cited = NOT_CITED.get((entry["id"], kind), {"acme": pages})
+            form["manual_by_profile"] = cited
+    path = folder / "acme.json"
+    path.write_text(json.dumps(catalog))
+    index = TekAFGFamily.index_path().read_text()
+    path.with_name("acme.index.json").write_text(index)
+    return path
+
+
+@asynccontextmanager
+async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, firmware=FIRMWARE):
+    """The service with one Acme in its bench file, simulated, and a client."""
+    catalog = write_catalog(tmp_path)
+    monkeypatch.setattr(Acme, "catalog_path", classmethod(lambda cls: catalog))
+    drivers = {"acme": cls, "tek_afg": TekAFGFamily}
+    monkeypatch.setattr(app_module, "load_drivers", lambda drivers_dir: drivers)
+    clock = FakeClock()
+    sim = SimAcme(clock=clock.monotonic, firmware=firmware)
+    tap = DeviceTap(sim)
+    path = write_bench(tmp_path, ENTRY.format(line=""))
+    app = daemon.build_app(
+        path,
+        drivers_dir=tmp_path / "drivers",
+        simulate=True,
+        sims={"acme": tap},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+
+        async def call(tool, **arguments):
+            result = await client.call_tool(tool, arguments)
+            await settle(app)
+            return result
+
+        yield SimpleNamespace(
+            app=app,
+            worker=app.workers["acme"],
+            state=app.workers["acme"].state,
+            driver=app.drivers["acme"],
+            catalog=app.catalogs["acme"],
+            sim=sim,
+            tap=tap,
+            clock=clock,
+            session=session,
+            call=call,
+        )

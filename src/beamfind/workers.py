@@ -1096,6 +1096,7 @@ class SequenceContext:
         self._check_cleanup(form)
         self._check_identity(form, "set")
         text = self._render(form, args)
+        self._check_set_cited(form, text, entry_id)
         self._before_write(form, text, entry_id, args)
         if block is None:
             self._transact(text, kind="set", form=form, expect=self._set_reply(form))
@@ -1226,6 +1227,7 @@ class SequenceContext:
         if parsed.kind == "query":
             self._check_verified(form, text, entry.id)
             return self._read(entry.id, text, form)
+        self._check_set_cited(form, text, entry.id)
         self._before_write(form, text, entry.id, parsed.args)
         self._transact(text, kind="set", form=form, expect=self._set_reply(form))
         return None
@@ -1587,12 +1589,29 @@ class SequenceContext:
         verified it, where the catalog requires that: a blank record isn't one. A
         form verified per profile is judged by ``text``, as rendered, against this
         unit's identified profile (``UnitState.profile``); before one is known only
-        the identity query goes, on any profile's record."""
+        the identity query goes, on any profile's record.
+
+        A manual's page counts too, for the identity query before anyone has answered it
+        and for a model that nobody has confirmed (``InstrumentWorker.unconfirmed``)."""
+        worker, identity = self._worker, entry_id == IDN_ENTRY
+        if worker.unconfirmed or (identity and self.unit.identity is None):
+            why = worker._catalog.unverified(
+                form, text, self.unit.profile, any_profile=identity, manual=True
+            )
+            if why is not None:
+                raise Refused(why)
+            return
         reason = self._worker._catalog.unverified(
             form, text, self.unit.profile, any_profile=entry_id == IDN_ENTRY
         )
         if reason is not None:
             raise Refused(reason)
+
+    def _check_set_cited(self, form: Form, text: str, entry_id: str) -> None:
+        """A set goes to a model that nobody has confirmed only with its manual's page
+        or a bench record. Any other model's sets need neither."""
+        if self._worker.unconfirmed:
+            self._check_verified(form, text, entry_id)
 
     def _check_not_identity(self, entry_id: str) -> None:
         """The identity entry is read only with ``query``, where the driver observes
@@ -1890,6 +1909,8 @@ class InstrumentWorker:
         self._notes_queued: int | None = None
         # How many times an identity was lost (``_unidentify``), on any connection.
         self._identity_losses = 0
+        # The last identity accepted on any connection (``unconfirmed``).
+        self._last_identity: Identity | None = None
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -1957,6 +1978,18 @@ class InstrumentWorker:
         self._output_bearing = driver.output_bearing
         # Why every call but bench_safe's is refused (``refuse_calls``), if it is.
         self._refusal: str | None = None
+
+    @property
+    def unconfirmed(self) -> bool:
+        """Whether the instrument's commands come from its manual, and nobody has
+        confirmed them on its model and firmware (``Identity.unconfirmed``). The last
+        identity accepted says so, also once its connection is lost, and the next one
+        decides anew. Before the first, it's any instrument whose driver has such a
+        model."""
+        identity = self._last_identity
+        if identity is not None:
+            return identity.unconfirmed
+        return any(row.from_manual for row in type(self._driver).models)
 
     def start(self) -> None:
         with self._lock:
@@ -3446,7 +3479,7 @@ class InstrumentWorker:
             raise
         with self._lock:
             self.state.ever_identified = True
-        self.state.identity = identity
+        self.state.identity = self._last_identity = identity
         if ctx._stage != "identify":
             self._identified = True
             self._accepted(identity)

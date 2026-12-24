@@ -1477,6 +1477,7 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("models", (replace(PSU_ROW, name_seen=1),)),
         ("models", (replace(PSU_ROW, bench_checked={"1.15-1.03"}),)),
         ("models", (replace(PSU_ROW, bench_checked=frozenset({" 1.15"})),)),
+        ("models", (replace(PSU_ROW, from_manual=1),)),
         ("vid", "05e"),
         ("vid", None),  # a row has a pid
         ("catalog_file", "../keithley2230.json"),
@@ -2229,12 +2230,20 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         "line_framing": LineFraming(clear_byte=None),
         "menu_speeds": {"bad": (9600, 4800)},
     }
+    manual = {"models": (replace(PSU_ROW, from_manual=True),)}
+    resets = {"quarantine_exit": "reenumeration", "reauthorize_on_quarantine": True}
     for cls, sequence, others, wanted in (
         (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
         (SerialMeter, ctrl_c, {}, "override open_transport and transport_to together$"),
         (Psu, IdentitySequence(), {"transport_to": opener}, "open_transport and trans"),
         (Psu, IdentitySequence(), {"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
         (SerialMeter, IdentitySequence(), unclear, "menu_speeds only with"),
+        # One whose commands come from its manual.
+        (Psu, IdentitySequence(opening="a reset"), manual, r"IdentitySequence\(\)"),
+        (Psu, IdentitySequence(), manual | {"no_class_requests": "x"}, "a profile"),
+        (Psu, IdentitySequence(), manual, "declare no_class_requests"),
+        (Psu, IdentitySequence(), manual | resets, "reauthorize_on_quarantine False"),
+        (Framed, IdentitySequence(), manual, "implement idle_read"),
     ):
         attributes = {"model": "bad", "identity_sequence": sequence, **others}
         with pytest.raises(TypeError, match=wanted):

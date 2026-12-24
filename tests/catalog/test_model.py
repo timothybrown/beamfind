@@ -480,6 +480,15 @@ def test_verification_per_profile_names_exact_rendered_texts():
         entry = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", bad)
         with pytest.raises(ValidationError, match=re.escape(message)):
             catalog_of(entry, queries_require_verification=True)
+    # A manual's page is cited by a query's exact text or by a set's header alone.
+    for text, page, message in (
+        ("HARDCOPY START", "PG p. 9", "what comes before its arguments, 'HARDCOPY'"),
+        ("HARDCOP", "PG p. 9", "cited text 'HARDCOP' isn't a rendering of HARDCOPY"),
+        ("HARDCOPY", "Acme PG", "'Acme PG' isn't a citation"),
+    ):
+        entry = request_entry(manual_by_profile={"a": {text: page}})
+        with pytest.raises(ValidationError, match=re.escape(message)):
+            catalog_of(entry, queries_require_verification=True)
     both = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", RANGE_RECORDS)
     both["query"]["verified_on_bench"] = "run 1"
     with pytest.raises(ValidationError, match="not both"):
@@ -531,18 +540,6 @@ def test_a_manuals_page_counts_only_where_its_asked_for():
         "unverified; from the manual on a: RANGE1? (Acme PG p. 7); b: RANGE2? (Acme PG"
         " p. 8)"
     )
-    for text, page, message in (
-        (
-            "HARDCOPY START",
-            "Acme PG p. 9",
-            "what comes before its arguments, 'HARDCOPY'",
-        ),
-        ("HARDCOP", "Acme PG p. 9", "cited text 'HARDCOP' isn't a rendering"),
-        ("HARDCOPY", "Acme PG", "'Acme PG' isn't a citation"),
-    ):
-        entry = cited(request_entry(), manual_by_profile={"a": {text: page}})
-        with pytest.raises(ValidationError, match=re.escape(message)):
-            catalog_of(entry, queries_require_verification=True)
 
 
 def test_coverage_lists_verification_per_profile():

@@ -320,8 +320,8 @@ def _question(
     if form is None or form.effect > most or (identity and text != "*IDN?"):
         raise ToolError(f"Setup can't send {entry_id} as its catalog has it: {text!r}")
     checked = catalog.model_copy(update={"queries_require_verification": True})
-    # No profile is known before the identity.
-    if checked.unverified(form, text, any_profile=identity) is not None:
+    # No profile is known before the identity, whose query may come from a manual.
+    if checked.unverified(form, text, any_profile=identity, manual=identity):
         raise ToolError(f"Setup can't send {text}: the bench hasn't verified it.")
     return text, ReplyContract(form.reply, form.max_bytes, form.deadline_s)
 
