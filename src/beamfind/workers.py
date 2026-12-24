@@ -695,6 +695,7 @@ class SequenceContext:
         # connection.
         self._opened = False
         self._reopened = False
+        self._link_lost = False  # with something of this item sent (``link_lost``)
         # Whether bench_safe has escalated to the emergency route after ambiguous I/O
         # (ruling R76, D3).
         self._escalated = False
@@ -728,6 +729,13 @@ class SequenceContext:
         before any write (ledger ruling R1). Otherwise a bench_safe item runs the
         driver's ``make_safe``, the worker having identified the unit."""
         return self._identity_delegated
+
+    @property
+    def link_lost(self) -> bool:
+        """Whether the link went once something of this item had been sent, and the worker
+        opened it again: a stop covers every output then. If it went before that, the
+        cable may have been out long before the call."""
+        return self._link_lost
 
     @property
     def set_aside(self) -> bool:
@@ -3140,6 +3148,7 @@ class InstrumentWorker:
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
         ctx._reopened = True
+        ctx._link_lost = ctx._sends_returned > 0
         ctx._gone = None
         # ctx._in_flight is kept: if the reopen fails too, the fault report names the
         # command the stale connection lost. The second attempt's commands replace it.

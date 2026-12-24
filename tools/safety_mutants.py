@@ -2261,6 +2261,23 @@ MUTANTS = (
         _OUTPUT_ON_NEVER_SENT,
     ),
     Mutant(
+        "OWN_STOP_STAYS_NARROW_AFTER_A_REOPEN",
+        "a stop of one output that lost its link on the way leaves the others on",
+        None,
+        (
+            (
+                "src/beamfind/instruments/base.py",
+                "            restarted = again or ctx.link_lost\n",
+                "            restarted = again\n",
+            ),
+        ),
+        (
+            f"{_OWN_STOP}::test_a_stop_of_one_output_that_loses_its_link_covers_them_all"
+            + "[SYSTEM:REMOTE-True]",
+        ),
+        'assert sim.live() == (set() if covers_all else {"CH2"})',
+    ),
+    Mutant(
         "OWN_STOP_CHECKS_LEASE",
         "an instrument's own stop is refused by another session's lease",
         None,
