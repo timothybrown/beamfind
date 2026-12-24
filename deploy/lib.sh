@@ -16,7 +16,12 @@ smoke_release() (
 
 # Call from the Git repository with deploy.lock held. stdout names the release.
 build_release() (
-    commit=$(git rev-parse --verify "$1^{commit}") || exit 1
+    if ! commit=$(git rev-parse --verify "$1^{commit}"); then
+        # Git has said what's wrong, unless this isn't a clone at all.
+        [ -e .git ] || printf '%s\n' "Beamfind installs from a git clone, not from a zip download. In a new folder:" \
+            "  git clone https://github.com/timothybrown/beamfind.git" >&2
+        exit 1
+    fi
     base="$HOME/.local/share/beamfind"
     release="$base/releases/$commit"
     example="$release/deploy/bench.example.toml"
