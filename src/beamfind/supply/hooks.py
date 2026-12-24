@@ -1,0 +1,75 @@
+"""What a family supplies to the supply class: its commands and its replies' meaning.
+
+The class sees one switch for each output. A value that wasn't read is None or unknown,
+never a default. For every reply of the wrong form the family calls the class's
+``misread`` with the command as it was sent, since such a reply may belong to another
+question."""
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
+
+from beamfind.instruments.base import OutputState
+from beamfind.supply.limits import Rated
+from beamfind.supply.types import Connected, Measured, Quantity
+from beamfind.workers import SequenceContext
+
+
+class SupplyHooks(ABC):
+    @abstractmethod
+    def rated(self, output: str) -> Rated:
+        """The output's ratings and steps on ``self.row``, the model identified last.
+        No I/O."""
+
+    @abstractmethod
+    def connected(self, ctx: SequenceContext) -> Connected:
+        """What the family reads once per connection. A full status calls it again."""
+
+    @abstractmethod
+    def read_output(self, ctx: SequenceContext, output: str) -> OutputState:
+        """On or off as the switch reads, else unknown. Never infer it."""
+
+    @abstractmethod
+    def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        """Send OFF for all of these outputs, and nothing else."""
+
+    @abstractmethod
+    def read_setpoints(
+        self, ctx: SequenceContext, output: str
+    ) -> tuple[float | None, float | None]:
+        """The volts and the amps the output is set to."""
+
+    @abstractmethod
+    def write_setpoint(
+        self, ctx: SequenceContext, output: str, quantity: Quantity, value: float
+    ) -> None:
+        """Send one setting. The caller reads it back."""
+
+    @abstractmethod
+    def read_measured(self, ctx: SequenceContext, output: str, on: bool) -> Measured:
+        """What the output gives, and how it regulates if it reads ``on``."""
+
+    @abstractmethod
+    def movers(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        """Each thing that could change an output by itself, such as "CH1's timer", and
+        whether it's on, off or unknown."""
+
+    def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        """Those of the ``movers`` that can turn an output on again after an OFF."""
+        return {}
+
+    @abstractmethod
+    def read_error(self, ctx: SequenceContext) -> str | None:
+        """Take the next error from the supply's list. None if there is none, or if the
+        answer can't be read."""
+
+    @abstractmethod
+    def release_panel(self, ctx: SequenceContext) -> None:
+        """Give the panel back to the person, and send nothing else."""
+
+    @abstractmethod
+    def panel_stop(self) -> str:
+        """How to turn the outputs off without Beamfind. No I/O."""
+
+    @abstractmethod
+    def fixed_outputs(self) -> Mapping[str, str]:
+        """Each output that no turn-off reaches, with the line that says so. No I/O."""

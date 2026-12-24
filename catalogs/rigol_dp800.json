@@ -354,7 +354,7 @@
         "wire": ":OUTPut:OVP:CLEAR",
         "effect": "ENERGIZE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
-        "internal": "Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel",
+        "internal": "Beamfind clears a trip only as part of <unit>_output_on. A tripped output is off, so it can stay as it is",
         "manual_by_profile": {
           "dp832": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
           "dp822": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
@@ -489,7 +489,7 @@
         "wire": ":OUTPut:OCP:CLEAR",
         "effect": "ENERGIZE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
-        "internal": "Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel",
+        "internal": "Beamfind clears a trip only as part of <unit>_output_on. A tripped output is off, so it can stay as it is",
         "manual_by_profile": {
           "dp832": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
           "dp822": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
@@ -506,7 +506,7 @@
       "pattern": "SOURce<n>:VOLTage:PROTection:CLEar",
       "infixes": {"n": [1, 3]},
       "set": {"wire": ":SOURce{n}:VOLTage:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. A tripped output is off, so it can stay as it is"
     },
     {
       "id": "source.voltage.protection.clear.selected",
@@ -516,7 +516,7 @@
       "description": "Clears an over-voltage trip and turns the output on. Without a number it acts on the selected channel.",
       "pattern": "[SOURce:]VOLTage:PROTection:CLEar",
       "set": {"wire": ":VOLTage:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. A tripped output is off, so it can stay as it is"
     },
     {
       "id": "source.current.protection.clear",
@@ -527,7 +527,7 @@
       "pattern": "SOURce<n>:CURRent:PROTection:CLEar",
       "infixes": {"n": [1, 3]},
       "set": {"wire": ":SOURce{n}:CURRent:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. A tripped output is off, so it can stay as it is"
     },
     {
       "id": "source.current.protection.clear.selected",
@@ -537,7 +537,7 @@
       "description": "Clears an over-current trip and turns the output on. Without a number it acts on the selected channel.",
       "pattern": "[SOURce:]CURRent:PROTection:CLEar",
       "set": {"wire": ":CURRent:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. A tripped output is off, so it can stay as it is"
     },
     {
       "id": "output.track",
