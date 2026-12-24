@@ -6,7 +6,7 @@ import pytest
 from beamfind.catalog.scpi import parse
 from beamfind.daemon import idle_answer
 from beamfind.workers import Authority, Refused
-from tests.from_manual import FIRMWARE, PAGE, Confirmed, acme_bench, use_acme
+from tests.from_manual import FIRMWARE, PAGE, Acme, Confirmed, acme_bench, use_acme
 from tests.generator.test_timer import turn_on as start_timer
 from tests.test_bench_identify import Bus, identify, says
 from tests.test_benchfile_units import example_path
@@ -225,9 +225,11 @@ LINKS = {
     "garbles one": (1, 0, ["unknown", "unknown"]),
     "fails in the stop": (2, 1, ["off", "off"]),
 }
+# A model that somebody has confirmed keeps this way back.
+STOPS = {"acme_output_off": Acme, "bench_safe": Confirmed, "timer": Acme}
 
 
-@pytest.mark.parametrize("stop", ["acme_output_off", "bench_safe", "timer"])
+@pytest.mark.parametrize("stop", STOPS)
 @pytest.mark.parametrize("link", LINKS)
 async def test_after_a_lost_reply_only_a_stop_opens_it_again(
     tmp_path, monkeypatch, link, stop
@@ -236,7 +238,7 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
     frame = [*OFF, *OUTPUTS, ERRORS]
     if stop == "timer":  # one output after the other
         frame = [OFF[0], *OUTPUTS, ERRORS, OFF[1], *OUTPUTS, ERRORS]
-    async with acme_bench(tmp_path, monkeypatch) as b:
+    async with acme_bench(tmp_path, monkeypatch, cls=STOPS[stop]) as b:
         b.sim.clear_helps = link != "is dead"
         b.sim.output_on = b.sim.second_on = True
         start_timer(b.driver.timer, "earlier", 600, channels=("CH1", "CH2"))

@@ -715,7 +715,7 @@ class SequenceContext:
         """Whether the instrument was set aside after a fault as this stop began, or as it
         went on: it covers every output then. Either the driver clears the link and
         identifies it (``identity_delegated``), or the worker has done all that on a new
-        connection, since nobody has confirmed its commands."""
+        connection (``InstrumentWorker._reopens``)."""
         return self._identity_delegated or self._link_remade
 
     def _lose_step(self, why: str) -> None:
@@ -729,12 +729,13 @@ class SequenceContext:
         )
 
     def _in_step(self, form: Form, text: str, reply: bytes) -> bytes:
-        """``reply``, unless it's from an instrument that nobody has confirmed and answers
-        ``*IDN?`` where that wasn't the question. Then the link is a reply behind, and it
-        passed its identity check with the answer to an earlier ``*IDN?``. A stop goes on
-        and gets nothing that reads as an output's state. Any other call ends here."""
+        """``reply``, unless it's from an instrument that only a stop opens again, and
+        answers ``*IDN?`` where that wasn't the question. Then the link is a reply behind,
+        and it passed its identity check with the answer to an earlier ``*IDN?``. A stop
+        goes on and gets nothing that reads as an output's state. Any other call ends
+        here."""
         worker = self._worker
-        if not worker.unconfirmed or self._identity_form(form):
+        if not worker._reopens or self._identity_form(form):
             return reply
         identity = (worker._identity_reply or "").encode("latin-1")
         if self._out_of_step is None:
@@ -2046,6 +2047,8 @@ class InstrumentWorker:
         # Whether the unit has outputs: only then do refusals and notices say that
         # turning them off still works (Task 8).
         self._output_bearing = driver.output_bearing
+        # Whether the driver has every transport to it barred from a clear.
+        self._barred = getattr(driver, "no_class_requests", None) is not None
         # Why every call but bench_safe's is refused (``refuse_calls``), if it is.
         self._refusal: str | None = None
 
@@ -2060,6 +2063,15 @@ class InstrumentWorker:
         if identity is not None:
             return identity.unconfirmed
         return any(row.from_manual for row in type(self._driver).models)
+
+    @property
+    def _reopens(self) -> bool:
+        """Whether nothing is sent after a lost reply until the link is opened again, for
+        a stop if it has outputs (``_identify_for_stop``): an instrument that nobody has
+        confirmed, and one with outputs whose driver bars the clear, since then no
+        recovery or stop of the driver's own could go on. The second doesn't go by the
+        firmware, so a model that gets confirmed keeps its way back."""
+        return self.unconfirmed or (self._output_bearing and self._barred)
 
     @property
     def _accepted_by_user(self) -> bool:
@@ -3155,7 +3167,7 @@ class InstrumentWorker:
         ctx._escalated = True
         ctx._out_of_step = None
         clear = getattr(self._transport, "clear_text", None) or "a link clear"
-        if self.unconfirmed:
+        if self._reopens:
             clear = "a new connection"
         message = (
             f"{item.label} met ambiguous I/O on its healthy route ({_describe(error)}),"
@@ -3275,12 +3287,12 @@ class InstrumentWorker:
                     self._recheck_due = False
                 self._on_connect_done = False
         delegated = safe and health in (Health.QUARANTINED, Health.WEDGED)
-        afresh = safe and self._output_bearing and self.unconfirmed
+        afresh = safe and self._output_bearing and self._reopens
         afresh = afresh and (delegated or not self._identified)
         if afresh:
-            # One way for every stop, a due timer's too, on an instrument that nobody has
-            # confirmed: a new connection, on which the worker asks who it is. The stop
-            # then runs as on a healthy one, so no driver clears it.
+            # One way for every stop, a due timer's too: a new connection, on which the
+            # worker asks who it is. The stop then runs as on a healthy one, so no driver
+            # clears it.
             ctx._link_remade = delegated
             delegated = False
             self._close()
@@ -3346,9 +3358,9 @@ class InstrumentWorker:
         self._confirm_identity(identity)
 
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
-        """On a new connection to an instrument that nobody has confirmed, ask who it is.
-        Without the right answer, clear the link once, the last resort, and ask once
-        more. If that fails too, the way to stop it is its panel or its power switch."""
+        """On a new connection, ask who it is. Without the right answer, clear the link
+        once, the last resort, and ask once more. If that fails too, the way to stop it is
+        its panel or its power switch."""
         while True:
             try:
                 return self._identify(ctx)
@@ -3912,10 +3924,9 @@ class InstrumentWorker:
 
     def _recover(self, item: _Item, ctx: SequenceContext, error: AmbiguousIO) -> str:
         """Run the driver's recover, the only I/O after ambiguous I/O, with a deadline
-        of its own; its answer sets the health. Returns what was tried. Nobody has seen
-        what a recovery does to an instrument on its manual's commands, so nothing goes
-        to that one (``_set_aside``)."""
-        if self.unconfirmed:
+        of its own; its answer sets the health. Returns what was tried. Nothing goes to
+        an instrument that has to be opened again first (``_reopens``)."""
+        if self._reopens:
             return self._set_aside(item, error)
         ctx._stage = "recover"
         ctx.deadline = self._clock() + RECOVER_S
@@ -3978,8 +3989,8 @@ class InstrumentWorker:
         return tried
 
     def _set_aside(self, item: _Item, error: AmbiguousIO) -> str:
-        """After a lost reply on an instrument that nobody has confirmed: close the link
-        with nothing more sent, and forget what was read. Only a stop opens it again. One
+        """After a lost reply on an instrument that ``_reopens``: close the link with
+        nothing more sent, and forget what was read. Only a stop opens it again. One
         without outputs has no stop, so it's absent and its next call does. Returns what
         was done."""
         self._close()
@@ -3993,8 +4004,8 @@ class InstrumentWorker:
         health = Health.QUARANTINED if stops else Health.ABSENT
         self._set_health(health, f"{_describe(error)} during {item.label}")
         return (
-            "closed the transport with nothing more sent, since nobody has confirmed this"
-            " instrument's commands"
+            "closed the transport with nothing more sent, since its link isn't cleared but"
+            " opened again"
         )
 
     def _unreachable(self, reason: str) -> None:
