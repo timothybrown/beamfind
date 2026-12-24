@@ -11,7 +11,7 @@ from conftest import FakeClock
 from beamfind.catalog.index import load_index
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import CommandRefused, parse, render
-from beamfind.command_tools import check_form
+from beamfind.command_tools import _prepared, check_form
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.sim.kernel import SimKernelPort
@@ -44,6 +44,7 @@ QUERIES = {
     ":TIMEr?": ("2-133", ON_OFF),
     ":DELAY?": ("2-16", ON_OFF),
     ":TRIGger:IN? {d}": ("2-145", "D[0-3],(ON|OFF)"),
+    ":TRIGger:OUT? {d}": ("2-153", "D[0-3],(ON|OFF)"),
     ":INSTrument:NSELect?": ("2-32", "[123]"),
     ":SYSTem:POWEron?": ("2-123", "DEFAULT|LAST"),
     ":SYSTem:ERRor?": ("2-118", r'-?\d+,".+"'),
@@ -55,22 +56,25 @@ PAIR_QUERIES = {
     ":SYSTem:ONOFFSync?": ("2-122", ON_OFF),
     ":SYSTem:TRACKMode?": ("2-126", "SYNC|INDE"),
 }
-# What only the driver sends: the page, and arguments that every channel takes.
+# What only the driver sends: the page, arguments that every channel takes, and the
+# effect.
 SETS = {
-    ":SOURce{n}:VOLTage": ("2-90", "1.5"),
-    ":SOURce{n}:CURRent": ("2-83", "0.5"),
-    ":OUTPut": ("2-63", "CH{n},ON"),
-    ":OUTPut:OVP:VALue": ("2-61", "CH{n},5"),
-    ":OUTPut:OVP": ("2-60", "CH{n},OFF"),
-    ":OUTPut:OVP:CLEAR": ("2-59", "CH{n}"),
-    ":OUTPut:OCP:VALue": ("2-57", "CH{n},1"),
-    ":OUTPut:OCP": ("2-56", "CH{n},OFF"),
-    ":OUTPut:OCP:CLEAR": ("2-55", "CH{n}"),
-    ":INSTrument:NSELect": ("2-32", "{n}"),
-    ":SYSTem:LOCal": ("2-121", ""),
+    ":SOURce{n}:VOLTage": ("2-90", "1.5", "CONFIGURE"),
+    ":SOURce{n}:CURRent": ("2-83", "0.5", "CONFIGURE"),
+    ":OUTPut": ("2-63", "CH{n},ON", "ENERGIZE"),
+    ":OUTPut:OVP:VALue": ("2-61", "CH{n},5", "ENERGIZE"),
+    ":OUTPut:OVP": ("2-60", "CH{n},OFF", "ENERGIZE"),
+    ":OUTPut:OVP:CLEAR": ("2-59", "CH{n}", "ENERGIZE"),
+    ":OUTPut:OCP:VALue": ("2-57", "CH{n},1", "ENERGIZE"),
+    ":OUTPut:OCP": ("2-56", "CH{n},OFF", "ENERGIZE"),
+    ":OUTPut:OCP:CLEAR": ("2-55", "CH{n}", "ENERGIZE"),
+    ":INSTrument:NSELect": ("2-32", "{n}", "CONFIGURE"),
+    ":SYSTem:LOCal": ("2-121", "", "CONFIGURE"),
 }
-# The widest that a channel of these models takes (pp. 2-8 and 2-52).
+# The widest that a channel of these models takes (pp. 2-8 and 2-52), and the channels
+# that can be selected.
 LIMITS = {
+    ":INSTrument:NSELect": (1, 3),
     ":SOURce{n}:VOLTage": (0, 63),
     ":SOURce{n}:CURRent": (0, 16.4),
     ":OUTPut:OVP:VALue": (0.001, 66),
@@ -90,13 +94,13 @@ REFUSED = (
     *(":TRIG:IN:CHTY IMM", ":TRIG:IN:RESP D0,ON", ":TRIG:IN:SENS D0,LOW"),
     *(":TRIG:IN:SOUR D0,CH1", ":TRIG:IN:TYPE D0,HIGH", ":TRIG:IN:VOLT CH1,5"),
     *(":TRIG:IN:CURR CH1,1", ":TRIG:DEL 0", ":TRIG:SOUR IMM", ":INST:COUP ALL"),
+    *(":TRIG:OUT D0,ON",),
     *(":VOLT:TRIG 5", ":SOUR1:VOLT:TRIG 5", ":CURR:TRIG 1", ":SOUR2:CURR:TRIG 1"),
     *("*RST", "*RCL 1", ":MEM:LOAD RSF,1", ":MMEM:LOAD A.RSF"),
     *(":RECA:LOC 1", ":RECA:EXTE A", ":PRES", ":PRES:APPL", ":PRES:KEY USER1"),
     *(":APPL CH1,5,1", ":APPL? CH1", ":INST CH1", ":INST:SELE CH1", ":INST:SEL CH1"),
     *(":SYST:KLOC ALL,ON", ":SYST:KLOC:STAT ON", ":SYST:LOCK ON", ":SYST:RWL"),
     *(":OUTP:TRAC CH1,ON", ":SYST:ONOFFS ON", ":SYST:TRACKM SYNC"),
-    *(":OUTP:RANG HIGH", ":VOLT:RANG HIGH", ":SOUR1:VOLT:RANG HIGH"),
 )
 # The licence and the interfaces' own settings.
 FORBIDDEN = (
@@ -157,7 +161,7 @@ def test_each_command_is_cited_for_just_the_models_that_have_it(catalog):
                 *((text, page) for text, (page, _) in queries(profile).items()),
                 *(
                     (text, page)
-                    for wire, (page, _) in SETS.items()
+                    for wire, (page, *_) in SETS.items()
                     for text in filled(wire, profile)
                 ),
             )
@@ -166,8 +170,9 @@ def test_each_command_is_cited_for_just_the_models_that_have_it(catalog):
         form.wire: (arg.min, arg.max)
         for _, _, form in forms(catalog)
         for arg in form.args
-        if arg.safety
+        if arg.max is not None
     } == LIMITS
+    assert all(arg.safety for _, _, f in forms(catalog) for arg in f.args if arg.unit)
 
 
 @pytest.mark.parametrize("a", ["", "A"])
@@ -184,7 +189,7 @@ def test_the_simulated_supply_takes_every_command(catalog, profile, a):
         port.write(text.encode("ascii") + b"\n")
         return parsed.form
 
-    for wire, (_, arguments) in SETS.items():
+    for wire, (_, arguments, _) in SETS.items():
         for text in filled(f"{wire} {arguments}".rstrip(), profile):
             send(text)
             assert not sim.errors, text
@@ -234,21 +239,26 @@ def test_no_direct_command_changes_the_supply(catalog):
             assert bool(form.internal) is takes
             continue
         internal.add(form.wire)
-        text = f"{form.wire} {SETS[form.wire][1]}".format(n=1).rstrip()
+        _, arguments, effect = SETS[form.wire]
+        assert form.effect is Effect[effect], form.wire
+        text = f"{form.wire} {arguments}".format(n=1).rstrip()
         for tool in ("command_set", "command_live"):
             with pytest.raises(ToolError) as why:
                 check_form(tool, catalog, parse(catalog, text), "psu")
-            assert "psu_" in str(why.value)  # the tool that does it
+            assert re.search("psu_|bench_release", str(why.value))  # what does it
     assert internal == SETS.keys()
-    # Whoever sends the switch may want it off, so the ways to do that come first.
-    why = catalog.entry("output.state").set.internal
-    assert re.search("<unit>_output_off.*bench_safe.*<unit>_output_on", why)
+    # Whoever sends the switch may want it off, so the ways to do that come first,
+    # however it was written. The guide has the first, for the selected channel (p. 2-63).
+    for text in ("OUTP OFF", "OUTP 0", ":OUTP ALL,OFF", ":OUTP CH1,OFF"):
+        with pytest.raises(ToolError) as why:
+            _prepared("command_set", catalog, "psu", text, None)
+        assert re.search("psu_output_off.*bench_safe.*psu_output_on", str(why.value))
 
 
 def test_a_channel_is_always_named_and_is_the_models_own(catalog):
     every = {text for profile in CHANNELS for text in queries(profile)} | {
         f"{wire} {arguments}".format(n=n).rstrip()
-        for wire, (_, arguments) in SETS.items()
+        for wire, (_, arguments, _) in SETS.items()
         for n in (1, 2, 3)
     }
     for text in every:

@@ -70,7 +70,7 @@
       "header": ":OUTPut[:STATe]",
       "page": "2-63",
       "group": ":OUTPut Commands",
-      "description": "One channel's output switch, ON or OFF. With on/off sync, the partner can switch too (p. 2-122). With the channel's timer on, the output comes up at the timer's levels (p. 2-133). A trigger output can be set to react to the switch (p. 2-151).",
+      "description": "Turns one channel's output on or off, and tells which it is. With on/off sync, the partner can switch too (p. 2-122). With the channel's timer on, the output comes up at the timer's levels (p. 2-133). A trigger output can be set to react to the switch (p. 2-151).",
       "pattern": "OUTPut[:STATe]",
       "set": {
         "wire": ":OUTPut",
@@ -323,7 +323,7 @@
       "header": ":OUTPut:OVP:QUES?",
       "page": "2-58",
       "group": ":OUTPut Commands",
-      "description": "Whether the over-voltage trip has turned one channel off, YES or NO.",
+      "description": "Whether one channel's over-voltage trip has tripped and turned it off, YES or NO.",
       "pattern": "OUTPut:OVP:QUES",
       "query": {
         "wire": ":OUTPut:OVP:QUES?",
@@ -354,7 +354,7 @@
         "wire": ":OUTPut:OVP:CLEAR",
         "effect": "ENERGIZE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
-        "internal": "use <unit>_output_on, which clears a trip before it turns an output on",
+        "internal": "Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel",
         "manual_by_profile": {
           "dp832": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
           "dp822": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
@@ -458,7 +458,7 @@
       "header": ":OUTPut:OCP:QUES?",
       "page": "2-54",
       "group": ":OUTPut Commands",
-      "description": "Whether the over-current trip has turned one channel off, YES or NO.",
+      "description": "Whether one channel's over-current trip has tripped and turned it off, YES or NO.",
       "pattern": "OUTPut:OCP:QUES",
       "query": {
         "wire": ":OUTPut:OCP:QUES?",
@@ -489,7 +489,7 @@
         "wire": ":OUTPut:OCP:CLEAR",
         "effect": "ENERGIZE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
-        "internal": "use <unit>_output_on, which clears a trip before it turns an output on",
+        "internal": "Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel",
         "manual_by_profile": {
           "dp832": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
           "dp822": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
@@ -506,7 +506,7 @@
       "pattern": "SOURce<n>:VOLTage:PROTection:CLEar",
       "infixes": {"n": [1, 3]},
       "set": {"wire": ":SOURce{n}:VOLTage:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Use <unit>_output_on"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
     },
     {
       "id": "source.voltage.protection.clear.selected",
@@ -516,7 +516,7 @@
       "description": "Clears an over-voltage trip and turns the output on. Without a number it acts on the selected channel.",
       "pattern": "[SOURce:]VOLTage:PROTection:CLEar",
       "set": {"wire": ":VOLTage:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Use <unit>_output_on"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
     },
     {
       "id": "source.current.protection.clear",
@@ -527,7 +527,7 @@
       "pattern": "SOURce<n>:CURRent:PROTection:CLEar",
       "infixes": {"n": [1, 3]},
       "set": {"wire": ":SOURce{n}:CURRent:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Use <unit>_output_on"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
     },
     {
       "id": "source.current.protection.clear.selected",
@@ -537,14 +537,14 @@
       "description": "Clears an over-current trip and turns the output on. Without a number it acts on the selected channel.",
       "pattern": "[SOURce:]CURRent:PROTection:CLEar",
       "set": {"wire": ":CURRent:PROTection:CLEar", "effect": "ENERGIZE"},
-      "refused": "never sent because it also turns the output on. Use <unit>_output_on"
+      "refused": "never sent because it also turns the output on. Beamfind clears a trip only as part of <unit>_output_on. To leave the output off, clear it at the panel"
     },
     {
       "id": "output.track",
       "header": ":OUTPut:TRACk",
       "page": "2-66",
       "group": ":OUTPut Commands",
-      "description": "Whether a channel copies its voltage setpoint to its partner. Only CH1 and CH2 of a DP832 are a pair.",
+      "description": "Whether tracking is on. A channel then copies its voltage setpoint to its partner. Only CH1 and CH2 of a DP832 are a pair.",
       "pattern": "OUTPut:TRACk",
       "set": {
         "wire": ":OUTPut:TRACk",
@@ -610,12 +610,12 @@
       "header": ":TIMEr[:STATe]",
       "page": "2-133",
       "group": ":TIMEr Commands",
-      "description": "Whether the selected channel's timer runs. It puts its own levels on the output in turn.",
+      "description": "Whether the selected channel's timer runs. It puts its own levels on the output in turn. <unit>_status reads every channel.",
       "pattern": "TIMEr[:STATe]",
       "set": {
         "wire": ":TIMEr",
         "effect": "ENERGIZE",
-        "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+        "refused": "never sent because the timer changes an output by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off"
       },
       "query": {
         "wire": ":TIMEr?",
@@ -635,12 +635,12 @@
       "header": ":DELAY[:STATe]",
       "page": "2-16",
       "group": ":DELAY Commands",
-      "description": "Whether the selected channel's delayer runs. It switches the output on and off in turn.",
+      "description": "Whether the selected channel's delayer runs. It switches the output on and off in turn. <unit>_status reads every channel.",
       "pattern": "DELAY[:STATe]",
       "set": {
         "wire": ":DELAY",
         "effect": "ENERGIZE",
-        "refused": "never sent because the delayer switches an output by itself. Set it at the panel"
+        "refused": "never sent because the delayer switches an output by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off, but the delayer may turn it on again. The power switch stops it"
       },
       "query": {
         "wire": ":DELAY?",
@@ -665,7 +665,7 @@
       "set": {
         "wire": ":TRIGger:IN",
         "effect": "ENERGIZE",
-        "refused": "never sent because a trigger changes outputs by itself. Set it at the panel"
+        "refused": "never sent because a trigger changes outputs by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off, but the trigger may turn it on again. The power switch stops it"
       },
       "query": {
         "wire": ":TRIGger:IN?",
@@ -692,6 +692,47 @@
             ":TRIGger:IN? D1": "DP800 PG p. 2-145",
             ":TRIGger:IN? D2": "DP800 PG p. 2-145",
             ":TRIGger:IN? D3": "DP800 PG p. 2-145"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.out.state",
+      "header": ":TRIGger:OUT[:ENABle]",
+      "page": "2-153",
+      "group": ":TRIGger Commands",
+      "description": "Whether a trigger output is on, for D0 to D3. It can drive something else on the bench. Only for a supply with the trigger option. Without it the query can go unanswered and stop the link.",
+      "pattern": "TRIGger:OUT[:ENABle]",
+      "set": {
+        "wire": ":TRIGger:OUT",
+        "effect": "CONFIGURE",
+        "refused": "never sent because a trigger output can drive something else on the bench. Set it at the panel"
+      },
+      "query": {
+        "wire": ":TRIGger:OUT?",
+        "effect": "PASSIVE",
+        "args": [{"name": "line", "type": "enum", "values": ["D0", "D1", "D2", "D3"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "dp832": {
+            ":TRIGger:OUT? D0": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D1": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D2": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D3": "DP800 PG p. 2-153"
+          },
+          "dp822": {
+            ":TRIGger:OUT? D0": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D1": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D2": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D3": "DP800 PG p. 2-153"
+          },
+          "dp821": {
+            ":TRIGger:OUT? D0": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D1": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D2": "DP800 PG p. 2-153",
+            ":TRIGger:OUT? D3": "DP800 PG p. 2-153"
           }
         }
       }
@@ -757,7 +798,7 @@
       "set": {
         "wire": ":SYSTem:LOCal",
         "effect": "CONFIGURE",
-        "internal": "Beamfind manages panel control: use <unit>_status",
+        "internal": "Beamfind hands the panel back itself once nobody holds the supply: use bench_release",
         "manual_by_profile": {
           "dp832": {":SYSTem:LOCal": "DP800 PG p. 2-121"},
           "dp822": {":SYSTem:LOCal": "DP800 PG p. 2-121"},
@@ -903,7 +944,7 @@
       "description": "Turns a named channel's timer on or off.",
       "pattern": "OUTPut:TIMEr:STATe",
       "set": {"wire": ":OUTPut:TIMEr:STATe", "effect": "ENERGIZE"},
-      "refused": "never sent because the timer changes an output by itself. Set it at the panel"
+      "refused": "never sent because the timer changes an output by itself. Set it at the panel. Until then, <unit>_output_off or bench_safe turns the output off"
     },
     {
       "id": "common.trg",
@@ -1082,10 +1123,10 @@
       "header": "*RST",
       "page": "2-27",
       "group": "IEEE488.2 Common Commands",
-      "description": "Puts back the factory settings and empties the error queue.",
+      "description": "Puts back the factory settings, with the outputs off (p. 5-7), and empties the error queue.",
       "pattern": "*RST",
       "set": {"wire": "*RST", "effect": "ENERGIZE"},
-      "refused": "never sent because it puts back the factory settings, trips included. To set levels, use <unit>_configure"
+      "refused": "never sent because it puts back the factory settings, trips included. To turn off, use <unit>_output_off, or bench_safe for the whole bench. To set levels, use <unit>_configure"
     },
     {
       "id": "common.rcl",
@@ -1194,7 +1235,7 @@
       "description": "Locks or unlocks one key or all of them, output keys too.",
       "pattern": "SYSTem:KLOCk",
       "set": {"wire": ":SYSTem:KLOCk", "effect": "CONFIGURE"},
-      "refused": "never sent because it can lock the person at the supply out. Set it at the panel"
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
     },
     {
       "id": "system.keys.remote",
@@ -1204,7 +1245,7 @@
       "description": "Turns the remote lock on or off.",
       "pattern": "SYSTem:KLOCk:STATe",
       "set": {"wire": ":SYSTem:KLOCk:STATe", "effect": "CONFIGURE"},
-      "refused": "never sent because it can lock the person at the supply out. Set it at the panel"
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
     },
     {
       "id": "system.lock",
@@ -1214,7 +1255,7 @@
       "description": "Locks or unlocks the panel.",
       "pattern": "SYSTem:LOCK",
       "set": {"wire": ":SYSTem:LOCK", "effect": "CONFIGURE"},
-      "refused": "never sent because it can lock the person at the supply out. Set it at the panel"
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
     },
     {
       "id": "system.rwlock",
@@ -1224,38 +1265,7 @@
       "description": "Turns the remote lock on or off. Without an argument it locks. STATe stands only in the syntax on p. 2-124.",
       "pattern": "SYSTem:RWLock[:STATe]",
       "set": {"wire": ":SYSTem:RWLock", "effect": "CONFIGURE"},
-      "refused": "never sent because it can lock the person at the supply out. Set it at the panel"
-    },
-    {
-      "id": "output.range",
-      "header": ":OUTPut:RANGe",
-      "page": "2-62",
-      "group": ":OUTPut Commands",
-      "description": "The voltage and current range of a DP811 or DP813.",
-      "pattern": "OUTPut:RANGe",
-      "set": {"wire": ":OUTPut:RANGe", "effect": "ENERGIZE"},
-      "refused": "never sent because only the single-channel models have ranges, and this driver runs none of them"
-    },
-    {
-      "id": "source.voltage.range",
-      "header": "[:SOURce[<n>]]:VOLTage:RANGe",
-      "page": "2-97",
-      "group": ":SOURce Commands",
-      "description": "The voltage and current range of a DP811 or DP813. They have one channel, so the number is only ever 1.",
-      "pattern": "SOURce<n>:VOLTage:RANGe",
-      "infixes": {"n": [1, 1]},
-      "set": {"wire": ":SOURce{n}:VOLTage:RANGe", "effect": "ENERGIZE"},
-      "refused": "never sent because only the single-channel models have ranges, and this driver runs none of them"
-    },
-    {
-      "id": "source.voltage.range.selected",
-      "header": "[:SOURce[<n>]]:VOLTage:RANGe",
-      "page": "2-97",
-      "group": ":SOURce Commands",
-      "description": "The voltage and current range of a DP811 or DP813. They have one channel, so the number is only ever 1. It may be left out.",
-      "pattern": "[SOURce:]VOLTage:RANGe",
-      "set": {"wire": ":VOLTage:RANGe", "effect": "ENERGIZE"},
-      "refused": "never sent because only the single-channel models have ranges, and this driver runs none of them"
+      "refused": "never sent because it can lock the person at the supply out. With keys locked, <unit>_output_off, bench_safe and the power switch still turn off"
     },
     {
       "id": "licence",
