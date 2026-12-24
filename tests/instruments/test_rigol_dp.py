@@ -89,7 +89,7 @@ ADAPTER = Adapter(
     identify="*IDN?",
     connected=("*OPT?", ":SYSTem:POWEron?"),
     comes_back=lambda sim: sim.panel_set_power_on(last=True),
-    said_of_that="The settings from before come back",
+    said_of_that="a trigger input that was set up may turn one on",
     state=":OUTPut? {ch}",
     off=":OUTPut {ch},OFF",
     volts=":SOURce{n}:VOLTage",
@@ -247,6 +247,11 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
                 ("source.current", {"n": 2, "amps": 0.001}, None, "steps of 0.01"),
             ],
         ),
+        (
+            "DP822",
+            "CH1, CH2",
+            [("source.current", {"n": 1, "amps": 0.001}, None, "steps of 0.01")],
+        ),
     ],
 )
 async def test_what_a_model_lacks_is_never_sent(
@@ -257,6 +262,8 @@ async def test_what_a_model_lacks_is_never_sent(
     bench = BENCH[:start] + tables + BENCH[BENCH.index("\n\n[units.psu.wiring]") :]
     adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
     async with supply_rig(adapter, tmp_path, monkeypatch) as r:
+        full = await r.call("psu_status", full=True)
+        assert ("remote sense" in str(full.data["setup"])) is (model != "DP832")
         # A selection that the model can't have isn't put back.
         r.answer(":INSTrument:NSELect?", "3")
         full = await r.call("psu_status", full=True)

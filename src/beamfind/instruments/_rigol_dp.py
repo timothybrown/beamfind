@@ -44,8 +44,9 @@ class RigolRow(SupplyModelRow):
 
 
 # The rated values, not the slightly higher ones that can be set. DP800 UG pp. 5-1 and
-# 5-2, and for the DP822, which that guide lacks, DP800 PG p. 2-8. The models without
-# any are refused by name: one has a negative output, and two have outputs with ranges.
+# 5-2, and for the DP822, which that guide lacks, DP800 PG p. 2-8. No guide gives the
+# DP822's steps: they're inferred from the decimals printed there. The models without any
+# are refused by name: one has a negative output, and two have outputs with ranges.
 _MA = ("0.001", "0.001")
 _FIGURES = {
     "DP832": ((30, 3, *_MA), (30, 3, *_MA), (5, 3, *_MA)),
@@ -166,11 +167,12 @@ class RigolDP800(SupplyDriver):
         if found and found[0] == "LAST":  # DP800 PG p. 2-123
             power_on += (
                 " The settings from before come back when it's switched on. Rigol says"
-                " that the outputs stay off, which nobody has checked."
+                " that the outputs stay off, but a delayer or a trigger input that was set"
+                " up may turn one on. Nobody has checked."
             )
             first.append(power_on)
         setup = [f"Options fitted: {fitted}.", power_on]
-        if self.row.profile == "dp821":  # DP800 UG p. 2-13
+        if self.row.profile in ("dp821", "dp822"):  # DP800 PG p. 2-63
             setup.append("CH2's remote sense isn't read. Check it at the panel.")
         return Connected(setup, first)
 
