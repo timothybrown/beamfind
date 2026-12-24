@@ -260,6 +260,8 @@ async def connecting_reads_no_more_than_it_needs(r):
         deadline_s=9,
     )
     assert left == ["CH1 reads on"]
+    await settle(r.app)  # the worker gives the panel back after that
+    assert not a.is_remote(r.sim)
 
 
 # Reading
@@ -331,17 +333,18 @@ async def the_panel_is_given_back_last(r):
 @check
 async def a_write_waits_until_nothing_can_move_an_output(r):
     a = r.adapter
-    # What's fitted isn't known, so nor is what could move an output.
-    r.answer(a.connected[0], a.spoiled)
-    found = await r.call("psu_configure", channel="CH3", volts=1.0)
-    assert found.error and a.not_asked in found.text, found.text
-    assert "psu_status with full" in found.text and "at the panel" not in found.text
-    status = await r.call("psu_status", full=True)
-    assert repr(a.spoiled) in str(status.data["setup"])
+    # A full status asks again what's fitted, and a write goes by that. If the answer is
+    # damaged, it isn't known any more, and so nor is what could move an output.
     r.answer(a.connected[0], a.nothing_fitted)
     await r.call("psu_status", full=True)
     found = await r.call("psu_configure", channel="CH3", volts=1.0)
     assert not found.error, found.text
+    r.answer(a.connected[0], a.spoiled)
+    status = await r.call("psu_status", full=True)
+    assert repr(a.spoiled) in str(status.data["setup"])
+    found = await r.call("psu_configure", channel="CH3", volts=1.0)
+    assert found.error and a.not_asked in found.text, found.text
+    assert "psu_status with full" in found.text and "at the panel" not in found.text
     r.answer(None, None)
     await r.call("psu_status", full=True)
 
@@ -596,13 +599,22 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
         assert "again" not in (await r.stop()).text
     # Somebody switches CH2 on as CH1 is stopped. That's theirs, and CH3 isn't touched.
     r.on("CH1", "CH3")
-    r.tap.after = lambda text: text == fill(a.measure) and a.key(r.sim, "CH2")
+    a.leave_volts(r.sim, "CH2", 3.7)
+    r.tap.after = lambda text: text == a.errors and a.key(r.sim, "CH2")
     found = await r.stop("CH1")
+    assert "CH2 is off" not in found.text, found.text
     assert found.data["outputs"] == {"CH1": "off", "CH2": "on", "CH3": "on"}
     assert r.live() == {"CH1": False, "CH2": True, "CH3": True}
     assert "again" not in found.text, found.text
     r.tap.after = None
     await r.stop()
+    # CH1 is stopped only because CH2 doesn't take its first OFF, and comes on again.
+    r.on("CH2")
+    first = [fill(a.off, "CH2")]
+    r.tap.drop = lambda text: text in first and first.pop() == text
+    a.ends_on(r.sim)
+    found = await r.stop("CH2")
+    assert "CH1 came on again" in found.text and not any(r.live().values())
     a.leave_volts(r.sim, "CH3", 3.7)
     for tool in ("psu_output_off", "bench_safe"):  # it comes on as the stop still reads
         a.ends_on(r.sim)
