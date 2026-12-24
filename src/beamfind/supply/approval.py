@@ -31,6 +31,11 @@ def at(volts: float, amps: float) -> str:
     return f"at {shown(volts)} V, {shown(amps)} A"
 
 
+def reads(quantity: Quantity, trip: Trip) -> str:
+    tripped = ", tripped" if trip.tripped else ""
+    return f"{shown(trip.level)} {SHUTOFFS[quantity][1]}, {trip.on}{tripped}"
+
+
 @dataclass(frozen=True)
 class Ready:
     """An output as it was read before a change, or as a change would leave it. ``caps``
@@ -178,9 +183,11 @@ def turned_on_notes(
     way_off: str,
     *,
     timed: bool,
+    was_on: bool,
 ) -> list[str]:
     """What to say after the ONs of these outputs, those that came on first if they
-    aren't all. ``stopped`` is why not every ON went out, and ``way_off`` the tool."""
+    aren't all. ``stopped`` is why not every ON went out, and ``way_off`` the tool.
+    Or, if it ``was_on``, after a live change of one."""
     notes = []
     on = [output for output, live in readings.items() if live == "on"]
     if on and len(on) < len(readings):
@@ -192,19 +199,20 @@ def turned_on_notes(
             f"{listed(on)} {'are' if many else 'is'} on, {listed(others)} {what}."
             f" {listed(on)} {'stay' if many else 'stays'} on until {until}{way_off}."
         )
+    off = "now reads off" if was_on else "still reads off"
     if stopped:
         notes.append(f"Not every ON went out. {stopped}")
     for output, live in readings.items():
         if live == "unknown":
             notes.append(f"{output} reads unknown and may be on. Use {way_off}.")
         elif tripped[output]:
-            still = "still reads off" if live == "off" else "reads on all the same"
+            still = off if live == "off" else "reads on all the same"
             notes.append(f"{output} {still}. Its {listed(tripped[output])} tripped.")
         elif live == "off" and not stopped:
             # DP800 UG pp. 2-4 and 2-57. A clear may leave a shutoff's block (DP800 PG
             # pp. 2-55, 2-86), and no guide says that switching off and on ends it.
             notes.append(
-                f"{output} still reads off. Its key was pressed, the supply is too hot,"
+                f"{output} {off}. Its key was pressed, the supply is too hot,"
                 " its fan stopped, or an earlier shutoff still blocks it. Its display may"
                 " say which. Switching the supply off and on may clear it."
             )

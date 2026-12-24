@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal, NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
 from beamfind.instruments.base import OutputState, ToolInput, ToolResult
 from beamfind.service_timer import MAX_TIMER_S
@@ -39,9 +39,17 @@ class Connected(NamedTuple):
     first: list[str]
 
 
+LimitTables = dict[
+    str, dict[str, StrictBool | StrictInt | StrictFloat | Literal["none"]]
+]
+
+
 class StatusArgs(ToolInput):
     full: bool = Field(
         False, description="Also read what the fields movers and setup say"
+    )
+    after: LimitTables | None = Field(
+        None, description="Every output's limits as a raise would have them"
     )
 
 
@@ -63,6 +71,7 @@ class SupplyStatus(ToolResult):
     model: str
     firmware: str
     serial: str
+    change: str | None = Field(description="The change line for limits_raise")
     notices: list[str]
     outputs: dict[str, OutputStatus]
     timers: dict[str, dict] = Field(
@@ -134,10 +143,14 @@ class OutputOnArgs(ToolInput):
 
 
 class OutputOnResult(ToolResult):
-    """The notes say first which outputs came on, if not all of them did."""
+    """What a turn-on or a live change did. The notes say what didn't go as asked, and
+    first which outputs came on if not all of them did."""
 
     op_id: str
     outputs: dict[str, OutputState] = Field(description="Every output, as read after")
+    set_to: dict[str, tuple[float | None, float | None]] = Field(
+        description="The volts and amps that each is set to"
+    )
     measured: dict[str, Measured]
     timer_s: float | Literal["none"]
     deadline: str | None = Field(description="When Beamfind tries to turn them off")
@@ -152,13 +165,6 @@ class SetLiveArgs(ToolInput):
     high_voltage: str | None = Field(None, description=HIGH_VOLTAGE)
     volts: Number | None = None
     amps: Number | None = None
-
-
-class SetLiveResult(ConfigureResult):
-    op_id: str
-    measured: Measured
-    timer_s: float | Literal["none"]
-    deadline: str | None = Field(description="When Beamfind tries to turn it off")
 
 
 class PreviewOnArgs(ToolInput):
@@ -176,3 +182,22 @@ class PreviewOnResult(ToolResult):
     shutoffs: list[str] = Field(
         description="Where the supply's own shutoffs may act, by its maker's figures"
     )
+
+
+class LowerArgs(ToolInput):
+    limits: LimitTables = Field(
+        min_length=1, description="For each output, only the fields to lower"
+    )
+
+
+class RaiseArgs(ToolInput):
+    before: LimitTables = Field(min_length=1)
+    after: LimitTables = Field(min_length=1)
+    change: str = Field(description="Copy the change line exactly from status.")
+
+
+class SupplyLimitsResult(ToolResult):
+    op_id: str
+    change: str
+    before: LimitTables
+    after: LimitTables

@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import replace
 from decimal import Decimal
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Any, ClassVar
@@ -34,8 +35,16 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
-from beamfind.limit_changes import FailedRaise
-from beamfind.limits import NONE, ChannelPolicy, LimitsError
+from beamfind.limit_changes import (
+    FailedRaise,
+    LimitsChange,
+    Policies,
+    complete_policies,
+    lower_policies,
+    prepare_limits,
+    yield_to_turn_off,
+)
+from beamfind.limits import NONE, ChannelPolicy, LimitsError, classify
 from beamfind.output import readings as output_readings
 from beamfind.output.approved import ApprovedChange
 from beamfind.service_timer import (
@@ -50,6 +59,7 @@ from beamfind.supply.approval import (
     at,
     exact,
     ranges,
+    reads,
     shown,
     turn_on_notes,
     turned_on_notes,
@@ -61,10 +71,12 @@ from beamfind.supply.high_voltage import (
 )
 from beamfind.supply.hooks import SupplyHooks
 from beamfind.supply.limits import (
+    LIMITS_WORDS,
     QUANTITIES,
     SUPPLY_LIMITS,
     SupplyModelRow,
     above_rating,
+    change_line,
     resolved,
     unlimited,
 )
@@ -73,22 +85,31 @@ from beamfind.supply.types import (
     ConfigureArgs,
     ConfigureResult,
     Expect,
+    LimitTables,
+    LowerArgs,
     OutputOnArgs,
     OutputOnResult,
     OutputStatus,
     PreviewOnArgs,
     PreviewOnResult,
     Quantity,
+    RaiseArgs,
     SetLiveArgs,
-    SetLiveResult,
     StatusArgs,
+    SupplyLimitsResult,
     SupplyStatus,
     Trip,
 )
 from beamfind.supply.voltage import voltage_line, voltage_unread
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
 from beamfind.words import listed
-from beamfind.workers import Refused, SequenceContext, TurnOffFirst, UnitState
+from beamfind.workers import (
+    Cancelled,
+    Refused,
+    SequenceContext,
+    TurnOffFirst,
+    UnitState,
+)
 
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
@@ -294,6 +315,19 @@ class SupplyDriver(SupplyHooks, Driver):
         finally:
             self._changes = ()
 
+    @contextmanager
+    def _reading(self, ctx: SequenceContext, what: str) -> Iterator[None]:
+        """A sequence that only reads. It gives way to a turn-off before each query, and
+        then gives the panel back."""
+        self._odd = None
+        try:
+            with ctx.optional_io([]):
+                yield
+        except TurnOffFirst:
+            ctx.skip_error_collection()
+            raise self._gave_way(what) from None
+        self._give_back(ctx)
+
     def _require_still(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
         """Before a write to ``outputs``, everything that can change an output by itself
         must be off: with tracking, a setting for one output also goes to another."""
@@ -408,33 +442,31 @@ class SupplyDriver(SupplyHooks, Driver):
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
         """Read each output's switch, its settings and what it gives.
         Null readings are unknown. The notes say if an output that's off still has
-        voltage on it. With full, also read what can change an output by itself."""
-        unit = self.unit.name
-        return await call.app.workers[unit].submit(
-            lambda ctx: self._status(ctx, args.full),
-            label=f"{unit}_status",
-            authority=call.authority,
+        voltage on it. With full, also read what can change an output by itself. To
+        raise limits, give after with every output's limits, changed where they should
+        go up, and copy the change line into limits_raise."""
+        return await self._submit(
+            call,
+            "status",
+            lambda ctx: self._status(ctx, args.full, args.after),
             writes=False,
-            deadline_s=READ_S,
         )
 
-    def _status(self, ctx: SequenceContext, full: bool) -> SupplyStatus:
+    def _status(
+        self, ctx: SequenceContext, full: bool, after: LimitTables | None
+    ) -> SupplyStatus:
         identity = ctx.unit.identity
         assert identity is not None
-        movers = setup = self._odd = None
-        try:
-            with ctx.optional_io([]):
-                outputs = {o: self._output_status(ctx, o) for o in self.unit.limits}
-                if full:
-                    movers = _lines(self.movers(ctx, list(outputs)), MOVES)
-                    setup = self.connected(ctx).setup
-                errors = self.collect_errors(ctx)
-                if full and self._odd is None:
-                    self._unanswered = False
-        except TurnOffFirst:
-            ctx.skip_error_collection()
-            raise self._gave_way("status") from None
-        self._give_back(ctx)
+        movers = setup = None
+        change = None if after is None else self._proposed_change(after)
+        with self._reading(ctx, "status"):
+            outputs = {o: self._output_status(ctx, o) for o in self.unit.limits}
+            if full:
+                movers = _lines(self.movers(ctx, list(outputs)), MOVES)
+                setup = self.connected(ctx).setup
+            errors = self.collect_errors(ctx)
+            if full and self._odd is None:
+                self._unanswered = False
         left = {
             output: line
             for output, found in outputs.items()
@@ -447,6 +479,7 @@ class SupplyDriver(SupplyHooks, Driver):
             model=identity.row.idn_model,
             firmware=identity.firmware,
             serial=identity.serial,
+            change=change,
             notices=[*ctx.unit.notices, *self.limit_notices(), *frozen],
             outputs=outputs,
             timers={o: view for o in outputs if (view := self.timer.view(o))},
@@ -495,12 +528,8 @@ class SupplyDriver(SupplyHooks, Driver):
                 f"Give {listed(self.unit.limits, 'or')}, and volts, amps or both.",
                 unit=unit,
             )
-        return await call.app.workers[unit].submit(
-            lambda ctx: self._configure(ctx, channel, wanted),
-            label=f"{unit}_configure",
-            authority=call.authority,
-            writes=True,
-            deadline_s=READ_S,
+        return await self._submit(
+            call, "configure", lambda ctx: self._configure(ctx, channel, wanted)
         )
 
     def _configure(
@@ -599,13 +628,15 @@ class SupplyDriver(SupplyHooks, Driver):
             " then use bench_restart."
         )
 
-    def _read_ready(self, ctx: SequenceContext, output: str) -> Ready:
-        """What an output holds. Refused if anything of it couldn't be read, or if any
+    def _read_ready(
+        self, ctx: SequenceContext, output: str, policy: ChannelPolicy | None = None
+    ) -> Ready:
+        """What an output holds, under ``policy`` or the limits in force. Refused if anything of it couldn't be read, or if any
         answer so far was odd, since the link may then be a reply behind."""
         volts, amps = self.read_setpoints(ctx, output)
         trips = self.read_trips(ctx, output)
         self._refuse_unread(output, volts, amps, *chain(*trips.values()))
-        policy = self.policy(output)
+        policy = policy or self.policy(output)
         caps = {quantity: self._cap(output, quantity, policy) for quantity in trips}
         return Ready(output, volts, amps, trips, caps)
 
@@ -667,19 +698,14 @@ class SupplyDriver(SupplyHooks, Driver):
         self, ctx: SequenceContext, channels: list[str], timer_s: float | str
     ) -> PreviewOnResult:
         """Read what a turn-on would, and stop where it would."""
-        self._odd = None
         found: list[Ready] = []
-        try:
-            with ctx.optional_io([]):
+        with self._reading(ctx, "preview"):
+            try:
                 if (blocked := self._timer_problem()) is None:
                     self._require_still(ctx, channels)
                     found = [self._ready(ctx, output) for output in channels]
-        except TurnOffFirst:
-            ctx.skip_error_collection()
-            raise self._gave_way("preview") from None
-        except ToolError as error:
-            blocked = f"{error.what} {error.next_step}"
-        self._give_back(ctx)
+            except ToolError as error:
+                blocked = f"{error.what} {error.next_step}"
         arguments = None
         if found:
             given = self._approval(ctx, found, timer_s)
@@ -702,16 +728,14 @@ class SupplyDriver(SupplyHooks, Driver):
         Copy arguments exactly to output_on. If there are none, blocked gives the first
         reason. shutoffs says where the supply's own shutoffs may act, which the prompt
         leaves out, so tell the user if that matters for their circuit."""
-        unit, timer_s = self.unit.name, args.timer_s
-        channels = self._named(args.channels)
+        channels, timer_s = self._named(args.channels), args.timer_s
         if timer_s is None:
             timer_s = max(MIN_TIMER_S, float(self.unit.timer_default_s))
-        return await call.app.workers[unit].submit(
+        return await self._submit(
+            call,
+            "preview_output_on",
             lambda ctx: self._preview_on(ctx, channels, timer_s),
-            label=f"{unit}_preview_output_on",
-            authority=call.authority,
             writes=False,
-            deadline_s=READ_S,
         )
 
     @contextmanager
@@ -814,13 +838,10 @@ class SupplyDriver(SupplyHooks, Driver):
         self._refuse_unread(output, *chain(*held.values()))
         for quantity, trip in wanted.items():
             if held[quantity] != trip:
-                name, unit, _ = SHUTOFFS[quantity]
-                now, should = (
-                    f"{shown(t.level)} {unit}, {t.on}{', tripped' if t.tripped else ''}"
-                    for t in (held[quantity], trip)
-                )
                 raise ToolError(
-                    f"{output}'s {name} reads {now}. It should be {should}."
+                    f"{output}'s {SHUTOFFS[quantity][0]} reads"
+                    f" {reads(quantity, held[quantity])}. It should be"
+                    f" {reads(quantity, trip)}."
                 )
 
     def _switch_on(
@@ -851,8 +872,7 @@ class SupplyDriver(SupplyHooks, Driver):
         except NOT_SENT as error:
             stopped = self._why(error)
         if sent:
-            went = outputs[: len(sent)] if stopped else outputs
-            return self._read_after_on(ctx, change, outputs, went, stopped)
+            return self._read_after(ctx, change, found, len(sent), stopped)
         change.outcome("unknown" if cleared else "failed", {"reason": stopped})
         what = f"Nothing was turned on. {stopped}"
         if any(one.after != one.trips for one in found):
@@ -871,70 +891,81 @@ class SupplyDriver(SupplyHooks, Driver):
             return f"{self._went_first()}."
         return error.what if isinstance(error, ToolError) else f"{error}."
 
-    def _read_after_on(
+    def _read_after(
         self,
         ctx: SequenceContext,
         change: ApprovedChange,
-        outputs: list[str],
-        went: list[str],
-        stopped: str,
+        found: Sequence[Ready],
+        sent: int = 0,
+        stopped: str = "",
     ) -> OutputOnResult | FailedRaise:
-        """Done only if every output reads on and no shutoff says that it tripped: no
-        guide says what the switch reads after a trip. ``went`` were sent an ON, and
-        ``stopped`` is why the rest weren't."""
-        unit, measured, tripped = self.unit.name, {}, {}
-        change.outcome("unknown", {"reason": stopped or "not read after the ON"})
+        """What an approved call did to these outputs, as it should have left them. It's
+        done only if each reads on, set to that, and no shutoff says that it tripped: no
+        guide says what the switch reads after a trip. ``stopped`` is why only the first
+        ``sent`` were sent an ON, and with none ``sent`` they were on before."""
+        unit, measured, set_to, tripped = self.unit.name, {}, {}, {}
+        outputs = [one.output for one in found]
+        change.outcome("unknown", {"reason": stopped or "not read afterwards"})
         try:
             readings = self._read_outputs(ctx)
-            for output in outputs:
-                on = readings[output] == "on"
+            for one in found:
+                output, on = one.output, readings[one.output] == "on"
+                set_to[output] = one.volts, one.amps
+                if not sent:
+                    set_to[output] = self.read_setpoints(ctx, output)
                 measured[output] = self.read_measured(ctx, output, on)
-                trips = self.read_trips(ctx, output)
-                tripped[output] = [
-                    SHUTOFFS[q][0] for q, t in trips.items() if t.tripped
-                ]
+                trips = self.read_trips(ctx, output).items()
+                tripped[output] = [SHUTOFFS[q][0] for q, t in trips if t.tripped]
         except TurnOffFirst:
+            went = outputs[:sent] if stopped else outputs
             what = (
                 f"{listed(went)} may be on. {self._went_first()}, so nothing was read."
             )
             way = f"Once it has finished, call {unit}_status."
             return FailedRaise(ToolError(what, unit=unit, next_step=way))
         on = [output for output in outputs if readings[output] == "on"]
-        doubt = stopped or self._odd or any(tripped.values())
+        wrong = [one for one in found if set_to[one.output] != (one.volts, one.amps)]
+        doubt = wrong or stopped or self._odd or any(tripped.values())
         # Done would also drop an earlier timer whose turn-off is waiting by now.
         if on == outputs and not (doubt or ctx.turn_off_waiting):
             change.outcome("done", {"outputs": readings})
         owners = dict.fromkeys(on, change.op_id)
         ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, **owners}
+        wall = change.plan.deadline_wall
+        notes = turned_on_notes(
+            {output: readings[output] for output in outputs},
+            tripped,
+            stopped,
+            f"{unit}_output_off",
+            timed=wall is not None,
+            was_on=not sent,
+        )
         return OutputOnResult(
             op_id=change.op_id,
             outputs=readings,
+            set_to=set_to,
             measured=measured,
             timer_s=change.plan.timer_s,
-            deadline=self._deadline(change),
-            notes=turned_on_notes(
-                {output: readings[output] for output in outputs},
-                tripped,
-                stopped,
-                f"{unit}_output_off",
-                timed=change.plan.deadline is not None,
-            ),
+            deadline=None if wall is None else _clock_text(wall),
+            notes=[*notes, *(f"{o.output} didn't take what was sent." for o in wrong)],
         )
 
-    @staticmethod
-    def _deadline(change: ApprovedChange) -> str | None:
-        wall = change.plan.deadline_wall
-        return None if wall is None else _clock_text(wall)
-
-    async def _approved(self, call: CallContext, name: str, sequence: Callable) -> Any:
-        """Run a call that the user approved, and raise the failure if it returned one."""
+    async def _submit(
+        self,
+        call: CallContext,
+        name: str,
+        sequence: Callable[[SequenceContext], Any],
+        **how: Any,
+    ) -> Any:
+        """Run a tool's sequence, a writing one unless ``how`` says, and raise the
+        failure if it returned one."""
         unit = self.unit.name
         result = await call.app.workers[unit].submit(
             sequence,
             label=f"{unit}_{name}",
             authority=call.authority,
-            writes=True,
             deadline_s=READ_S,
+            **{"writes": True, **how},
         )
         if isinstance(result, FailedRaise):
             for note in result.notes:
@@ -959,7 +990,7 @@ class SupplyDriver(SupplyHooks, Driver):
         outputs = self._named(args.channels)
         if problem := self._timer_problem():
             raise ToolError(problem, unit=self.unit.name)
-        return await self._approved(
+        return await self._submit(
             call, "output_on", lambda ctx: self._output_on(ctx, args, outputs)
         )
 
@@ -967,22 +998,20 @@ class SupplyDriver(SupplyHooks, Driver):
 
     def _read_live(self, ctx: SequenceContext, output: str, expect: Expect) -> Ready:
         """An output as a live change needs it: on, set as approved, with no trip."""
-        live, unit = self._read_now(ctx, output), self.unit.name
-        problem = f"{output} reads {live}, not on."
+        live = self._read_now(ctx, output)
+        found = f"reads {live}"
         if live == "on":
             one = self._read_ready(ctx, output)
-            held, trips = Expect(volts=one.volts, amps=one.amps), one.trips.values()
-            if held == expect and not any(trip.tripped for trip in trips):
+            tripped = any(trip.tripped for trip in one.trips.values())
+            if (one.volts, one.amps) == (expect.volts, expect.amps) and not tripped:
                 return one
-            problem = (
-                f"{output} is {at(one.volts, one.amps)}, not as expect_before says."
-            )
-            if held == expect:
-                problem = f"{output} reads on, though a shutoff of its own tripped."
+            found = f"is on {at(one.volts, one.amps)}"
+            found += ", though a shutoff of its own tripped" if tripped else ""
         raise ToolError(
-            f"Nothing was changed. {problem}",
-            unit=unit,
-            next_step=f"{unit}_status reads it again.",
+            f"Nothing was changed, since {output} {found}. It has to be on, at what"
+            " expect_before says.",
+            unit=self.unit.name,
+            next_step=f"{self.unit.name}_status reads it again.",
         )
 
     def _set_live(
@@ -991,7 +1020,7 @@ class SupplyDriver(SupplyHooks, Driver):
         args: SetLiveArgs,
         output: str,
         wanted: Mapping[Quantity, float],
-    ) -> SetLiveResult | FailedRaise:
+    ) -> OutputOnResult | FailedRaise:
         """Read, commit and start the new timer. Then write, what goes down first, so that
         no pair in between is above the one before or the one approved. Never an ON."""
         unit, notes, sent, stopped = self.unit.name, [], [], ""
@@ -1015,39 +1044,18 @@ class SupplyDriver(SupplyHooks, Driver):
                     value = getattr(after, quantity)
                     with ctx.optional_io(sent):
                         self.write_setpoint(ctx, output, quantity, value)
-                if not stopped:
-                    live = self._read_outputs(ctx)[output]
-                    held = self.read_setpoints(ctx, output)
-                    measured = self.read_measured(ctx, output, live == "on")
-                    trips = self.read_trips(ctx, output)
-                    self._refuse_unread(output, live, *held, *chain(*trips.values()))
             except NOT_SENT as error:
                 stopped = self._why(error)
             if not sent:
                 change.outcome("failed", {"reason": stopped})
-                what = f"Nothing was changed. {stopped}"
-                return FailedRaise(ToolError(what, unit=unit))
-            what = f"{output} may have changed already. {stopped}"
-            if not stopped:
-                what = f"{output} reads {live} after the change, {at(*held)}."
-                tripped = [SHUTOFFS[q][0] for q, trip in trips.items() if trip.tripped]
-                if live == "on" and held == (after.volts, after.amps) and not tripped:
-                    if not ctx.turn_off_waiting:
-                        change.outcome("done", {output: held})
-                    owners = {**ctx.unit.turned_on_by, output: change.op_id}
-                    ctx.unit.turned_on_by = owners
-                    return SetLiveResult(
-                        channel=output,
-                        volts=held[0],
-                        amps=held[1],
-                        op_id=change.op_id,
-                        measured=measured,
-                        timer_s=args.timer_s,
-                        deadline=self._deadline(change),
-                        notes=notes,
-                    )
-                what += f" Its {listed(tripped)} tripped." if tripped else ""
-            raise ToolError(what, unit=unit, next_step=f"Check {unit}_status.")
+            if stopped:
+                what = f"{output} may have changed" if sent else "Nothing was changed"
+                way = f"Check {unit}_status."
+                error = ToolError(f"{what}. {stopped}", unit=unit, next_step=way)
+                return FailedRaise(error)
+            result = self._read_after(ctx, change, [after])
+            result.notes.extend(notes)
+            return result
 
     @tool(
         name="set_live",
@@ -1055,7 +1063,7 @@ class SupplyDriver(SupplyHooks, Driver):
         effect=Effect.ENERGIZE,
         armable=False,
     )
-    async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
+    async def set_live(self, call: CallContext, args: SetLiveArgs) -> OutputOnResult:
         """Change the volts, the amps or both of a supply output that's on, and set or
         remove its timer.
         The user approves each call. Give only what changes, last, and what the output
@@ -1067,8 +1075,201 @@ class SupplyDriver(SupplyHooks, Driver):
         problem = None if wanted else "Give volts, amps or both."
         if problem := problem or self._timer_problem():
             raise ToolError(problem, unit=self.unit.name)
-        return await self._approved(
+        return await self._submit(
             call, "set_live", lambda ctx: self._set_live(ctx, args, output, wanted)
+        )
+
+    # Limits changes
+
+    def _proposed_change(self, after: LimitTables) -> str:
+        before = {output: self.policy(output) for output in self.unit.limits}
+        proposed = complete_policies(self, after, LIMITS_WORDS)
+        try:
+            kind = classify(self.limits_model, before, proposed)
+        except LimitsError as e:
+            raise ToolError(str(e)) from e
+        problems = [self.check_policy(o, policy) for o, policy in proposed.items()]
+        if kind != "raise" or any(problems):
+            why = " ".join(filter(None, problems)) or "They leave nothing to raise"
+            raise ToolError(f"Not the limits of a raise. {why}.")
+        return change_line(self.unit.name, before, proposed)
+
+    def _prepare(
+        self, call: CallContext, kind: str, before: Policies, after: Policies
+    ) -> LimitsChange:
+        """The change to the bench file. A file leaves out what has a default, and the
+        frame compares the tables as the file has them, so it gets no more than that."""
+        unit, spelled = self.unit.name, {}
+        for output, new in after.items():
+            old = before[output]
+            changed = {field: v for field, v in new.items() if v != old[field]}
+            spelled[output] = self.unit.limits[output] | changed
+        change = change_line(unit, before, after)
+        pending = prepare_limits(call, unit, kind, before, spelled, change)
+        return replace(pending, after=after)
+
+    def _publish(
+        self,
+        ctx: SequenceContext,
+        call: CallContext,
+        pending: LimitsChange,
+        op_id: str,
+        settle: Callable[[str, dict], None],
+        revoke: str | None,
+    ) -> SupplyLimitsResult:
+        """Write the change and put it in force, and settle its outcome either way."""
+        outcome, status = {"file": "unchanged"}, "unknown"
+        try:
+            result = pending.publish(
+                ctx, call, op_id, outcome, revoke=revoke, result=SupplyLimitsResult
+            )
+            status = "done"
+            return result
+        except (Cancelled, ToolError) as e:
+            status = "failed" if outcome["file"] == "unchanged" else "unknown"
+            outcome["reason"] = str(e)
+            raise
+        finally:
+            settle(status, outcome)
+
+    def _check_lower(self, ctx: SequenceContext, after: Policies) -> None:
+        """Off, the next turn-on sets its shutoffs. Not off, an output has to fit already,
+        and so do those the bench file asks for, since a lower sets nothing."""
+        for output, policy in after.items():
+            live = self._read_now(ctx, output)
+            if live == "off":
+                continue
+            problem = f"{output} reads {live}."
+            if live == "on":
+                one = self._read_ready(ctx, output, policy)
+                limit, trips = self.resolve(output, policy), one.trips.items()
+                fits = one.volts <= limit.volts and one.amps <= limit.amps
+                if fits and all(t[:2] == one.after[q][:2] for q, t in trips):
+                    continue
+                own = listed([f"{SHUTOFFS[q][0]} at {reads(q, t)}" for q, t in trips])
+                problem = f"{output} is on {at(one.volts, one.amps)}, with its {own}."
+            raise ToolError(
+                f"The limits are unchanged. {problem}",
+                unit=self.unit.name,
+                next_step=f"Turn {output} off first with {self.unit.name}_output_off.",
+            )
+
+    def _lower(
+        self, ctx: SequenceContext, call: CallContext, args: LowerArgs
+    ) -> SupplyLimitsResult:
+        # Keep the disk work and yields in GeneratorDriver._lower's order.
+        yield_to_turn_off(ctx)
+        call.app.check_writable_bench()
+        before, after = lower_policies(self, args.limits, LIMITS_WORDS)
+        with self._reading(ctx, "limits change"):
+            self._check_lower(ctx, after)
+        yield_to_turn_off(ctx)
+        pending = self._prepare(call, "limits_lower", before, after)
+        yield_to_turn_off(ctx)
+        ctx.check_cancelled()
+        op_id = ctx.record_change("limits_lower", pending.record())
+        settle = partial(ctx.record_outcome, op_id)
+        return self._publish(ctx, call, pending, op_id, settle, "limits lowered")
+
+    @tool(
+        name="limits_lower", title="Lower the supply's limits", effect=Effect.CONFIGURE
+    )
+    async def limits_lower(
+        self, call: CallContext, args: LowerArgs
+    ) -> SupplyLimitsResult:
+        """Lower the bench limits for the supply and end grants covering it.
+        This updates the bench file, and Beamfind uses the new limits at once. For each
+        output give only what to lower. A number can replace "none", and a cap can be
+        asked for. An output that's on must fit the new limits, and so must its own
+        shutoffs where the bench file asks for them."""
+        return await self._submit(
+            call,
+            "limits_lower",
+            lambda ctx: self._lower(ctx, call, args),
+            outlives_stops=True,
+        )
+
+    def _kept_shutoffs(
+        self, ctx: SequenceContext, before: Policies, after: Policies
+    ) -> list[str]:
+        """What to say of each shutoff that a raise leaves below the new limit, or on
+        though the bench file no longer asks for it."""
+        found = []
+        for output, new in after.items():
+            trips = {} if new == before[output] else self.read_trips(ctx, output)
+            limit, old = self.resolve(output, new), before[output]
+            for quantity, (level, on, _) in trips.items():
+                (name, symbol, key), cap = SHUTOFFS[quantity], f"supply_{quantity}_cap"
+                if on != "on" or level is None:
+                    continue
+                if level < getattr(limit, quantity) or old[cap] and not new[cap]:
+                    found.append(
+                        f"{output}'s {name} stays at {shown(level)} {symbol} until"
+                        " somebody changes it at the supply. Press"
+                        f" {self.local_key}, then {key}."
+                    )
+        return found
+
+    def _raise(
+        self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
+    ) -> SupplyLimitsResult | FailedRaise:
+        # Follow GeneratorDriver._raise, without its impedance change checks.
+        app, unit = call.app, self.unit.name
+        yield_to_turn_off(ctx)
+        app.check_writable_bench()
+        before = complete_policies(self, args.before, LIMITS_WORDS)
+        after = complete_policies(self, args.after, LIMITS_WORDS)
+        app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
+        yield_to_turn_off(ctx)
+        pending = self._prepare(call, "limits_raise", before, after)
+        if args.change != pending.change:
+            raise ToolError(
+                f"Copy the change line exactly from {unit}_status. Expected"
+                f" {pending.change}"
+            )
+        identity, kept = ctx.unit.identity, []
+
+        def recheck() -> str | None:
+            with self._reading(ctx, "limits change"):
+                same = self.identify(ctx) == identity
+                kept.extend(self._kept_shutoffs(ctx, before, after))
+            if same and before == {o: self.policy(o) for o in before}:
+                return None
+            return (
+                "The supply or its limits changed while Beamfind was checking. Read"
+                f" {unit}_status with the proposed limits again."
+            )
+
+        cleared = [
+            f"This raise cleared the notice '{line}'. Beamfind recorded the new limits"
+            " as its own."
+            for line in app.hand_raised.get(unit, ())
+        ]
+        yield_to_turn_off(ctx)
+        op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
+        try:
+            result = self._publish(ctx, call, pending, op_id, ctx.set_outcome, None)
+        except ToolError as e:
+            return FailedRaise(e)
+        result.notes = [*kept, *cleared]
+        return result
+
+    @tool(
+        name="limits_raise",
+        title="Raise the supply's limits",
+        effect=Effect.ENERGIZE,
+        armable=False,
+    )
+    async def limits_raise(
+        self, call: CallContext, args: RaiseArgs
+    ) -> SupplyLimitsResult:
+        """Raise the bench limits for the supply. Its own shutoffs stay as they are.
+        Each raise needs prompt approval. It updates the bench file, and Beamfind uses
+        the new limits at once. Give every output's limits in before and after, as
+        bench_status shows them. Copy change exactly from status with the proposed
+        after. Lower limits separately."""
+        return await self._submit(
+            call, "limits_raise", lambda ctx: self._raise(ctx, call, args)
         )
 
     # The service timer

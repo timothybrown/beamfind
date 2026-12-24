@@ -9,6 +9,7 @@ from typing import Final, NamedTuple
 
 from beamfind.config import ChannelLimit
 from beamfind.instruments.base import ModelRow
+from beamfind.limit_changes import LimitsWords, Policies
 from beamfind.limits import NONE, ChannelPolicy, FieldKind, LimitField, LimitsModel
 
 SUPPLY_FIELDS: Final = (
@@ -20,6 +21,22 @@ SUPPLY_FIELDS: Final = (
 )
 SUPPLY_LIMITS: Final = LimitsModel(
     SUPPLY_FIELDS, caps=frozenset({"supply_volts_cap", "supply_amps_cap"})
+)
+# Each field as a change of the limits shows it, with its unit. A cap has none.
+_SHOWN: Final = {
+    "volts": ("volts", "V"),
+    "amps": ("amps", "A"),
+    "high_voltage_v": ("high-voltage line", "V"),
+    "supply_volts_cap": ("own over-voltage shutoff", ""),
+    "supply_amps_cap": ("own over-current shutoff", ""),
+}
+LIMITS_WORDS: Final = LimitsWords(
+    unknown_channels="{name} has no {channels}.",
+    unreadable="{error}. Use {name}_limits_raise for a raise.",
+    loosens="To loosen a limit, use {name}_limits_raise.",
+    unchanged="Lower a limit or ask for a shutoff. Leave unchanged values out.",
+    channel_unchanged="For {channel}, leave unchanged values out.",
+    incomplete="Give every field for each of {channels}, as bench_status shows them.",
 )
 # volts and amps, with their units, as the limits' fields and every refusal name them.
 QUANTITIES: Final = (("volts", "V"), ("amps", "A"))
@@ -82,6 +99,28 @@ def unlimited(output: str, policy: ChannelPolicy, rating: Sequence) -> str | Non
     names = " or ".join(name for name, _ in unbounded)
     ratings = ", ".join(rated for _, rated in unbounded)
     return f"{output} has no {names} limit: only its {ratings} rating bounds it"
+
+
+def change_line(unit: str, before: Policies, after: Policies) -> str:
+    """What changes, and only that, for each output. A person approves a raise by it."""
+
+    def shown(value: float | str | bool, symbol: str) -> str:
+        if isinstance(value, bool):
+            return "asked for" if value else "not asked for"
+        if value == NONE:
+            return value
+        return f"{Decimal(str(value)).normalize():f} {symbol}"
+
+    changes = []
+    for output, new in after.items():
+        fields = [
+            f"{name} {shown(before[output][field], symbol)} → {shown(new[field], symbol)}"
+            for field, (name, symbol) in _SHOWN.items()
+            if before[output][field] != new[field]
+        ]
+        if fields:
+            changes.append(f"{output} {', '.join(fields)}")
+    return f"{unit} {'; '.join(changes)}"
 
 
 @dataclass(frozen=True)

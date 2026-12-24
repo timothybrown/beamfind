@@ -653,6 +653,7 @@ async def nothing_goes_out_before_a_stop(r):
         ("psu_status", {"full": True}, a.slow),
         ("psu_configure", configure, a.slow),
         ("psu_configure", configure, a.volts.format(n=2) + "?"),
+        ("psu_limits_lower", {"limits": {"CH1": {"amps": 1}}}, fill(a.volts) + "?"),
         ("psu_output_off", {}, fill(a.measure)),
         ("psu_output_off", {}, a.errors),
     ):
@@ -1423,7 +1424,7 @@ async def a_live_change_stays_within_what_was_approved(r):
 
     r.set_up()
     found = await change(volts=4.0)
-    assert found.error and "CH1 reads off" in found.text, found.text
+    assert found.error and "since CH1 reads off" in found.text, found.text
     await r.turn_on("CH1", "CH3", timer_s=600.0)
     track, _ = next(iter(a.movers.values()))
     at_3 = {"expect_before": {"volts": 3.0, "amps": 0.5}}
@@ -1432,7 +1433,7 @@ async def a_live_change_stays_within_what_was_approved(r):
         (None, {"volts": 5.5}, "isn't a step below 5.5 V"),
         (None, {"amps": 1.0}, "isn't a step below 1 A"),
         (None, {}, "volts, amps or both"),
-        (None, {"volts": 4.0, **at_3}, "CH1 is at 5 V, 0.5 A"),
+        (None, {"volts": 4.0, **at_3}, "CH1 is on at 5 V, 0.5 A"),
         (None, {"output": "CH3", "volts": 4.0, **at_3}, "above your 3 V high-voltage"),
         (lambda: track(r.sim, True), {"volts": 4.0}, "tracking is on"),
         (lambda: r.answer(fill(a.trips["amps"][2]), "YES"), {"volts": 4.0}, "tripped"),
@@ -1456,12 +1457,12 @@ async def a_live_change_stays_within_what_was_approved(r):
         found = await change(expect_before=now, **wanted)
         assert not found.error and r.outcome() == "done", found.text
         assert [t[: len(volts)] for t in r.sets(found.sent)] == [*order]
-        assert {q: found.data[q] for q in wanted} == wanted
+        assert found.data["set_to"] == {"CH1": [*then]}
         assert r.app.journal.operations()[-1]["values"] == {"CH1": wanted}
-        assert found.data["measured"]["volts"] == then[0]
+        assert found.data["measured"]["CH1"]["volts"] == then[0]
         now.update(wanted)
     found = await change(volts=4.0009)
-    assert found.data["volts"] == 4 and "from 4.0009 to 4.000" in found.text
+    assert found.data["set_to"]["CH1"][0] == 4 and "from 4.0009 to 4.000" in found.text
     now["volts"] = 4.0
     # The new timer has taken the old one's place, and then none has.
     assert (await r.wait(600)) == [fill(a.off, "CH3"), *r.all(a.state), a.local]
@@ -1490,9 +1491,13 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
         r.driver.timer.stopped()
 
     for arrange, said, status in (
-        (lost, "CH1 reads on after the change, at 5 V, 0.5 A", "unknown"),
-        (lambda: after(lambda: a.key(r.sim, "CH1")), "CH1 reads off after", "unknown"),
-        (fused, "Its over-current shutoff tripped", "unknown"),
+        (lost, "CH1 didn't take what was sent", "unknown"),
+        (
+            lambda: after(lambda: a.key(r.sim, "CH1")),
+            "CH1 now reads off. Its key was pressed",
+            "unknown",
+        ),
+        (fused, "now reads off. Its over-current shutoff tripped", "unknown"),
         (
             lambda: setattr(r.app.journal, "intent", with_no_timer),
             "Nothing was changed. The service timer stopped",
@@ -1506,7 +1511,8 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
         arrange()
         found = await change(expect_before=now, volts=4.5)
         r.tap.after = r.tap.drop = None
-        assert found.error and said in found.text, (said, found.text)
+        assert said in found.text, found.text
+        assert found.error is (status == "failed")
         assert r.outcome() == status and r.timed() == ["CH1"], said
         assert r.sets(found.sent) == [f"{volts}4.5"] * (status == "unknown"), said
         left = r.driver.timer.view("CH1")["seconds_left"]  # of the earlier one
@@ -1525,7 +1531,101 @@ async def a_stop_goes_first_between_two_live_writes(r):
     wanted = {"expect_before": now, "timer_s": 60.0, "volts": 5.2, "amps": 0.2}
     found = await r.call("psu_set_live", channel="CH1", **wanted)
     r.tap.after = None
-    assert found.error and "CH1 may have changed already" in found.text, found.text
+    assert found.error and "CH1 may have changed" in found.text, found.text
     assert r.sets(found.sent)[:2] == [first, fill(a.off)]
     await asked[0]
     assert not r.live()["CH1"] and not r.timed()
+
+
+# Its limits
+
+
+@check(limits=CAPPED)
+async def limits_go_down_only_past_an_output_that_fits_them(r):
+    a, path = r.adapter, r.app.bench_file.path
+    r.set_up()
+    assert not (await r.turn_on("CH1", "CH3", timer_s=600.0)).error
+    original = path.read_bytes()
+    unread = partial(r.answer, fill(a.state), "?!")
+    for output, fields, said, *arrange in (
+        ("CH3", {"volts": 2.5}, "CH3 is on at 3 V, 0.5 A"),
+        ("CH3", {"amps": 0.4}, "Turn CH3 off first"),
+        ("CH1", {"volts": 5.2}, "over-voltage shutoff at 5.5 V, on"),
+        (
+            "CH3",
+            {"amps": 2, "supply_amps_cap": True},
+            "over-current shutoff at 3.3 A, off",
+        ),
+        ("CH1", {"amps": 0.9}, "Turn CH1 off first", unread),
+        ("CH1", {"volts": 6}, "psu_limits_raise"),
+        # What the supply's own shutoff can't be set to.
+        ("CH2", {"volts": 0.0005}, "can't go below 0.001 V"),
+    ):
+        for act in arrange:
+            act()
+        found = await r.call("psu_limits_lower", limits={output: fields})
+        r.answer(None, None)
+        assert found.error and said in found.text, (said, found.text)
+        assert path.read_bytes() == original and not r.sets(found.sent), said
+    # One that's off doesn't matter, nor does one that's on and fits.
+    for output, fields in (("CH2", {"volts": 9}), ("CH3", {"amps": 2})):
+        found = await r.call("psu_limits_lower", limits={output: fields})
+        assert not found.error and not r.sets(found.sent), found.text
+        assert not a.is_remote(r.sim) and r.outcome() == "done"
+        now = dict(r.driver.policy(output))
+        assert fields.items() <= now.items() and found.data["after"] == {output: now}
+    assert r.live() == {"CH1": True, "CH2": False, "CH3": True}
+
+
+@check(limits=CAPPED)
+async def limits_go_up_only_by_the_prompt_and_the_line_it_shows(r):
+    a, path = r.adapter, r.app.bench_file.path
+    for name in ("output_on", "set_live", "limits_raise"):
+        spec = r.app.registry.get(f"psu_{name}")
+        assert spec.marked and not spec.armable
+    r.set_up()
+    await r.turn_on("CH1", timer_s=600.0)
+    original = path.read_bytes()
+    before = {output: dict(r.driver.policy(output)) for output in OUTPUTS}
+    up = {"volts": 12.0, "supply_amps_cap": False}
+    after = before | {
+        "CH1": before["CH1"] | up,
+        "CH3": before["CH3"] | {"high_voltage_v": "none"},
+    }
+    change = (await r.call("psu_status", after=after)).data["change"]
+    assert change == (
+        "psu CH1 volts 5.5 V → 12 V, own over-current shutoff asked for → not"
+        " asked for; CH3 high-voltage line 3 V → none"
+    )
+    given = {"before": before, "after": after, "change": change}
+    call = SimpleNamespace(
+        app=r.app, authority=Authority(r.people[0][0].token, "test", "none")
+    )
+    with pytest.raises(Refused, match="prompt"):
+        await spec.handler(call, spec.input_model(**given))
+    for other, said in (
+        ({"change": change.replace("12", "11")}, change),
+        ({"before": after}, "in force"),
+        ({"after": after | {"CH2": before["CH2"] | {"amps": 0.5}}}, "split"),
+    ):
+        found = await r.call("psu_limits_raise", **given | other)
+        assert found.error and said in found.text, (said, found.text)
+        assert path.read_bytes() == original and not r.sets(found.sent)
+    over = before | {"CH2": before["CH2"] | {"volts": 31.0}}
+    for wrong, said in ((before, "nothing to raise"), (over, "rating")):
+        found = await r.call("psu_status", after=wrong)
+        assert found.error and said in found.text, found.text
+
+    found = await r.call("psu_limits_raise", **given)
+    assert not found.error and r.outcome() == "done", found.text
+    assert not r.sets(found.sent) and not a.is_remote(r.sim) and r.live()["CH1"]
+    assert {output: dict(r.driver.policy(output)) for output in OUTPUTS} == after
+    # Its own shutoffs stay as they were, and it says how to change them.
+    for name, level, key in (
+        ("over-voltage", "5.5 V", "OVP"),
+        ("over-current", "1 A", "OCP"),
+    ):
+        assert (
+            f"CH1's {name} shutoff stays at {level} until somebody changes it at the"
+            f" supply. Press {r.driver.local_key}, then {key}."
+        ) in found.data["notes"], found.text
