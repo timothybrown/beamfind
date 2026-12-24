@@ -17,7 +17,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from supply_check import SupplyLog, assert_supply_safe
+from supply_check import SupplyLog
 
 from beamfind import app as app_module
 from beamfind import daemon, setup_tools
@@ -120,8 +120,9 @@ def fill(text: str, output: str = "CH1") -> str:
 
 def judge(log):
     """Hold what this test did to the supply's safety rules, once the service has
-    stopped."""
-    assert_supply_safe(log)
+    stopped. The mutation check knows the supply check's catches by this assertion."""
+    findings = log.check()
+    assert not findings, "\n".join(findings)
     test = os.environ["PYTEST_CURRENT_TEST"].partition("[")[2].partition("]")[0]
     assert len(log.excused) == EXCUSED.get(test, 0), log.excused
 
