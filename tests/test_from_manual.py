@@ -224,6 +224,7 @@ LINKS = {
     "is dead": (2, 1, False, UNKNOWN),
     "is a reply behind": (1, 0, True, UNKNOWN),
     "garbles CH1": (1, 0, True, UNKNOWN),
+    "garbles the errors": (1, 0, True, UNKNOWN),
     "fails in the stop": (2, 1, True, ["off", "off"]),
     "fails as its time runs out": (1, 0, False, UNKNOWN),
 }
@@ -253,9 +254,10 @@ async def loses_a_reply(b, link, frame):
             assert b.tap.received[-1] == lost and b.sim.cleared == 0
     if asks == 1:
         b.tap.before = lambda m: b.sim.in_step() if m == "*IDN?" else None
-    if link == "garbles CH1":
-        b.tap.rewrite = {"OUTPut1?": lambda reply: b"5\n"}.get
-    if link in ("garbles CH1", "keeps CH2 on"):
+    garbled = {"garbles CH1": "OUTPut1?", "garbles the errors": ERRORS}.get(link)
+    if garbled:
+        b.tap.rewrite = {garbled: lambda reply: b"5\n"}.get
+    if garbled or link == "keeps CH2 on":
         b.tap.drop = lambda m: m == "OUTPut2 OFF"
     elif link == "is a reply behind":
         a_reply_behind(b)

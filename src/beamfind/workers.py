@@ -146,6 +146,7 @@ import hashlib
 import logging
 import math
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -452,6 +453,12 @@ class TurnOffFirst(Exception):
     sequence: the command about to go out wasn't sent, so the turn-off goes next."""
 
 
+# SCPI's question for the next error in the instrument's list, and how its answer begins:
+# a number, then a message.
+_ERROR_QUERY = re.compile(r":?SYST(EM)?:ERR(OR)?(:NEXT)?\?", re.IGNORECASE)
+_ERROR_MESSAGE = re.compile(rb'\s*[+-]?\d+[\s,]+("|[^\W\d])')
+
+
 class _SkippedCleanup(TransportError):
     """Clean-up met a poisoned transport; ``cleanup()`` ends quietly on it."""
 
@@ -738,15 +745,23 @@ class SequenceContext:
         answers ``*IDN?`` where that wasn't the question. Then the link is a reply behind,
         and it passed its identity check with the answer to an earlier ``*IDN?``. A stop
         goes on and gets nothing that reads as an output's state. Any other call ends
-        here."""
+        here. After a fault, no error message from the stop's closing error read shows
+        that too."""
         worker = self._worker
         if not worker._reopens or self._identity_form(form):
             return reply
         identity = (worker._identity_reply or "").encode("latin-1")
         if self._out_of_step is None:
-            if reply != identity:
+            if reply == identity:
+                why = f"{self.unit.name} answered {text} with its answer to *IDN?"
+            elif (
+                worker.link_remade
+                and _ERROR_QUERY.fullmatch(text)
+                and not _ERROR_MESSAGE.match(reply)
+            ):
+                why = f"{self.unit.name} answered {text} with no error message"
+            else:
                 return reply
-            why = f"{self.unit.name} answered {text} with its answer to *IDN?"
             if self.authority.route != "safe":
                 self.poison(f"{why}, so the link is a reply behind")
             self._lose_step(why)

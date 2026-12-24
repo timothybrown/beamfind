@@ -459,7 +459,11 @@ confirmed models beside it. For the driver they mean this:
   new model a small class of its own.
 - **Beamfind doesn't call your `recover` or `emergency_off` for it.** After a lost reply the worker opens
   the connection again for a stop, checks the identity and then runs `make_safe`, your own turn-off or the
-  timer's, with `ctx.identity_delegated` false. `ctx.set_aside` is true then.
+  timer's, with `ctx.identity_delegated` false. `ctx.set_aside` is true then. That goes by
+  `no_class_requests` and the outputs, so it stays once the model is confirmed.
+- **On such a connection every reply has to make sense,** or the stop reports each output as unknown: an
+  output reads on or off, and `SYSTem:ERRor?` answers a number, a comma or space, then the message.
+  Beamfind doesn't look at an error query of another name. No reading there ends a timer.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 
