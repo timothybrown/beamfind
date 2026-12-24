@@ -6,7 +6,6 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
-from functools import partial
 from math import floor, isfinite
 from pathlib import Path
 from types import MappingProxyType
@@ -105,6 +104,7 @@ from beamfind.load.types import (
     Setpoint,
     StatusArgs,
 )
+from beamfind.output import readings as output_readings
 from beamfind.service_timer import (
     OffMark,
     TimerBook,
@@ -495,35 +495,23 @@ class LoadDriver(LoadHooks, Driver):
         reason: str | None = None,
     ) -> None:
         """Store the input's latest reading, or "unknown" before each new one
-        (``asking``). Any reading but on ends the cover. The snapshot and
-        ``turned_on_by`` are replaced, never changed, so a reader on another thread
-        never sees half a change."""
+        (``asking``). Any reading but on ends the cover."""
         if asking:
             self._set_cover_aside(ctx)
         elif live == "on":
             self._put_cover_back(ctx)
         else:
             self._end_cover()
-        observed = time.time()
-        pending = self.timer.pending_op(INPUT) if self.timer else None
-        timer_on = pending is not None if self.timer else None
-        channel = {"live": live, "timer_on": timer_on}
-        if reason:
-            channel["input_reason"] = reason
-            if self._purpose in ("write", "change"):
-                ctx.note(reason)
-        ctx.unit.snapshot = {
-            "observed_at": observed,
-            "channels": {INPUT: channel},
-        }
-        ctx.unit.snapshot_at = observed
-        ctx.unit.read_outputs({INPUT: live})
+        details = {INPUT: {"input_reason": reason}} if reason else None
+        if reason and self._purpose in ("write", "change"):
+            ctx.note(reason)
+        timed = output_readings.store(
+            ctx.unit, [INPUT], {INPUT: live}, self.timer, time.time(), details=details
+        )
+        # A new connection forgets what turned the input on. Its timer doesn't.
+        ctx.unit.turned_on_by = {**timed, **ctx.unit.turned_on_by}
         if live == "off":
-            ctx.unit.turned_on_by = {}
             self._notice(ctx, self._unconfirmed(), None)
-        elif live == "on" and pending and INPUT not in ctx.unit.turned_on_by:
-            # A new connection forgets what turned the input on. Its timer doesn't.
-            ctx.unit.turned_on_by = {INPUT: pending}
         self._found_on_notice(ctx, live)
 
     def _found_on_notice(self, ctx: SequenceContext, live: OutputState) -> None:
@@ -626,10 +614,7 @@ class LoadDriver(LoadHooks, Driver):
         return ctx.unit.snapshot
 
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
-        live = self._read_now(ctx)
-        if live == "off":
-            return []
-        return [f"{INPUT} reads {live}" + ("" if live == "on" else " (not read off)")]
+        return output_readings.not_off({INPUT: self._read_now(ctx)})
 
     def idle_read(self) -> Callable[[SequenceContext], dict | None]:
         return self._idle_snapshot
@@ -645,19 +630,10 @@ class LoadDriver(LoadHooks, Driver):
         """The input unless it is off, with the way out. Without ``trust_off``
         (``idle_read``) an off counts as unknown."""
         unit = self.unit.name
-        snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
-        entry = (snapshot.get("channels") or {}).get(INPUT)
-        live = entry.get("live") if isinstance(entry, dict) else None
-        absent = state.unreachable  # then the idle check goes by maybe_on
-        reasons = [] if absent else super().busy_reasons(state)
-        found = None
-        if absent:
-            pass
-        elif live == "on":
-            found = "last read on"
-        elif live != "off":
-            found = "last read unknown"
-        elif not trust_off:
+        reasons = [] if state.unreachable else super().busy_reasons(state)
+        live = output_readings.not_idle(state, [INPUT], trust_off=trust_off).get(INPUT)
+        found = f"last read {live}" if live else None
+        if live == "off":
             found = (
                 "unknown, since its panel could have turned it on after the last read"
             )
@@ -961,20 +937,9 @@ class LoadDriver(LoadHooks, Driver):
             wall=wall,
             edit_notices=edit_notices,
             on_change=on_change,
-            on_update=partial(self._refresh_timer, state),
+            on_update=lambda: output_readings.refresh_timers(state, self.timer),
         )
         return self.timer
-
-    def _refresh_timer(self, state: UnitState) -> None:
-        """Show whether a timer is pending now beside the input's last reading."""
-        if self.timer is None or state.snapshot is None:
-            return
-        timer_on = self.timer.pending_op(INPUT) is not None
-        channels = {
-            name: {**entry, "timer_on": timer_on}
-            for name, entry in state.snapshot["channels"].items()
-        }
-        state.snapshot = {**state.snapshot, "channels": channels}
 
     def _timer_off(
         self,
