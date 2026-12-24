@@ -307,6 +307,13 @@ NEXT_STEPS: dict[Health, str] = {
         "call again: each call reopens it once; if that keeps failing, power-cycle it"
     ),
 }
+# The same for a quarantined instrument that only a stop opens again
+# (``InstrumentWorker._reopens``).
+A_STOP_OPENS_IT = (
+    "call bench_safe, which opens the connection again and turns every output off. Once"
+    " each reads off, it's back in use. No other call opens it, and power-cycling it"
+    " doesn't end the quarantine"
+)
 
 
 @dataclass(frozen=True)
@@ -3978,7 +3985,7 @@ class InstrumentWorker:
             quarantined = state.health is Health.QUARANTINED and not ctx._escalated
         if quarantined:
             until = (
-                f": {self._next_step(Health.QUARANTINED)}"
+                f": {self.next_step(Health.QUARANTINED)}"
                 if self._recovery is not None
                 else " until a stop verifies its outputs off"
             )
@@ -4173,7 +4180,7 @@ class InstrumentWorker:
             command=command,
             tried=tried,
             kernel_lines=lines,
-            next_step=self._next_step(health),
+            next_step=self.next_step(health),
         )
 
     def _set_health(self, health: Health, reason: str) -> None:
@@ -4240,13 +4247,15 @@ class InstrumentWorker:
             reason += f"; {incident.outcome}"
         return (
             f"{state.name} is {state.health} since {since}: {reason};"
-            f" {self._next_step(state.health)}"
+            f" {self.next_step(state.health)}"
         )
 
-    def _next_step(self, health: Health) -> str:
+    def next_step(self, health: Health) -> str:
         """What the user can do about the unit in ``health``."""
         if health is Health.QUARANTINED and self._recovery is not None:
             return self._recovery.next_step
+        if health is Health.QUARANTINED and self._reopens:
+            return A_STOP_OPENS_IT
         return NEXT_STEPS[health]
 
     def _notice(self, text: str, *, once: bool = False) -> None:

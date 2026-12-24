@@ -126,7 +126,6 @@ from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.words import listed
 from beamfind.workers import (
-    NEXT_STEPS,
     NO_GRANT,
     Authority,
     Cancelled,
@@ -1316,7 +1315,8 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
     elif isinstance(error, ToolError) and error.next_step:
         details["next step"] = error.next_step
     else:
-        details["next step"] = NEXT_STEPS[app.workers[name].state.health]
+        worker = app.workers[name]
+        details["next step"] = worker.next_step(worker.state.health)
     if error is not None:
         shown = set(fault.lines()) if isinstance(fault, TransportFault) else set()
         notes = [str(n) for n in getattr(error, "__notes__", ()) if str(n) not in shown]

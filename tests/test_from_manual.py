@@ -305,7 +305,7 @@ async def loses_a_reply(b, link):
     if not link.startswith("fails") and link != "holds an old answer":
         # Nothing goes after the reply that was lost, for the next call either.
         for _ in range(2):
-            assert (await b.call("acme_status")).is_error
+            assert "No other call opens it" in text(await b.call("acme_status"))
             assert b.tap.received[-1] == lost and b.sim.cleared == 0
     if link not in ("needs a clear", "is dead", "fails in the stop"):
         b.tap.before = lambda m: b.sim.in_step() if m == "*IDN?" else None
