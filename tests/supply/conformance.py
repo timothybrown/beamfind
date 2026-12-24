@@ -541,11 +541,15 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
             assert live["CH1"] == ("on" if stays_on else "off")
         release(r.sim)
         assert "again" not in (await r.stop()).text
+    a.leave_volts(r.sim, "CH3", 3.7)
     for tool in ("psu_output_off", "bench_safe"):  # it comes on as the stop still reads
         a.ends_on(r.sim)
         found = await r.call(tool)
         said = f"{found.text}{found.data}"
         assert "CH1 came on again after its OFF" in said, said
+        # Its voltage was read before that. What was left on another one still holds.
+        assert "CH1 is off. Its voltage wasn't read." in said, said
+        assert "CH3 is off, but 3.7 V is still on its terminals" in said, said
         report = found.data.get("units", {}).get("psu", found.data)
         assert report["outputs"] == dict.fromkeys(OUTPUTS, "off"), said
         assert not any(r.live().values())

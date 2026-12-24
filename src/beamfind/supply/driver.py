@@ -47,7 +47,7 @@ from beamfind.supply.types import (
     StatusArgs,
     SupplyStatus,
 )
-from beamfind.supply.voltage import voltage_line
+from beamfind.supply.voltage import voltage_line, voltage_unread
 from beamfind.transports.base import AmbiguousIO
 from beamfind.words import listed
 from beamfind.workers import SequenceContext, TurnOffFirst, UnitState
@@ -482,10 +482,11 @@ class SupplyDriver(SupplyHooks, Driver):
             voltages = self._look_further(ctx, readings, notes)
             if back := [output for output in were_off if readings[output] == "on"]:
                 notes.append(
-                    f"{listed(back)} came on again after its OFF, so every output got"
-                    " one more."
+                    f"{listed(back)} came on again after its OFF. All got one more."
                 )
-                readings, voltages = self._send_off(ctx, everything), {}
+                readings = self._send_off(ctx, everything)
+                voltages |= {output: voltage_unread(output) for output in back}
+                voltages = {o: s for o, s in voltages.items() if readings[o] == "off"}
         if self._odd is not None:
             # The link may be a reply behind. The worker opens it again for one more try.
             readings, voltages = dict.fromkeys(everything, "unknown"), {}
