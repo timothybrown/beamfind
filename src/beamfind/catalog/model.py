@@ -306,7 +306,7 @@ class Form(_Model):
     # For a model whose commands come from its manual (``ModelRow.from_manual``): per
     # profile, the page each command is on. A query is named by its exact text, and a
     # set by what comes before its arguments, with each infix filled (``OUTPut1``, for
-    # on and off alike). It counts only until a bench report confirms the model, and
+    # on and off alike). It counts only until a bench report confirms the firmware, and
     # beside either kind of bench record (``Catalog.unverified``).
     manual_by_profile: dict[str, dict[str, Citation]] = Field(
         default_factory=dict, exclude_if=lambda pages: not pages
@@ -375,6 +375,10 @@ class Form(_Model):
                 "a raw form takes exactly one argument, required:"
                 f' {{"name": "{RAW_ARGUMENT}", "type": "string", "max_len": N}}'
             )
+        if self.manual_by_profile:
+            raise ValueError(
+                "a raw form can't cite a manual: its text can hold any command"
+            )
         return self
 
     @model_validator(mode="after")
@@ -420,9 +424,7 @@ class Form(_Model):
 
     def cited_as(self, text: str) -> str:
         """What a citation calls ``text``, a rendering of this form: a query's exact
-        text, or a set's without its arguments. A raw form goes by its wire."""
-        if self.raw:
-            return self.wire
+        text, or a set's without its arguments."""
         return text if self.wire.endswith("?") else text.split(" ", 1)[0]
 
     def _join(self, entry: Entry) -> None:
@@ -688,7 +690,7 @@ class Catalog(_Model):
                 return (
                     f"{form.wire if text is None else text} has no manual page or bench"
                     f" record for the {profile} profile in {self.model}'s catalog, and"
-                    " nobody has confirmed this model on a bench"
+                    " nobody has confirmed this model and firmware on a bench"
                 )
         if not self.queries_require_verification:
             return None

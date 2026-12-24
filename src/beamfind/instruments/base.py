@@ -89,6 +89,7 @@ from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
 from beamfind.words import described, listed
 from beamfind.workers import (
+    FROM_MANUAL,
     IDN_ENTRY,
     TURN_OFF_FALLBACK,
     UNTESTED,
@@ -271,20 +272,22 @@ def live_in(snapshot: dict | None, name: str) -> OutputState:
     return live if live in ("on", "off") else "unknown"
 
 
-def stopped_answering(report: SafeReport, unit: UnitState) -> None:
+def stopped_answering(report: SafeReport, ctx: SequenceContext) -> None:
     """The instrument stopped answering after its outputs were read: report each one
     that read off as unknown, unless recovery went well and read it again. One that
-    read on stays on. Once any has changed, the details of every output that wasn't
+    read on stays on, unless its reply may have been another question's
+    (``ctx.out_of_step``). Once any has changed, the details of every output that wasn't
     read again say that its reading is from before."""
+    unit, doubt = ctx.unit, ctx.out_of_step
     # After a failed recovery the snapshot can still be the one from before.
     now = unit.snapshot if unit.health is Health.OK else None
-    lost = "read off, then stopped answering before the check finished"
+    lost = doubt or "read off, then stopped answering before the check finished"
     changed = []
     old = {}
     for name, state in report.outputs.items():
         live = live_in(now, name)
         reading = report.details.get(name, state)
-        if state == "off" and live != "off":
+        if (state == "off" and live != "off") or (state == "on" and doubt):
             changed.append(name)
             report.outputs[name] = live
             old[name] = f"{live}: {lost}. The reading was: {reading}"
@@ -295,7 +298,8 @@ def stopped_answering(report: SafeReport, unit: UnitState) -> None:
         # A line about the voltage left on an output that's off no longer holds.
         off = tuple(f"{name} is off" for name in changed)
         report.notes = [note for note in report.notes if not note.startswith(off)]
-        report.notes.append(f"{listed(changed)} {lost}")
+        if not doubt:  # which has a note of its own
+            report.notes.append(f"{listed(changed)} {lost}")
 
 
 @dataclass(frozen=True)
@@ -354,6 +358,14 @@ class Identity:
         """Whether the driver's commands come from the manual, and nobody has confirmed
         them on this model and firmware. Everything stricter goes by this."""
         return self.row.from_manual and not self.bench_checked
+
+    @property
+    def named(self) -> str:
+        """An unconfirmed instrument, as the user is told what they'd accept."""
+        return (
+            f"model {self.row.idn_model} on firmware {self.firmware}. Its commands come"
+            " from the manual, and nobody has confirmed them on this model and firmware"
+        )
 
     @property
     def notes(self) -> list[str]:
@@ -424,7 +436,8 @@ def untested_notice(
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
     ``checked`` what the driver was checked with (None for nothing yet), then the
-    unit's model and firmware, the driver's own ``sentence``, and where to report.
+    unit's model and firmware, the driver's own ``sentence``, where to report, and what
+    holds for one that nobody has confirmed (``FROM_MANUAL``).
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``."""
@@ -439,6 +452,7 @@ def untested_notice(
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
+        + (f" {FROM_MANUAL}" if identity.unconfirmed else "")
     )
 
 
@@ -1003,7 +1017,8 @@ class Driver:
     def _check_replacement(self, unit: UnitConfig) -> None:
         """Check that a candidate can be used by this running driver."""
         old = self.unit
-        for field in ("name", "driver", "usb_serial", "instrument_serial"):
+        kept = ("name", "driver", "usb_serial", "instrument_serial", "unconfirmed")
+        for field in kept:
             if getattr(unit, field) != getattr(old, field):
                 raise ConfigError(
                     f"instrument {old.name}: a running instrument can't change {field}"
@@ -1145,8 +1160,9 @@ class Driver:
         caller leaves. It ends no lease and no grant.
 
         ``stop`` runs on the worker with the outputs named, or None for all of them.
-        On an instrument set aside after a fault (``ctx.identity_delegated``) that is
-        always None, and it must clear the link and check the identity first."""
+        On an instrument set aside after a fault (``ctx.set_aside``) that is always
+        None. If ``ctx.identity_delegated`` is true then, it must clear the link and
+        check the identity first."""
         unit = self.unit.name
         by_name = {name.casefold(): name for name in known}
         asked = [name.strip() for name in names or ()]
@@ -1164,7 +1180,7 @@ class Driver:
         connection = 0  # as this stop was asked for; 0 for none yet
 
         def sequence(ctx: SequenceContext) -> SafeReport:
-            whole = ctx.identity_delegated or again or not named
+            whole = ctx.set_aside or again or not named
             report = stop(ctx, None if whole else named)
             if again:
                 ctx.note(
@@ -1172,7 +1188,7 @@ class Driver:
                     f" connection and covered every output{only}. Every grant for it has"
                     " ended"
                 )
-            if ctx.identity_delegated:
+            if ctx.set_aside:
                 ctx.note(
                     f"{unit} was set aside after a fault, so this stop covered every"
                     f" output{only}. Every grant for it has ended"
@@ -1185,7 +1201,7 @@ class Driver:
 
             def link_failed() -> None:
                 before = dict(report.outputs)
-                stopped_answering(report, ctx.unit)
+                stopped_answering(report, ctx)
                 if report.outputs != before:
                     report.notes.append(self.stop_failed())
 
@@ -1832,10 +1848,17 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
     problems = []
     if declared_sequence(cls) != IdentitySequence():
         problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
+    others = {getattr(row, "profile", None) for row in cls.models if row not in rows}
     for row in rows:
-        if not PROFILE_NAME.fullmatch(str(getattr(row, "profile", ""))):
+        profile = getattr(row, "profile", "")
+        if not PROFILE_NAME.fullmatch(str(profile)):
             problems.append(
                 f"give {row.idn_model} a profile, by which the catalog cites the manual"
+            )
+        elif profile in others:  # whose records would count for this one
+            problems.append(
+                f"give {row.idn_model} another profile than {profile}, which a model"
+                " that isn't from its manual has"
             )
     if cls.transport_kind == "usbtmc" and cls.no_class_requests is None:
         problems.append("declare no_class_requests, and say why")

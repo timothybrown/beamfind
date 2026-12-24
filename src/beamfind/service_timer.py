@@ -524,7 +524,12 @@ class TimerBook:
     be called from any thread, and must not block.
 
     ``on_update`` refreshes the cached timer flags after the worker changes
-    obligations, outside the lock and before any end record goes to disk."""
+    obligations, outside the lock and before any end record goes to disk.
+
+    ``in_doubt``, which the App sets, says whether the running stop is on a link that
+    was opened again after a fault (``InstrumentWorker.link_remade``). Whatever it reads
+    then ends no timer: its replies may still belong to other questions, which can show
+    after the reading. The next stop, on a link that has proved itself, ends it."""
 
     def __init__(
         self,
@@ -568,6 +573,7 @@ class TimerBook:
         self._version = 0
         self._stopped = False
         self._connections = 0  # the newest generation announced (``on_generation``)
+        self.in_doubt: Callable[[], bool] = lambda: False
 
     # Commits
 
@@ -803,9 +809,10 @@ class TimerBook:
     def verified_off(self, channel: str, mark: OffMark | None) -> bool:
         """``channel`` read off after the OFF ``mark`` was taken for: every
         obligation recorded before the mark ends, and the end record names the
-        newest of them. A read of off with no OFF (``mark`` None) ends nothing.
-        True if an obligation ended. Call ``write_end_record`` after it."""
-        ended = self._verified_off(channel, mark)
+        newest of them. A read of off with no OFF (``mark`` None) ends nothing, nor
+        does one that is ``in_doubt``. True if an obligation ended. Call
+        ``write_end_record`` after it."""
+        ended = not self.in_doubt() and self._verified_off(channel, mark)
         self._updated()
         self.publish()
         return ended
@@ -934,17 +941,20 @@ class TimerBook:
         self.publish()
         self._changed()
 
-    def on_generation(self, generation: int) -> None:
+    def on_generation(self, generation: int, *, by_timer: bool = False) -> None:
         """The worker opened connection ``generation`` to the unit (the App's
         ``on_generation``, which every open announces, whatever route opened
-        it): a due turn-off is tried again at once. One no newer than the last
-        announced changes nothing."""
+        it): a due turn-off is tried again at once. One that the timer's own item
+        opened (``by_timer``) says nothing new of the instrument, so the channels that
+        item isn't for keep their pause. One no newer than the last announced changes
+        nothing."""
         with self._lock:
             if generation <= self._connections:
                 return
             self._connections = generation
             for channel in self._channels.values():
-                channel.retry = None
+                if channel.in_flight or not by_timer:
+                    channel.retry = None
         self._changed()
 
     def wait_s(self) -> float:
@@ -1277,6 +1287,9 @@ class TimerItem:
                 reading = got if got in ("off", "on") else "unknown"
                 if reading == "off" and not marks:
                     reading, detail = "unknown", "it read off, but no OFF was sent"
+                if reading == "off" and book.in_doubt():
+                    reading = "unknown"
+                    detail = "it read off, but on a link opened again after a fault"
                 if reading == "off":
                     book.verified_off(claim.channel, marks[-1])
                 else:

@@ -163,7 +163,7 @@ from beamfind.arming import Arming, LevelRange, outside_limits
 from beamfind.bench_tools import bench_tool_specs
 from beamfind.benchfile import BenchFile, Candidate, RenamedButUnfinished, Written
 from beamfind.capture_tools import capture_tool_specs
-from beamfind.catalog.model import Catalog, load_catalog
+from beamfind.catalog.model import Catalog, is_request, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
@@ -181,6 +181,7 @@ from beamfind.service_timer import (
     BOOTTIME_REQUIRED,
     TIMER_AUTHORITY,
     TIMER_ITEM_S,
+    TIMER_LABEL,
     TimerBook,
     TimerHooks,
     Wakeup,
@@ -211,6 +212,7 @@ from beamfind.transports.usbtmc import (
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
+    NO_GRANT,
     TAKEN_BACK,
     Authority,
     Health,
@@ -417,6 +419,7 @@ class App:
                 catalog = load_catalog(cls.catalog_path())
                 _check_predicates(cls, catalog)
                 _check_framing(cls, catalog)
+                _check_manual(cls, catalog)
                 catalogs[cls] = catalog
             self.drivers[name] = driver
             self.catalogs[name] = catalog
@@ -577,6 +580,7 @@ class App:
                 edit_notices=worker._edit_notices,
                 on_change=wakeup.set,
             )
+            book.in_doubt = partial(getattr, worker, "link_remade")
             self._timer_books[name] = book
             problems = await anyio.to_thread.run_sync(book.restore_from, self.journal)
             for problem in problems:
@@ -1488,7 +1492,8 @@ class App:
         (``ceilings``: a "none" is the channel's rating; a generator's value is a
         signed range, inside its signed limits, bounds included), and an armed
         call's grant covers them on this connection generation, with its output timer
-        (``timer_s``) ending within the grant (ruling R76, D2(a)). First, on every
+        (``timer_s``) ending within the grant (ruling R76, D2(a)). No grant covers an
+        instrument that nobody has confirmed, whenever it was given. First, on every
         route: never for a unit an edit removed from the bench file, or gave another
         serial (``retiring``). In memory only."""
         if unit in self.retiring:
@@ -1556,6 +1561,9 @@ class App:
                         f" file's limit of {most:g} {symbol}"
                     )
         if route == "arming":
+            worker = self.workers.get(unit)
+            if worker is not None and worker.unconfirmed:
+                raise Refused(NO_GRANT.format(unit))
             if effect is not Effect.ENERGIZE:
                 # A grant covers energizing actions only: never a destructive one,
                 # whatever tool asks (bench_armed_call refuses those first).
@@ -1788,7 +1796,8 @@ class App:
         self.arming.revoke_unit(unit, generation, why=f"{self._the(unit)} reconnected")
         book = self._timer_books.get(unit)
         if book is not None:
-            book.on_generation(generation)
+            by_timer = self.workers[unit].state.busy == TIMER_LABEL
+            book.on_generation(generation, by_timer=by_timer)
 
     def on_unreachable(self, unit: str, health: Health) -> None:
         """The worker found ``unit`` absent or set it aside: end the grants covering
@@ -1960,6 +1969,45 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
         raise ConfigError(
             f"{cls.catalog_path()}: the {cls.model} driver reaches its instrument over"
             f" {how}; these don't fit: {'; '.join(misfits)}"
+        )
+
+
+def _check_manual(cls: type[Driver], catalog: Catalog) -> None:
+    """The catalog of a model from its manual (``ModelRow.from_manual``) checks what
+    backs its queries. Once a firmware is confirmed, a page counts no more, so each query
+    cited needs its bench record, or a stop there would go out and read nothing after
+    it."""
+    rows = [row for row in cls.models if row.from_manual]
+    if not rows:
+        return
+    problems = []
+    if not catalog.queries_require_verification:
+        problems.append("set queries_require_verification")
+    forms = [
+        (kind, form)
+        for entry in catalog.entries
+        for kind in ("query", "set")
+        if (form := getattr(entry, kind)) is not None
+    ]
+    for row in rows:
+        profile = getattr(row, "profile", None)
+        missing = [
+            text
+            for kind, form in forms
+            if kind == "query" or is_request(kind, form)
+            for text in form.manual_by_profile.get(profile, {})
+            if catalog.backing(form, text, profile) != "bench"
+        ]
+        if row.bench_checked and missing:
+            problems.append(
+                f"give {row.idn_model}, which is confirmed on"
+                f" {', '.join(sorted(row.bench_checked))}, a bench record for"
+                f" {', '.join(missing)}"
+            )
+    if problems:
+        raise ConfigError(
+            f"{cls.catalog_path()}: the {cls.model} driver has a model from its manual,"
+            f" so {'; '.join(problems)}"
         )
 
 

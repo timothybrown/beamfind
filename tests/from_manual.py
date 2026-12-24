@@ -7,13 +7,14 @@ a manual's page for each command but those in ``NOT_CITED``."""
 
 import json
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from itertools import product
 from types import SimpleNamespace
 
 from beamfind import app as app_module
-from beamfind import daemon
+from beamfind import daemon, setup_tools
 from beamfind.instruments.base import Driver, IdentitySequence
+from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.tek_afg import AFG2021, TekAFGFamily, _AFGRow
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.usbtmc import UsbtmcTransport
@@ -122,8 +123,17 @@ class Acme(TekAFGFamily):
         return None  # one entry reads either output
 
 
-def write_catalog(folder):
-    """The AFG2021's catalog with Acme's pages, and its index, in ``folder``."""
+class Confirmed(Acme):
+    """Somebody has confirmed it on ``FIRMWARE``, and on no other."""
+
+    models = (replace(ROW, bench_checked=frozenset({FIRMWARE})),)
+    checked_text = f"an AFG9999 on firmware {FIRMWARE}"
+    identity_sequence = IdentitySequence()
+
+
+def write_catalog(folder, recorded):
+    """The AFG2021's catalog with Acme's pages, and its index, in ``folder``. If
+    ``recorded``, each query cited has its bench record too, as once it's confirmed."""
     source = TekAFGFamily.catalog_path()
     catalog = json.loads(source.read_text())
     form = {"effect": "PASSIVE", "reply": "block", "verified_on_bench": "an AFG2021"}
@@ -149,6 +159,8 @@ def write_catalog(folder):
             entry["infixes"] = {"x": [1, 2]}
         infixes = entry.get("infixes", {})
         ends = [sorted(set(ends)) for ends in infixes.values()]
+        if not recorded and entry["id"] in ("common.idn", "common.stb"):
+            del entry["query"]["verified_on_bench"]  # the manual alone has them
         for kind in ("set", "query"):
             if not (form := entry.get(kind)):
                 continue
@@ -160,6 +172,9 @@ def write_catalog(folder):
                 pages[text] = PAGE
             cited = NOT_CITED.get((entry["id"], kind), {"acme": pages})
             form["manual_by_profile"] = cited
+            if recorded and kind == "query" and "acme" in cited:
+                del form["verified_on_bench"]
+                form["verified_by_profile"] = {"acme": dict.fromkeys(pages, "a report")}
     path = folder / "acme.json"
     path.write_text(json.dumps(catalog))
     index = TekAFGFamily.index_path().read_text()
@@ -167,17 +182,29 @@ def write_catalog(folder):
     return path
 
 
-@asynccontextmanager
-async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, firmware=FIRMWARE):
-    """The service with one Acme in its bench file, simulated, and a client."""
-    catalog = write_catalog(tmp_path)
+def use_acme(tmp_path, monkeypatch, cls, recorded=None):
+    """Load ``cls`` beside the drivers that Beamfind has."""
+    tmp_path.mkdir(exist_ok=True)
+    if recorded is None:
+        recorded = bool(cls.models[0].bench_checked)
+    catalog = write_catalog(tmp_path, recorded)
     monkeypatch.setattr(Acme, "catalog_path", classmethod(lambda cls: catalog))
-    drivers = {"acme": cls, "tek_afg": TekAFGFamily}
-    monkeypatch.setattr(app_module, "load_drivers", lambda drivers_dir: drivers)
+    drivers = load_drivers(None) | {"acme": cls}
+    for module in (app_module, setup_tools):
+        monkeypatch.setattr(module, "load_drivers", lambda drivers_dir: drivers)
+
+
+@asynccontextmanager
+async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True, recorded=None):
+    """The service with one Acme in its bench file, simulated, and a client. ``line`` is
+    whether its entry says that the user accepts the manual's commands."""
+    use_acme(tmp_path, monkeypatch, cls, recorded)
     clock = FakeClock()
-    sim = SimAcme(clock=clock.monotonic, firmware=firmware)
+    sim = SimAcme(clock=clock.monotonic, firmware=FIRMWARE)
+    sim.errors.clear()  # it's been on a while
     tap = DeviceTap(sim)
-    path = write_bench(tmp_path, ENTRY.format(line=""))
+    given = "unconfirmed = true\n" if line else ""
+    path = write_bench(tmp_path, ENTRY.format(line=given))
     app = daemon.build_app(
         path,
         drivers_dir=tmp_path / "drivers",
@@ -193,8 +220,8 @@ async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, firmware=FIRMWARE):
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
 
-        async def call(tool, **arguments):
-            result = await client.call_tool(tool, arguments)
+        async def call(name, /, **arguments):
+            result = await client.call_tool(name, arguments)
             await settle(app)
             return result
 
@@ -208,5 +235,10 @@ async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, firmware=FIRMWARE):
             tap=tap,
             clock=clock,
             session=session,
+            client=client,
             call=call,
         )
+        # Leave no timer to the service's stop.
+        tap.drop = tap.before = tap.rewrite = None
+        sim.gone, sim.clear_helps = False, True
+        await call("bench_safe")

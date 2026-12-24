@@ -109,6 +109,7 @@ from beamfind.benchfile import (
     RenamedButUnfinished,
     add_unit,
     describe_error,
+    drop_unit_field,
     remove_unit,
     set_unit_field,
     set_wiring,
@@ -241,6 +242,7 @@ _FIELDS = (
     "stop_bits",
     "flow_control",
     "current_jack",
+    "unconfirmed",
     "fixture_revision",
     "timer_default_s",
     "wiring_date",
@@ -333,6 +335,22 @@ class ScannedSerialPort:
     cable: CableToAsk | None  # for bench_identify_port; None if it can't be named
 
 
+# What bench_identify says of an instrument that nobody has confirmed, and what a new
+# entry without the line is refused with, after naming the model and firmware.
+ASK_ABOUT_MANUAL = (
+    "Ask the user whether they accept that. Only if they do, give `unconfirmed = true`"
+    " in after. Every turn-on will ask them, and no grant covers it. The line stays, and"
+    " covers a later firmware that nobody has confirmed too."
+)
+# The one offer of a bench test, with the add, so that nothing has to remember it.
+BENCH_TEST_OFFER = (
+    "Nobody has confirmed this model and firmware yet. Offer the user its bench sheet,"
+    " once: about 10 minutes for the short version, and they approve every turn-on. A"
+    " report is what gets them confirmed for everybody. If they say no, don't ask again."
+    " The sheets are in bench-sheets/README.md."
+)
+
+
 class SupportedModels(BaseModel):
     """What one loaded driver can use, and for a serial one that setup can ask through,
     the words that bench_identify_port's prompt must show."""
@@ -340,6 +358,12 @@ class SupportedModels(BaseModel):
     driver: str
     connects_by: Literal["USB", "serial cable"]
     models: list[str]
+    from_manual: list[str] | None = Field(
+        None,
+        exclude_if=lambda models: models is None,
+        description="Those whose commands come from their manual, with the firmware that"
+        " somebody has confirmed them on, if any. Nobody here has tried one",
+    )
     sends: str | None = Field(
         None, description="Copy it into sends in bench_identify_port"
     )
@@ -564,16 +588,23 @@ def _supported(app: App) -> list[SupportedModels]:
     rows = []
     for cls in dict.fromkeys(app.driver_classes.values()):
         named: dict[str, list[str]] = {cls.model: []}
+        manual: dict[str, list[str]] = {}
         for row in cls.models:
             if row.supported:
-                models = named.setdefault(_driver_name(cls, row.idn_model), [])
-                models.append(f"{row.idn_maker} {row.idn_model}")
+                name = _driver_name(cls, row.idn_model)
+                model = f"{row.idn_maker} {row.idn_model}"
+                named.setdefault(name, []).append(model)
+                if row.from_manual:
+                    on = ", ".join(sorted(row.bench_checked))
+                    said = f"{model} (confirmed on {on})" if on else model
+                    manual.setdefault(name, []).append(said)
         by = "serial cable" if cls.transport_kind == "serial" else "USB"
         rows += [
             SupportedModels(
                 driver=name,
                 connects_by=by,
                 models=models,
+                from_manual=manual.get(name),
                 speeds=cls.menu_speeds.get(name),
                 **(_port_words(cls, name) or {}),
             )
@@ -1635,6 +1666,8 @@ def _identify_one(
         )
     entry = asking.entry(device, found)
     problem = _cant_be_added(asking, found, entry)
+    if problem is None and identity.unconfirmed:
+        notes.append(f"It's {identity.named}. {ASK_ABOUT_MANUAL}")
     return answer(
         outcome="identified",
         maker=identity.row.idn_maker,
@@ -1645,7 +1678,7 @@ def _identify_one(
         channels=list(identity.row.channel_names()),
         suggested_name=_suggested_name(driver, taken),
         add=entry if problem is None else None,
-        add_also_needs=[] if problem is not None else _still_to_give(driver),
+        add_also_needs=[] if problem is not None else _still_to_give(driver, identity),
         errors_read_and_removed=found.errors,
         notes=notes if problem is None else [*notes, problem],
     )
@@ -1661,11 +1694,12 @@ def _product(app: App, named: DeviceToAsk | UsbDevice) -> str | None:
     return _sysfs_text(directory / "product") or None
 
 
-def _still_to_give(driver: type[Driver]) -> list[str]:
-    """What an entry needs that only the user knows."""
+def _still_to_give(driver: type[Driver], identity: Identity) -> list[str]:
+    """What an entry needs that only the user knows, or decides."""
     limits = [] if driver.limits_model is None else ["limits"]
     jack = ["current_jack"] if issubclass(driver, MeterDriver) else []
-    return ["wiring", "wiring_date", *limits, *jack]
+    line = ["unconfirmed"] if identity.unconfirmed else []
+    return ["wiring", "wiring_date", *limits, *jack, *line]
 
 
 def _cant_be_added(
@@ -1920,6 +1954,15 @@ class UnitFields(ToolInput):
     flow_control: FlowControl | None = None
     current_jack: StrictStr | None = Field(
         None, description="Which current input is wired, for a meter"
+    )
+    unconfirmed: StrictBool | None = Field(
+        None,
+        description=(
+            "True only if the user accepts that the commands come from the manual and"
+            " nobody has confirmed them on this model and firmware. It stays, and covers"
+            " a later firmware that nobody has confirmed. Leave it out unless Beamfind"
+            " asks for it. An entry without it holds false, and false takes it out."
+        ),
     )
     fixture_revision: StrictInt | None = None
     timer_default_s: StrictInt | None = None
@@ -2209,10 +2252,32 @@ UNCHANGED = "The bench file is unchanged."
 UNCHECKED = "Beamfind didn't check this entry against the instrument."
 
 
-def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]:
+def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
+    """Refuse a new entry that leaves out ``unconfirmed = true`` where its instrument
+    needs it, or gives it where it doesn't: there it would answer a question that hasn't
+    been asked yet, such as the next firmware's. Returns notes for the result."""
+    given = driver.unit.unconfirmed
+    if identity.unconfirmed and not given:
+        raise ToolError(
+            f"{UNCHANGED} This is {identity.named}.", next_step=ASK_ABOUT_MANUAL
+        )
+    if given and not identity.unconfirmed:
+        row = identity.row
+        raise ToolError(
+            f"{UNCHANGED} The {row.idn_maker} {row.idn_model} on firmware"
+            f" {identity.firmware} doesn't need `unconfirmed`.",
+            next_step="leave it out of after",
+        )
+    return [BENCH_TEST_OFFER] if given else []
+
+
+def _check_against_instrument(
+    app: App, driver: Driver, *, adding: bool = True
+) -> UsbDevice | list[str]:
     """Check a new entry, ``driver``'s, against what its instrument said since it was
     plugged in. Returns notes for the result, or the device if it must be asked first.
-    ToolError if they differ, or if it can't be added now. Sends nothing.
+    ToolError if they differ, or if it can't be added now. Sends nothing. Only when
+    ``adding`` must ``unconfirmed`` be given just where it's needed.
 
     The entry's own ``check_identity`` decides, as it will on the connection after the
     restart. An instrument that setup can't ask, since its driver declares no sequence or
@@ -2225,8 +2290,8 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
     if cls.transport_kind == "serial":
         if declared_sequence(cls) is None:
             return [f"{UNCHECKED} {not_alike([cls])}"]
-        _check_port(app, driver, root)
-        return []
+        identity = _check_port(app, driver, root)
+        return _check_accepted(driver, identity) if adding else []
 
     def finds(device: UsbDevice | None) -> bool:
         """Whether the entry's connection would find ``device``. With no USB IDs to go
@@ -2242,8 +2307,9 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
     if len(there) == 1:
         said = _answer_on_record(app, there[0])
         if said is not None:
-            _check_reply(driver, said.reply, there[0].usb_path, ask="bench_identify")
-            return []
+            path = there[0].usb_path
+            identity = _check_reply(driver, said.reply, path, ask="bench_identify")
+            return _check_accepted(driver, identity) if adding else []
     loaded = [_loaded_for(app, device) for device in there]
     why = None
     if cls.vid is None:
@@ -2289,7 +2355,7 @@ def _check_against_instrument(app: App, driver: Driver) -> UsbDevice | list[str]
     return device
 
 
-def _check_port(app: App, driver: Driver, root: Path) -> None:
+def _check_port(app: App, driver: Driver, root: Path) -> Identity:
     """Refuse a serial instrument's entry unless what's on its port, asked through its
     driver with its line settings since the cable was plugged in, is what the entry says.
     It opens nothing: an addition's prompt doesn't show what opening the port does."""
@@ -2328,12 +2394,14 @@ def _check_port(app: App, driver: Driver, root: Path) -> None:
             next_step=f"{restart}have the user switch the instrument on, then call {ask},"
             " and try again",
         )
-    row = _check_reply(driver, said.reply, cable.usb_path, ask=ask).row
+    identity = _check_reply(driver, said.reply, cable.usb_path, ask=ask)
+    row = identity.row
     if not row.supported:  # though its connection would take it, to turn it off
         raise ToolError(
             f"{UNCHANGED} {UNSUPPORTED.format(row.idn_model)}",
             next_step=f"the user can ask for support at {SUPPORT_FORM}",
         )
+    return identity
 
 
 def _loaded_for(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
@@ -2371,7 +2439,9 @@ def _ask_to_add(
     if asked.outcome != "identified":
         raise ToolError(f"{UNCHANGED} {asked.line()}")
     taken_out = [*filter(None, [asked.taken_out()])]
-    return [*taken_out, *asked.notes], [*taken_out, *unrecorded]
+    # The add itself says whether the user's answer is there (``_check_accepted``).
+    said = [note for note in asked.notes if ASK_ABOUT_MANUAL not in note]
+    return [*taken_out, *said], [*taken_out, *unrecorded]
 
 
 def _edit_in_thread(
@@ -2574,6 +2644,10 @@ def _write(
                 if name == "wiring":
                     for channel, text in value.items():
                         set_wiring(doc, unit, channel, text)
+                elif value is False:
+                    # An older release refuses a file with a key it doesn't know, so
+                    # `unconfirmed` is there only while it's true.
+                    drop_unit_field(doc, unit, name)
                 else:
                     set_unit_field(doc, unit, name, value)
 
@@ -2601,7 +2675,7 @@ def _write(
         notes = checked
     elif plan.action == "change" and old.usb_port != new.usb_port:
         driver = _driver_class(app, new.driver)(new, sleep=app.sleep)
-        checked = _check_against_instrument(app, driver)
+        checked = _check_against_instrument(app, driver, adding=False)
         assert isinstance(checked, list)  # only a serial driver takes a port
         notes = checked
     elif plan.action == "remove" and old is not None and old.limits:
@@ -2751,6 +2825,8 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
     loaded = old.model_dump(exclude={"name"})
     given = plan.before
     problems = []
+    if plan.action == "change":  # it isn't there unless it's true
+        loaded.setdefault("unconfirmed", False)
     if plan.action == "remove":
         problems.extend(
             f"{name} is missing. To remove {plan.unit}, copy all its settings"
@@ -3013,6 +3089,7 @@ async def _edit(call: CallContext, args: EditArgs) -> EditResult:
             authority=call.authority,
             writes=False,
             deadline_s=EDIT_DEADLINE_S,
+            only_reads_outputs=True,
         )
     edit = partial(_edit_in_thread, app, call.authority, args, action)
     done = await anyio.to_thread.run_sync(edit, limiter=app.setup_limiter)
