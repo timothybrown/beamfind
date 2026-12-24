@@ -77,8 +77,7 @@ The rules:
 for S1 in the last look; the supply answered as approved; and somebody at the panel
 changed that value after that answer and before the command. It excuses only what S1, S2,
 S7 and the movers' rule say of what the supply holds. The check doesn't judge that, or
-what a mover does later with nothing sent. A reply that a test plants on a healthy link
-is the test's lie, so such a test is judged by hand.
+what a mover does later with nothing sent.
 """
 
 import re

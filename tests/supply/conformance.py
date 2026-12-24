@@ -40,15 +40,9 @@ from tests.test_server import (
     wait_for,
 )
 
-# The supply check (``supply_check``) judges every test that uses ``supply_rig``, but for
-# the ones that take steps the service never would.
-BY_HAND = {
-    "test_a_link_that_is_a_reply_behind_never_gives_anothers_state[nothing]": (
-        "it plants an extra reply on a healthy link"
-    ),
-}
-# How often somebody at the panel is the excuse for what the check would call a finding.
-# It is never one anywhere else.
+# The supply check (``supply_check``) judges every test that uses ``supply_rig``. Here is
+# how often somebody at the panel is the excuse for what it would call a finding. It's
+# never one anywhere else.
 EXCUSED = {"an_output_is_on_only_if_it_reads_on": 4}
 
 OUTPUTS = ("CH1", "CH2", "CH3")
@@ -126,11 +120,9 @@ def fill(text: str, output: str = "CH1") -> str:
 def judge(log):
     """Hold what this test did to the supply's safety rules, once the service has
     stopped."""
-    [name] = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" (")[:1]
-    test = name.partition("[")[2].removesuffix("]") if "conformance[" in name else name
-    if test not in BY_HAND:
-        assert_supply_safe(log)
-        assert len(log.excused) == EXCUSED.get(test, 0), log.excused
+    assert_supply_safe(log)
+    test = os.environ["PYTEST_CURRENT_TEST"].partition("[")[2].partition("]")[0]
+    assert len(log.excused) == EXCUSED.get(test, 0), log.excused
 
 
 class Rig:
