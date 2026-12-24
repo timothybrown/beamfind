@@ -312,6 +312,7 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
     r.answer(a.connected[0], a.spoiled)
     found = await r.call("psu_configure", output="CH3", volts=1.0)
     assert found.error and a.not_asked in found.text, found.text
+    assert "psu_status with full" in found.text and "at the panel" not in found.text
     status = await r.call("psu_status", full=True)
     assert repr(a.spoiled) in str(status.data["setup"])
     r.answer(a.connected[0], a.nothing_fitted)
@@ -339,6 +340,7 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
             for output in ("CH1", "CH3"):
                 found = await r.call("psu_configure", output=output, volts=1.0)
                 assert found.error and name in found.text, (name, how, found.text)
+                assert ("at the panel" in found.text) is (how == "on"), found.text
                 assert not any(text.startswith(":SOUR") for text in found.sent)
             switch(r.sim, False)
             r.answer(None, None)
@@ -533,7 +535,7 @@ async def nothing_goes_out_before_a_stop(r):
         mark, asked = len(r.sent), r.stop_after(query)
         found = await r.call(tool, **arguments)
         stops = tool == "psu_output_off"
-        said = "This stop didn't read" if stops else "turn-off went first"
+        said = "psu_status with full does" if stops else "turn-off went first"
         assert found.error is not stops and said in found.text, found.text
         r.tap.after = None
         stop = await asked[0]

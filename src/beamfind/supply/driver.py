@@ -209,17 +209,23 @@ class SupplyDriver(SupplyHooks, Driver):
         self._odd = None
         if turning_off:
             return []
+        unit = self.unit.name
         with ctx.optional_io([]):
             errors = self.collect_errors(ctx)
-            moving = _lines(self.movers(ctx), MOVES)
+            found = self.movers(ctx)
         if self._odd is None:
             self._unanswered = False
-        if moving:
+        if moving := _lines(found, MOVES):
+            way = f"Try again. If it stays, {unit}_status with full shows what {unit} answered."
+            if "on" in found.values():
+                way = (
+                    f"Press {self.local_key} first if it's in remote, then turn that off at"
+                    " the panel."
+                )
             raise ToolError(
                 f"Nothing was changed, as an output could move. {'. '.join(moving)}.",
-                unit=self.unit.name,
-                next_step=f"Press {self.local_key} first if it's in remote, then turn"
-                " that off at the panel.",
+                unit=unit,
+                next_step=way,
             )
         return [f"In the error list before this call: {text}" for text in errors]
 
@@ -544,7 +550,7 @@ class SupplyDriver(SupplyHooks, Driver):
         if seen is None:
             notes.append(
                 "This stop didn't read the voltage left on the outputs, nor what could"
-                " turn one on again by itself."
+                f" turn one on again by itself. {self.unit.name}_status with full does."
             )
             return {}
         notes += seen

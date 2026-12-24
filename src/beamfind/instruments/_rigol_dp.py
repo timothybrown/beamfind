@@ -240,7 +240,7 @@ class RigolDP800(SupplyDriver):
 
     def _trigger_inputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
         if self._options is None:
-            return {"A trigger input": "unknown"}
+            return {"A trigger input, if it has any,": "unknown"}
         if TRIGGER not in self._options:
             return {}
         found = {}

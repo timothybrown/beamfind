@@ -117,7 +117,7 @@ ADAPTER = Adapter(
     ),
     slow=":TIMEr?",
     late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
-    not_asked="A trigger input couldn't be read",
+    not_asked="A trigger input, if it has any, couldn't be read",
     is_remote=lambda sim: sim.remote,
 )
 
