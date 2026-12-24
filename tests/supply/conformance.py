@@ -1233,7 +1233,21 @@ async def an_output_is_on_only_if_it_reads_on(r):
     def lost():
         r.tap.drop = lambda text: text == fill(a.on)
 
+    def turned(volts, amps):
+        """Somebody sets these after the last look, right before the ON."""
+        r.tap.before = lambda text: (
+            text == fill(a.on) and a.set(r.sim, "CH1", volts, amps)
+        )
+
+    unlike = "CH1 isn't set as you approved it: it's at"
     for arrange, live, said in (
+        (
+            lambda: turned(5.4, 0.5),
+            "on",
+            f"{unlike} 5.4 V, 0.5 A. psu_output_off turns",
+        ),
+        (lambda: turned(5, 0.6), "on", f"{unlike} 5 V, 0.6 A. psu_output_off turns"),
+        (lambda: answers(a.volts + "?", "?!"), "on", "another question"),
         (lost, "off", "CH1 still reads off, and no shutoff says that it tripped"),
         (lambda: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
         (lambda: answers(a.state, "?!"), "unknown", "may be on"),
@@ -1242,9 +1256,12 @@ async def an_output_is_on_only_if_it_reads_on(r):
     ):
         arrange()
         found = await r.turn_on("CH1")
-        r.tap.after = r.tap.drop = None
+        r.tap.before = r.tap.after = r.tap.drop = None
         r.answer(None, None)
         assert found.data["outputs"]["CH1"] == live and said in found.text, found.text
+        held = r.sim.channel("CH1")
+        held = [float(held.volts), float(held.amps)]
+        assert found.data["set_to"]["CH1"] in (held, [None, held[1]]), found.text
         assert r.outcome() == "unknown" and r.timed() == ["CH1"]
         detail = r.outcome_detail()  # what was read, not that nothing was
         assert detail["outputs"] == found.data["outputs"] and "reason" not in detail
@@ -1548,7 +1565,7 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
         r.driver.timer.stopped()
 
     for arrange, said, status in (
-        (lost, "CH1 didn't take what was sent", "unknown"),
+        (lost, "CH1 isn't set as you approved it: it's at 5 V, 0.5 A.", "unknown"),
         (
             lambda: after(lambda: a.key(r.sim, "CH1")),
             "CH1 now reads off, and no shutoff says that it tripped",

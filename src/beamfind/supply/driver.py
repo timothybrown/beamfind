@@ -916,9 +916,7 @@ class SupplyDriver(SupplyHooks, Driver):
             readings = seen["outputs"] = self._read_outputs(ctx)
             for one in found:
                 output, on = one.output, readings[one.output] == "on"
-                set_to[output] = one.volts, one.amps
-                if not sent:
-                    set_to[output] = self.read_setpoints(ctx, output)
+                set_to[output] = self.read_setpoints(ctx, output)
                 measured[output] = self.read_measured(ctx, output, on)
                 trips = self.read_trips(ctx, output).items()
                 tripped[output] = [SHUTOFFS[q][0] for q, t in trips if t.tripped]
@@ -929,7 +927,13 @@ class SupplyDriver(SupplyHooks, Driver):
             way = f"Once it has finished, call {unit}_status."
             return FailedRaise(ToolError(what, unit=unit, next_step=way))
         on = [output for output in outputs if readings[output] == "on"]
-        wrong = [one for one in found if set_to[one.output] != (one.volts, one.amps)]
+        wrong = [
+            f"{one.output} isn't set as you approved it: it's {at(*set_to[one.output])}."
+            f" {unit}_output_off turns it off."
+            for one in found
+            if set_to[one.output] != (one.volts, one.amps)
+            and None not in set_to[one.output]  # one that wasn't read is odd already
+        ]
         doubt = wrong or stopped or self._odd or any(tripped.values())
         # Done would also drop an earlier timer whose turn-off is waiting by now.
         if on == outputs and not (doubt or ctx.turn_off_waiting):
@@ -953,7 +957,7 @@ class SupplyDriver(SupplyHooks, Driver):
             measured=measured,
             timer_s=change.plan.timer_s,
             deadline=None if wall is None else _clock_text(wall),
-            notes=[*notes, *(f"{o.output} didn't take what was sent." for o in wrong)],
+            notes=[*notes, *wrong],
         )
 
     async def _submit(
