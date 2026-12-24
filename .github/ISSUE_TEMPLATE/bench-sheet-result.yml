@@ -5,7 +5,8 @@ body:
     attributes:
       value: >-
         **Don't report a safety problem here.** That's anything that the [security policy](https://github.com/timothybrown/beamfind/blob/main/SECURITY.md) counts:
-        something turned on or changed without your approval, a limit was passed, a turn-off failed or left something on,
+        something turned on or changed, or control was taken back from the panel, without the approval that the sheet expects,
+        an approval prompt was cut short or didn't show what the call does, a limit was passed, a turn-off failed or left something on,
         or anything was shown as off that was on or hadn't been read. If in doubt, report it privately, as the policy says.
         This issue is public. If Beamfind's link filled it in, read it through before you send it.
         Remove all serial numbers, the instrument's and the USB one, and any personal details.

@@ -61,7 +61,7 @@ Then end the sheet, and send what you have.
 
 ## Send the result
 
-**Report a safety problem privately, not here,** through [SECURITY.md](../SECURITY.md), which says what counts: an output, a load's input or a current path that turned on or changed without your approval, a limit that was passed, a turn-off that failed or left something on, anything shown as off that was on or hadn't been read, and more. If in doubt, report it privately. Claude gives you no link then.
+**Report a safety problem privately, not here,** through [SECURITY.md](../SECURITY.md), which says what counts: an output, a load's input or a current path that turned on or changed, or control taken back from the panel, without the approval that the sheet expects, an approval prompt that was cut short or didn't show what the call does, a limit that was passed, a turn-off that failed or left something on, anything shown as off that was on or hadn't been read, and more. If in doubt, report it privately. Claude gives you no link then.
 
 Send any other result, whether everything matched or not. **Beamfind and Claude send nothing: you do.**
 
