@@ -1,7 +1,5 @@
-"""What supplies share of their bench limits: the fields, and how a rating bounds them.
-
-Volts and amps are each a number or "none", which leaves only the rating to bound them.
-A supply that can be asked for a cap of its own adds that field."""
+"""What supplies share of their bench limits. Volts and amps are each a number or "none",
+which leaves only the rating. A supply with a cap of its own adds that field."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass

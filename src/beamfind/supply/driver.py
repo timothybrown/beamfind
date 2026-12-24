@@ -50,7 +50,7 @@ from beamfind.supply.types import (
 from beamfind.supply.voltage import voltage_line
 from beamfind.transports.base import AmbiguousIO
 from beamfind.words import listed
-from beamfind.workers import Health, SequenceContext, TurnOffFirst, UnitState
+from beamfind.workers import SequenceContext, TurnOffFirst, UnitState
 
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
@@ -95,8 +95,7 @@ class SupplyDriver(SupplyHooks, Driver):
                 raise TypeError(f"a supply keeps the class's {name}")
         if cls.local_key is None or cls.no_class_requests is None:
             raise TypeError(
-                "set local_key, which people press to use the panel, and"
-                " no_class_requests, since the class leaves a lost link to the worker"
+                "set local_key, and no_class_requests, since the class has no recovery"
             )
         if not all(isinstance(row, SupplyModelRow) for row in cls.models):
             raise TypeError("models must contain SupplyModelRow entries")
@@ -153,8 +152,7 @@ class SupplyDriver(SupplyHooks, Driver):
         if self.row is None:
             unit = self.unit.name
             raise ToolError(
-                f"Beamfind hasn't identified {unit} yet, so it doesn't know what its"
-                " outputs are rated for.",
+                f"Beamfind hasn't identified {unit} yet, so its ratings aren't known.",
                 unit=unit,
                 next_step=f"call {unit}_status, which identifies it",
             )
@@ -300,8 +298,6 @@ class SupplyDriver(SupplyHooks, Driver):
         unit = self.unit.name
         reasons = [] if state.unreachable else super().busy_reasons(state)
         way = f"{unit}_output_off or bench_safe turns it off and reads it again"
-        if state.health is Health.OK:
-            way = f"{unit}_status reads it again, and {unit}_output_off turns it off"
         busy = output_readings.not_idle(state, self.unit.limits, trust_off=trust_off)
         for output, live in busy.items():
             found = f"last read {live}"
@@ -313,9 +309,8 @@ class SupplyDriver(SupplyHooks, Driver):
     @tool(name="status", title="Supply status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
         """Read each output's switch, its settings and what it gives.
-        Null readings are unknown, and an output is off only if it reads off. The notes
-        say if an output that's off still has voltage on it. With full, also read what
-        can change an output by itself, such as a timer set at the panel."""
+        Null readings are unknown. The notes say if an output that's off still has
+        voltage on it. With full, also read what can change an output by itself."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
             lambda ctx: self._status(ctx, args.full),
@@ -387,13 +382,10 @@ class SupplyDriver(SupplyHooks, Driver):
         refused while anything set at the panel, such as tracking or a timer, can change
         an output by itself, and it never turns an output on."""
         unit = self.unit.name
-        wanted = {
-            q: v for q in ("volts", "amps") if (v := getattr(args, q)) is not None
-        }
+        wanted = args.model_dump(include={"volts", "amps"}, exclude_none=True)
         if args.output not in self.unit.limits or not wanted:
             raise ToolError(
-                f"Give an output of {unit}, {listed(self.unit.limits, 'or')}, and volts,"
-                " amps or both.",
+                f"Give {listed(self.unit.limits, 'or')}, and volts, amps or both.",
                 unit=unit,
             )
         return await call.app.workers[unit].submit(
