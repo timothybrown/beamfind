@@ -62,7 +62,7 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 
 ### The digital record's files
 
-`digital.paths_on_beamfind` in the result gives the paths, on the machine running Beamfind. The capture's folder holds:
+`digital.paths_on_beamfind`, in the results of `scope_capture`, `scope_fetch` and `capture_info`, gives the paths, on the machine running Beamfind. The capture's folder holds:
 
 | File | What it holds |
 |---|---|
