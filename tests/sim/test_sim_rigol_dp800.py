@@ -375,11 +375,11 @@ def test_a_query_it_does_not_know_costs_the_link(text):
     with pytest.raises(BrokenPipeError):
         supply.write(":OUTP CH1,OFF")
     supply.reopen()
-    supply.sim.clear_recovers = False
+    supply.sim.recovers_by = "nothing"
     supply.port.clear()
     with pytest.raises(BrokenPipeError):
         supply.write(":OUTP CH1,OFF")
-    supply.sim.clear_recovers = True
+    supply.sim.recovers_by = "clear"
     supply.port.clear()
     assert supply.on() == ["CH1"]  # a clear leaves the output on, and the errors
     first, second = supply.ask(":SYST:ERR?"), supply.ask(":SYST:ERR?")
@@ -400,6 +400,26 @@ def test_a_query_it_does_not_know_costs_the_link(text):
         supply.write(":FOO 1")
     codes = [supply.ask(":SYST:ERR?").split(",")[0] for _ in range(21)]
     assert codes == ["-113"] * 19 + ["-350", "0"]
+
+    # A clear that does nothing leaves a late reply late.
+    supply.sim.recovers_by = "nothing"
+    supply.port.set_timeout(100)
+    supply.write(":OUTP? CH1")
+    with pytest.raises(TimeoutError):
+        supply.read()
+    supply.port.clear()
+    supply.clock.sleep(1)
+    assert supply.read() == ""
+
+    supply.sim.recovers_by = "reopen"
+    supply.write(":OUTP? CH1")
+    supply.reopen()
+    assert supply.ask(":OUTP? CH2") == "OFF"
+    supply.write(text)
+    with pytest.raises(TimeoutError):
+        supply.read()
+    supply.reopen()
+    assert supply.on() == ["CH1"]
 
 
 @pytest.mark.parametrize("last", [False, True])

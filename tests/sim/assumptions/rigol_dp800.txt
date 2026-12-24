@@ -56,7 +56,8 @@ MAX, UP and DOWN for a value (p. 2-90) and a channel's voltage name such as P30V
 
 A read with nothing to read: the guide calls it a query error (DP800 PG p. 1-12). Guess:
 it wedges the link too. Every write then fails, also through a new descriptor, until a
-clear, a replug or a power cycle. Not yet settled on the bench.
+clear, a replug or a power cycle. The Clears entry has the other choices. Not yet
+settled on the bench.
 
 Unread replies: a command that arrives before the last reply was read is a query error
 (DP800 PG p. 1-12). Guess: the command still acts, and the old reply stays in front, so
@@ -65,8 +66,10 @@ settled on the bench.
 
 Clears: the guide says only that a device clear leaves the event registers alone (DP800
 PG p. 2-22). Guess: it drops unread replies and ends a wedge, and leaves the outputs,
-the settings and the queued errors as they were. Ending a wedge is the easier guess, and
-clear_recovers=False plays a supply where it doesn't. Not yet settled on the bench.
+the settings and the queued errors as they were. Ending a wedge is the easier guess.
+recovers_by plays the others: "nothing", where a clear does nothing and a late reply
+stays late, and "reopen", where opening the port again does what a clear does. Not yet
+settled on the bench.
 
 USB status byte: the guide has a status byte with a bit for a waiting reply (DP800 PG p.
 1-13), but says nothing of asking for it by a USB request. Guess: that request fails.

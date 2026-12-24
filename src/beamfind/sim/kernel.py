@@ -39,6 +39,9 @@ exercise the transport's real logic. What it models, and what it doesn't:
   - A device that declares ``tracks_request_tags`` already discards mismatches
     in ``next_transfer``. Its late transfer can also be collected by a raw read,
     so the port mustn't mark the next ordinary transfer stale as well.
+  - A device whose ``clear()`` returns False did nothing, so a late reply stays late.
+    A device may define ``on_open()``, and each new port then calls it. True means that
+    the device dropped its unread replies, the late one included.
 - **Timeouts:** each port keeps its own, from ``set_timeout``; it starts at the
   kernel's 5000 ms.
   - Given a ``sleep``, a read waits as the kernel's does. It sleeps in steps of up
@@ -88,7 +91,8 @@ class SimDevice(Protocol):
     Optional, so not declared here (the module docstring says when the port calls
     them): ``on_stale_discarded()``, called when the port throws away a transfer of
     a late reply; ``bulk_out_fault() -> int | None``, asked how each write fares;
-    and ``on_read_request(size)``, told each read's size before it waits."""
+    ``on_read_request(size)``, told each read's size before it waits; and
+    ``on_open() -> bool``, called by each new port."""
 
     gone: bool  # unplugged; tests set it, and clear it to plug the device back in
     # Wedged: the port's writes fail with EPIPE until clear(), unless the device
@@ -115,8 +119,9 @@ class SimDevice(Protocol):
         """A read found no reply ready or coming."""
         ...
 
-    def clear(self) -> None:
-        """USBTMC INITIATE_CLEAR: drop pending output and recover from a stall."""
+    def clear(self) -> bool | None:
+        """USBTMC INITIATE_CLEAR: drop pending output and recover from a stall. False
+        means that it did neither."""
         ...
 
     def stb(self) -> int:
@@ -188,6 +193,9 @@ class SimKernelPort(KernelPort):
         if device.gone:
             raise DeviceGone("the simulated device is unplugged (ENODEV)")
         self._data = _data_for(device)
+        opened = getattr(device, "on_open", None)
+        if opened is not None and opened():
+            self._data.stale = False
 
     def write(self, data: bytes) -> int:
         self.write_calls += 1
@@ -286,8 +294,8 @@ class SimKernelPort(KernelPort):
     def clear(self) -> None:
         self.clear_calls += 1
         self._check()
-        self.device.clear()
-        self._data.stale = False
+        if self.device.clear() is not False:
+            self._data.stale = False
 
     def close(self) -> None:
         self._closed = True

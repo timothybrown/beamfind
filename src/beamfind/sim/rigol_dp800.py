@@ -267,8 +267,10 @@ class SimRigolDP800:
     ``drive_line`` is the wire on a trigger input, and ``shut_off`` the supply's
     monitor or over-temperature protection turning an output off.
 
-    Two switches play a supply that's worse than the default:
-    - ``clear_recovers = False``: a USBTMC clear leaves a wedged link wedged;
+    Two settings play another supply than the default:
+    - ``recovers_by`` is what ends a wedge and drops an unread reply: a USBTMC
+      ``"clear"``, a ``"reopen"`` as well as a clear, or ``"nothing"`` short of a replug
+      or a power cycle;
     - ``label_only_clear = True``: ``:OUTPut:OVP:CLEAR`` and ``:OUTPut:OCP:CLEAR``
       clear what ``QUES?`` answers and leave the output blocked.
     """
@@ -297,7 +299,7 @@ class SimRigolDP800:
         self._ratings = dict(zip(self.names, self._row.channels, strict=True))
         self.loads: dict[str, float] = {}
         self.reply_delay_s = REPLY_DELAY_S
-        self.clear_recovers = True
+        self.recovers_by: Literal["clear", "reopen", "nothing"] = "clear"
         self.label_only_clear = False
         self._powered = True
         self._unplugged = False
@@ -574,8 +576,19 @@ class SimRigolDP800:
 
     def _disconnect(self) -> None:
         self.connection += 1
+        self._recover()
+
+    def _recover(self) -> None:
         self.stalled = False
         self._replies.clear()
+
+    def on_open(self) -> bool:
+        """A new descriptor. Returns whether it dropped what was unread."""
+        with self._lock:
+            if self.recovers_by != "reopen":
+                return False
+            self._recover()
+            return True
 
     def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
         with self._lock:
@@ -595,12 +608,14 @@ class SimRigolDP800:
             self.stalled = True
             self._queue(-420)
 
-    def clear(self) -> None:
+    def clear(self) -> bool:
+        """Returns False if it did nothing, so that a late reply stays late."""
         with self._acting("server"):
             self._event("clear")
-            if self.clear_recovers:
-                self.stalled = False
-                self._replies.clear()
+            if self.recovers_by == "nothing":
+                return False
+            self._recover()
+            return True
 
     def stb(self) -> int:
         raise OSError(errno.EIO, "READ_STB isn't known to work on a DP800")
@@ -609,10 +624,10 @@ class SimRigolDP800:
         with self._lock:
             if self.gone or self.stalled:
                 return
-            if self._replies:
-                self._queue(-410)
             for line in message.decode("latin-1").removesuffix("\n").split("\n"):
                 if line:
+                    if self._replies:
+                        self._queue(-410)
                     with self._acting("server"):
                         self._command(line)
 
