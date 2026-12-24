@@ -133,7 +133,8 @@ MAX_LINE = 16 * 1024 * 1024
 LABEL = "bridge"
 REPLAY_PREFIX = "beamfind-bridge-replay-"
 RESTARTED_CALL = (
-    "Beamfind restarted; this call may or may not have run: check bench_status"
+    "Beamfind restarted; this call may or may not have run: check bench_status with"
+    " details=true"
 )
 RESTARTED_OFF = (
     "Beamfind restarted; this turn-off may not have run: call it again, and check"

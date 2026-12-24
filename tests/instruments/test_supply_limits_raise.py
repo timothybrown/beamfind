@@ -673,7 +673,8 @@ async def test_last_approvals_per_tool(bench):
         assert not on.is_error, text(on)
         result = await raise_to(app, client, {"CH1": {"volts": 12.0}})
         assert not result.is_error, text(result)
-        status = (await client.call_tool("bench_status", {})).structured_content
+        answer = await client.call_tool("bench_status", {"details": True})
+        status = answer.structured_content
         approvals = status["last_approvals"]
         assert set(approvals) == {"supply_output_on", RAISE}
         assert approvals[RAISE]["op_id"] == result.structured_content["op_id"]
