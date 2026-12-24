@@ -229,6 +229,10 @@ _TAKEOVER_NOTICES = (TAKEN_BACK, TREATED_AS_TAKEN_BACK)
 # How the untested notice begins (``Driver.untested``): one stands at a time, for the
 # identity accepted on the connection.
 UNTESTED = "Not yet checked on a bench:"
+# What that notice adds for an instrument that nobody has confirmed.
+FROM_MANUAL = (
+    "Its commands come from the manual. Every turn-on asks you, and no grant covers it."
+)
 # Why no arming grant covers an instrument that nobody has confirmed.
 NO_GRANT = (
     "{}'s commands come from its manual and nobody has confirmed them, so no arming grant"
@@ -3238,9 +3242,11 @@ class InstrumentWorker:
         """
         if item.startup and self._recovery is not None:
             self._recovery.finish_reauthorization()
-        if self._identified:
-            self._check_accepted(item)
         safe = item.authority.route == "safe"
+        if self._identified and not self._may_go(item):
+            # Its firmware may be new since a power cycle, and somebody may have confirmed
+            # that one, so ask before the call is refused.
+            self._unidentify()
         # A turn-off (a unit's output-off tool, or bench_safe) needs identity, but
         # never waits for the protective set-up, frozen or not: turning off is never
         # blocked by anything that isn't itself a safety problem, and the set-up's
@@ -3387,14 +3393,17 @@ class InstrumentWorker:
         way = "Stop it at its panel, or switch its power off."
         return f"{way} {self._driver.panel_stop()}".rstrip()
 
+    def _may_go(self, item: _Item) -> bool:
+        """Whether an instrument whose commands the user hasn't accepted takes this."""
+        exempt = item.only_reads_outputs or item.authority.route == "safe"
+        return exempt or self._accepted_by_user
+
     def _check_accepted(self, item: _Item) -> None:
         """Refuse a call to an identified instrument whose commands come from its manual
         and that nobody has confirmed, unless its entry says that the user accepts that
         (``UnitConfig.unconfirmed``). Every stop goes, and so do the reads of its outputs
         that let it be stopped, removed or left for a restart."""
-        if self._accepted_by_user or item.only_reads_outputs:
-            return
-        if item.authority.route == "safe":
+        if self._may_go(item):
             return
         assert self.state.identity is not None
         raise Refused(
@@ -3712,6 +3721,8 @@ class InstrumentWorker:
             # itself goes to it any more, such as a hand-back.
             self._on_connect_done = False
         notice = self._driver.untested(identity)
+        if notice is not None and not self._accepted_by_user:
+            notice += f" {self._way_to_accept()}"
         self._stand_untested(notice)
         # A power-on may have ended the previous item before it could recheck.
         reason, self._reidentify_after = self._reidentify_after, None

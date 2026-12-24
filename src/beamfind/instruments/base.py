@@ -89,6 +89,7 @@ from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
 from beamfind.words import described, listed
 from beamfind.workers import (
+    FROM_MANUAL,
     IDN_ENTRY,
     TURN_OFF_FALLBACK,
     UNTESTED,
@@ -432,7 +433,8 @@ def untested_notice(
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
     ``checked`` what the driver was checked with (None for nothing yet), then the
-    unit's model and firmware, the driver's own ``sentence``, and where to report.
+    unit's model and firmware, the driver's own ``sentence``, where to report, and what
+    holds for one that nobody has confirmed (``FROM_MANUAL``).
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``."""
@@ -447,6 +449,7 @@ def untested_notice(
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
+        + (f" {FROM_MANUAL}" if identity.unconfirmed else "")
     )
 
 

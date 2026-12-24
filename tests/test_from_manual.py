@@ -19,6 +19,7 @@ OFF = ["OUTPut1 OFF", "OUTPut2 OFF"]
 OUTPUTS = ["OUTPut1?", "OUTPut2?"]
 ERRORS = "SYSTem:ERRor?"
 LIMITS = {ch: {"high": 0.5, "low": -0.5, "load": "high_z"} for ch in ("CH1", "CH2")}
+STB = {"instrument": "acme", "command": "*STB?"}  # the manual alone has it
 WIDER = {ch: {"high": 2.0, "low": -2.0, "load": "high_z"} for ch in ("CH1", "CH2")}
 
 
@@ -76,7 +77,10 @@ async def test_without_the_line_every_call_but_a_turn_off_is_refused(
                 assert words in text(result), (name, text(result))
         b.clock.sleep(2)
         await wait_for(lambda: not b.worker.background_scheduled("w"))
-        assert b.tap.received[mark:] == ["*IDN?"] and not ran
+        assert set(b.tap.received[mark:]) == {"*IDN?"} and not ran
+        # Each asks again, so the one after an update back to the first goes through.
+        b.sim.firmware = FIRMWARE
+        assert not (await b.call("acme_status")).is_error
 
 
 async def own_stop(b):
@@ -358,3 +362,35 @@ async def test_no_grant_covers_it_whenever_it_was_given(tmp_path, monkeypatch):
             refused = await b.call(tool, **arguments)
             assert "no arming grant covers it" in text(refused), text(refused)
         assert b.tap.received[mark:] == ["*IDN?"] and not b.app.arming.snapshot()
+
+
+async def notices(b):
+    """What the first call on this connection says, and what stands after it."""
+    first = await b.call("acme_status")
+    [unit] = edited(await b.call("bench_status"))["units"]
+    return [text(first) + str(first.structured_content), str(unit["notices"])]
+
+
+@pytest.mark.parametrize("line", [True, False])
+async def test_its_notice_stands_until_somebody_confirms_it(
+    tmp_path, monkeypatch, line
+):
+    said = "Its commands come from the manual. Every turn-on asks you, and no grant"
+    way = "add `unconfirmed = true` to its entry"
+    async with acme_bench(tmp_path / "new", monkeypatch, line=line) as b:
+        before = await notices(b)
+        b.sim.gone = True
+        await b.call("acme_status")
+        b.sim.gone = False
+        for shown in before + await notices(b):
+            assert said in shown and (way in shown) is not line, shown
+        assert (await b.call("command_query", **STB)).is_error is not line
+    async with acme_bench(tmp_path, monkeypatch, cls=Confirmed, line=line) as b:
+        for shown in await notices(b):
+            assert said not in shown and "Not yet checked" not in shown
+        # Only the bench counts now, and a page in the manual doesn't.
+        refused = await b.call("command_query", **STB)
+        assert "*STB? isn't verified on the bench" in text(refused)
+        await new_firmware(b, "power cycle")
+        for shown in await notices(b):
+            assert said in shown and (way in shown) is not line
