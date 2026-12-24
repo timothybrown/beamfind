@@ -60,7 +60,6 @@ from beamfind.instruments.fluke45 import (
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.meter import mismatch as jack_record
-from beamfind.meter.types import MeterConfiguration
 from beamfind.server import build_server, current_session
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
@@ -1074,7 +1073,53 @@ async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
         assert any("bit 4" in n for n in result.notes), result.notes
 
 
-async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
+async def test_an_answer_missing_from_a_read_back_is_nobodys_change(tmp_path):
+    # Held; RANGE1? gives nothing usable in the read-back of RANGE 3. The 3 that the
+    # next change reads is Beamfind's own, not the user's.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("RANGE 2")
+        queries = rig.sim._queries
+        range_, format_ = queries["RANGE1?"], queries["FORMAT?"]
+        replies = iter(["2", "?"])
+        queries["RANGE1?"] = lambda t: next(replies, None) or range_(t)
+        await rig.set("RANGE 3")
+        assert next(replies, None) is None
+        await rig.set("TRIGGER 2")
+        assert rig.worker.takeovers() == 0
+
+        # FORMAT? is refused in the read-back of RATE F, and then the user takes the
+        # panel and turns the function. Nothing reads on and takes that for known.
+        def refused(t):
+            queries["FORMAT?"] = format_
+            rig.after_reply("modifier.dbref", at_the_panel)
+            raise sim_module._execution_error()
+
+        def at_the_panel(_):
+            if rig.sim.state.function != "OHMS":
+                PANEL.take_back(rig.sim)
+                rig.sim.turn("function", "OHMS")
+
+        def rated(args, t, rate=rig.sim._settings["RATE"]):
+            queries["FORMAT?"] = refused
+            return rate(args, t)
+
+        rig.sim._settings["RATE"] = rated
+        await rig.set("RATE F")
+        assert rig.sim.state.function == "OHMS"
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 1")
+        assert rig.worker.takeovers() == 1
+    # An answer that never can be used doesn't pass for a change during a reading.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim._queries["FORMAT?"] = lambda t: "?"
+        await rig.set("TRIGGER 2")
+        result = await rig.read()
+        assert result.readings and not result.partial, result.reason
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path, goes_on):
     # Held; a change the meter refuses (!>): the baseline stands, read back after
     # it, so a panel change after it is a takeover and the next change sends no
     # setter.
@@ -1090,6 +1135,9 @@ async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
         with pytest.raises(ToolError):
             await rig.set("RATE M")
         rig.sim._settings["RATE"] = rate  # the panel's own key works
+        if goes_on:
+            await rig.set("TRIGGER 1")  # nothing is owed: the next change goes
+            assert rig.worker.takeovers() == 0
         PANEL.take_back(rig.sim)
         PANEL.change(rig.sim)
         count = len(rig.lines)
@@ -1121,6 +1169,21 @@ async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
         with pytest.raises(ToolError, match=TAKEN_BACK):
             await rig.set("TRIGGER 2")
         assert "TRIGGER 2" not in rig.since(count), rig.since(count)
+        assert rig.worker.takeovers() == 1
+    # Held; Touch Hold set, and MOD? can't be read after it. The user then clears it
+    # at the panel, so MOD? reads as it did before the change. Unread isn't unchanged.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        modifiers = rig.sim._queries["MOD?"]
+        rig.sim._queries["MOD?"] = lambda t: "?"
+        await rig.set("HOLD")
+        rig.sim._queries["MOD?"] = modifiers
+        PANEL.take_back(rig.sim)
+        rig.sim.turn("modifier", "HOLDCLR")
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        assert "TRIGGER 2" not in rig.lines
         assert rig.worker.takeovers() == 1
     # Not held: a refused change goes on as before, with no takeover.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
@@ -1217,6 +1280,7 @@ async def test_a_reconnect_while_held_forgets_the_wire_mode_as_sent(tmp_path):
         status = await rig.status()
         assert status.wire_mode_as_sent is None
         assert status.configuration.primary.function == "OHMS"
+        assert rig.worker.takeovers() == 0  # nothing else changed: the hold stays
 
 
 async def test_a_direct_trg_never_takes_remote(tmp_path):
@@ -2092,7 +2156,7 @@ async def test_ordinary_direct_sets_pass(tmp_path):
         assert sent.index("ADC") < sent.index("RANGE 5"), sent
 
 
-async def test_a_direct_set_forgets_the_remembered_state(tmp_path):
+async def test_a_direct_set_forgets_the_wire_mode_and_the_last_probe(tmp_path):
     async with meter_rig(
         FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="10A")
     ) as rig:
@@ -2102,13 +2166,13 @@ async def test_a_direct_set_forgets_the_remembered_state(tmp_path):
         await rig.configure(function="ADC")  # the probe records a mismatch
         assert rig.driver.last_probe is not None
 
-        def forget(ctx):
-            rig.driver.before_direct(ctx, parse(CATALOG, "RATE F"))
-            return rig.driver.remembered
-
-        remembered = await rig.run(forget, writes=True)
-        assert remembered == MeterConfiguration()
+        known = rig.driver.remembered
+        await rig.run(
+            lambda ctx: rig.driver.before_direct(ctx, parse(CATALOG, "RATE F")),
+            writes=True,
+        )
         assert rig.driver.wire_mode_as_sent is None and rig.driver.last_probe is None
+        assert rig.driver.remembered == known  # what the comparison goes by
         # Never the mismatch record.
         assert (await rig.jack()).mismatch.state == "recorded"
         # Through a real direct set too.
@@ -2388,20 +2452,6 @@ async def test_fluke45_current_refusals_say_where_range_names_come_from(tmp_path
         assert RANGE_TABLE in str(caught.value), caught.value
 
 
-async def test_a_direct_set_owes_a_read_back_of_what_it_forgot(tmp_path):
-    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
-
-        def forget_only(ctx):
-            with rig.driver.changing(ctx):
-                rig.driver.before_direct(ctx, parse(CATALOG, "RATE F"))
-                return rig.driver._unread is ctx
-
-        count = len(rig.lines)
-        assert await rig.run(forget_only, writes=True)
-        # Nothing was sent, but the framing's end read the settings back.
-        assert rig.since(count).count("RATE?") >= 2, rig.since(count)
-
-
 def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
     ten_amp = meter_unit(FAMILY, current_jack="10A")
     good = jack_record.Record.against(ten_amp, 1.0).as_json()
@@ -2572,11 +2622,105 @@ async def test_the_db_switch_is_refused_unsent_when_mod_is_unreadable(tmp_path):
 
 async def test_the_final_read_back_compares_every_setting_asked_for(tmp_path):
     # REL fixes the range, so autorange asked for in the same call isn't what the
-    # meter ends with: the call says so.
+    # meter ends with: the call says so, by the step that asked, and names no
+    # step that is in effect.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
         result = await rig.configure(autorange=True, rel=True)
         assert result.sent == ["AUTO", "REL"], result.sent
-        assert result.stopped is not None and "autorange" in result.stopped
+        assert result.stopped == "AUTO isn't in effect: AUTO? read 0, not 1"
+
+
+def not_taken(command: str):
+    """The meter answers ``=>`` to ``command`` and changes nothing."""
+    header, _, args = command.partition(" ")
+
+    def arrange(rig) -> None:
+        take = rig.sim._settings[header]
+        rig.sim._settings[header] = lambda given, t: (
+            None if given.strip() == args else take(given, t)
+        )
+
+    return arrange
+
+
+def unreadable(query: str):
+    def arrange(rig) -> None:
+        rig.sim._queries[query] = lambda t: "?"
+
+    return arrange
+
+
+def recalled(rig) -> None:
+    """An S key recalls a setup right after the step went."""
+    rig.sim.save_slot(1, function="OHMS")
+    run_step = rig.driver._run_step
+
+    def then_press(*args, **kwargs):
+        stopped = run_step(*args, **kwargs)
+        rig.sim.press_s(1)
+        return stopped
+
+    rig.driver._run_step = then_press
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "arrange", "sent", "said"),
+    [
+        (
+            "configure",
+            {"rate": "F"},
+            not_taken("RATE F"),
+            ["RATE F"],
+            "RATE F isn't in effect: RATE? read S, not F",
+        ),
+        (
+            "configure",
+            {"rate": "F"},
+            recalled,
+            ["RATE F"],
+            "after RATE F, the displays read primary OHMS",
+        ),
+        (
+            "configure",
+            {"hold": True},
+            unreadable("MOD?"),
+            ["HOLD"],
+            "HOLD couldn't be verified: MOD? read unknown",
+        ),
+        (
+            "current_path",
+            {"rate": "F", "current_path": "changes rate"},
+            unreadable("RATE?"),
+            ["RATE F"],
+            "RATE F couldn't be verified: RATE? read unknown, not F",
+        ),
+        # Not the last step of a marked call: the next one doesn't go.
+        (
+            "current_path",
+            {"function": "AAC", "range": 4, "rate": "F"}
+            | {"current_path": "changes function"},
+            not_taken("RANGE 4"),
+            ["AAC", "RANGE 4"],
+            "RANGE 4 isn't in effect: AUTO? read 1, not 0",
+        ),
+    ],
+    ids=["not taken", "recalled", "unread", "marked, unread", "marked, not the last"],
+)
+async def test_a_step_not_in_effect_is_named(tmp_path, tool, args, arrange, sent, said):
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+        arrange(rig)
+        if tool == "current_path":
+            args = args | {
+                "expect": {"primary": "ADC", "secondary": "off"},
+                "jack": "10A",
+                "wiring_mismatch": False,
+                "profile": "dmm4020",
+            }
+        result = await getattr(rig, tool)(**args)
+        assert result.sent == sent
+        assert result.stopped and said in result.stopped, result.stopped
 
 
 async def test_a_lost_read_back_still_says_what_was_sent(tmp_path):
