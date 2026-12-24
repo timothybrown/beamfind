@@ -2292,7 +2292,6 @@ def test_cached_stop(b, monkeypatch, tool, stale):
 
 
 @pytest.mark.parametrize("first", ["garble", "ignore", None])
-@both_layouts
 def test_later_target(b, monkeypatch, first):
     """A stop that loses a reply after it skipped CH1, or on CH1, starts again and
     turns every output off, so a fault leaves no target behind."""

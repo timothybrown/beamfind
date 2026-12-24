@@ -3181,7 +3181,7 @@ async def test_named_paired_stop_uses_the_master(
     for name in layout.channels:
         channel = rig.state.snapshot["channels"][name]
         assert channel["live"] == "off" and channel["volts"] == 0
-    assert any(
+    assert set(targets) == set(layout.channels) or any(
         mode in note
         and "CH1 and CH2 form one output" in note
         and "master OUTPUT OFF" in note
@@ -3274,7 +3274,11 @@ async def test_unpaired_stop_keeps_the_wire_and_result(
         *select(layout.channels[-1]),
         *select("CH1"),
     ]
-    for name in targets:
+    # Naming every channel is the main switch's OFF alone, which disables none.
+    whole = set(targets) == set(layout.channels)
+    if whole:
+        expected.append("OUTPUT OFF")
+    for name in () if whole else targets:
         expected += [*select(name), "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"]
     expected.append("OUTPUT?")
     for name in layout.channels:
@@ -3287,12 +3291,16 @@ async def test_unpaired_stop_keeps_the_wire_and_result(
         ]
     expected += ["INSTRUMENT:COMBINE?", *select("CH1"), "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
     assert rig.sent_since(mark) == expected
-    assert rig.sim.master and rig.sim.live() == set(layout.channels) - set(targets)
+    assert rig.sim.master is not whole and rig.sim.live() == set(layout.channels) - set(
+        targets
+    )
     assert report.outputs == {
         name: "off" if name in targets else "on" for name in layout.channels
     } | dict.fromkeys(
         PAIR_UNKNOWN, "off" if {"CH1", "CH2"} <= set(targets) else "unknown"
     )
+    enabled = {name for name, ch in rig.sim.channels.items() if ch.enabled}
+    assert enabled == set(layout.channels) - (set() if whole else set(targets))
     assert not any("whole supply" in note for note in report.notes)
 
 
@@ -3347,7 +3355,8 @@ async def test_bad_mode(make_rig, unit_config, layout, mode, names):
     assert_mode_safe_readback(sent)
     assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
     assert rig.state.off_verified and not rig.sim.clear_log
-    assert any(
+    # A stop that names every channel is the whole supply's, with nothing to explain.
+    assert len(names) == len(layout.channels) or any(
         "couldn't read" in note
         and "mode" in note
         and "CH1 and CH2 may form one output" in note
@@ -3821,10 +3830,10 @@ async def test_a_channel_list_turn_off_goes_on_past_a_failed_selection(make_rig)
     # R36(d): the other channels are still turned off, and the report is kept.
     rig = make_rig()
     await rig.initialize()
-    panel_on(rig.sim, "CH1", "CH2", "CH3")
+    panel_on(rig.sim, "CH1", "CH2")
     rig.sim.panel_select("CH2")
     rig.sim.ignore_next("INSTRUMENT:SELECT CH1")  # the turn-off's, after the toggle
-    report = await rig.call("output_off", {"channels": ["CH1", "CH2", "CH3"]})
+    report = await rig.call("output_off", {"channels": ["CH1", "CH2"]})
     assert (
         report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"} | PAIR_UNKNOWN
     )

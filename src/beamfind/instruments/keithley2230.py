@@ -4473,6 +4473,14 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 self._store(ctx, snap)
             finally:
                 self._turning_off = None
+        disabled = [
+            n for n in channels or () if snap["channels"][n]["enabled"] is False
+        ]
+        if advise and disabled:
+            ctx.note(
+                f"this left {', '.join(disabled)} disabled. {self.unit.name}_configure"
+                " enables it again, once every output is off"
+            )
         if advise:
             # Use the scope of the actual stop, including any widening above.
             targets = self.layout.channels if channels is None else channels
@@ -6851,6 +6859,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Turn off the requested supply outputs, which can also turn off other channels.
         In series or parallel, or if the mode is unknown, naming CH1 or CH2
         stops all outputs, even CH3 if present. Omit the list to stop all outputs.
+        Stopping some by name also disables them, so a later output_on leaves them off
+        until configure enables them. To keep one ready at 0 V, use set_live.
         Never asks, jumps the queue, and works past leases, a restart and faults.
         Recovery from a fault stops the whole supply. Another session or a grant
         can turn an output on again. The result says so.
@@ -6864,6 +6874,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             channels = named and list(
                 dict.fromkeys(m for n in named for m in members_of(self.layout, n))
             )
+            if channels and set(channels) == set(self.layout.channels):
+                channels = None  # the main switch alone: every enable stays as it was
             return self._turn_off(ctx, channels, advise=True, read_mode=True)
 
         known = (*self.layout.channels, *self.layout.combined_outputs)
