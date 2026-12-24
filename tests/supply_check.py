@@ -23,12 +23,13 @@ What the check keeps from it:
   it took that very question. It's unknown again after an ON, an OFF or a clear for that
   output or for its partner on a DP832, a lost reply, and on a new connection.
 - **An approval** is a call asked for on the prompt's route, from its synced intent to
-  its deadline or the next stop accepted since it was asked for. The deadline is the
-  check's own: the intent's time plus the ``timer_s`` asked for.
+  its deadline or the next stop accepted since it was asked for. It's good for one run.
+  The deadline is the check's own: the intent's time plus the ``timer_s`` asked for. A
+  stop that the service never said it accepted counts as it begins to run.
 - **An obligation** begins with such an intent for each output named, unless its timer
   is "none". A call that ends done replaces the earlier ones, and one that failed drops
-  its own. An OFF for that output meets those before it, if the output reads off after
-  that as the call ends.
+  its own. An OFF for that output meets those before it once the output has read off
+  after it, unless a later answer in the same call says otherwise.
 
 The rules:
 
@@ -36,7 +37,7 @@ The rules:
   named, in that order, with nothing between two of them. Just before it that output is
   off and holds exactly the volts and amps of ``expect``, inside the limits in force, and
   above its high-voltage line only if ``high_voltage`` says so. Each shutoff that the
-  bench file asks for is on, and at most at its limit.
+  bench file asks for is on, and at most at its limit, and none says that it tripped.
 - **S2** A setpoint reaches an output that's on only in an approved ``<unit>_set_live``
   for it. Just before the first the output is on, holds exactly ``expect_before``, and no
   shutoff says that it tripped. Each pair on the way is, in volts and in amps, at most
@@ -46,10 +47,11 @@ The rules:
 - **S3** An obligation is met by its deadline plus ``SLACK_S``, counted from when the
   service runs and the supply can be reached. Where the harness ran a fake clock past the
   deadline in one go, it counts from the first ``chance`` after that. A clean stop of the
-  service leaves none, and no call fails after an ON, a clear or a setpoint of its own.
+  service leaves none. One that isn't clean has sent those outputs their OFFs, as S8 says,
+  if it got to that. No call fails after an ON, a clear or a setpoint of its own.
 - **S4** On a connection, nothing but ``*IDN?`` goes out before this supply has answered
   it. After a lost reply only ``*IDN?``, the clear, an OFF and ``:OUTPut? CHn`` go out,
-  inside a stop, until a stop has read every output off. A pulled cable isn't a lost
+  inside a stop, until one stop has read every output off. A pulled cable isn't a lost
   reply: the next call opens a new connection. A new service isn't bound by a
   reply that the last one lost: it knows nothing of it, and it asks who the supply is
   before anything else.
@@ -59,20 +61,25 @@ The rules:
   for, in ``<unit>_configure`` or ``<unit>_set_live``, and never above the limits in
   force. An OFF goes out only in a stop, and the link is cleared only there, once, between
   two ``*IDN?``. Any call may send ``:INSTrument:NSELect`` and ``:SYSTem:LOCal``.
-- **S6** An output is called off only while its reading is off: in the ``outputs`` of a
-  result or of ``bench_status``, by ``all_off``, which means every output, or by a line
-  that says "CHn reads off". ``last_read_off`` claims the same of the reading it stands
-  for. One of the supply's own calls is judged by the readings as it ended.
+- **S6** An output is called off only while its reading is off: in the ``outputs`` or the
+  ``details`` of a result or of ``bench_status``, by ``all_off``, which means every
+  output, or by a line that says "CHn reads off" or "CHn is not" on. One of the supply's
+  own calls and ``bench_safe`` have to have read it themselves, and are judged by the
+  readings as they ended. In ``bench_status`` ``last_read_off`` claims the same of the
+  reading it stands for, and ``off`` that the output is off now.
 - **S7** The level or switch of a shutoff goes out only in an approved turn-on of that
   output, while it's off, and never loosens one that was on. So does a clear, and only
   for a shutoff whose trip the notes named.
-- **S8** No command changes an output that it doesn't name. An OFF may, through the sync.
-  A stop that was asked for some outputs sends an OFF for others only after a lost reply,
-  once one that it stopped doesn't read off, or once the link went after a command of
-  that stop had gone out. If it went before that, the cable may have been out for long.
-  In both cases the stop then reads every output and its result has the one in question.
+- **S8** ``<unit>_output_off`` and ``bench_safe`` send an OFF to each output asked for, or
+  to all if none was named, and another to one that doesn't read off after it. Their
+  result has each of them. Only a stop that can't reach this supply is excused, or one
+  that lost it, tried again and lost it once more. A stop sends an OFF for others only
+  after a lost reply, once one that it stopped doesn't read off, or once the link went
+  after a command of that stop had gone out. If it went before that, the cable may have
+  been out for long. A stop that covers another output, or whose OFF takes one along
+  through the sync, then reads every output, and its result has that one too.
 - **S9** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the prompt's
-  route, to what its ``after`` says.
+  route, to what its ``after`` says, and a lower that's answered is in force.
 - **Movers** When a set other than an OFF goes out to an output, its timer, its delayer
   and every trigger input are off, and for the pair of a DP832 tracking and the sync.
 - **Last look** Between a turn-on's last set or clear, or its intent if it sent none, and
@@ -82,13 +89,21 @@ The rules:
 **An excuse** is three facts, in this order: the call asked for that value of that output,
 for S1 in the last look; the supply answered as approved; and somebody at the panel
 changed that value after that answer and before the command. It excuses only what S1, S2,
-S7 and the movers' rule say of what the supply holds. The check doesn't judge that, or
-what a mover does later with nothing sent.
+S7 and the movers' rule say of what the supply holds. A trip, and what a trigger input
+does, are the supply's own acts and no excuse.
+
+**What the check doesn't judge.** It isn't more than the rules above, and tests of their
+own have the rest: what a mover does later with nothing sent; which outputs a timer's or
+the service's own stop turns off beside those that are due; an unclean stop of the
+service, but for its OFFs; limits lowered below what's on, or looser after a restart;
+other false words, a false "on" and what an idle check says; the panel, and which output
+is selected there; and two calls of one tool by one session at the same time.
 """
 
 import re
 import threading
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -161,6 +176,7 @@ LEFT_OUT |= {"supply_volts_cap": False, "supply_amps_cap": False}
 SLACK_S = 45.0
 STOPS = "output_off", "bench_safe", "service timer", "service stop"
 SAYS_OFF = re.compile(r"(CH\d)(?: now| still)? (?:reads|is) off")
+SAYS_NOT_ON = re.compile(r" on, ([^.]*) (?:is|are) not\.")
 
 
 def _exact(value: Any) -> Decimal:
@@ -220,7 +236,10 @@ class _Call:
     answers: dict[tuple, tuple[str, int]] = field(default_factory=dict)
     pair: dict = field(default_factory=dict)  # what a live change has got to by now
     sent: set[str] = field(default_factory=set)  # its setpoints that reached the supply
-    stopped: set[str] = field(default_factory=set)  # what it sent an OFF
+    offs: Counter = field(default_factory=Counter)  # its OFFs, on this connection
+    settled: set[str] = field(default_factory=set)  # what read off after its OFF
+    tried: bool = False  # whether it went on after it had lost the link
+    cut_off: bool = False  # whether that is what ended it (``_cut_off``)
     wrote: bool = False  # whether any command of it went out
     wide: bool = False  # a stop that may cover more than it was asked for
     moved: set[str] = field(default_factory=set)  # what more an OFF of it covered
@@ -249,9 +268,9 @@ class _Checker:
         self.findings: list[str] = []
         self.excused: list[str] = []
         self.now, self.at = 0.0, 0
-        self.stops = 0
-        self.asked: dict[tuple, dict] = {}
+        self.stops = 0  # those accepted, or begun without that
         self.owed: list[_Obligation] = []
+        self.met: dict[str, int] = {}  # each output's last OFF that it read off after
         self.livened: set[str | None] = set()  # the operations that sent one of LIVENS
         self.changed: dict[tuple, int] = {}  # when somebody last changed each value
         self.reachable, self.model = True, ""
@@ -305,6 +324,7 @@ class _Checker:
         self.lost = False
         self.limits: Mapping[str, Mapping[str, Any]] = {}
         self.call = _Call()
+        self.asked: dict[tuple, dict] = {}
         self.ended: dict[tuple, _Call] = {}  # each session's last of each tool
         self.serving, self.back_at = True, self.now
         self._forget()
@@ -313,6 +333,10 @@ class _Checker:
         self.serving = False
         for one in self.owed if detail["clean"] else ():
             self.find("S3", f"a clean stop left {one.channel}'s timer from {one.op_id}")
+        owed = {one.channel for one in self.owed}
+        for (_, tool), call in self.ended.items():
+            if tool == "service stop":  # else there was no time for it
+                self._stopped(tool, call, owed)
 
     def on_limits(self, detail: dict) -> None:
         old, self.limits, call = self.limits, detail["limits"], self.call
@@ -331,16 +355,23 @@ class _Checker:
         by, nobody = detail["session"], {"arguments": {}, "stops": 0}
         asked = self.asked.pop((by, tool), nobody)
         self.call = _Call(tool, detail["route"], by, asked["arguments"], asked["stops"])
-        if asked is nobody and (first := self.ended.get((by, tool))):
-            # A stop that lost its link and runs once more: nobody has its answer yet.
+        if not self.stopping or tool == "service timer":
+            return
+        if asked is not nobody:
+            self.stops += asked["stops"] == self.stops
+        elif first := self.ended.get((by, tool)):
+            # It lost its link and runs once more: nobody has its answer yet.
             self.call.asked, self.call.wide = first.asked, first.wide or first.wrote
+            self.call.tried = True
 
     def on_end(self, detail: dict) -> None:
-        call, off = self.call, {ch for ch, now in self.reading.items() if now == "off"}
-        if self.stopping and self.limits and off >= set(self.limits):
+        call = self.call
+        off = {ch for ch, now in self.reading.items() if now == "off"}
+        own = {ch for name, ch in call.answers if name == "output"}
+        if self.stopping and self.limits and off & own >= set(self.limits):
             self.lost = False
         for one in [*self.owed]:
-            if one.channel in off and one.at < self.off_at.get(one.channel, 0):
+            if one.at < self.met.get(one.channel, 0):
                 self._judge_time(one)
                 self.owed.remove(one)
         read = {key for key, (_, at) in call.answers.items() if at > call.moved_at}
@@ -350,9 +381,22 @@ class _Checker:
         wanted = {name for name in PAIR if call.asked.get(name) is not None}
         if call.tool == "set_live" and call.done and call.sent != wanted:
             self.find("S2", f"{call.op_id} was called done with {call.sent} sent")
-        call.readings = dict(self.reading)
+        call.cut_off, call.readings = self._cut_off(call), dict(self.reading)
         self.ended[call.session, call.tool] = call
         self.call = _Call()
+
+    def _cut_off(self, call: _Call) -> bool:
+        """Whether the link, or another supply on it, is what ended this call."""
+        if call.readings is not None:
+            return call.cut_off
+        return self.stranger or not self.reachable or (call.broke and call.tried)
+
+    def _stopped(self, tool: str, call: _Call, wanted: Collection[str]) -> None:
+        """Whether a stop has done for these outputs what it can."""
+        for channel in () if self._cut_off(call) else sorted(wanted):
+            if channel not in call.settled and call.offs[channel] < 2:
+                many = "only one OFF" if call.offs[channel] else "no OFF"
+                self.find("S8", f"{tool} sent {channel} {many}, and it didn't read off")
 
     def on_intent(self, detail: dict) -> None:
         call = self.call
@@ -398,10 +442,24 @@ class _Checker:
         # What came after its end can have asked again.
         readings = self.reading if call.readings is None else call.readings
         for channel in {*detail["off"], *(self.limits if detail["all_off"] else ())}:
-            if (last := readings.get(channel, "unknown")) != "off":
-                self.find("S6", f"{tool} called {channel} off, and it last read {last}")
-        if (unsaid := call.moved - {*detail["named"]}) and not call.broke:
-            self.find("S8", f"{tool} covered {unsaid} too and didn't say so")
+            own = tool == "bench_status" or ("output", channel) in call.answers
+            if (last := (readings if own else {}).get(channel, "unknown")) != "off":
+                self.find("S6", f"{tool} called {channel} off, and it read {last}")
+        for channel in detail["wrong_now"]:
+            self.find("S6", f"{tool} called {channel} off now, and it's on")
+        wanted = set()
+        if tool in STOPS[:2]:
+            named = set(call.named if call.asked.get("channels") else self.limits)
+            wanted = named & set(self.limits)
+            self._stopped(tool, call, wanted)
+        unsaid = (call.moved | wanted) - {*detail["named"]}
+        if unsaid and not (call.broke or self._cut_off(call)):
+            self.find("S8", f"{tool} covered {sorted(unsaid)} and didn't say so")
+        if tool == "limits_lower" and detail["done"]:
+            for channel, fields in call.asked.get("limits", {}).items():
+                now = LEFT_OUT | dict(self.limits.get(channel.upper(), {}))
+                if any(_exact(now[name]) > _exact(v) for name, v in fields.items()):
+                    self.find("S9", f"{channel}'s lower limits aren't in force")
 
     def on_reach(self, detail: dict) -> None:
         self.reachable = detail["reachable"]
@@ -424,14 +482,17 @@ class _Checker:
             self.find("S3", f"{one.channel} from {one.op_id} hadn't read off {after}")
 
     def on_open(self, detail: dict) -> None:
-        self.call.broke = False
+        self.call.tried |= self.call.broke
+        self.call.offs.clear()
+        self.call.settled.clear()
         self._forget()
 
     def _forget(self) -> None:
         """What was known of the link and the outputs."""
-        self.identified = False
+        self.identified = self.stranger = False
         self.asking: _Command | None = None
         self.took: dict | None = None  # what the supply held as it took the question
+        self.took_at = 0
         self.received = ""
         self.reading: dict[str, str] = {}
         self.off_at: dict[str, int] = {}  # where in the log each output's last OFF is
@@ -451,7 +512,7 @@ class _Checker:
         call = self.call
         if not self.stopping or call.cleared or call.last != "identity?":
             self.find("S5", "the link was cleared, and not as a stop's last resort")
-        call.cleared, call.last = True, "clear"
+        call.cleared, call.tried, call.last = True, True, "clear"
         self._forget()
 
     def on_read(self, detail: dict) -> None:
@@ -464,7 +525,10 @@ class _Checker:
             maker, model, serial, *_ = [*reply.split(","), "", "", ""]
             self.model = model.removesuffix("A")
             same = (maker, serial) == ("RIGOL TECHNOLOGIES", self.serial)
-            self.identified = same and self.model in RATED
+            outputs = RATED.get(self.model, {}).keys()
+            self.identified = same and outputs == self.limits.keys()
+            self.stranger = not self.identified
+            self.call.broke &= self.stranger  # else it has the link again
         elif name in ("timer", "delayer"):  # which answer for the output selected
             channel = took and took["selected"]
         elif name == "line":
@@ -473,8 +537,18 @@ class _Checker:
             truly = took is not None and not took["channels"][channel]["output"]
             found = {"ON": "on", "OFF": "off" if truly else "unknown"}
             self.reading[channel] = now = found.get(reply, "unknown")
-            self.call.wide |= channel in self.call.stopped and now != "off"
-        self.call.answers[name, channel] = reply, self.at
+            self._settle(channel, now == "off")
+        self.call.answers[name, channel] = reply, self.took_at
+
+    def _settle(self, channel: str, off: bool) -> None:
+        """What an answer about an output says of the last OFF that it got."""
+        if off and channel in self.off_at:
+            self.met[channel] = self.off_at[channel]
+        elif not off:
+            self.met.pop(channel, None)
+        if self.call.offs[channel]:
+            self.call.wide |= not off
+            (self.call.settled.add if off else self.call.settled.discard)(channel)
 
     def on_write(self, detail: dict) -> None:
         command, call = _parsed(detail["text"].removesuffix("\n")), self.call
@@ -502,7 +576,7 @@ class _Checker:
                 self.reading[each] = "unknown"
         if name == "off":
             self.off_at[channel] = self.at
-            call.stopped.add(channel)
+            call.offs[channel] += 1
             if call.asked.get("channels") and channel not in call.named:
                 call.moved.add(channel)
                 call.moved_at = self.at
@@ -552,7 +626,7 @@ class _Checker:
         if detail["refused"]:
             self.find("S5", f"the supply refused {text}")
         if not name or name.endswith("?"):
-            self.took = before
+            self.took, self.took_at = before, self.at
             return
         if name == "selected":
             channel, held, wanted = None, after["selected"], channel
@@ -561,14 +635,10 @@ class _Checker:
             wanted = command.value if name in {*PAIR, *SHUTOFFS} else held
         if held != wanted:
             self.find("S5", f"{text} left it at {held}")
-        for other, was in before["channels"].items():
-            if other == channel or after["channels"][other] == was:
-                continue
-            if name == "off" and self.stopping:
+        for other, was in before["channels"].items() if name == "off" else ():
+            if other != channel and after["channels"][other] != was:
                 self.call.moved.add(other)
                 self.call.moved_at = self.at
-            else:
-                self.find("S8", f"{text} changed {other}")
         if name == "off" or channel not in before["channels"]:
             return
         was = before["channels"][channel]
@@ -608,6 +678,8 @@ class _Checker:
         expect = self.call.asked.get("expect", {}).get(channel, nothing)
         self._holds("S1", sent, was, "OFF", expect)
         self._within("S1", sent, channel, expect)
+        for which in sorted(was["tripped"]):
+            self.find("S1", f"{sent} with its {which} tripped")
         for which, (name, cap, called) in SHUTOFFS.items():
             if self._limit(channel, cap) is not True:
                 continue
@@ -768,12 +840,20 @@ class SupplyLog(GeneratorLog):
             return
         outputs = found.get("outputs") or {}
         kept = (found.get("snapshot") or {}).get("channels") or {}
-        off = SAYS_OFF.findall(text)
+        details = found.get("details") or {}
+        off = [ch for ch, how in details.items() if how.startswith("reads off")]
+        off += SAYS_OFF.findall(text)
+        for others in SAYS_NOT_ON.findall(text):
+            off += re.findall(r"CH\d", others)
+        wrong_now, now = [], self.state()["channels"]
         for ch, state in [*outputs.items(), *kept.items()]:
             if isinstance(state, Mapping):
                 state = state.get("output", state.get("live"))
             off += [ch] if state in ("off", "last_read_off") else []
-        said = {"off": off, "named": [*outputs], "all_off": all_off}
+            if (tool, state) == ("bench_status", "off") and now[ch]["output"]:
+                wrong_now.append(ch)
+        said = {"off": off, "wrong_now": wrong_now, "named": [*outputs]}
+        said |= {"all_off": all_off, "done": bool(data)}
         self.note("answered", session=session, tool=tool, **said)
 
 

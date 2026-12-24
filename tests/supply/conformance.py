@@ -1652,6 +1652,12 @@ async def what_only_the_supply_check_judges(r):
     a.trip(r.sim)
     await r.turn_on("CH1")
     await r.stop()
+    # The link goes once during a turn-on, whose approval was for that connection.
+    given, left = await r.propose("CH1"), [fill(a.state)]
+    r.tap.after = lambda text: text in left and (left.clear(), replug())
+    await r.call("psu_output_on", **given)
+    r.undo()
+    await r.stop()
     # A live change past a limit, and one approved from other volts.
     await r.turn_on("CH3")
     await r.call("psu_limits_lower", limits={"CH3": {"amps": 1.5}})

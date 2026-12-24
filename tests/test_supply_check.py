@@ -27,6 +27,7 @@ LIMITS = {
 HELD = {"CH1": (5, 0.5), "CH2": (4, 0.2), "CH3": (4, 0.2)}
 EXPECT = {ch: {"volts": volts, "amps": amps} for ch, (volts, amps) in HELD.items()}
 OFFS = dict.fromkeys(LIMITS, "off")
+ASKED = {"channels": ["CH1"], "expect": EXPECT, "timer_s": 60, "notes": []}
 
 
 def look(channel):
@@ -81,6 +82,11 @@ class Story:
             self.port.clear()
         elif step in ("safe", "stopped", "tick"):
             self.log.note(step)
+        elif step == "again":  # the same call, with nobody asking
+            self.log.note("end")
+            self.log.note("call", **self.runs)
+        elif step == "read":
+            self.port.read(1000)
         elif step in ("lost", "gone"):  # a reply, or the supply itself
             what = {"lost": "AmbiguousIO", "gone": "DeviceGone"}[step]
             self.log.note("broke", what=what)
@@ -102,17 +108,18 @@ class Story:
         label = tool if tool.startswith("bench") else f"psu_{tool}"
         if asked is not None:
             self.log.asking("A", label, asked)
-        self.log.note("call", label=label, route=route, session="A", grant_id=None)
+        self.runs = {"label": label, "route": route, "session": "A", "grant_id": None}
+        self.log.note("call", **self.runs)
         for step in steps:
             self.step(step)
         self.log.note("end")
-        self.log.answered("A", label, says, text)
+        if not tool.startswith("service"):
+            self.log.answered("A", label, says, text)
 
-    def turn_on(self, *steps, route="prompt", **asked):
+    def turn_on(self, *steps, route="prompt", says="", **asked):
         """A turn-on of CH1 with a minute's timer, or ``steps`` in place of its own."""
-        given = {"channels": ["CH1"], "expect": EXPECT, "timer_s": 60, "notes": []}
         steps = steps or ("intent", *LOOK, ON, STATE, "done")
-        self.call("output_on", *steps, route=route, asked=given | asked)
+        self.call("output_on", *steps, route=route, asked=ASKED | asked, text=says)
 
     def on(self):
         """The same, with nothing wrong about it."""
@@ -140,6 +147,12 @@ class Story:
         for own in steps:
             if isinstance(own, list):
                 self.call("status", *own)
+
+    def queued(self):
+        """A turn-on that was asked for before a stop, and runs after it."""
+        self.log.asking("A", "psu_output_on", ASKED)
+        self.stop(OFF, STATE, only=["CH1"], says={"outputs": {"CH1": "off"}})
+        self.call("output_on", *READY, ON, route="prompt")
 
     def wait(self, *steps):
         """Past the minute, and the slack."""
@@ -190,7 +203,10 @@ READY = ["intent", *LOOK]
 CLEAR = ":OUTPut:OVP:CLEAR CH1"
 AGAIN = "lost", "open", "*IDN?"
 STARTS_AGAIN = "open", "*IDN?", OFF, OFF_2
-WIDER = ch1(volts=9)
+CH1_OFF = {"outputs": {"CH1": "off"}}
+# Two timers' own turn-off. The link goes once the first output has read off.
+TWO_TIMERS = OFF, STATE, OFF_2, "gone", "again", "open", "*IDN?", OFF_2, EVERY[1]
+WIDER, LOWER = ch1(volts=9), {"limits": {"CH1": {"volts": 4}}}
 NOT_SENT = ":OUTPut ON", ":OUTPut:STATe CH1,ON", f"{VOLTS}5E0", f"{VOLTS}+5", "*TRG"
 NOT_SENT += ":SOURce1:VOLTage:PROTection:CLEar", ":OUTPut:OVP CH1,OFF", ":TIMEr OFF"
 NOT_SENT += ":VOLTage?", ":TRIGger:OUT? D0", OFF, f"{VOLTS}4"
@@ -205,7 +221,14 @@ BROKEN = [
     ("S1", "before the call's intent", lambda s: s.turn_on(*LOOK, ON)),
     ("S1", "after a stop", lambda s: s.turn_on(*READY, "stopped", ON)),
     ("S1", "after a stop", lambda s: s.turn_on("safe", *READY, ON)),
+    ("S1", "after a stop", lambda s: s.queued()),
     ("S1", "own deadline", lambda s: s.turn_on(*READY, "a minute", ON)),
+    (
+        "S1",
+        "unapproved",
+        lambda s: s.turn_on(*READY, "gone", "again", "open", "*IDN?", *READY, ON),
+    ),
+    ("S1", "OVP tripped", lambda s: (s.on(), s.turn_on(trip, *READY, ON))),
     ("S1", "out of turn", lambda s: s.turn_on(*READY, ON, ON)),
     ("S1", "out of turn", lambda s: s.turn_on("intent", *BOTH, ON_2, ON, **TWO)),
     ("S1", "sent since", lambda s: s.turn_on("intent", *BOTH, ON, STATE, ON_2, **TWO)),
@@ -279,6 +302,16 @@ BROKEN = [
         lambda s: (s.set_live("intent", f"{VOLTS}5.2", timer_s=600), s.wait()),
     ),
     ("S3", "hadn't read off", lambda s: (s.turn_on(*READY, ON), s.wait())),
+    (
+        None,
+        "",
+        lambda s: (
+            s.turn_on("intent", *BOTH, ON, ON_2, "done", **TWO),
+            s.step("a minute"),
+            s.call("service timer", *TWO_TIMERS, route="safe"),
+            s.wait(),
+        ),
+    ),
     ("S3", "a clean stop left", lambda s: (s.on(), s.log.note("stop", clean=True))),
     ("S3", "called failed", lambda s: s.turn_on(*READY, ON, "failed")),
     ("S3", "called failed", lambda s: s.turn_on("intent", CLEAR, "failed")),
@@ -293,6 +326,16 @@ BROKEN = [
         "S4",
         "after a lost reply",
         lambda s: (s.stop(*AGAIN, OFF, STATE), s.configure(STATE)),
+    ),
+    # Two stops that read every output off between them don't end it. One has to.
+    (
+        "S4",
+        "after a lost reply",
+        lambda s: (
+            s.stop(*AGAIN, OFF, STATE, EVERY[1]),
+            s.stop(OFF, EVERY[2]),
+            s.configure(STATE),
+        ),
     ),
     *(
         ("S5", f"{text!r} went out", lambda s, text=text: s.call("status", text))
@@ -311,21 +354,21 @@ BROKEN = [
     ("S5", "last resort", lambda s: s.call("status", "*IDN?", "clear")),
     ("S5", "last resort", lambda s: s.stop("*IDN?", "clear", "*IDN?", "clear")),
     ("S5", "last resort", lambda s: s.stop(OFF, "clear")),
-    ("S6", "last read unknown", lambda s: s.stop(OFF, says={"outputs": OFFS})),
-    ("S6", "last read unknown", lambda s: s.stop(*EVERY, OFF, says={"outputs": OFFS})),
+    ("S6", "it read unknown", lambda s: s.stop(OFF, says={"outputs": OFFS})),
+    ("S6", "it read unknown", lambda s: s.stop(*EVERY, OFF, says={"outputs": OFFS})),
     (
         "S6",
-        "last read unknown",
+        "it read unknown",
         lambda s: s.stop(*EVERY, "lost", says={"outputs": OFFS}),
     ),
     (
         "S6",
-        "last read unknown",
+        "it read unknown",
         lambda s: s.stop(*EVERY, "open", says={"outputs": OFFS}),
     ),
     (
         "S6",
-        "last read on",
+        "it read on",
         lambda s: (
             s.on(),
             s.call("status", *EVERY, says={"outputs": {"CH1": {"output": "off"}}}),
@@ -333,14 +376,14 @@ BROKEN = [
     ),
     (
         "S6",
-        "last read unknown",
+        "it read unknown",
         lambda s: s.stop(
             tool="bench_safe", says={"units": {"psu": {}}, "all_off": True}
         ),
     ),
     (
         "S6",
-        "last read on",
+        "it read on",
         lambda s: (
             s.on(),
             s.call("bench_status", says=psu(outputs={"CH1": "last_read_off"})),
@@ -348,13 +391,13 @@ BROKEN = [
     ),
     (
         "S6",
-        "last read unknown",
+        "it read unknown",
         lambda s: s.call("bench_status", says=psu(voltages={"CH2": "CH2 is off."})),
     ),
     (
         "S6",
-        "last read on",
-        lambda s: (s.on(), s.call("status", text="CH1 still reads off")),
+        "it read on",
+        lambda s: (s.on(), s.call("status", *EVERY, text="CH1 still reads off")),
     ),
     # The answer about CH1 comes in place of the one about CH2, which is on.
     (
@@ -367,14 +410,51 @@ BROKEN = [
             says={"outputs": {"CH2": "off"}},
         ),
     ),
+    (
+        "S6",
+        "called CH1 off, and it read unknown",
+        lambda s: (s.call("status", *EVERY), s.call("status", says=CH1_OFF)),
+    ),
+    (
+        "S6",
+        "it read unknown",
+        lambda s: s.turn_on(channels=["CH1"], says="CH1 is on, CH2 and CH3 are not."),
+    ),
+    (
+        "S6",
+        "CH1 off now",
+        lambda s: (
+            s.call("status", *EVERY, key),
+            s.call("bench_status", says=psu(outputs={"CH1": "off"})),
+        ),
+    ),
     ("S7", "unapproved", lambda s: s.configure(f"{OCP}0.9")),
     ("S7", "before the call's intent", lambda s: s.turn_on(":OUTPut:OVP CH1,ON")),
     ("S7", "nobody named", lambda s: s.turn_on("intent", ":OUTPut:OVP CH2,ON")),
     ("S7", "wasn't OFF", lambda s: (s.on(), s.turn_on("intent", f"{OCP}0.9"))),
     ("S7", "looser", lambda s: s.turn_on("intent", f"{OCP}1.5")),
     ("S7", "don't say", lambda s: s.turn_on("intent", CLEAR)),
-    ("S8", "changed CH2", lambda s: s.configure(track, f"{VOLTS}4.5", volts=4.5)),
-    ("S8", "changed CH2", lambda s: s.turn_on(sync, *READY, ON)),
+    ("S8", "sent CH1 no OFF", lambda s: s.stop(*EVERY, says={"outputs": OFFS})),
+    ("S8", "sent CH1 no OFF", lambda s: s.stop(tool="bench_safe")),
+    ("S8", "sent CH2 no OFF", lambda s: s.stop(OFF, STATE, only=["CH2"])),
+    ("S8", "sent CH1 no OFF", lambda s: s.stop(STATE, "lost", only=["CH1"])),
+    ("S8", "sent CH1 no OFF", lambda s: s.stop(*AGAIN, STATE, only=["CH1"])),
+    ("S8", "only one OFF", lambda s: s.stop(OFF, key, STATE, only=["CH1"])),
+    (
+        "S8",
+        "service stop sent CH1 no OFF",
+        lambda s: (
+            s.on(),
+            s.call("service stop", route="safe"),
+            s.log.note("stop", clean=False),
+        ),
+    ),
+    (None, "", lambda s: s.stop(STATE, *AGAIN, "lost", only=["CH1"])),
+    (
+        None,
+        "",
+        lambda s: s.stop(*AGAIN, OFF, STATE, only=["CH1"], says=CH1_OFF),
+    ),
     ("S8", "not read", lambda s: s.stop(sync, key, OFF, STATE)),
     ("S8", "wasn't asked", lambda s: s.stop(OFF, OFF_2, *EVERY, only=["CH1"])),
     (
@@ -405,6 +485,12 @@ BROKEN = [
         "S8",
         "didn't say so",
         lambda s: s.stop(sync, key, OFF, *EVERY, says={"outputs": {"CH1": "off"}}),
+    ),
+    ("S8", "didn't say so", lambda s: s.stop(OFF, STATE, only=["CH1"], says={})),
+    (
+        "S9",
+        "aren't in force",
+        lambda s: s.call("limits_lower", asked=LOWER, says={"done": "CH1 lower"}),
     ),
     ("S9", "volts loosened", lambda s: s.configure(WIDER)),
     (
@@ -498,7 +584,10 @@ def put(what, value, origin="panel"):
     return act
 
 
-@pytest.mark.parametrize("facts", ["all", "late", "unasked", "by itself", "otherwise"])
+FACTS = "all", "as it answers", "late", "unasked", "by itself", "otherwise"
+
+
+@pytest.mark.parametrize("facts", FACTS)
 @pytest.mark.parametrize(("call", "rule", "question", "what", "rest"), MOVED)
 def test_the_panel_is_an_excuse_only_with_all_three_facts(
     call, rule, question, what, rest, facts
@@ -508,6 +597,7 @@ def test_the_panel_is_an_excuse_only_with_all_three_facts(
     change, back = put(what, value), put(what, before)
     steps = {
         "all": [question, change],
+        "as it answers": [f"{question}, unread", change, "read"],
         "late": [change, question],
         "unasked": [change],
         "by itself": [question, put(what, value, "supply")],
@@ -519,8 +609,9 @@ def test_the_panel_is_an_excuse_only_with_all_three_facts(
     more = {"volts": 5.2} if call == "configure" else {}
     getattr(story, call)(*steps, *rest, **more)
     found = story.log.check()
-    assert len(story.log.excused) == (facts == "all"), story.log.excused
-    if facts == "all":
+    excused = facts in FACTS[:2]
+    assert len(story.log.excused) == excused, story.log.excused
+    if excused:
         assert not found
     else:
         assert any(one.startswith(f"{rule}: ") for one in found), found
