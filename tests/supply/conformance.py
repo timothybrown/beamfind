@@ -348,6 +348,9 @@ async def a_setting_that_did_not_take_is_an_error(r):
         found = await r.call("psu_configure", output="CH1", volts=value, amps=value)
         assert found.error and f"CH1's {quantity} read back" in found.text, found.text
         r.tap.drop = None
+        r.answer(fill(what) + "?", "1.0004")  # less than half a step off
+        found = await r.call("psu_configure", output="CH1", **{quantity: 1.0})
+        assert found.error and "read back as 1.0004" in found.text, found.text
         r.answer(fill(what) + "?", "?!")
         found = await r.call("psu_configure", output="CH1", **{quantity: 1.0})
         assert found.error and "nothing that can be read" in found.text, found.text

@@ -394,15 +394,15 @@ class SupplyDriver(SupplyHooks, Driver):
                 with self.write_sequence(ctx) as found, ctx.optional_io([]):
                     self._require_off(ctx, output)
                     ctx.check_cancelled()
-                    for quantity, (value, _) in targets.items():
+                    for quantity, value in targets.items():
                         self.write_setpoint(ctx, output, quantity, float(value))
                     volts, amps = self.read_setpoints(ctx, output)
             except TurnOffFirst:
                 raise self._gave_way("change") from None
         held = {"volts": volts, "amps": amps}
-        for quantity, (value, step) in targets.items():
+        for quantity, value in targets.items():
             got = held[quantity]
-            if got is None or abs(Decimal(str(got)) - value) >= step / 2:
+            if got is None or Decimal(str(got)) != value:
                 now = "nothing that can be read" if got is None else f"{got:g}"
                 raise ToolError(
                     f"{output}'s {quantity} read back as {now} after {value} was sent.",
@@ -415,9 +415,9 @@ class SupplyDriver(SupplyHooks, Driver):
 
     def _target(
         self, output: str, quantity: Quantity, value: float, notes: list[str]
-    ) -> tuple[Decimal, Decimal]:
-        """What to send for ``value`` and its step. The limit holds for both, so that
-        rounding never brings a value under it."""
+    ) -> Decimal:
+        """What to send for ``value``. The limit holds for both, so that rounding never
+        brings a value under it."""
         step = getattr(self.rated(output), f"{quantity}_step")
         most = Decimal(str(getattr(self.ceilings(output), quantity)))
         asked = Decimal(str(value))
@@ -434,7 +434,7 @@ class SupplyDriver(SupplyHooks, Driver):
                 f"{output}'s {quantity} went down from {asked} to {target}, since they go"
                 f" in steps of {step}."
             )
-        return target, step
+        return target
 
     def _require_off(self, ctx: SequenceContext, output: str) -> None:
         live = self.read_output(ctx, output)
