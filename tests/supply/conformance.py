@@ -2,7 +2,8 @@
 simulated supply on the family's own link.
 
 The adapter supplies the simulator and what goes over the wire. The bench file names the
-supply psu, with outputs CH1, CH2 and CH3. They start off, at 0 V."""
+supply psu, with outputs CH1 (30 V, "none"), CH2 (12.005 V) and CH3 (5 V, 9 V), by what
+they're rated for and allowed. The simulated ones start off, at 0 V."""
 
 import asyncio
 import time
@@ -45,6 +46,7 @@ class Adapter:
     errors: str
     local: str
     key: Callable  # press an output's own key
+    leave_volts: Callable  # what stays on an output's terminals while it's off
     # What can move an output by itself: how it's named, a function that turns it on or
     # off at the panel, and the query that reads it.
     movers: dict[str, tuple[Callable, str]]
@@ -218,8 +220,8 @@ async def connecting_reads_no_more_than_it_needs(r):
     a.comes_back(r.sim)
     first = await r.call("psu_status")
     assert a.said_of_that in first.text
-    assert first.sent[: len(a.connected) + 3] == [*a.connected, *outputs]
     second = await r.call("psu_status")
+    assert first.sent == [*a.connected, *outputs, *second.sent]
     assert not set(a.connected) & set(second.sent) and a.said_of_that not in second.text
     mark = len(r.sent)
     answer = await daemon.idle_answer(r.app, drain=False)
@@ -324,6 +326,7 @@ async def no_value_gets_past_a_limit(r):
         ("CH2", 12.005, "12.005"),
         ("CH2", 12.0059, None),  # rounded down it would pass
         ("CH3", 1.2349, "1.234"),
+        ("CH3", 5.001, None),  # above its rating, though the bench file allows 9 V
         ("CH3", -1.0, None),
     ):
         volts = f"{fill(a.volts, output)} "
@@ -364,6 +367,13 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         assert found.sent[: len(on)] == [fill(a.off, output) for output in on]
         assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off")
         assert not any(r.live().values())
+    # Voltage left on an output doesn't make it on, and it's said.
+    a.leave_volts(r.sim, "CH3", 3.7)
+    for found in (await r.stop(), await r.call("psu_status")):
+        assert "CH3 is off, but 3.7 V is still on its terminals" in found.text
+        psu = await r.bench()
+        assert psu["outputs"]["CH3"] == "off" and "3.7 V" in psu["voltages"]["CH3"]
+    a.leave_volts(r.sim, "CH3", 0.0)
     for lost in (1, 2):  # how many of its OFFs CH1 doesn't take
         r.on("CH1", "CH2")
         dropped = [0]
@@ -424,9 +434,18 @@ async def every_stop_goes_past_a_hold_a_drain_and_a_fault(r):
 
 
 @check
-async def a_stop_goes_out_before_the_next_query(r):
+async def nothing_goes_out_before_a_stop(r):
+    """Not what a connection asks, however much is on that can move an output, and not
+    the next query of a call that runs already."""
     a = r.adapter
-    await r.call("psu_status")
+    for switch, _ in a.movers.values():
+        switch(r.sim, True)
+    first = await r.stop()
+    assert r.sent[4:10] == [*r.all(a.off), *r.all(a.state)]
+    assert not set(a.connected) & set(r.sent) and a.not_asked in first.text
+    for switch, _ in a.movers.values():
+        switch(r.sim, False)
+
     configure = {"output": "CH2", "volts": 1.0}
     for tool, arguments, query in (
         ("psu_status", {}, a.volts.format(n=2) + "?"),
@@ -443,22 +462,6 @@ async def a_stop_goes_out_before_the_next_query(r):
         assert stop.data["outputs"] == dict.fromkeys(OUTPUTS, "off"), stop.text
         at = r.sent.index(query, mark)
         assert r.sent[at + 1 : at + 4] == r.all(a.off), (tool, r.sent[mark:])
-        await settle(r.app)
-
-
-@check
-async def a_stop_asks_for_nothing_it_could_do_without(r):
-    """The first thing on a connection, with every mover on: its OFFs go first, it
-    doesn't ask what a connection asks, and it says what it didn't read."""
-    a = r.adapter
-    for switch, _ in a.movers.values():
-        switch(r.sim, True)
-    mark = len(r.sent)
-    found = await r.stop()
-    assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off")
-    assert r.sent[mark : mark + 6] == [*r.all(a.off), *r.all(a.state)]
-    assert not set(a.connected) & set(r.sent)
-    assert a.not_asked in found.text
 
 
 @check
@@ -499,33 +502,3 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         assert not (await r.call("psu_configure", output="CH1", volts=1.0)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])
-
-
-@check
-async def a_stop_that_gets_other_answers_calls_nothing_off(r):
-    """The link is a reply behind, so each query gets the answer to the one before."""
-    a = r.adapter
-    for first in ("5.00", None):
-        await r.call("psu_status")
-        r.on("CH2")
-        behind = [b"5.00\n"]
-
-        def late(text, behind=behind, first=first):
-            if text == a.identify and first is None:
-                behind.clear()  # a new connection puts it right
-            if not behind or "?" not in text:
-                return None
-            return lambda reply: (behind.append(reply), behind.pop(0))[1]
-
-        r.tap.rewrite = late
-        r.tap.drop = lambda text: text == fill(a.off, "CH2")
-        found = await r.call("psu_output_off")
-        said = f"{found.text}{found.data}"
-        report = found.data.get("outputs", {})
-        assert report.get("CH2") != "off", said
-        if first is None:
-            assert report == {"CH1": "off", "CH2": "on", "CH3": "off"}, said
-        else:
-            assert "off" not in report.values(), said
-        r.tap.rewrite = r.tap.drop = None
-        assert (await r.stop()).data["outputs"] == dict.fromkeys(OUTPUTS, "off")

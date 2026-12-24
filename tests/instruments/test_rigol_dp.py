@@ -25,7 +25,7 @@ unconfirmed = true
 [units.psu.limits]
 CH1 = { volts = "none", amps = 2 }
 CH2 = { volts = 12.005, amps = 2 }
-CH3 = { volts = 5, amps = 3 }
+CH3 = { volts = 9, amps = 3 }
 
 [units.psu.wiring]
 CH1 = "nothing"
@@ -99,6 +99,7 @@ ADAPTER = Adapter(
     errors=":SYSTem:ERRor?",
     local=":SYSTem:LOCal",
     key=SimRigolDP800.panel_output_key,
+    leave_volts=lambda sim, output, volts: sim.left_volts.update({output: volts}),
     movers=MOVERS,
     restarts=(
         ("Trigger input D0", hold_line, let_go, True),
@@ -155,49 +156,71 @@ async def test_a_delayer_counts_only_for_the_output_that_stayed_selected(
 ):
     async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
         r.sim.panel_set_program("CH2", "delayer", True, [(False, 60)])
-        r.sim.panel_select("CH3")
-        for moved in (False, True):
-            if moved:  # somebody selects another as Beamfind asks about CH2
-                r.tap.after = lambda text: (
-                    text == ":INSTrument:NSELect 2" and r.sim.panel_select("CH3")
-                )
+        r.sim.panel_select("CH2")
+
+        async def reads(what):
             status = (await r.call("psu_status", full=True)).data
-            reads = "couldn't be read" if moved else "is on"
-            assert f"CH2's delayer {reads}" in status["movers"]
-            assert f"CH2's delayer {reads}" in (await r.stop()).text
-            assert r.sim.selected == "CH3"
-        r.tap.after = None
+            assert f"CH2's delayer {what}" in status["movers"]
+            assert f"CH2's delayer {what}" in (await r.stop()).text
+
+        await reads("is on")
+        assert r.sim.selected == "CH2"
         # A stop that cuts the reading short leaves another selected until the next one.
         asked = r.stop_after(":TIMEr?")
         assert (await r.call("psu_status", full=True)).error
         await asked[0]
-        assert r.sim.selected == "CH3"
+        assert r.sim.selected == "CH2"
+        # Somebody selects another one as Beamfind asks about CH2.
+        r.tap.after = lambda text: (
+            text == ":INSTrument:NSELect 2" and r.sim.panel_select("CH3")
+        )
+        await reads("couldn't be read")
 
 
 @pytest.mark.parametrize("recovers_by", ["clear", "reopen", "nothing"])
-async def test_a_late_reply_never_passes_for_another_outputs(
+async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
     tmp_path, monkeypatch, recovers_by
 ):
-    """The answer about CH1 comes after Beamfind has stopped waiting for it, and CH2 is
-    on and doesn't take its OFF. A clear, a reopening or neither puts the link right."""
+    """CH2 is on and doesn't take its OFF, and the answer about CH1 comes in place of the
+    one about it. A clear, a new connection or nothing puts the link right."""
     async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
-        await r.call("psu_status")
         r.sim.recovers_by = recovers_by
-        r.on("CH2")
+        truth = {"CH1": "off", "CH2": "on", "CH3": "off"}
+
+        async def stops_tell_the_truth():
+            r.on("CH2")
+            r.tap.drop = lambda text: text == ":OUTPut CH2,OFF"
+            for _ in range(3):
+                found = await r.call("bench_safe")
+                report = found.data["units"]["psu"]["outputs"]
+                assert report in (truth, dict.fromkeys(truth, "unknown")), found.data
+                assert report == truth or recovers_by == "nothing"
+            r.tap.drop = None
+            await r.call("bench_safe")
+            assert not any(r.live().values())
+
+        # One reply too many, with nothing lost, so that nothing says so.
+        await r.call("psu_status")
+        behind = [b"5.00\n"]
+
+        def shifted(text):
+            if text == "*IDN?" and recovers_by != "nothing":
+                behind.clear()
+            if behind and "?" in text:
+                return lambda reply: (behind.append(reply), behind.pop(0))[1]
+
+        r.tap.rewrite = shifted
+        await stops_tell_the_truth()
+        r.tap.rewrite = None
+        await r.stop()
+
+        # A reply that comes after Beamfind has stopped waiting for it.
+        await r.call("psu_status")
         r.sim.reply_delay_s = 3.0
         assert (await r.call("psu_status")).error
         r.sim.reply_delay_s = 0.2
         r.clock.sleep(3)
-        r.tap.drop = lambda text: text == ":OUTPut CH2,OFF"
-        for _ in range(3):
-            report = (await r.call("bench_safe")).data["units"]["psu"]["outputs"]
-            assert report["CH2"] != "off"
-            assert r.sim.channel("CH2").output
-            if recovers_by != "nothing":
-                assert report == {"CH1": "off", "CH2": "on", "CH3": "off"}
-        r.tap.drop = None
-        await r.call("bench_safe")
-        assert not any(r.live().values())
+        await stops_tell_the_truth()
 
 
 @pytest.mark.parametrize(
