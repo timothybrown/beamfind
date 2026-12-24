@@ -147,7 +147,6 @@ from beamfind.first_contact import (
     known_from,
     not_alike,
 )
-from beamfind.instruments._supply_limits import SupplyLimitsTools
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -167,6 +166,7 @@ from beamfind.limits import LimitsError
 from beamfind.meter.driver import MeterDriver
 from beamfind.scope.driver import ScopeDriver
 from beamfind.setup_record import Asked, RecordUnreadable
+from beamfind.supply.base import SupplyDriver
 from beamfind.transports.base import DeviceGone, Transport
 from beamfind.transports.discovery import (
     DeviceNode,
@@ -1761,7 +1761,7 @@ def _suggested_name(driver: type[Driver], taken: set[str]) -> str:
     name = driver.instrument_label
     if issubclass(driver, ScopeDriver):
         name = "scope"
-    elif issubclass(driver, SupplyLimitsTools):
+    elif issubclass(driver, SupplyDriver):
         name = "supply"
     elif not UNIT_NAME.fullmatch(name):
         name = "instrument"
