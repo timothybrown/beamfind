@@ -5798,8 +5798,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 except BaseException as e:
                     if not isinstance(e, Refused):  # a stop, or the grant's refusal
                         ctx.note(
-                            "If somebody pressed Output at the panel during this call,"
-                            " every enabled channel came on and stays on:"
+                            "If the main switch was turned on at the panel during this"
+                            " call, every enabled channel came on and stays on:"
                             f" {unit}_output_off turns them off"
                         )
                     if armed:
@@ -5941,7 +5941,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         elif status == "done":
             notes.append(
                 f"each channel turned on turns itself off after {timer_s} s (its"
-                f" output timer), unless {unit}_output_off comes first"
+                f" output timer), unless {unit}_output_off comes first. The timers stay"
+                " set after that, so an output turned on at the panel is timed too"
             )
         else:
             notes.append(

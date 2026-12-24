@@ -87,7 +87,7 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 
 ## The supply's timer
 
-Each turn-on sets a timer of 1 to 60,000 s for each channel it turns on. **The supply runs this timer itself,** so it counts even if Beamfind stops. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule. A channel turned on at the panel runs with whatever timer settings the supply already holds, as the [limitations](safety.md#limitations) say.
+Each turn-on sets a timer of 1 to 60,000 s for each channel it turns on. **The supply runs this timer itself,** so it counts even if Beamfind stops. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule. A channel turned on at the panel runs with whatever timer settings the supply already holds, as the [limitations](safety.md#limitations) say. So after a timed turn-on by Beamfind, outputs turned on with the **Output** key are timed too.
 
 ## Series and parallel
 
