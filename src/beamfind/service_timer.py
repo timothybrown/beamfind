@@ -93,6 +93,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 import anyio
+import anyio.to_thread
 
 from beamfind.arming import NO_TIMER
 from beamfind.journal import INTENTS, Journal
@@ -1193,7 +1194,8 @@ class TimerItem:
     worker delegated identity. A read of off after an OFF ends the channel's
     obligations; anything else is tried again in ``RETRY_S``, recorded once, here,
     against its operation and the connection it ran on. Every channel is sent
-    OFF before the end record is written, so no disk wait comes before an OFF.
+    OFF before the end record is written, so no disk wait comes before an OFF. After
+    a failure the worker may run the item again, so ``run_due`` writes it then.
 
     It is stamped as one sessionless stimulus whatever happens to the OFFs:
     dated as the last OFF's send began, or None if no OFF went out. ``ran`` says
@@ -1221,7 +1223,7 @@ class TimerItem:
         book, stamps = self.book, self.stamps
         # The connection the worker opened for this item is counted by now.
         connection = book.connections
-        started = False
+        started = reached_all = False
         sent_wall: float | None = None
         try:
             index = 0
@@ -1233,6 +1235,7 @@ class TimerItem:
                     self.taken.extend(taken)
                     self.claims.extend(taken)
                     if index == len(self.claims):
+                        reached_all = True
                         break
                 claim = self.claims[index]
                 index += 1
@@ -1299,8 +1302,7 @@ class TimerItem:
                 )
         finally:
             # Each step whatever the one before it met: the stamp, the notices,
-            # the end record (an end verified earlier in the item is never lost
-            # to a later failure) and the claims the item took.
+            # the end record and the claims the item took.
             try:
                 if started:
                     # Dated as the last OFF's send began; None if none went out.
@@ -1310,7 +1312,8 @@ class TimerItem:
             finally:
                 try:
                     sync_notices(ctx, book)
-                    self._write_end_record(ctx)
+                    if reached_all:
+                        self._write_end_record(ctx)
                 finally:
                     for claim in self.taken:
                         book.release(claim.channel)
@@ -1377,6 +1380,11 @@ async def run_due(
                 if claim.channel not in reached:
                     book.attempt_failed(claim.channel, claim.op_id, connection)
         attempts = list(item.attempts)
+        # An end verified earlier in the item is never lost to a later failure. Not on
+        # one of the threads that a turn-off needs.
+        if any(a.result == "off" for a in attempts):
+            one = anyio.CapacityLimiter(1)
+            await anyio.to_thread.run_sync(book.write_end_record, limiter=one)
         return attempts + [
             TimerAttempt(c.channel, c.op_id, "failed", why)
             for c in item.claims

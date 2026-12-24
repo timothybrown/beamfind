@@ -867,6 +867,37 @@ async def a_stop_writes_to_disk_only_after_its_last_off(r):
         last = max(i for i, text in enumerate(r.sent) if text.endswith(",OFF"))
         assert found.sent.count(fill(a.off)) == 2
         assert len(written) == 1 and written[0] > last + len(OUTPUTS), (again, written)
+    # The timer's own stop: CH1 reads off, and then CH2's OFF meets a pulled cable, or
+    # the reply after it is lost. The worker starts the stop again, or at worst the timer
+    # does later, and no OFF waits for the disk.
+    for trouble in ("cable", "reply"):
+        await r.call("psu_status")
+        r.on("CH1", "CH2")
+        r.arm(60, "CH1", "CH2")
+        armed, seen = [True], []
+
+        def meets(text, trouble=trouble, armed=armed, seen=seen):
+            """Whether this one is lost."""
+            seen.append(text)
+            if not armed or fill(a.off, "CH2") not in seen:
+                return False
+            armed.clear() if trouble == "cable" or "?" in text else None
+            if trouble == "cable":
+                r.sim.gone = True
+                r.sim.gone = False
+            return trouble == "reply" and "?" in text
+
+        r.tap.after, r.tap.drop = None, meets
+        written.clear()
+        sent = await r.wait(60)
+        assert not armed and not any(r.live().values()), sent
+        last = max(i for i, text in enumerate(r.sent) if text.endswith(",OFF"))
+        assert written and min(written) > last, (trouble, written, last, sent)
+        r.tap.drop = None
+        # A reading right after a lost reply ends no timer. The next one does.
+        assert r.timed() == ["CH2"] * (trouble == "reply"), trouble
+        await r.wait(11)
+        assert not r.timed()
 
 
 # Turning on
