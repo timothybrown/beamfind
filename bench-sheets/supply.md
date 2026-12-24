@@ -85,7 +85,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 **5. Preview.** `supply_preview_output_on(channels=["CH1"])`
 - **Expect:** `will_go_live` is CH1 alone, `blocked` is empty, and `expect` gives CH1 1.0 V and 0.1 A.
 - **Ask:** nothing.
-- **If not:** if another channel is listed, disable it, for example with `supply_configure(channels={"CH2": {"enabled": false}})`, and preview again. For anything in `blocked`, follow what it says, or **Note it** and end the sheet here.
+- **If not:** if another channel is listed, it would come on too. Ask the person if you may disable it for this sheet, for example with `supply_configure(channels={"CH2": {"enabled": false}})`, and preview again. If they say no, end the sheet here. For anything in `blocked`, follow what it says, or **Note it** and end the sheet here.
 
 ## Part 3: the first turn-on
 

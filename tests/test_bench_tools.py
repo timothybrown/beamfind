@@ -18,7 +18,13 @@ import time
 import anyio
 import pytest
 import test_server as srv
-from conftest import LIMITS_2220, WIRING_2220, make_unit_config, power_on_notices
+from conftest import (
+    LIMITS_2220,
+    WIRING_2220,
+    make_unit_config,
+    power_on_notices,
+    set_up,
+)
 from mcp import Client
 from test_server import (
     INTERNAL,
@@ -953,16 +959,15 @@ async def test_armed_call_outside_envelope_refused(app, session):
     assert result.is_error
     assert "CH1 6.0 V is above the grant's 5.0 V" in text(result)
     assert "OUTPUT ON" not in sim.received
-    assert not sim.channels["CH1"].enabled  # its enable was put back (R38)
     assert app.journal.operations() == []
 
 
 async def held_armed_output_on(app, session, during, results=None) -> object:
-    """Start an armed supply_output_on, hold it in its preparations (its OUTPUT:ENABLE
-    1, before the commit), run ``during(c, tg)``, then let it go on; return its
+    """Start an armed supply_output_on, hold it in its preparations (its OUTPUT:TIMER
+    ON, before the commit), run ``during(c, tg)``, then let it go on; return its
     result once every call ``during`` started in ``tg`` has finished too."""
     sim = app.sims["supply"]
-    held = sim.hold_next("OUTPUT:ENABLE 1")
+    held = sim.hold_next("OUTPUT:TIMER ON")
     results = {} if results is None else results
     try:
         async with (
@@ -978,7 +983,7 @@ async def held_armed_output_on(app, session, during, results=None) -> object:
                 results,
                 "on",
             )
-            await wait_for(lambda: sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+            await wait_for(lambda: sim.received[-1:] == ["OUTPUT:TIMER ON"])
             await during(c, tg)
             held.set()
     finally:
@@ -1002,7 +1007,6 @@ async def test_armed_call_expired_during_preparation_refused(app, session, clock
     assert on.is_error
     assert "the grant expired" in text(on)
     assert "OUTPUT ON" not in sim.received
-    assert not sim.channels["CH1"].enabled
     assert app.journal.operations() == []
 
 
@@ -1185,6 +1189,8 @@ async def test_the_refusals_route_changes_a_live_channel(app, session):
         off = await c.call_tool("supply_output_off", {})
         check_stop(sim, off)
         assert not off.is_error and not sim.master, text(off)
+        enable = {"channels": {"CH1": {"enabled": True}}}
+        assert not (await c.call_tool("supply_configure", enable)).is_error
         await configure_ch1(c, 4.0, 0.2)
         preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
         plan = preview.structured_content
@@ -1957,6 +1963,9 @@ async def test_none_is_warned(tmp_path, clock, session, ch2, line):
         app_with(tmp_path, clock, session, limits) as built,
         connected(built, "legacy", session) as c,
     ):
+        sim = built.sims["supply"]
+        sim.panel_enable("CH1", False)
+        set_up(sim, "CH2")
         supply = await c.call_tool("supply_status")
         bench = await c.call_tool("bench_status")
         preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH2"]})
@@ -2049,6 +2058,7 @@ async def test_the_untested_notice_shows_in_its_four_places(
 ):
     unit = unit_config(limits=LIMITS_2220, wiring=WIRING_2220)
     sim = Sim2230(model="2220-30-1", firmware="1.01-1.20", clock=clock.monotonic)
+    set_up(sim)
     built = App(
         example_config.model_copy(update={"units": {"supply": unit}}),
         simulate=True,
@@ -2085,6 +2095,7 @@ async def test_the_bench_checked_unit_has_no_untested_notice(
     example_config, clock, session
 ):
     sim = Sim2230(model="2230-30-1", firmware="1.15-1.03", clock=clock.monotonic)
+    set_up(sim)
     built = App(
         example_config,
         simulate=True,
@@ -2309,6 +2320,7 @@ def recall_bench(example_config, unit_config, clock, layout: str) -> App:
             model="2220-30-1",
             firmware="1.01-1.20",
         )
+        set_up(sim)
     return App(
         config,
         simulate=True,

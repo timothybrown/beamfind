@@ -263,6 +263,9 @@ class _Wires:
         self._supply, self._load = sims["demosupply"], sims["demoload"]
         self._generator, self._scope = sims["demogen"], sims["demoscope"]
         self._meter = sims["demometer"]
+        # As from the factory: every channel enabled, so one turn-on lights them all.
+        for channel in self._supply.channels:
+            self._supply.panel_enable(channel, True)
         self._last: dict[str, object] = {}
 
     def run(self) -> None:

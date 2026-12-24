@@ -1365,6 +1365,7 @@ async def test_command_set_sets_a_timed_out_channels_setpoints_and_leaves_it_off
 
 async def test_command_set_uses_the_selection_at_send_time(app):
     sim = app.sims["supply"]
+    sim.panel_enable("CH1", False)
     panel_on(sim, "CH2")
     first = await call(app, "command_set", query("supply", "VOLT 2"))
     assert not first.is_error, text(first)  # CH1 selected, and off
@@ -1513,11 +1514,7 @@ async def test_command_set_takes_effect_from_local(app):
     """Brief: without the write framing, the 2230 would silently ignore the command in
     local mode."""
     sim = app.sims["supply"]
-    assert (sim.remote, sim.selected, sim.channels["CH1"].enabled) == (
-        False,
-        "CH1",
-        False,
-    )
+    assert (sim.remote, sim.selected, sim.live()) == (False, "CH1", set())
     result = await call(app, "command_set", query("supply", "VOLT 5"))
     assert not result.is_error, text(result)
     assert sim.channels["CH1"].volts == 5.0

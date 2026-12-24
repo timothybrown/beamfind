@@ -512,6 +512,7 @@ async def test_frozen_connect_installs_only_candidate_caps(
         sim.panel_set_vlimit("CH1", cap_ch1, not live_ch3)
         sim.panel_set_vlimit("CH2", 5.0, True)
         sim.panel_set_vlimit("CH3", 4.0, False)
+        sim.panel_enable("CH1", False)
         if live_ch3:
             commands.panel_on(sim, "CH3")
         sim.gone = True

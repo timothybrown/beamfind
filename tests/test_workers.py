@@ -772,11 +772,11 @@ async def test_a_stop_that_finds_an_intent_being_written_says_so(
     the drain ends (it hasn't committed, and its commit refuses), but logs one
     warning saying so: if the process ends first, the next start lists that intent
     as unfinished, and the service log says why. The call wrote before its commit
-    (as output_on's preparation writes caps, timers and enables, the master off),
+    (as output_on's preparation writes caps and timers, the master off),
     so the warning says only that the write its intent gates was never sent, not
     that nothing was (backlog 3's review, Minor 4). Nor does it say those writes
-    stand: the refused call's clean-up may undo some of them (R38 puts output_on's
-    enables back), once its intent write resumes (Sol's check of the R82 cleanup)."""
+    stand: the refused call's clean-up may undo some of them, once its intent write
+    resumes (Sol's check of the R82 cleanup)."""
     clock = FakeClock()
     bench = make_bench(clock=clock)
     writing, release = slow_intent(bench, monkeypatch)

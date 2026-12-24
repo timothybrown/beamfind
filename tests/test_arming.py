@@ -17,6 +17,11 @@ B = "tok-b-93e0aa"
 NO_GRANT = "no such grant (replaced or revoked)"
 
 
+NOT_IN_GRANT = (
+    "CH2 isn't in the grant, which must cover every output that the call turns on"
+)
+
+
 def limit(volts: float, amps: float) -> ChannelLimit:
     return ChannelLimit(volts=volts, amps=amps)
 
@@ -154,7 +159,7 @@ def test_grant_keeps_its_own_copy(arming):
         "CH1 0.6 A is above the grant's 0.5 A"
     )
     assert arming.covers(grant.id, A, "supply", 1, values(1.0, 0.1, "CH2")) == (
-        "CH2 isn't in the grant"
+        NOT_IN_GRANT
     )
     assert arming.active(A).envelope == envelope(5.0, 0.5)
 
@@ -277,10 +282,8 @@ def test_value_outside_envelope_not_covered(arming):
         "CH1 5.0004 V is above the grant's 5.0 V"
     )
     assert check("supply", values(5.0, 0.6)) == "CH1 0.6 A is above the grant's 0.5 A"
-    assert check("supply", values(1.0, 0.1, "CH2")) == "CH2 isn't in the grant"
-    assert check("supply", values(1.0, 0.1) | values(1.0, 0.1, "CH2")) == (
-        "CH2 isn't in the grant"
-    )
+    assert check("supply", values(1.0, 0.1, "CH2")) == NOT_IN_GRANT
+    assert check("supply", values(1.0, 0.1) | values(1.0, 0.1, "CH2")) == (NOT_IN_GRANT)
     assert check("afg", values(1.0, 0.1)) == "afg isn't in the grant"
 
 

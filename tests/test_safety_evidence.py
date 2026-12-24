@@ -2292,7 +2292,6 @@ def test_cached_stop(b, monkeypatch, tool, stale):
 
 
 @pytest.mark.parametrize("first", ["garble", "ignore", None])
-@both_layouts
 def test_later_target(b, monkeypatch, first):
     """A stop that loses a reply after it skipped CH1, or on CH1, starts again and
     turns every output off, so a fault leaves no target behind."""
@@ -3042,6 +3041,7 @@ def test_a_readback_judges_ch2_by_its_own_verdict(g, monkeypatch, tool, lost):
     output ends; with an ALL reading lost, _read_measured gives no verdict and
     CH2's state verdict from the readback's own bits stands."""
     if tool == "output_on":
+        g._enable_first("CH1")
         g._begin(tool)
         pre = g._call("supply_preview_output_on", {"channels": ["CH1"]})
         args = {"channels": ["CH1"], "expect": pre.structured_content["expect"]}

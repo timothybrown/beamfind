@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 import test_keithley2230_base as base
-from conftest import LIMITS_2220, WIRING_2220
+from conftest import LIMITS_2220, WIRING_2220, set_up
 from test_keithley2230_base import ALL_OFF, WAIT_S, is_write, panel_on, wait_until
 
 from beamfind import bench_tools
@@ -875,7 +875,7 @@ async def test_a_redirected_cap_write_is_refused_in_local(
     managed = base.OTHER[layout.name]
     if path == "output_on":
         await rig.initialize()
-        rig.sim.panel_set_vlimit(managed, 5.0, False)
+        set_up(rig.sim, managed).panel_set_vlimit(managed, 5.0, False)
     ch1 = rig.sim.channels["CH1"]
     before = (ch1.volts, ch1.vlimit, ch1.vlimit_on)
     mark = len(rig.sim.sent)
@@ -1071,7 +1071,7 @@ async def test_prepare_cap_rereads_the_channel(
     rig = make_rig(**base.opt_in_cap_options(unit_config, layout))
     await rig.initialize()
     managed = base.OTHER[layout.name]
-    rig.sim.panel_set_vlimit(managed, 5, True)
+    set_up(rig.sim, managed).panel_set_vlimit(managed, 5, True)
     rig.sim.panel_set(managed, volts=0, amps=0)
     check_on = rig.driver._check_on
 

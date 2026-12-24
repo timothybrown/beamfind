@@ -31,7 +31,7 @@ from pathlib import Path
 import anyio
 import jsonschema
 import pytest
-from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
+from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config, set_up
 from mcp import Client, MCPError
 from mcp_types import ImageContent, TextContent
 from meter.conformance import meter_unit
@@ -212,7 +212,7 @@ async def call_as(info, client, name, arguments, results, key) -> None:
 
 def sim_on(clock: FakeClock, **options) -> Sim2230:
     """The example supply's simulator, with the bench's 10 Ω load on CH1, on ``clock``."""
-    return Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, **options)
+    return set_up(Sim2230(loads={"CH1": 10.0}, clock=clock.monotonic, **options))
 
 
 def simulated(config: BenchConfig, clock: FakeClock, boot=None) -> App:
@@ -624,7 +624,8 @@ async def test_supply_detail_moved_to_tools(app):
     - The turn-on flow, in the descriptions of supply_preview_output_on and
       supply_output_on: preview first, then output_on with its will_go_live as
       channels, its expect and its timer_s; every wanted channel in one call, from
-      every output off; a channel not wanted disabled first with configure.
+      every output off; the channels the user didn't mention told, and changed only
+      if they ask.
     - The direct-command notes: the general ones in the supply catalog's notes,
       which command_search gives, in its text too, with any hit from it (direct
       commands, queries too, go out in remote mode and hand the panel back as it
@@ -645,7 +646,7 @@ async def test_supply_detail_moved_to_tools(app):
             "every enabled channel",
             "in one call",
             "every output off",
-            "configure (enabled: false)",
+            "only if they ask",
         ):
             assert words in flat, (words, flat)
     # The mapping itself: the preview's will_go_live is output_on's channels, and
@@ -653,13 +654,13 @@ async def test_supply_detail_moved_to_tools(app):
     assert "Call preview_output_on first" in on
     assert "pass its will_go_live as channels, its expect and its timer_s" in on
     assert (
-        "channels and expect must name every channel that will go live, with the"
-        " setpoints the supply holds now"
+        "channels and expect must name every enabled channel, with the setpoints the"
+        " supply holds now"
     ) in on
     assert "Then call output_on with channels = will_go_live and this expect" in preview
     assert (
-        "will_go_live is each enabled channel plus the ones named, and expect gives"
-        " the setpoints each of them holds"
+        "will_go_live is each enabled channel, and expect gives the setpoints each of"
+        " them holds"
     ) in preview
     # The paragraph keeps only what Claude needs before choosing a tool.
     assert "will_go_live" not in paragraph and "enabled: false" not in paragraph
@@ -972,7 +973,7 @@ def test_instructions_cover_remote_mode():
         "only the local key works",
         "bench_release hands the panel back",
         "Menu is the 2230's local key",
-        "changing the combine mode at the panel ends the remote hold",
+        "changing the combine mode at the panel ends the hold",
     ):
         assert words in flat, words
     assert "bench_reclaim" not in paragraph  # the neutral rule's
@@ -3085,6 +3086,8 @@ async def test_none_bounds_every_check_by_the_rating(
         connected(built, "legacy", session) as c,
     ):
         sim = built.sims["supply"]
+        sim.panel_enable("CH1", False)
+        set_up(sim, BOUNDS[quantity][0])
         if check == "supply_set_live":
             await _live(built, c, session, quantity)
         mark, writes = len(sim.received), len(sim.transitions)

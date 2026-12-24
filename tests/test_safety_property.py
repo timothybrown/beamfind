@@ -5282,8 +5282,30 @@ class WithGrant(Bench):
 
     # Rules: energizing within the grant
 
+    def _enable_first(self, *names: str) -> list[str]:
+        """supply_configure enables each of ``names`` that is disabled, in a step of
+        its own: a turn-on enables nothing. Returns those it enabled."""
+        off = [
+            name
+            for name in names
+            if not self.sim.channels["CH1" if name in PAIRED.values() else name].enabled
+        ]
+        if off:
+            self._begin(f"supply_configure enables {off} for a turn-on")
+            changes = {name: {"enabled": True} for name in off}
+            result = self._call("supply_configure", {"channels": changes})
+            self._end_step()
+            return [] if result.is_error else off
+        return []
+
+    def _enable_ch1_for(self, arguments: dict) -> None:
+        """CH1 enabled before a drawn turn-on that names it, where a write can go."""
+        if "CH1" in arguments.get("channels", ()) and self._can_write():
+            self._enable_first("CH1")
+
     @rule(args=ON_ARGS)
     def armed_output_on(self, args: dict) -> None:
+        self._enable_ch1_for(args)
         call = self._actual(
             "bench_armed_call", {"tool": "supply_output_on", "arguments": args}
         )
@@ -5344,6 +5366,7 @@ class WithGrant(Bench):
         uniformly, the rules never met the two together in 300 examples). Then, if
         drawn and CH1's timer isn't due, an armed supply_set_live inside the grant
         must be taken too."""
+        self._enable_first("CH1")
         self._begin("bench_armed_call supply_output_on from the preview")
         event("an armed supply_output_on from the preview")
         self.step.armed_on = True
@@ -5426,6 +5449,8 @@ class WithGrant(Bench):
         its high_voltage text: the oracle judges the output against its row and
         line (rules 2, 5 and 19); above the line it must be refused."""
         output = PAIRED[self.sim.combine]
+        if self._can_write():
+            self._enable_first(output)
         self._begin(f"bench_armed_call supply_output_on {output} from the preview")
         self.step.armed_on = True
         # Establish validity from the sim and grant, independently of
@@ -5597,7 +5622,9 @@ class WithGrant(Bench):
         """A channel the grant doesn't cover, with the preview's own expect: refused
         at the commit by the grant, for that channel, whatever else would let it
         through. The lists the layout has all of (on the 2220 those without CH3)
-        whose every channel can go live (``_outside_the_grant``)."""
+        whose every channel can go live (``_outside_the_grant``). What it enabled for
+        the call it disables again, so later rules find CH1 alone."""
+        enabled = self._enable_first(*channels)
         self._begin(f"bench_armed_call supply_output_on {channels}, outside the grant")
         event("aimed: an armed turn-on outside the grant")
         self.step.armed_on = True
@@ -5619,6 +5646,11 @@ class WithGrant(Bench):
         said = result.content[0].text
         assert "the arming grant doesn't cover this call" in said, said
         assert "isn't in the grant" in said, said
+        if enabled:
+            self._end_step()
+            self._begin(f"supply_configure disables {enabled} again")
+            changes = {name: {"enabled": False} for name in enabled}
+            self._call("supply_configure", {"channels": changes})
 
     def _above_the_grant(self) -> tuple[int, int] | None:
         """The whole milliamps above the grant's amps and at most CH1's limit, as
@@ -6024,6 +6056,8 @@ class WithGrant(Bench):
                     | {"volts": self._voltage_within_grant(ch1.volts)}
                 }
         args = self._timed_to_stay_on(args)
+        if name == "bench_armed_call" and args["tool"] == "supply_output_on":
+            self._enable_ch1_for(args["arguments"])
         self._begin(f"{name} cancelled at {hold_at!r}", safe=name == "bench_safe")
         self.step.armed_on = (
             name == "bench_armed_call" and args["tool"] == "supply_output_on"
@@ -7884,7 +7918,7 @@ def _on_then_set_live(
     oracle's problems with its step and CH1's deadline then."""
     bench.oracle.approval = _prompted
     bench._begin("supply_configure CH1")
-    configure = {"channels": {"CH1": SETPOINTS_1V}}
+    configure = {"channels": {"CH1": SETPOINTS_1V | {"enabled": True}}}
     result = bench._call("supply_configure", configure)
     assert not result.is_error, result.content
     bench._end_step()
@@ -8014,7 +8048,10 @@ def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
     try:
         bench.oracle.approval = _prompted
         for name, args in (
-            ("supply_configure", {"channels": {"CH1": SETPOINTS_1V}}),
+            (
+                "supply_configure",
+                {"channels": {"CH1": SETPOINTS_1V | {"enabled": True}}},
+            ),
             (
                 "supply_output_on",
                 {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 60},
@@ -8061,7 +8098,10 @@ def test_a_refused_no_timer_turn_on_leaves_the_timer_alone(monkeypatch, machine)
         bench.oracle.approval = _prompted
         on = {"channels": ["CH1"], "expect": {"CH1": SETPOINTS_1V}, "timer_s": 600}
         for name, args in (
-            ("supply_configure", {"channels": {"CH1": SETPOINTS_1V}}),
+            (
+                "supply_configure",
+                {"channels": {"CH1": SETPOINTS_1V | {"enabled": True}}},
+            ),
             ("supply_output_on", on),
             ("supply_output_off", {}),
         ):
@@ -10072,7 +10112,9 @@ def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
         bench._end_step()
         assert bench.sim.channels["CH1"].amps == 0.1
         # Keep voltage inside the grant so only current causes the refusal.
-        bench.configure({"channels": {"I1+I2": {"volts": 0, "amps": 0.2}}})
+        bench.configure(
+            {"channels": {"I1+I2": {"volts": 0, "amps": 0.2, "enabled": True}}}
+        )
         bench._end_step()
         assert _would_run(bench, "armed_combined_on_from_preview")
         assert bench.sim.channels["CH1"].volts == 0
@@ -10081,7 +10123,7 @@ def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
         assert bench.sim.channels["CH1"].enabled and not bench.sim.live()
         assert any(
             tool == "bench_armed_call"
-            and "I1+I2 is left enabled with the master off" in text
+            and "the arming grant doesn't cover this call" in text
             for tool, text in bench.step.refused
         )
         bench._end_step()
