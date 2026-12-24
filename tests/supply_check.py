@@ -49,8 +49,9 @@ The rules:
 - **S4** On a connection, nothing but ``*IDN?`` goes out before this supply has answered
   it. After a lost reply only ``*IDN?``, the clear, an OFF and ``:OUTPut? CHn`` go out,
   inside a stop, until a stop has read every output off. A pulled cable isn't a lost
-  reply: the next call opens a new connection. A new service knows nothing of one that
-  the last service lost.
+  reply: the next call opens a new connection. A new service isn't bound by a
+  reply that the last one lost: it knows nothing of it, and it asks who the supply is
+  before anything else.
 - **S5** Only the commands listed below go out, a number only as a plain decimal, and
   each names its output, since one that doesn't acts on whichever is selected. The supply
   refuses none, and then holds exactly the number sent. A setpoint goes out only as asked

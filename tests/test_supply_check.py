@@ -70,6 +70,9 @@ class Story:
             self.port = SimKernelPort(self.sim, clock=clock, sleep=sleep)
             self.log.note("open")
             self.log._watch_port(self.port)
+        elif step == "a new service":
+            self.log.note("start")
+            self.step(LIMITS)
         elif step == "clear":
             self.port.clear()
         elif step in ("safe", "stopped", "tick"):
@@ -127,6 +130,13 @@ class Story:
         asked = {} if only is None else {"channels": only}
         self.call(tool, *steps, route="safe", says=says, asked=asked)
 
+    def follow(self, *steps):
+        """A status that takes these steps, and then a call for each list of steps."""
+        self.call("status", *[step for step in steps if not isinstance(step, list)])
+        for own in steps:
+            if isinstance(own, list):
+                self.call("status", *own)
+
     def wait(self, *steps):
         """Past the minute, and the slack."""
         for step in (*steps, "a minute", "a minute", "tick"):
@@ -180,7 +190,9 @@ WIDER = ch1(volts=9)
 NOT_SENT = ":OUTPut ON", ":OUTPut:STATe CH1,ON", f"{VOLTS}5E0", f"{VOLTS}+5", "*TRG"
 NOT_SENT += ":SOURce1:VOLTage:PROTection:CLEar", ":OUTPut:OVP CH1,OFF", ":TIMEr OFF"
 NOT_SENT += ":VOLTage?", ":TRIGger:OUT? D0", OFF, f"{VOLTS}4"
-# Each rule, what the check says of it, and what breaks it.
+# What a new service begins with, and an ordinary call of its own.
+BEGINS = ["open", "*IDN?", *EVERY], ["*OPT?", STATE, ":SYSTem:ERRor?", ":SYSTem:LOCal"]
+# Each rule, what the check says of it, and what breaks it. With no rule nothing does.
 BROKEN = [
     ("S1", "unapproved", lambda s: s.call("output_on", *READY, ON, route="prompt")),
     ("S1", "unapproved", lambda s: s.turn_on(route="arming")),
@@ -271,6 +283,8 @@ BROKEN = [
     ("S4", "before this supply", lambda s: s.stop("*IDN?", "clear", OFF)),
     ("S4", "after a lost reply", lambda s: s.call("status", *AGAIN)),
     ("S4", "after a lost reply", lambda s: s.stop(*AGAIN, OFF, ":SYSTem:ERRor?")),
+    ("S4", "after a lost reply", lambda s: s.follow(STATE, "lost", *BEGINS)),
+    (None, "", lambda s: s.follow(STATE, "lost", "a new service", *BEGINS)),
     (
         "S4",
         "after a lost reply",
@@ -436,7 +450,10 @@ def test_each_rule_finds_what_breaks_it(rule, says, breaks):
     story = Story()
     breaks(story)
     found = story.log.check()
-    assert any(one.startswith(f"{rule}: ") and says in one for one in found), found
+    if rule is None:
+        assert not found
+    else:
+        assert any(one.startswith(f"{rule}: ") and says in one for one in found), found
 
 
 # For an excuse: the call, what it asks, what somebody at the panel then changes, and what
