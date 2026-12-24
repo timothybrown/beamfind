@@ -861,7 +861,8 @@ async def test_arm_identifies_units_before_granting(
             if takes_s:
                 asked = {"envelope": CH1_GRANT, "minutes": 10, "label": "x"}
                 late = await c.call_tool("bench_arm", asked)
-                assert late.is_error and "waited over 15 s while identifying supply" in text(late)
+                assert late.is_error
+                assert "waited over 15 s while identifying supply" in text(late)
                 assert built.arming.active(session.token) is None
                 return
             grant = await arm(c)
