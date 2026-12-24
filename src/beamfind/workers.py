@@ -152,6 +152,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum, auto
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
@@ -1666,15 +1667,10 @@ class SequenceContext:
 
         A manual's page counts too, for the identity query before anyone has answered it
         and for a model that nobody has confirmed (``InstrumentWorker.unconfirmed``)."""
-        worker, identity = self._worker, entry_id == IDN_ENTRY
-        if worker.unconfirmed or (identity and self.unit.identity is None):
-            why = worker._catalog.unverified(
-                form, text, self.unit.profile, any_profile=identity, manual=True
-            )
-            if why is not None:
-                raise Refused(why)
-            return
-        reason = self._worker._catalog.unverified(
+        first = entry_id == IDN_ENTRY and self.unit.identity is None
+        manual = first or self._worker.unconfirmed
+        unverified = partial(self._worker._catalog.unverified, manual=manual)
+        reason = unverified(
             form, text, self.unit.profile, any_profile=entry_id == IDN_ENTRY
         )
         if reason is not None:
