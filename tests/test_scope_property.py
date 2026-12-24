@@ -2130,8 +2130,8 @@ class ScopeBench(RuleBasedStateMachine):
             if given := found.get("arguments"):
                 if meanwhile is not None:
                     meanwhile(self.dp800_sim)
-                self._dp800_timed(timer_s)
                 self._dp800_call("dp800_output_on", **given)
+                self._dp800_timed(timer_s)
                 return
             if "reads on" in found.get("blocked", ""):
                 self._dp800_call("dp800_output_off")
@@ -2192,8 +2192,10 @@ class ScopeBench(RuleBasedStateMachine):
             self._dp800_live(channel, change, asked[1])
 
     def _dp800_raise(self, data):
-        # Back up to what the bench file began with.
+        # Back up to what the bench file began with, from lower than that.
         policy = self.app.drivers["dp800"].policy
+        if policy("CH2")["volts"] == DP800_RAISE["CH2"]["volts"]:
+            self._dp800_call("dp800_limits_lower", limits={"CH2": {"volts": 10}})
         before = {channel: dict(policy(channel)) for channel in DP800_HELD}
         after = {channel: old | DP800_RAISE[channel] for channel, old in before.items()}
         status = self._dp800_call("dp800_status", after=after)
@@ -2246,11 +2248,12 @@ class ScopeBench(RuleBasedStateMachine):
             self._dp800_call("bench_safe")  # a stop alone brings back one set aside
 
     def _dp800_mains(self, data):
-        # Switched off and on again. One call finds it gone.
+        # Switched off and on again. One call finds it gone. Its sync is on from then.
         self.dp800_sim.switch_off()
         self._dp800_call("dp800_status")
         self.dp800_sim.switch_on()
         self._dp800_set_up()
+        self.dp800_sim.panel_set_pair(sync=True)
 
 
 class ScopeNoTrouble(ScopeBench):
