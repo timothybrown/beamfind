@@ -10,7 +10,6 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import replace
 from decimal import Decimal
-from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import Any, ClassVar
@@ -36,13 +35,14 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limit_changes import (
+    CheckedRaise,
     FailedRaise,
-    LimitsChange,
     Policies,
     complete_policies,
+    lower_limits,
     lower_policies,
-    prepare_limits,
-    yield_to_turn_off,
+    raise_limits,
+    settled,
 )
 from beamfind.limits import NONE, ChannelPolicy, LimitsError, classify
 from beamfind.output import readings as output_readings
@@ -102,7 +102,6 @@ from beamfind.supply.voltage import voltage_line, voltage_unread
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
 from beamfind.words import listed
 from beamfind.workers import (
-    Cancelled,
     Refused,
     SequenceContext,
     TurnOffFirst,
@@ -973,11 +972,7 @@ class SupplyDriver(SupplyHooks, Driver):
             deadline_s=READ_S,
             **{"writes": True, **how},
         )
-        if isinstance(result, FailedRaise):
-            for note in result.notes:
-                result.error.add_note(note)
-            raise result.error
-        return result
+        return settled(result)
 
     @tool(
         name="output_on",
@@ -1098,44 +1093,6 @@ class SupplyDriver(SupplyHooks, Driver):
             raise ToolError(f"Not the limits of a raise. {why}.")
         return change_line(self.unit.name, before, proposed)
 
-    def _prepare(
-        self, call: CallContext, kind: str, before: Policies, after: Policies
-    ) -> LimitsChange:
-        """The change to the bench file. A file leaves out what has a default, and the
-        frame compares the tables as the file has them, so it gets no more than that."""
-        unit, spelled = self.unit.name, {}
-        for output, new in after.items():
-            old = before[output]
-            changed = {field: v for field, v in new.items() if v != old[field]}
-            spelled[output] = self.unit.limits[output] | changed
-        change = change_line(unit, before, after)
-        pending = prepare_limits(call, unit, kind, before, spelled, change)
-        return replace(pending, after=after)
-
-    def _publish(
-        self,
-        ctx: SequenceContext,
-        call: CallContext,
-        pending: LimitsChange,
-        op_id: str,
-        settle: Callable[[str, dict], None],
-        revoke: str | None,
-    ) -> SupplyLimitsResult:
-        """Write the change and put it in force, and settle its outcome either way."""
-        outcome, status = {"file": "unchanged"}, "unknown"
-        try:
-            result = pending.publish(
-                ctx, call, op_id, outcome, revoke=revoke, result=SupplyLimitsResult
-            )
-            status = "done"
-            return result
-        except (Cancelled, ToolError) as e:
-            status = "failed" if outcome["file"] == "unchanged" else "unknown"
-            outcome["reason"] = str(e)
-            raise
-        finally:
-            settle(status, outcome)
-
     def _check_lower(self, ctx: SequenceContext, after: Policies) -> None:
         """Off, the next turn-on sets its shutoffs. Not off, an output has to fit already,
         and so do those the bench file asks for, since a lower sets nothing."""
@@ -1161,19 +1118,13 @@ class SupplyDriver(SupplyHooks, Driver):
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
     ) -> SupplyLimitsResult:
-        # Keep the disk work and yields in GeneratorDriver._lower's order.
-        yield_to_turn_off(ctx)
-        call.app.check_writable_bench()
-        before, after = lower_policies(self, args.limits, LIMITS_WORDS)
-        with self._reading(ctx, "limits change"):
-            self._check_lower(ctx, after)
-        yield_to_turn_off(ctx)
-        pending = self._prepare(call, "limits_lower", before, after)
-        yield_to_turn_off(ctx)
-        ctx.check_cancelled()
-        op_id = ctx.record_change("limits_lower", pending.record())
-        settle = partial(ctx.record_outcome, op_id)
-        return self._publish(ctx, call, pending, op_id, settle, "limits lowered")
+        def read() -> tuple[Policies, Policies, str]:
+            before, after = lower_policies(self, args.limits, LIMITS_WORDS)
+            with self._reading(ctx, "limits change"):
+                self._check_lower(ctx, after)
+            return before, after, change_line(self.unit.name, before, after)
+
+        return lower_limits(ctx, call, read, result=SupplyLimitsResult)
 
     @tool(
         name="limits_lower", title="Lower the supply's limits", effect=Effect.CONFIGURE
@@ -1196,52 +1147,40 @@ class SupplyDriver(SupplyHooks, Driver):
     def _raise(
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> SupplyLimitsResult | FailedRaise:
-        # Follow GeneratorDriver._raise, without its impedance change checks.
-        app, unit = call.app, self.unit.name
-        yield_to_turn_off(ctx)
-        app.check_writable_bench()
-        before = complete_policies(self, args.before, LIMITS_WORDS)
-        after = complete_policies(self, args.after, LIMITS_WORDS)
-        app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
-        yield_to_turn_off(ctx)
-        pending = self._prepare(call, "limits_raise", before, after)
-        if args.change != pending.change:
-            raise ToolError(
-                f"Copy the change line exactly from {unit}_status. Expected"
-                f" {pending.change}"
-            )
-        identity = ctx.unit.identity
+        unit, identity = self.unit.name, ctx.unit.identity
 
-        def recheck() -> str | None:
-            with self._reading(ctx, "limits change"):
-                same = self.identify(ctx) == identity
-            if same and before == {o: self.policy(o) for o in before}:
-                return None
-            return (
-                "The supply or its limits changed while Beamfind was checking. Read"
-                f" {unit}_status with the proposed limits again."
-            )
+        def check(before: Policies, after: Policies) -> CheckedRaise:
+            change = change_line(unit, before, after)
+            if args.change != change:
+                raise ToolError(
+                    f"Copy the change line exactly from {unit}_status. Expected {change}"
+                )
 
-        notes = [
-            f"This raise cleared the notice '{line}'. Beamfind recorded the new limits"
-            " as its own."
-            for line in app.hand_raised.get(unit, ())
-        ]
-        touched = [
-            t[o] for o in after if before[o] != after[o] for t in (before, after)
-        ]
-        if any(new["supply_volts_cap"] or new["supply_amps_cap"] for new in touched):
-            notes.append(
+            def recheck() -> str | None:
+                with self._reading(ctx, "limits change"):
+                    same = self.identify(ctx) == identity
+                if same and before == {o: self.policy(o) for o in before}:
+                    return None
+                return (
+                    "The supply or its limits changed while Beamfind was checking. Read"
+                    f" {unit}_status with the proposed limits again."
+                )
+
+            return CheckedRaise(change, recheck)
+
+        tables = args.before, args.after
+        result = raise_limits(
+            self, ctx, call, tables, LIMITS_WORDS, check, result=SupplyLimitsResult
+        )
+        if isinstance(result, FailedRaise):
+            return result
+        both = result.before, result.after
+        raised = [t[o] for o in both[0] if both[0][o] != both[1][o] for t in both]
+        if any(t["supply_volts_cap"] or t["supply_amps_cap"] for t in raised):
+            ctx.note(
                 "A shutoff that's already on at the supply stays as it is. To raise one"
                 f" there: press {self.local_key}, select the output, press OVP or OCP."
             )
-        yield_to_turn_off(ctx)
-        op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
-        try:
-            result = self._publish(ctx, call, pending, op_id, ctx.set_outcome, None)
-        except ToolError as e:
-            return FailedRaise(e)
-        result.notes = notes
         return result
 
     @tool(

@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from math import floor, isfinite
 from pathlib import Path
 from types import MappingProxyType
@@ -32,12 +33,14 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limit_changes import (
+    CheckedRaise,
     FailedRaise,
     Policies,
     complete_policies,
+    lower_limits,
     lower_policies,
-    prepare_limits,
-    yield_to_turn_off,
+    raise_limits,
+    settled,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.load.approval import (
@@ -127,7 +130,6 @@ from beamfind.workers import (
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     TURN_OFF_FALLBACK,
-    Cancelled,
     Health,
     Refused,
     SequenceContext,
@@ -2199,11 +2201,7 @@ class LoadDriver(LoadHooks, Driver):
             writes=True,
             deadline_s=30,
         )
-        if isinstance(result, FailedRaise):
-            for note in result.notes:
-                result.error.add_note(note)
-            raise result.error
-        return result
+        return settled(result)
 
     # Limits changes
 
@@ -2252,43 +2250,21 @@ class LoadDriver(LoadHooks, Driver):
                 next_step=f"Turn the input off with {unit}_input_off first.",
             )
 
+    def _note_limits(self, ctx: SequenceContext) -> None:
+        ctx.note(f"Limits in force for {self.unit.name} {self.limit_lines()[0]}.")
+
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
     ) -> LoadLimitsResult:
-        # Keep the disk work and yields in GeneratorDriver._lower's order.
-        yield_to_turn_off(ctx)
-        call.app.check_writable_bench()
-        self._check_limits_access(ctx)
-        unit = self.unit.name
-        before, after = self._lower_policies(args.limits)
-        change = self._change_line(before, after)
-        self._check_lower(ctx, after[INPUT])
-        yield_to_turn_off(ctx)
-        pending = prepare_limits(call, unit, "limits_lower", before, after, change)
-        yield_to_turn_off(ctx)
-        op_id = ctx.record_change("limits_lower", pending.record())
-        outcome = {"file": "unchanged"}
-        status = "unknown"
-        try:
-            ctx.check_cancelled()
-            result = pending.publish(
-                ctx,
-                call,
-                op_id,
-                outcome,
-                revoke="limits lowered",
-                result=LoadLimitsResult,
-            )
-            status = "done"
-            return result
-        except (Cancelled, ToolError) as e:
-            if outcome["file"] == "unchanged":
-                status = "failed"
-            outcome["reason"] = str(e)
-            ctx.note(f"Limits in force for {unit} {self.limit_lines()[0]}.")
-            raise
-        finally:
-            ctx.record_outcome(op_id, status, outcome)
+        def read() -> tuple[Policies, Policies, str]:
+            self._check_limits_access(ctx)
+            before, after = self._lower_policies(args.limits)
+            change = self._change_line(before, after)
+            self._check_lower(ctx, after[INPUT])
+            return before, after, change
+
+        failed = partial(self._note_limits, ctx)
+        return lower_limits(ctx, call, read, result=LoadLimitsResult, failed=failed)
 
     @tool(name="limits_lower", title="Lower the load's limits", effect=Effect.CONFIGURE)
     async def limits_lower(
@@ -2338,59 +2314,42 @@ class LoadDriver(LoadHooks, Driver):
     def _raise(
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> LoadLimitsResult | FailedRaise:
-        # Follow GeneratorDriver._raise, without its impedance change checks.
-        app, unit = call.app, self.unit.name
-        yield_to_turn_off(ctx)
-        app.check_writable_bench()
+        unit, identity = self.unit.name, ctx.unit.identity
+
+        def check(before: Policies, after: Policies) -> CheckedRaise:
+            change = self._change_line(before, after)
+            if args.change != change:
+                raise ToolError(
+                    f"Copy the change line exactly from {unit}_status. Expected {change}"
+                )
+
+            def recheck() -> str | None:
+                if not self._recheck_identity(ctx, identity):
+                    return (
+                        "The load's identity changed or is uncertain."
+                        f" Read {unit}_status with the proposed limits again."
+                    )
+                if before != {INPUT: self.policy(INPUT)}:
+                    return (
+                        f"Current limits for {unit} {self.limit_lines()[0]}."
+                        " The limits changed while Beamfind was checking this call."
+                        f" Read {unit}_status with the proposed limits again."
+                    )
+                return None
+
+            return CheckedRaise(change, recheck)
+
         self._check_limits_access(ctx)
-        before = complete_policies(self, args.before, LIMITS_WORDS)
-        after = complete_policies(self, args.after, LIMITS_WORDS)
-        app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
-        identity = ctx.unit.identity
-        change = self._change_line(before, after)
-        if args.change != change:
-            raise ToolError(
-                f"Copy the change line exactly from {unit}_status. Expected {change}"
-            )
-        yield_to_turn_off(ctx)
-        pending = prepare_limits(call, unit, "limits_raise", before, after, change)
-
-        def recheck() -> str | None:
-            if not self._recheck_identity(ctx, identity):
-                return (
-                    "The load's identity changed or is uncertain."
-                    f" Read {unit}_status with the proposed limits again."
-                )
-            if before != {INPUT: self.policy(INPUT)}:
-                return (
-                    f"Current limits for {unit} {self.limit_lines()[0]}."
-                    " The limits changed while Beamfind was checking this call."
-                    f" Read {unit}_status with the proposed limits again."
-                )
-            return None
-
-        cleared = tuple(app.hand_raised.get(unit, ()))
-        yield_to_turn_off(ctx)
-        op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
-        outcome = {"file": "unchanged"}
-        try:
-            result = pending.publish(
-                ctx, call, op_id, outcome, revoke=None, result=LoadLimitsResult
-            )
-        except ToolError as e:
-            outcome["reason"] = str(e)
-            ctx.set_outcome(
-                "failed" if outcome["file"] == "unchanged" else "unknown", outcome
-            )
-            ctx.note(f"Limits in force for {unit} {self.limit_lines()[0]}.")
-            return FailedRaise(e)
-        ctx.set_outcome("done", outcome)
-        for line in cleared:
-            ctx.note(
-                f"This raise cleared the notice '{line}'. "
-                "Beamfind recorded the new limits as its own."
-            )
-        return result
+        return raise_limits(
+            self,
+            ctx,
+            call,
+            (args.before, args.after),
+            LIMITS_WORDS,
+            check,
+            result=LoadLimitsResult,
+            failed=partial(self._note_limits, ctx),
+        )
 
     @tool(
         name="limits_raise",
@@ -2416,8 +2375,4 @@ class LoadDriver(LoadHooks, Driver):
             writes=True,
             deadline_s=30,
         )
-        if isinstance(result, FailedRaise):
-            for note in result.notes:
-                result.error.add_note(note)
-            raise result.error
-        return result
+        return settled(result)

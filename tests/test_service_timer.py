@@ -124,6 +124,24 @@ def test_an_unsaved_end_record_says_what_a_restart_may_do(tmp_path):
     )
 
 
+def test_a_slow_write_never_leaves_an_older_end_record(tmp_path):
+    # CH2 is read off, and its end written, while CH1's is still on its way to the disk.
+    written = []
+
+    def slow(path, value):
+        if not written:
+            written.append("begun")
+            book.verified_off("CH2", book.before_off("CH2"))
+            assert book.write_end_record() is None
+        written.append([end["channel"] for end in value["ended"]])
+
+    book = make_book(tmp_path, FakeClock(), channels=("CH1", "CH2"), write=slow)
+    turn_on(book, "op-1", 60, channels=("CH1", "CH2"))
+    book.verified_off("CH1", book.before_off("CH1"))
+    assert book.write_end_record() is None
+    assert written == ["begun", ["CH1", "CH2"], ["CH1"], ["CH1", "CH2"]]
+
+
 def test_an_unreadable_timer_keeps_the_instrument_busy(tmp_path):
     book = make_book(tmp_path, FakeClock())
     book.restore(None, why="can't read it")
