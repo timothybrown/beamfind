@@ -2115,6 +2115,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         cover = self._require_cover(ctx, channel, before.output, arming)
         current = self._live_start(ctx, channel, before)
         bound = self._covered_bound(channel, cover, current)
+        shown_before = self._shown_covered(ctx, channel, before, arming)
         order = self._live_order(current, changes, bound)
         if order is None:
             raise ToolError(
@@ -2141,7 +2142,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         )
         return ConfigureResult(
             channel=channel,
-            before=before.model_copy(update={"cover": cover.envelope}),
+            before=shown_before,
             after=self._shown_covered(ctx, channel, after, arming),
             side_effects=sorted(side_effects),
             unexpected=[],
