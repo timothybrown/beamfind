@@ -517,6 +517,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     models: ClassVar[tuple[ScopeModelRow, ...]]
     output_bearing = False
     quarantine_exit = "reenumeration"
+    no_class_requests = (
+        "no USBTMC clear or status-byte read is sent to a scope (one sent while the"
+        " MSO2024B was busy hung its USB link until a power cycle)"
+    )
 
     def __init__(
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
@@ -545,7 +549,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @classmethod
     def check_class(cls) -> None:
         """The class's rules for a family (``Driver.check_class``): no outputs;
-        capabilities given; never a status-byte poll; scope rows; each hook as the
+        capabilities given; never a class control request; scope rows; each hook as the
         class declares it; and the class's own methods left alone."""
         name = cls.__qualname__
         if cls.output_bearing is not False:
@@ -564,6 +568,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 f"{name}.stb_mode must be StbMode.NONE: polling the status byte"
                 " (READ_STB) is a class control request, which the class never"
                 " sends a scope"
+            )
+        if cls.no_class_requests is None:
+            raise TypeError(
+                f"{name}.no_class_requests must stay as the class declares it, or say why"
+                " in other words: a clear can hang a scope's USB link until a power cycle"
             )
         rows = [row for row in cls.models if not isinstance(row, ScopeModelRow)]
         if rows:

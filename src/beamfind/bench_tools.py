@@ -127,7 +127,7 @@ from beamfind.transports.discovery import DiscoveryError
 from beamfind.words import listed
 from beamfind.workers import (
     APPROVED_WAIT_S,
-    NEXT_STEPS,
+    NO_GRANT,
     Authority,
     Cancelled,
     Health,
@@ -1254,7 +1254,7 @@ def _safe_sequence(driver: Any) -> Callable[[SequenceContext], SafeReport]:
             report = driver.emergency_off(ctx)
         else:
             report = driver.make_safe(ctx)
-        ctx.if_link_fails(lambda: stopped_answering(report, ctx.unit))
+        ctx.if_link_fails(lambda: stopped_answering(report, ctx))
         return report
 
     return turn_off
@@ -1316,7 +1316,8 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
     elif isinstance(error, ToolError) and error.next_step:
         details["next step"] = error.next_step
     else:
-        details["next step"] = NEXT_STEPS[app.workers[name].state.health]
+        worker = app.workers[name]
+        details["next step"] = worker.next_step(worker.state.health)
     if error is not None:
         shown = set(fault.lines()) if isinstance(fault, TransportFault) else set()
         notes = [str(n) for n in getattr(error, "__notes__", ()) if str(n) not in shown]
@@ -1711,6 +1712,12 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
                 f"bench_arm: {unit} wasn't identified, so nothing was granted; {ENDED}"
             )
             raise
+        if app.workers[unit].unconfirmed:  # known now, and nothing more is asked of it
+            refused = Refused(
+                f"bench_arm refused: {NO_GRANT.format(unit)}. Nothing was granted, and"
+                f" {ENDED}"
+            )
+            raise _notes_first(refused, _connection_notes(app, generations))
     if call.authority.waited() >= APPROVED_WAIT_S:
         # As the worker refuses an approved call: an armed call could follow at once.
         refused = Refused(
@@ -1848,6 +1855,8 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
     if getattr(inner_args, "timer_s", None) == NO_TIMER:
         # Fix round 2 (Sol 1): before the tool runs, so nothing reaches the unit.
         raise Refused(f"{spec.name}: {NO_TIMER_UNDER_GRANT}")
+    if app.workers[spec.unit].unconfirmed:
+        raise Refused(NO_GRANT.format(spec.unit))
     session = call.session
     grant = app.arming.active(session.token)
     if grant is None:

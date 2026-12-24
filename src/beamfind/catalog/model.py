@@ -88,6 +88,19 @@ def _record_not_blank(record: str) -> str:
 # The bench run that verified a form's exact text. A blank one would read as
 # verified wherever a record's presence is checked.
 BenchRecord = Annotated[str, AfterValidator(_record_not_blank)]
+
+
+def _names_a_page(citation: str) -> str:
+    if not re.fullmatch(r"\S.* pp?\. \S.*", citation):
+        raise ValueError(
+            f"{citation!r} isn't a citation: name the manual and the page, such as"
+            " 'DP800 PG p. 2-63'"
+        )
+    return citation
+
+
+# The manual's page that a command was taken from.
+Citation = Annotated[str, AfterValidator(_names_a_page)]
 # A profile: one way a family's models speak, such as a meter's own command set or
 # its emulation of another model. The identified model's row names it (``profile``).
 PROFILE_NAME = re.compile(r"[a-z][a-z0-9_]*")
@@ -290,6 +303,14 @@ class Form(_Model):
     verified_by_profile: dict[str, dict[str, BenchRecord]] = Field(
         default_factory=dict, exclude_if=lambda records: not records
     )
+    # For a model whose commands come from its manual (``ModelRow.from_manual``): per
+    # profile, the page each command is on. A query is named by its exact text, and a
+    # set by what comes before its arguments, with each infix filled (``OUTPut1``, for
+    # on and off alike). It counts only until a bench report confirms the firmware, and
+    # beside either kind of bench record (``Catalog.unverified``).
+    manual_by_profile: dict[str, dict[str, Citation]] = Field(
+        default_factory=dict, exclude_if=lambda pages: not pages
+    )
     # Only the driver's sequences and the worker send it; why a direct command can't.
     internal: Reason | None = None
     refused: Reason | None = None  # nobody sends it, the driver included; why
@@ -354,15 +375,18 @@ class Form(_Model):
                 "a raw form takes exactly one argument, required:"
                 f' {{"name": "{RAW_ARGUMENT}", "type": "string", "max_len": N}}'
             )
+        if self.manual_by_profile:
+            raise ValueError(
+                "a raw form can't cite a manual: its text can hold any command"
+            )
         return self
 
     @model_validator(mode="after")
     def _check_profiles(self) -> Self:
-        """Each profile's records name texts this form renders: its wire as written,
-        each infix a number, then any arguments (the check compares exact text)."""
-        if not self.verified_by_profile:
-            return self
-        if self.verified_on_bench is not None:
+        """Each profile's records and citations name texts this form renders: its wire
+        as written, each infix a number, then any arguments (the check compares exact
+        text), which a set's citation leaves out."""
+        if self.verified_by_profile and self.verified_on_bench is not None:
             raise ValueError(
                 "give verified_on_bench or verified_by_profile, not both: a form is"
                 " verified for every profile or per profile"
@@ -373,21 +397,35 @@ class Form(_Model):
                 for part in re.split(r"(\{\w+\})", self.wire)
             )
         )
-        for profile, records in self.verified_by_profile.items():
-            if not PROFILE_NAME.fullmatch(profile):
-                raise ValueError(
-                    f"{profile!r} isn't a profile name: lower-case letters, digits"
-                    " and '_', starting with a letter"
-                )
-            for text in records:
-                if not _RENDERED.fullmatch(text) or not header.fullmatch(
-                    text.split(" ", 1)[0]
-                ):
+        for how, texts in (
+            ("verified", self.verified_by_profile),
+            ("cited", self.manual_by_profile),
+        ):
+            for profile, records in texts.items():
+                if not PROFILE_NAME.fullmatch(profile):
                     raise ValueError(
-                        f"{profile}'s verified text {text!r} isn't a rendering of"
-                        f" {self.wire}"
+                        f"{profile!r} isn't a profile name: lower-case letters, digits"
+                        " and '_', starting with a letter"
                     )
+                for text in records:
+                    if not _RENDERED.fullmatch(text) or not header.fullmatch(
+                        text.split(" ", 1)[0]
+                    ):
+                        raise ValueError(
+                            f"{profile}'s {how} text {text!r} isn't a rendering of"
+                            f" {self.wire}"
+                        )
+                    if how == "cited" and self.cited_as(text) != text:
+                        raise ValueError(
+                            f"{profile}'s cited text {text!r}: cite a set by what comes"
+                            f" before its arguments, {self.cited_as(text)!r}"
+                        )
         return self
+
+    def cited_as(self, text: str) -> str:
+        """What a citation calls ``text``, a rendering of this form: a query's exact
+        text, or a set's without its arguments."""
+        return text if self.wire.endswith("?") else text.split(" ", 1)[0]
 
     def _join(self, entry: Entry) -> None:
         ranges = dict(entry.infixes)
@@ -542,9 +580,10 @@ class Catalog(_Model):
                 raise ValueError(f"duplicate entry ID {entry.id!r}")
             by_id[entry.id] = entry
             for kind, form in _forms(entry):
-                # Headers aren't case-sensitive, so wires that differ only in case
-                # are the same command.
-                first = wires.setdefault((kind, form.wire.upper()), entry.id)
+                # Headers aren't case-sensitive, and a leading colon changes nothing,
+                # so wires that differ only in these are the same command.
+                same = form.wire.upper().removeprefix(":")
+                first = wires.setdefault((kind, same), entry.id)
                 if first != entry.id:
                     raise ValueError(
                         f"{first} and {entry.id} have the same {kind} wire {form.wire!r}"
@@ -555,9 +594,12 @@ class Catalog(_Model):
                             f"{entry.id}: refuse_when uses {predicate!r},"
                             " which isn't in predicates"
                         )
-                if form.verified_by_profile and not self.queries_require_verification:
+                if (
+                    form.verified_by_profile or form.manual_by_profile
+                ) and not self.queries_require_verification:
+                    how = "verified" if form.verified_by_profile else "cited"
                     raise ValueError(
-                        f"{entry.id}: the {kind} form {form.wire!r} is verified per"
+                        f"{entry.id}: the {kind} form {form.wire!r} is {how} per"
                         " profile, which only a catalog that sends only verified"
                         " queries checks: set queries_require_verification"
                     )
@@ -566,6 +608,7 @@ class Catalog(_Model):
                     and is_request(kind, form)
                     and form.verified_on_bench is None
                     and not form.verified_by_profile
+                    and not form.manual_by_profile
                 ):
                     raise ValueError(
                         f"{entry.id}: the set form {form.wire!r} answers, and the"
@@ -584,13 +627,14 @@ class Catalog(_Model):
 
         The wire may be in any case, such as Tek's capitals for the short form
         (``HORizontal:RECOrdlength?``): it is sent as written, and its upper case is
-        what is compared with the long form.
+        what is compared with the long form. One colon may lead it, as some manuals
+        print it; ``scpi.parse`` takes it as well.
         """
         for filled in _infix_samples(entry.infixes):
             header = WIRE_INFIX.sub(lambda m, f=filled: str(f[m[1]]), form.wire)
             if header.isascii():  # beyond ASCII, upper case can make ASCII: "ſ" → "S"
                 header = header.upper()
-            words = header.removesuffix("?").split(":")
+            words = header.removeprefix(":").removesuffix("?").split(":")
             if match_pattern(entry.pattern, words, long_only=True) != filled:
                 raise ValueError(
                     f"{entry.id}: the {kind} wire {form.wire!r} doesn't spell"
@@ -621,6 +665,7 @@ class Catalog(_Model):
         profile: str | None = None,
         *,
         any_profile: bool = False,
+        manual: bool = False,
     ) -> str | None:
         """Why this catalog doesn't send ``form`` (a query, or a set form that
         answers) as it stands, or None: where it sends only what the bench has
@@ -633,7 +678,22 @@ class Catalog(_Model):
         it isn't sent, unless ``any_profile`` (the identity query, or a preflight
         the worker repeats at send time): then any profile's record will do. With
         ``text`` None (command_search, the coverage matrix), any text verified on
-        the profile will do."""
+        the profile will do.
+
+        With ``manual``, the instrument's model is from its manual and nobody has
+        confirmed it, or its identity isn't known yet, and a manual's page counts too.
+        Once the profile is known, only that profile's own page or bench record does,
+        for sets as for queries: a record that names no profile was made on another
+        model."""
+        if manual:
+            if self.backing(form, text, profile) is not None:
+                return None
+            if profile is not None:
+                return (
+                    f"{form.wire if text is None else text} has no manual page or bench"
+                    f" record for the {profile} profile in {self.model}'s catalog, and"
+                    " nobody has confirmed this model and firmware on a bench"
+                )
         if not self.queries_require_verification:
             return None
         by_profile = form.verified_by_profile
@@ -661,6 +721,29 @@ class Catalog(_Model):
             f"{shown} isn't verified on the bench for {where}, and {self.model}'s"
             " catalog sends only verified queries and forms that answer"
         )
+
+    def backing(
+        self, form: Form, text: str | None = None, profile: str | None = None
+    ) -> str | None:
+        """What backs ``form`` on a model that nobody has confirmed: "bench", or
+        "manual, " and the page, or None. Only a record or page of ``profile`` counts,
+        or of any profile with None, and only for ``text``, or for any of the form's
+        texts with None."""
+
+        def found(texts: dict[str, dict[str, str]]) -> list[str]:
+            names = sorted(texts) if profile is None else [profile]
+            asked = None if text is None else {text, form.cited_as(text)}
+            return [
+                record
+                for name in names
+                for named, record in texts.get(name, {}).items()
+                if (asked is None or named in asked) and record.strip()
+            ]
+
+        if found(form.verified_by_profile):
+            return "bench"
+        pages = list(dict.fromkeys(found(form.manual_by_profile)))
+        return f"manual, {'; '.join(pages)}" if pages else None
 
 
 def _infix_samples(infixes: dict[str, tuple[int, int]]) -> list[dict[str, int]]:

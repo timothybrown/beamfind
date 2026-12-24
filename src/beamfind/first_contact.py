@@ -33,7 +33,6 @@ from beamfind.instruments.base import (
     ask_identity,
     declared_sequence,
 )
-from beamfind.scope.driver import ScopeDriver
 from beamfind.transports.base import (
     AmbiguousIO,
     ClearAttempt,
@@ -118,12 +117,12 @@ class AnswerRefused(ToolError):
 def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
     """Whether setup may ask through any of ``drivers``, as they'd all send the same:
     each declares the one sequence itself, over the same transport, and all of them or
-    none are scopes, which are barred from class requests."""
+    none are barred from class requests."""
     ways = [
         (
             declared_sequence(cls),
             cls.transport_to.__func__,
-            issubclass(cls, ScopeDriver),
+            cls.no_class_requests is None,
         )
         for cls in drivers
     ]
@@ -162,8 +161,8 @@ def first_contact(
 
     NothingSent, with nothing opened, for drivers that don't ask alike, a catalog that
     can't send the sequence, or a transport that shows it would send something else. A
-    scope's transport is barred from class requests before it opens, as the App bars a
-    scope's in the bench file."""
+    transport is barred from class requests before it opens if the driver says so, as the
+    App bars that of one in the bench file."""
     cls = drivers[0]
     sent = []
 
@@ -205,9 +204,12 @@ def first_contact(
         errors = None
         if sequence.error_list is not None:  # reading it removes what it holds
             errors = _question(catalog, sequence.error_list, Effect.CONFIGURE)
-        if issubclass(cls, ScopeDriver):
+        if cls.no_class_requests is not None:
             open_transport = _without_class_requests(
-                open_transport, cls.family_label, lambda name, error: None
+                open_transport,
+                cls.family_label,
+                lambda name, error: None,
+                cls.no_class_requests,
             )
         deadline = clock() + PREPARE_S  # for all of it, as a connection has
         transport = open_transport()
@@ -318,8 +320,8 @@ def _question(
     if form is None or form.effect > most or (identity and text != "*IDN?"):
         raise ToolError(f"Setup can't send {entry_id} as its catalog has it: {text!r}")
     checked = catalog.model_copy(update={"queries_require_verification": True})
-    # No profile is known before the identity.
-    if checked.unverified(form, text, any_profile=identity) is not None:
+    # No profile is known before the identity, whose query may come from a manual.
+    if checked.unverified(form, text, any_profile=identity, manual=identity):
         raise ToolError(f"Setup can't send {text}: the bench hasn't verified it.")
     return text, ReplyContract(form.reply, form.max_bytes, form.deadline_s)
 

@@ -265,6 +265,11 @@ trigger option (p. 2-142). Guess: without it the query is unknown and gets no re
 command that leaves the line out means the selected one, which isn't modelled, so it's
 refused. Not yet settled on the bench.
 
+Trigger outputs: a query tells whether each of D0 to D3 is on (DP800 PG p. 2-153). They
+need the same option as the inputs (p. 2-142), and the guesses about the query are the
+same. Setting one up over the link and what it drives (pp. 2-151 to 2-156) aren't
+modelled. Not yet settled on the bench.
+
 A trigger level that stays: an input can wait for a high or a low level (DP800 PG p.
 2-149). Guess: while the level is there it goes on acting, so an OFF is undone at once,
 or an ON is. Turning such an input on acts too. A wire with nothing on it counts as low,

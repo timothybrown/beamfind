@@ -189,11 +189,14 @@ def classify(
     kind: Kind,
     form: Form,
     profile: str | None = None,
+    manual: bool = False,
 ) -> tuple[Status, str | None, DirectTool | None]:
     """A form's status for command_search, why it isn't executable, and the
     direct-command tool that sends it if it is. A query verified per profile is
     judged on the unit's ``profile`` (any profile before one is known): executable
-    if any of its texts is verified there; the hit lists which."""
+    if any of its texts is verified there; the hit lists which. With ``manual``, on a
+    model that nobody has confirmed, a set needs evidence too, and a manual's page is
+    some (``Catalog.unverified``)."""
     for reason in (entry.refused, form.refused):
         if reason is not None:
             return "refused", reason, None
@@ -206,8 +209,10 @@ def classify(
             f"it is {form.effect.name}: {_no_tool(kind, form.effect)}",
             None,
         )
-    if kind == "query" and (
-        unverified := catalog.unverified(form, None, profile, any_profile=True)
+    if (kind == "query" or (manual and profile is not None)) and (
+        unverified := catalog.unverified(
+            form, None, profile, any_profile=True, manual=manual
+        )
     ):
         return "unverified", unverified, None
     return "executable", None, tool
@@ -220,6 +225,7 @@ def check_form(
     unit: str | None = None,
     *,
     profile: str | None = None,
+    manual: bool = False,
 ) -> None:
     """Refuse (ToolError) a parsed command that ``tool`` doesn't send: a refused or
     internal form (a raw form and a set form that answers always are), one of the
@@ -227,7 +233,7 @@ def check_form(
     unverified query where the catalog requires verification. A query verified per
     profile is judged by the exact text it renders to, on the unit's ``profile``;
     before one is known, on any profile, and the worker judges it again when it
-    sends it."""
+    sends it. ``manual`` is as for ``classify``."""
     entry, kind, form = parsed.entry, parsed.kind, parsed.form
 
     def refuse(reason: str) -> None:
@@ -257,22 +263,23 @@ def check_form(
             f"it is {form.effect.name}, and {tool} sends only {want_effect.name}"
             f" {want_kind} forms: {instead}"
         )
-    if kind == "query" and (
+    if (kind == "query" or (manual and profile is not None)) and (
         unverified := catalog.unverified(
             form,
             _rendered(parsed),
             profile,
             any_profile=profile is None or parsed.entry.id == IDN_ENTRY,
+            manual=manual,
         )
     ):
         refuse(unverified)
 
 
 def _rendered(parsed: ParsedCommand) -> str | None:
-    """The text a query verified per profile renders to, which its verification
+    """The text a form with evidence per profile renders to, which that evidence
     names; None for any other form, or one whose arguments render refuses (the
     caller's own render refuses it then)."""
-    if not parsed.form.verified_by_profile:
+    if not (parsed.form.verified_by_profile or parsed.form.manual_by_profile):
         return None
     try:
         return render(parsed.form, parsed.args)
@@ -283,8 +290,13 @@ def _rendered(parsed: ParsedCommand) -> str | None:
 def _refused_text(e: CommandRefused, unit: str) -> str:
     """A parser's or render's refusal as the unit's tools show it: the catalog's own
     reason with the unit's name (``for_unit``), anything else as it is, since it may
-    echo what was typed (Task 13b's fix round 3)."""
-    return for_unit(e.reason, unit) if e.catalog else e.reason
+    echo what was typed (Task 13b's fix round 3). With the arguments of an internal
+    form refused, that form's reason follows, so that whoever types ``OUTP OFF``
+    reads how to turn an output off."""
+    reason = for_unit(e.reason, unit) if e.catalog else e.reason
+    if e.internal is None:
+        return reason
+    return f"{reason}. No direct command sends it anyway: {for_unit(e.internal, unit)}"
 
 
 def _prepared(
@@ -294,6 +306,7 @@ def _prepared(
     text: str,
     driver: Driver,
     profile: str | None = None,
+    manual: bool = False,
 ) -> tuple[ParsedCommand, str]:
     """The command parsed with the unit's catalog, checked for ``tool`` (on the
     unit's identified ``profile``) and by the unit's driver (``check_parsed``: what
@@ -316,7 +329,7 @@ def _prepared(
     # argument first, before the general refusal hides the reason.
     if parsed.form.internal is not None and any(arg.safety for arg in parsed.form.args):
         driver.check_parsed(parsed)
-    check_form(tool, catalog, parsed, unit, profile=profile)
+    check_form(tool, catalog, parsed, unit, profile=profile, manual=manual)
     driver.check_parsed(parsed)
     try:
         sent = render(parsed.form, parsed.args)
@@ -421,6 +434,14 @@ class FormHit(BaseModel):
             "Where the bench verified a query per profile: each profile's exact"
             " texts that may be sent; only those go out, on the instrument's identified"
             " profile"
+        ),
+    )
+    backing: str | None = Field(
+        default=None,
+        exclude_if=lambda backing: backing is None,
+        description=(
+            "Only for a model whose commands come from its manual, until somebody has"
+            " confirmed them: bench, manual with the page, or none, which is never sent"
         ),
     )
 
@@ -580,6 +601,7 @@ def _hit(
     found: IndexEntry,
     unit: str,
     profile: str | None = None,
+    manual: bool = False,
 ) -> SearchHit:
     if entry is None:
         return SearchHit(
@@ -596,7 +618,7 @@ def _hit(
     for kind, form in (("set", entry.set), ("query", entry.query)):
         if form is None:
             continue
-        status, reason, tool = classify(catalog, entry, kind, form, profile)
+        status, reason, tool = classify(catalog, entry, kind, form, profile, manual)
         forms.append(
             FormHit(
                 kind=kind,
@@ -616,6 +638,9 @@ def _hit(
                     if form.verified_by_profile
                     else None
                 ),
+                backing=(catalog.backing(form, None, profile) or "none")
+                if manual
+                else None,
             )
         )
     return SearchHit(
@@ -660,9 +685,11 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
         )
     by_header = {entry.header: entry for entry in catalog.entries}
     descriptions = {header: entry.description for header, entry in by_header.items()}
-    profile = app.workers[unit].state.profile
+    worker = app.workers[unit]
+    profile = worker.state.profile
+    manual = worker.unconfirmed
     hits = [
-        _hit(catalog, by_header.get(found.header), found, unit, profile)
+        _hit(catalog, by_header.get(found.header), found, unit, profile, manual)
         for found in search_index(index, args.query, args.limit, descriptions)
     ]
     # The catalog's notes, once, with any hit that has forms from it (Task 13b).
@@ -814,6 +841,7 @@ async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
         args.command,
         app.drivers[unit],
         app.workers[unit].state.profile,
+        app.workers[unit].unconfirmed,
     )
     return await app.workers[unit].submit(
         _query_sequence(app.drivers[unit], unit, parsed, sent),
@@ -834,6 +862,7 @@ async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
         args.command,
         app.drivers[unit],
         app.workers[unit].state.profile,
+        app.workers[unit].unconfirmed,
     )
     return await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=False),
@@ -854,6 +883,7 @@ async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
         args.command,
         app.drivers[unit],
         app.workers[unit].state.profile,
+        app.workers[unit].unconfirmed,
     )
     result = await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=True),
