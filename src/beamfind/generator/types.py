@@ -2,14 +2,16 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictInt,
+    model_serializer,
     model_validator,
 )
 
@@ -55,6 +57,12 @@ class LimitsResult(ToolResult):
 
 class SignalChange(ToolInput):
     """Signal settings. Frequencies in Hz, times in seconds and phases in radians."""
+
+    @model_serializer(mode="wrap")
+    def _asked_for(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Only what was asked for: a preview hands this on, and the user has to find
+        the change in the approval prompt."""
+        return {name: v for name, v in handler(self).items() if v is not None}
 
     shape: str | None = Field(
         None, description="Waveform name, edit memory or user slot"

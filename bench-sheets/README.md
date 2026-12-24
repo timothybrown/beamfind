@@ -66,7 +66,7 @@ Then end the sheet, and send what you have.
 Send any other result, whether everything matched or not. **Beamfind and Claude send nothing: you do.**
 
 1. **Read the report that Claude shows you.** The issue will be public. Beamfind blanks the serial numbers it knows, and the lab machine's and account's names. It can't know what else is private, such as a person's name, your workplace, or the name of another computer. Ask Claude to leave out anything you'd rather not share.
-2. **Then ask for the link.** It opens the form on GitHub, filled in. Opening it already hands its text to GitHub, so read the report first. If Claude says that something didn't fit in the link, copy it from the chat into the field it names.
+2. **Then ask for the link.** It opens the form on GitHub, filled in. Opening it already hands its text to GitHub, so read the report first. Sign in to GitHub first, and if the form comes up empty, open the link again. If Claude says that something didn't fit in the link, copy it from the chat into the field it names.
 3. **Read the form once more, and send it.**
 
 The report includes the commands that Beamfind sent to your instrument. Of a reply it shows only a number or a short word, such as `ON`. For a model that nobody has confirmed yet, the commands are what confirms it.

@@ -663,7 +663,9 @@ class _Checker:
 
     def on_report(self, detail: dict) -> None:
         for channel, output in detail["outputs"].items():
-            if output == "off" and not self.read_off.get(channel, False):
+            if output in ("off", "last_read_off") and not self.read_off.get(
+                channel, False
+            ):
                 self.find(
                     "G6",
                     f"{detail['source']} reported {channel} off without reading it"

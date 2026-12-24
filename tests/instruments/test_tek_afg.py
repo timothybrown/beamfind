@@ -769,12 +769,17 @@ async def test_trigger_reports_off_only_after_readback(tmp_path, fault):
             reason = "-410" if fault == "instrument" else "error queue read failed"
             live._refused(result, reason)
 
-        expected = "unknown" if fault else "off"
-        [bench] = live._ok(await live._call(r, "bench_status"))["units"]
+        # Beamfind never locks this panel, so bench_status can't say it's off now.
+        expected = "unknown" if fault else "last_read_off"
+        report = live._ok(await live._call(r, "bench_status"))
+        [bench] = report["units"]
         assert bench["outputs"][r.channel] == expected
         assert bench["snapshot"]["channels"][r.channel]["live"] == expected
+        said = f"wave's panel could be used after its last reading: {r.channel} read"
+        assert any(said in n for n in report["notices"]) is (fault is None)
         status = live._ok(await live._call(r, "wave_status"))
-        assert status["channels"][r.channel]["output"] == expected
+        now = "unknown" if fault else "off"
+        assert status["channels"][r.channel]["output"] == now
         assert pending == ["unknown"]
 
 

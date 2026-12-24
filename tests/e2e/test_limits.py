@@ -24,8 +24,8 @@ from beamfind.bridge import RESTARTED_CALL
 
 from .conftest import Bridges, Daemon, assert_no_token, sim_state
 from .test_restart import (
-    ALL_OFF,
     ENERGY,
+    LAST_OFF,
     MODERN,
     PHYSICAL,
     TEST_S,
@@ -115,11 +115,11 @@ async def killed_in(client, tool: str, arguments: dict, first: Daemon, state) ->
 
 def check_after(report: dict, limits: dict, intent: dict) -> None:
     """bench_status after the restart: ``limits`` in force with none noticed as
-    raised by hand, every output read off, and the intent still unfinished."""
+    raised by hand, every output last read off, and the intent still unfinished."""
     unit = supply(report)
     assert unit["limits"] == limits
     assert not [n for n in unit["notices"] if "by hand" in n]
-    assert unit["outputs"] == ALL_OFF
+    assert unit["outputs"] == LAST_OFF
     [incomplete] = report["incomplete"]
     assert (incomplete["op_id"], incomplete["tool"]) == (
         intent["op_id"],

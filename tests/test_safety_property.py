@@ -4913,7 +4913,7 @@ class Bench(RuleBasedStateMachine):
         units = (result.structured_content or {})["units"]
         [unit] = [u for u in units if u["name"] == UNIT]
         reported = unit["outputs"].get(self.holder)
-        assert reported in ("off", "unknown"), (
+        assert reported in ("off", "last_read_off", "unknown"), (
             f"after a clear dropped {self.holder}, bench_status reports it {reported!r}"
         )
 

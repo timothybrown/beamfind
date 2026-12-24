@@ -20,8 +20,10 @@ What else the bench showed that this relies on:
 So lines that aren't a reply are set aside, never returned, for the family to take
 with ``take_unsolicited``: every line ``send`` empties from the port, and, while the
 stream filter is on, every line within a reply that the family's ``stream_line``
-test matches. A meter with echo on repeats each line before its reply; with
-``echo`` set, ``receive`` drops that repeat.
+test matches. A meter with echo on sends back every byte as it arrives, so Ctrl-C
+gives its own byte and then ``=>`` on one line, and each line comes back before its
+reply (bench, 2026-12-24). The clear sets ``echo`` by that, and ``receive`` drops the
+repeat of each line.
 
 Reads follow pyserial's rules: ``read(n)`` returns once n bytes have come, or with
 what came before ``timeout``. pyserial itself is imported only by
@@ -296,7 +298,8 @@ class SerialTransport(Transport):
     family starts it again where a stream may have restarted (a recall, a
     re-identification). While it's on, the family sends no reading query, so a
     reading that ``stream_line`` matches is never a reply. ``echo`` is off at each
-    open(), and the family sets it once it sees the meter repeat a line.
+    open(). A clear sets it once the meter repeats the clear byte, and the family once
+    it sees the meter repeat a line.
 
     ``prompt_dialect`` says whether lines get prompts. Its clear is the clear byte
     (Ctrl-C), named ``clear_text`` in the audit log and given ``clear_budget_s``;
@@ -393,7 +396,7 @@ class SerialTransport(Transport):
         self._partial_drained = False
         self.opened_with = None
         self.just_cleared = False
-        # A new connection starts clean: the family detects echo and any stream anew.
+        # A new connection starts clean: echo and any stream are detected anew.
         self.echo = False
         self._filtering = True
         self._unsolicited.clear()
@@ -680,10 +683,16 @@ class SerialTransport(Transport):
     def _await_ready(
         self, port: SerialPort, deadline: float, instead: list[bytes] | None = None
     ) -> bool:
-        """Read lines until one is exactly ``=>``. Those before it are dropped, or go
-        in ``instead``."""
+        """Just after the clear byte went: read lines until one is exactly ``=>``, or
+        that byte and then ``=>``, as a meter with echo on answers it (bench,
+        2026-12-24). That sets ``echo``. The lines before it are dropped, or
+        go in ``instead``."""
+        clear_byte = self.settings.framing.clear_byte
+        assert clear_byte is not None
         while (line := self._next_line(port, deadline)) is not None:
-            if line == _READY:
+            if line in (_READY, clear_byte + _READY):
+                if line != _READY:  # a plain => doesn't show that echo is off
+                    self.echo = True
                 return True
             if instead is not None:
                 instead.append(line)

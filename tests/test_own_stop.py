@@ -30,6 +30,7 @@ STOPS = {
     "load": "load_input_off",
 }
 OFF = {"supply": "OUTPUT OFF", "afg": "OUTPut1 OFF", "load": "INP 0"}
+OFF_CH1 = "CHANNEL:OUTPUT OFF"  # the supply's, with CH1 selected
 each_class = pytest.mark.parametrize("name", STOPS)
 
 
@@ -269,6 +270,43 @@ async def test_a_stop_tries_once_more_when_the_link_comes_back(bench, name):
     result = await bench.call(STOPS[name], **asked)
     assert outputs(result) == {"off"} and len(tries) == 3
     assert "on a new connection, so every grant for it has ended" in text(result)
+
+
+@pytest.mark.parametrize(
+    ("last", "covers_all"), [(None, False), ("SYSTEM:REMOTE", True), (OFF_CH1, True)]
+)
+async def test_a_stop_of_one_output_that_loses_its_link_covers_them_all(
+    bench, last, covers_all
+):
+    """The link goes after ``last``, the stop's latest command by then, and is back at
+    once, so the worker opens it again within the call. If nothing of the stop had
+    gone out, the cable may have been out long before, and it stays as asked."""
+    sim = bench.sims["supply"]
+    sim.panel_enable("CH2", True)
+    await turn_on_at_the_panel(bench, "supply")
+    assert sim.live() == {"CH1", "CH2"}
+    transport = bench.app.workers["supply"]._transport
+    send = transport.send
+
+    def replug():
+        sim.gone = True
+        sim.gone = False
+
+    def sending(message, deadline):
+        send(message, deadline)
+        if message.strip() == last:
+            replug()
+
+    transport.send = sending  # the next connection's is its own
+    if last is None:
+        replug()
+    result = await bench.call("supply_output_off", channels=["CH1"])
+    assert not result.is_error, text(result)
+    assert sim.live() == (set() if covers_all else {"CH2"})
+    said = text(result) + str(result.structured_content["notes"])
+    assert ("covered every output, not only CH1" in said) is covers_all, said
+    assert "Every grant for it has ended" in said or not covers_all
+    assert ("CH2 is still on" in said) is not covers_all, said
 
 
 async def test_a_stop_goes_on_if_its_caller_leaves(bench):

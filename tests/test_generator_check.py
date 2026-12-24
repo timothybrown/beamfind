@@ -689,12 +689,13 @@ def test_g6_off_reported_after_a_write_since_the_read():
     story.call("afg_configure")
     story.set("SOURce1:FREQuency:FIXed 3000")
     story.end()
-    story.see("report", source="bench_status", outputs={"CH1": "off"})
+    for said in ("off", "last_read_off"):
+        story.see("report", source="bench_status", outputs={"CH1": said})
     found = (
         "G6: bench_status reported CH1 off without reading it off on this"
         " connection since the last write to it"
     )
-    assert story.findings() == [found]
+    assert story.findings() == [found] * 2
 
 
 def test_g7_a_lower_that_loosens():
