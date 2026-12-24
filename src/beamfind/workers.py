@@ -3311,7 +3311,8 @@ class InstrumentWorker:
         )
         if not needed:
             return
-        ctx.deadline = self._clock() + PREPARE_S
+        if not ctx._escalated:  # which goes on within the stop's own time
+            ctx.deadline = self._clock() + PREPARE_S
         ctx._window = None
         if self._transport is None:
             ctx._stage = "open"
@@ -3349,7 +3350,8 @@ class InstrumentWorker:
             connect = connect and self._accepted_by_user and not self._unattended(item)
             if connect and not self._on_connect_done:
                 self._connect(item, ctx)
-        ctx.deadline = self._clock() + item.deadline_s
+        if not ctx._escalated:
+            ctx.deadline = self._clock() + item.deadline_s
         ctx._window = None
 
     def _identify(self, ctx: SequenceContext) -> None:
@@ -3360,7 +3362,7 @@ class InstrumentWorker:
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
         """On a new connection, ask who it is. Without the right answer, clear the link
         once, the last resort, and ask once more. If that fails too, the way to stop it is
-        its panel or its power switch."""
+        its panel or its power switch. The clear's own time comes on top of the stop's."""
         while True:
             try:
                 return self._identify(ctx)
@@ -3376,6 +3378,7 @@ class InstrumentWorker:
             if clear is None or ctx._cleared:
                 break
             ctx._cleared = True
+            began = self._clock()
             try:
                 clear(ctx.deadline)
             except Exception as error:  # noqa: BLE001 - reported below
@@ -3384,6 +3387,7 @@ class InstrumentWorker:
                 ctx._audit("USBTMC clear", None, [_describe(error)])
                 break
             ctx._audit("USBTMC clear", None, [])
+            ctx.deadline += self._clock() - began
             ctx._ambiguous = None  # the lost answer is dealt with
         from beamfind.instruments.base import ToolError
 

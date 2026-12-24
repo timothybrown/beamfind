@@ -224,6 +224,7 @@ LINKS = {
     "is a reply behind": (1, 0, ["unknown", "unknown"]),
     "garbles one": (1, 0, ["unknown", "unknown"]),
     "fails in the stop": (2, 1, ["off", "off"]),
+    "fails as its time runs out": (1, 0, ["unknown", "unknown"]),
 }
 # A model that somebody has confirmed keeps this way back.
 STOPS = {"acme_output_off": Acme, "bench_safe": Confirmed, "timer": Acme}
@@ -244,15 +245,16 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
         start_timer(b.driver.timer, "earlier", 600, channels=("CH1", "CH2"))
         recovered = []
         monkeypatch.setattr(b.driver, "recover", lambda ctx, e: recovered.append(e))
-        lost = "OUTPut1?" if link == "fails in the stop" else "SOURce1:PHASe?"
+        lost = "OUTPut1?" if link.startswith("fails") else "SOURce1:PHASe?"
         if link == "needs a clear":  # as it's asked who it is
             lost = "*IDN?"
             b.sim.gone = True
             await b.call("acme_status")
             b.sim.gone = False
         fails_once(b, lost)
-        sent = ["*IDN?"] * asks + ([] if link == "is dead" else frame)
-        if link == "fails in the stop":
+        goes_on = link not in ("is dead", "fails as its time runs out")
+        sent = ["*IDN?"] * asks + (frame if goes_on else [])
+        if link.startswith("fails"):
             sent = [*frame[: frame.index(lost) + 1], *sent]
         else:
             # Nothing goes after the reply that was lost, for the next call either.
@@ -267,6 +269,11 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
             b.tap.drop = lambda m: m == "OUTPut2 OFF"
         elif link == "garbles one":
             b.tap.rewrite = {"OUTPut1?": lambda reply: b"what?\n"}.get
+        elif link == "fails as its time runs out":  # 0.5 s of the 30 s are left
+            b.tap.before = lambda m: b.clock.sleep(27.5) if m == OFF[0] else None
+            b.tap.drop = lambda m: m in ("OUTPut1?", "*IDN?")
+            if stop == "timer":  # it tries again, its time anew
+                sent, cleared = [*sent, "*IDN?", "*IDN?"], 1
         mark = len(b.tap.received)
         if stop == "timer":
             b.clock.sleep(601)
