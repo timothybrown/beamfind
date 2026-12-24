@@ -918,6 +918,10 @@ class Fluke45Family(MeterDriver):
         # Never "no change" from a baseline that wasn't read back after a write.
         owed = self._changed is not None and self._read_in is None
         self._remember(ctx, fresh)
+        if self._read_in is not ctx:
+            # Still owed, and judged below. What did read is what a reading that
+            # follows compares with, or it would find a change that isn't one.
+            self.remembered = _merged(self.remembered, fresh)
         unit = self.unit.name
         if changed:
             self.wire_mode_as_sent = None  # the panel may have changed it, unseen

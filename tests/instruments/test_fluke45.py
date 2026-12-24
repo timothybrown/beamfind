@@ -1110,6 +1110,12 @@ async def test_an_answer_missing_from_a_read_back_is_nobodys_change(tmp_path):
         with pytest.raises(ToolError, match=TAKEN_BACK):
             await rig.set("TRIGGER 1")
         assert rig.worker.takeovers() == 1
+    # An answer that never can be used doesn't pass for a change during a reading.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim._queries["FORMAT?"] = lambda t: "?"
+        await rig.set("TRIGGER 2")
+        result = await rig.read()
+        assert result.readings and not result.partial, result.reason
 
 
 @pytest.mark.parametrize("goes_on", [False, True])
@@ -2160,11 +2166,13 @@ async def test_a_direct_set_forgets_the_wire_mode_and_the_last_probe(tmp_path):
         await rig.configure(function="ADC")  # the probe records a mismatch
         assert rig.driver.last_probe is not None
 
+        known = rig.driver.remembered
         await rig.run(
             lambda ctx: rig.driver.before_direct(ctx, parse(CATALOG, "RATE F")),
             writes=True,
         )
         assert rig.driver.wire_mode_as_sent is None and rig.driver.last_probe is None
+        assert rig.driver.remembered == known  # what the comparison goes by
         # Never the mismatch record.
         assert (await rig.jack()).mismatch.state == "recorded"
         # Through a real direct set too.
