@@ -462,7 +462,7 @@ class BenchStatus(ToolResult):
     )
     recent_operations: list[Operation] = Field(
         description=(
-            f"Oldest first: the newest {NEWEST_OPERATIONS}, your session's own newest,"
+            f"Oldest first: the newest {NEWEST_OPERATIONS}, this session's own newest,"
             f" and any of the last {RECENT_OPERATIONS} that failed or ended unknown."
             f" With details, all of the last {RECENT_OPERATIONS}"
         )
@@ -2004,8 +2004,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " key shows at its next call. Also every lease and"
             " arming grant, unfinished operations (an intent with no outcome, also"
             " from before a restart; nothing is replayed), and the newest operations,"
-            " your own newest always among them."
-            " details=true gives more operations, and the last approval of each tool."
+            " with this session's own newest. If a call whose answer was lost isn't"
+            " there, ask with details=true, which gives more operations and the last"
+            " approval of each tool."
             " Sessions are shown by public ID and label.",
             _bench_status,
             StatusArgs,

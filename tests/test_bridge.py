@@ -49,7 +49,8 @@ QUIET_S = 0.3  # how long "nothing arrives" is watched for
 
 HANDSHAKE_VERSION = "2025-11-25"
 RESTARTED_CALL = (
-    "Beamfind restarted; this call may or may not have run: check bench_status"
+    "Beamfind restarted; this call may or may not have run: check bench_status with"
+    " details=true"
 )
 INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 ERAS = ["handshake", "2026-07-28"]
