@@ -1,5 +1,6 @@
 """What supplies share of their bench limits. Volts and amps are each a number or "none",
-which leaves only the rating. A supply with a cap of its own adds that field."""
+which leaves only the rating. A cap asks for the supply's own shutoff at that limit, so it
+needs a number. A supply without one of the shutoffs leaves its cap out of ``caps``."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -8,12 +9,17 @@ from typing import Final, NamedTuple
 
 from beamfind.config import ChannelLimit
 from beamfind.instruments.base import ModelRow
-from beamfind.limits import NONE, ChannelPolicy, FieldKind, LimitField
+from beamfind.limits import NONE, ChannelPolicy, FieldKind, LimitField, LimitsModel
 
 SUPPLY_FIELDS: Final = (
     LimitField("volts", FieldKind.CEILING, minimum=0),
     LimitField("amps", FieldKind.CEILING, minimum=0),
     LimitField("high_voltage_v", FieldKind.CEILING, minimum=0, default=30),
+    LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),
+    LimitField("supply_amps_cap", FieldKind.CAP, needs_numeric=("amps",)),
+)
+SUPPLY_LIMITS: Final = LimitsModel(
+    SUPPLY_FIELDS, caps=frozenset({"supply_volts_cap", "supply_amps_cap"})
 )
 # volts and amps, with their units, as the limits' fields and every refusal name them.
 QUANTITIES: Final = (("volts", "V"), ("amps", "A"))

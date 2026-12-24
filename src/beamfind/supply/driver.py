@@ -29,11 +29,11 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
-from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
+from beamfind.limits import ChannelPolicy, LimitsError
 from beamfind.output import readings as output_readings
 from beamfind.supply.hooks import SupplyHooks
 from beamfind.supply.limits import (
-    SUPPLY_FIELDS,
+    SUPPLY_LIMITS,
     SupplyModelRow,
     above_rating,
     resolved,
@@ -76,7 +76,7 @@ class SupplyDriver(SupplyHooks, Driver):
     instrument_label = "supply"
     output_bearing = True
     quarantine_exit = "safe"
-    limits_model = LimitsModel(SUPPLY_FIELDS, caps=frozenset())
+    limits_model = SUPPLY_LIMITS
 
     # The model identified last. It outlives the connection: the limits go by it.
     row: SupplyModelRow | None = None

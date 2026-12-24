@@ -274,7 +274,10 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
 async def test_what_a_model_lacks_is_never_sent(
     tmp_path, monkeypatch, model, limits, missing
 ):
-    tables = "\n".join(f"{o} = {{ volts = 5, amps = 1 }}" for o in limits.split(", "))
+    caps = "supply_volts_cap = true, supply_amps_cap = true"
+    tables = "\n".join(
+        f"{o} = {{ volts = 5, amps = 1, {caps} }}" for o in limits.split(", ")
+    )
     start = BENCH.index("CH1 = {")
     bench = BENCH[:start] + tables + BENCH[BENCH.index("\n\n[units.psu.wiring]") :]
     adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
