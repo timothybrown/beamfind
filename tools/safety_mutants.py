@@ -659,7 +659,10 @@ _LOAD_COMPARE_LEVELS = (
     "            wanted, level = getattr(approved, quantity), found[quantity]\n"
 )
 _NO_AMPS = ("in QUANTITIES:", 'in ("volts", "watts"):')
-_LOAD_READ_OFF = '        if live == "off":\n            ctx.unit.turned_on_by = {}\n'
+_LOAD_READ_OFF = (
+    '        if live == "off":\n'
+    "            self._notice(ctx, self._unconfirmed(), None)\n"
+)
 _LOAD_IDENTIFY = '        self._framing = None\n        self._record(ctx, "unknown")\n'
 _LOAD_CABLE_IDS = (
     "        if (\n"
