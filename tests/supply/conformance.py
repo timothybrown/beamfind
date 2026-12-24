@@ -1038,7 +1038,14 @@ async def nothing_that_can_energize_goes_out_before_the_commit(r):
     assert found.error and "the disk is full" in found.text and not r.sets(found.sent)
     journal.intent = intent
 
-    # Nor does any of it from a sequence that never committed.
+    # Nor does any of it from a sequence that never committed, also after one that had
+    # and lost its link halfway.
+    a.shutoff(r.sim, "CH1", "amps", on=False)
+    given = await r.propose("CH1")
+    r.lose_link_after(f"{level}1")
+    assert (await r.call("psu_output_on", **given)).error
+    r.tap.after, r.sim.gone = None, False
+    await r.stop()
     drive, authority = r.driver, Authority(r.people[0][0].token, "test", "prompt")
 
     def energize(ctx):
@@ -1093,9 +1100,12 @@ async def only_what_was_approved_goes_on(r):
             await r.stop()
             r.set_up()
             r.sim.panel_clear_trip("CH1")
-            for quantity, level in (("volts", 5.5), ("amps", 1)):  # nothing to write
-                shutoff(quantity, on=True, level=level)
-            given = await r.propose("CH1")
+            for output, level in (("CH1", 5.5), ("CH2", 12.5)):  # nothing to write
+                a.shutoff(r.sim, output, "volts", on=True, level=level)
+                a.shutoff(r.sim, output, "amps", on=True, level=1)
+            # What changes is the second one's, and for the amps the first one's.
+            both = ("CH1", "CH2") if name == "amps" else ("CH2", "CH1")
+            given = await r.propose(*both)
             at_commit(change) if late else change()
             found = await r.call("psu_output_on", **given)
             r.app.journal.intent = intent
@@ -1306,7 +1316,7 @@ async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
         text == fill(a.on) and r.answer(fill(a.trips["volts"][2]), "YES")
     )
     await r.stop()
-    found = await r.turn_on("CH1", "CH2")
+    found = await r.turn_on("CH2", "CH1")
     r.tap.after = None
     r.answer(None, None)
     assert found.data["notes"][0] == (
@@ -1434,8 +1444,9 @@ async def a_trip_is_cleared_only_if_the_prompt_said_so(r):
 @check(limits=CAPPED)
 async def high_volts_need_their_own_line(r):
     a = r.adapter
+    r.set_up()
     a.set(r.sim, "CH3", 4, 0.5)
-    given = await r.propose("CH3")
+    given = await r.propose("CH1", "CH3")
     line = given.pop("high_voltage")
     assert line == "CH3: 4 V, above your 3 V high-voltage line"
     for other in ({}, {"high_voltage": line.replace("4", "3.5")}):
@@ -1638,7 +1649,8 @@ async def limits_go_down_only_past_an_output_that_fits_them(r):
     ):
         for act in arrange:
             act()
-        found = await r.call("psu_limits_lower", limits={output: fields})
+        limits = {"CH2": {"amps": 0.9}} | {output: fields}  # CH2 is off, and so passes
+        found = await r.call("psu_limits_lower", limits=limits)
         r.answer(None, None)
         assert found.error and said in found.text, (said, found.text)
         assert path.read_bytes() == original and not r.sets(found.sent), said
