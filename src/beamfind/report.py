@@ -4,7 +4,7 @@
   sheet that the instrument's driver names, with the rules for its result.
 - **From the audit log** (``_Commands``) only what's known to be harmless is shown: a
   command as the catalog has it, and a reply that's plainly a value. Of anything else
-  there's its length. ``_evidence`` says "Nothing is missing" only if all of it holds.
+  there's its length. ``_evidence`` says whether they confirm an unconfirmed model.
 - **What Claude wrote** is blanked for what Beamfind knows and shown literally, and the
   person reads it. All is blanked once (``_blank``), at the end, and the report and the
   link are made of the same fields.
@@ -21,7 +21,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 from urllib.parse import quote, urlencode
 
 import anyio.to_thread
@@ -29,7 +29,8 @@ from pydantic import Field
 
 from beamfind import __version__
 from beamfind.catalog.model import ArgType, Catalog, Form
-from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse
+from beamfind.catalog.scpi import CommandRefused, Kind, ParsedCommand, parse
+from beamfind.command_tools import _prepared
 from beamfind.config import BAUD_RATES
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
@@ -66,12 +67,14 @@ FIELDS = {
 }
 # Those that the form shows as they are typed (``render: text``).
 LITERAL = ("mismatch", "result", "commands")
+# Those that Claude wrote.
+CLAUDES = ("parts", "mismatch", "result")
 # GitHub names no limit for a link. What's left out of one that's longer, in order.
 LINK_MAX = 6000
 LEFT_OUT = ("commands", "result", "mismatch", "versions")
 # How much of the audit log is read, from its end, and how many commands are shown.
 LOG_BYTES = 8 * 1024 * 1024
-SHOWN_COMMANDS = 200
+SHOWN_COMMANDS = 1000
 
 # The commands
 
@@ -153,6 +156,24 @@ class _Commands:
                 self._parsed[text] = None
         return self._parsed[text]
 
+    def can_query(self, text: str, profile: str | None) -> bool:
+        """Whether ``command_query`` would send ``text``, on a model that nobody has
+        confirmed."""
+        driver = self._driver
+        try:
+            _prepared(
+                "command_query",
+                self._catalog,
+                driver.unit.name,
+                text,
+                driver,
+                profile,
+                manual=True,
+            )
+        except ToolError:
+            return False
+        return True
+
     def _add(self, record: dict, reply: str | None) -> None:
         text = _BLOCK.sub("", record["command"])
         parsed = self._parse(text)
@@ -186,6 +207,8 @@ class _Commands:
         """What to show of a reply. The command it answers has worked."""
         if parsed is not None and parsed.entry.id == IDN_ENTRY:
             return self._identity(reply or "", parsed.text)
+        if reply is not None and not reply.strip():
+            return "(empty)"  # which isn't an answer
         if parsed is not None:
             self.worked.add(parsed.form.cited_as(parsed.text))
         if reply is None:
@@ -236,11 +259,13 @@ def _evidence(
     last: Identity | None,
     unconfirmed: bool,
     why: list[str],
-) -> str:
-    """The commands, and for a model that nobody has confirmed what's missing. ``last``
-    is the identity that the report gives, ``why`` the log's own gaps. "Nothing is
-    missing" needs a whole log with no error in it, every command shown, one accepted
-    identity and every text that the catalog cites."""
+) -> tuple[str, bool]:
+    """The commands, and for a model that nobody has confirmed whether they do; and
+    whether a query is missing that ``command_query`` would send. ``last`` is the
+    identity that the report gives, ``why`` the log's own gaps. Every cited query has to
+    be answered, in a whole log with no error in it, every command shown and one accepted
+    identity. Settings that nobody tried are named, and don't count: no sheet should send
+    them all."""
     lines = commands.lines()
     hidden = max(0, len(commands.sent) - SHOWN_COMMANDS)
     if hidden:
@@ -248,19 +273,30 @@ def _evidence(
     if not unconfirmed:
         if why:
             why = [f"INCOMPLETE: more may have been sent, because {listed(why)}."]
-        return "\n".join([*lines, *why])
+        return "\n".join([*lines, *why]), False
     hidden += sum(shown.startswith("(") for shown in commands.sent)
     profile = None if last is None else getattr(last.row, "profile", None)
-    cited = [
-        text
-        for entry in catalog.entries
-        for form in (entry.set, entry.query)
-        if form is not None and not form.refused and not entry.refused
-        for text in form.manual_by_profile.get(profile, ())
-    ]
-    missing = [text for text in cited if text not in commands.worked]
-    if missing:
-        lines.append(f"Missing, of {len(cited)}: {'; '.join(missing)}")
+
+    def cited(kind: Kind) -> list[str]:
+        return [
+            text
+            for entry in catalog.entries
+            if (form := getattr(entry, kind)) and not (form.refused or entry.refused)
+            for text in form.manual_by_profile.get(profile, ())
+        ]
+
+    settings = [text for text in cited("set") if text not in commands.worked]
+    queries = [text for text in cited("query") if text not in commands.worked]
+    missing = [text for text in queries if commands.can_query(text, profile)]
+    others = [text for text in queries if text not in missing]
+    answered = len(cited("query")) - len(queries)
+    for title, texts in (
+        ("Settings not tried", settings),
+        ("Queries not seen, which command_query doesn't take", others),
+        ("Queries missing", missing),
+    ):
+        if texts:
+            lines.append(f"{title} ({len(texts)}): {'; '.join(texts)}")
     seen = {
         (one.row.idn_model, one.firmware)
         for one in [*commands.identities, last]
@@ -275,15 +311,16 @@ def _evidence(
         "the firmware can't be shown": any(
             _plain(firmware) != firmware for _, firmware in seen
         ),
-        "the catalog cites nothing for the model": not cited,
-        f"cited commands are missing ({len(missing)})": missing,
+        "no cited query was answered": not answered,
+        f"cited queries are missing ({len(missing)})": missing,
     }
     why = why + [reason for reason, holds in failed.items() if holds]
     if why:
         last_line = f"INCOMPLETE: this can't confirm the model, because {listed(why)}."
     else:
-        last_line = f"Nothing is missing: all {len(cited)} cited commands went out."
-    return "\n".join([*lines, last_line])
+        every = "Every other" if others else "Every"
+        last_line = f"{every} cited query ({answered}) was answered, with no error."
+    return "\n".join([*lines, last_line]), bool(missing)
 
 
 # Private details
@@ -319,7 +356,13 @@ def _pattern(word: str, kind: str) -> str | None:
     serial number that would match ordinary words or readings."""
     plain = "".join(c for c in word if c.isalnum())
     serial, digits = kind == SERIAL, plain.isdecimal()
-    if len(plain) < (4 if serial else 2) or (digits and len(set(plain)) < 3):
+    if serial and digits:
+        whole, plain = plain, plain.lstrip("0")  # as a number has it
+        if len(plain) < 4 or len(set(plain)) < 3:
+            # Its zeros tell it from a reading, if it has them.
+            exact = rf"(?<!\d)(?<!\d\.){whole}(?!\.?\d)"
+            return exact if whole.startswith("00") and len(whole) > 4 else None
+    elif len(plain) < (4 if serial else 2):
         return None
     marks = "".join(re.escape(c) for c in set(word) if not c.isalnum())
     gap = (
@@ -328,7 +371,7 @@ def _pattern(word: str, kind: str) -> str | None:
         else f"[{marks}]?" * bool(marks)
     )
     if serial and digits:
-        spelled = gap.join(plain.lstrip("0"))
+        spelled = gap.join(plain)
         return rf"(?<!\d)(?<!\d\.)0{{0,20}}{spelled}(?!\d|\.\d{{0,20}}[1-9])"
     spelled = gap.join(map(re.escape, plain))
     if len(plain) < (5 if serial else 6):
@@ -346,7 +389,8 @@ def _blank(
 ) -> tuple[dict[str, str], Counter[str], int]:
     """``fields`` with every private detail blanked, how many of each kind, and how many
     serial numbers are too short to be looked for everywhere. The known serial numbers go
-    first, whole, before a rule takes a part of one."""
+    first, whole, before a rule takes a part of one. Names are looked for only in what
+    Claude wrote (``CLAUDES``): the rest is Beamfind's own."""
 
     def known(words: Iterable[str], kind: str) -> list[tuple[str, str | None]]:
         # The longest first, since a shorter one may be part of it.
@@ -372,7 +416,8 @@ def _blank(
         if pattern is None:
             continue
         compiled = re.compile(pattern, re.IGNORECASE)
-        for name, value in fields.items():
+        for name in CLAUDES if kind == NAME else fields:
+            value = fields[name]
             fields[name], n = compiled.subn(rf"\g<1>{MARK}", value)
             counts[kind] += n
     short = sum(p is None and kind == SERIAL for kind, p in patterns)
@@ -405,7 +450,6 @@ class ReportArgs(ToolInput):
         max_length=40,
         description="When the sheet began, exactly as its first lines gave it",
     )
-    sheet: Literal["supply", "scope", "meter", "generator", "load"]
     parts: str = Field(
         pattern=r"^[A-Za-z0-9 ,.;()+-]{1,100}$",
         description='The parts that were done, such as "1 to 3", or the step it'
@@ -427,10 +471,12 @@ class ReportArgs(ToolInput):
     safety_problem: bool = Field(
         strict=True,
         description="Whether anything happened that SECURITY.md counts: something turned"
-        " on or changed without approval, a limit was passed, a turn-off or bench_safe"
-        " failed or left something on, anything was shown as off that was on or hadn't"
-        " been read, one session changed what another held, or any other safety or"
-        " security problem. In doubt, true",
+        " on or changed, or control was taken back from the panel, without the approval"
+        " that the sheet expects; an approval prompt was cut short or didn't show what the"
+        " call does; a limit was passed; a turn-off or bench_safe failed or left something"
+        " on; anything was shown as off that was on or hadn't been read; one session"
+        " changed what another held; or any other safety or security problem. In doubt,"
+        " true",
     )
 
 
@@ -457,6 +503,11 @@ NEXT = (
     " hand. Only after a clear yes, give them the link: opening it already hands its text"
     " to GitHub. They read the form there and send it themselves. Never open the link or"
     " post any of this for them, in any way, even if they ask."
+)
+MISSING = (
+    "The report names queries that are missing. If the sheet ended normally, first send"
+    " each of them once with command_query, and call this again. Send no setting for this,"
+    " and don't repeat a query that's refused or fails. Then go on: "
 )
 PASTE = (
     " The link has no room for {}. After the yes, also print what's under each such"
@@ -532,14 +583,16 @@ def _report(app: App, up_s: float, began: float, args: ReportArgs) -> ReportResu
     unconfirmed = (
         app.workers[unit].unconfirmed if identity is None else identity.unconfirmed
     )
+    evidence, missing = _evidence(commands, catalog, identity, unconfirmed, why)
     model = "unknown" if identity is None else identity.row.idn_model
+    sheet = (app.drivers[unit].bench_sheet or "other").capitalize()
     fields = {
         "firmware": "unknown" if identity is None else _plain(identity.firmware),
         "parts": args.parts,
         "versions": _versions(),
         "mismatch": _literal(args.mismatch),
         "result": _literal(args.result),
-        "commands": _evidence(commands, catalog, identity, unconfirmed, why),
+        "commands": evidence,
     }
     units = [*app.config.units.values(), *app.file_config.units.values()]
     serials = {s for u in units for s in (u.usb_serial, u.instrument_serial)}
@@ -551,9 +604,9 @@ def _report(app: App, up_s: float, began: float, args: ReportArgs) -> ReportResu
         fields, serials | commands.serials, names, homes, makers
     )
     # These two come from Beamfind's own tables.
-    fields = {"sheet": args.sheet.capitalize(), "model": model, **blanked}
+    fields = {"sheet": sheet, "model": model, **blanked}
     link, paste = (None, []) if args.safety_problem else _link(fields)
-    next_step = PRIVATELY if args.safety_problem else NEXT
+    next_step = PRIVATELY if args.safety_problem else MISSING * missing + NEXT
     if paste:
         next_step += PASTE.format(listed(f'"{label}"' for label in paste))
     if short:

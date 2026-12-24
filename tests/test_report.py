@@ -82,7 +82,6 @@ async def reported(bench, unit, *, minutes=30, **asked):
     began = datetime.fromtimestamp(bench.app.wall() - 60 * minutes, UTC).isoformat()
     asked = {
         "instrument": unit,
-        "sheet": SHEETS[unit],
         "began": began,
         **ASKED,
         **asked,
@@ -103,82 +102,111 @@ def whole_command(page, form, reply):
     def value(arg):
         if arg.type in ("number", "int"):
             return f"{1 if arg.min is None else arg.min:.6g}"
-        return {"string": '"text"', "bool": "ON"}.get(arg.type) or arg.values[0]
+        return {"string": '"Orion"', "bool": "ON"}.get(arg.type) or arg.values[0]
 
     given = ",".join(value(arg) for arg in form.args)
     block = " <4 bytes, sha256=0a1b>" if form.block_arg else ""
     return f"{page} {given}".strip() + block, reply if "?" in page else None
 
 
-async def test_the_commands_and_what_is_missing(tmp_path, monkeypatch):
-    """Each text once, of this instrument and that time only. "Nothing is missing" is
-    said only if every cited command worked and nothing else speaks against it."""
-    monkeypatch.setitem(SHEETS, "acme", "generator")
+def acme(command, reply=None, **more):
+    return sent("acme", command, reply, **more)
+
+
+IDN = "ACME,AFG9999,1234567,SCPI:99.0 FV:3.0"
+BEFORE = acme("SOURce1:FREQuency 77", ago=40)
+
+
+@asynccontextmanager
+async def unconfirmed_bench(tmp_path, monkeypatch):
+    """A bench an hour after its start, with a model that nobody has confirmed.
+    ``every`` has each command that its catalog cites, ``ends`` makes a report of a log
+    and gives the commands in it, their last line and the whole result."""
+    replies = {"SYSTem:ERRor?": '0,"No error"', "*IDN?": IDN}
     async with acme_bench(tmp_path, monkeypatch) as b:
         b.clock.sleep(3600)
-        idn = "ACME,AFG9999,1234567,SCPI:99.0 FV:3.0"
-        replies = {"SYSTem:ERRor?": '0,"No error"', "*IDN?": idn}
-        every = {}
-        for entry in b.catalog.entries:
-            for form in filter(None, (entry.set, entry.query)):
-                pages = form.manual_by_profile.get("acme", {})
-                if form.refused or entry.refused:
-                    continue
-                for page in list(pages):
-                    command, reply = whole_command(page, form, replies.get(page, "5"))
-                    if reply:  # a query is cited by its exact text
-                        pages[command] = pages.pop(page)
-                    every[page] = sent("acme", command, reply)
-        before = sent("acme", "SOURce1:FREQuency 77", ago=40)
-        last = every.pop("*OPC?")
-        whole = [before, *every.values(), sent("other", "OUTPUT ON"), last]
+        b.every = {
+            page: acme(*whole_command(page, form, replies.get(page, "5")))
+            for entry in b.catalog.entries
+            for form in (entry.set, entry.query)
+            if form and not form.refused and not entry.refused
+            for page in form.manual_by_profile.get("acme", ())
+        }
 
         async def ends(*records, **asked):
             log(b.app, *records)
-            said = (await reported(b, "acme", **asked)).report.split("\n### ")[-1]
-            return said, said.splitlines()[-2]
+            out = await reported(b, "acme", **asked)
+            said = out.report.split("\n### ")[-1]
+            return said, said.splitlines()[-2], out
 
-        said, end = await ends(*whole, last)
-        assert re.search(r"^2x  \*OPC\?  ->  5$", said, re.MULTILINE)
-        assert "OUTPUT ON" not in said and "77" not in said
-        assert end.startswith("Nothing is missing"), said
+        b.ends = ends
+        yield b
 
-        def acme(command, reply=None, **more):
-            return sent("acme", command, reply, **more)
 
+async def test_the_commands_from_the_log(tmp_path, monkeypatch):
+    """Each text once, of this instrument and that time only, and what nobody tried."""
+    async with unconfirmed_bench(tmp_path, monkeypatch) as b:
+        for page in ("*CLS", "TRIGger:SEQuence:SLOPe", "*ESR?"):
+            del b.every[page]
+        twice = b.every["*OPC?"]
+        said, end, out = await b.ends(
+            BEFORE, *b.every.values(), sent("other", "OUTPUT ON"), twice
+        )
+    lines = said.splitlines()
+    assert "2x  *OPC?  ->  5" in lines and "1x  DISPlay:TEXT (text)" in lines
+    assert not [word for word in ("OUTPUT ON", "77", "Orion") if word in said]
+    # Neither makes the report incomplete: no sheet sends every setting, and nobody
+    assert "Settings not tried (2): *CLS; TRIGger:SEQuence:SLOPe" in lines
+    # can ask for a query that only a tool may send, or that's cited without its argument.
+    others = "*ESR?; MEMory:STATe:LOCK?; MEMory:STATe:VALid?; TRACe:LOCK?"
+    assert f"Queries not seen, which command_query doesn't take (4): {others}" in lines
+    assert re.fullmatch(r"Every other cited query \(\d+\) was answered.*", end), said
+    assert "command_query" not in out.next
+
+
+async def test_what_keeps_a_model_unconfirmed(tmp_path, monkeypatch):
+    """Each gap by itself, in a log that's otherwise whole."""
+    async with unconfirmed_bench(tmp_path, monkeypatch) as b:
+        opc = b.every.pop("*OPC?")
+        whole = [BEFORE, *b.every.values(), opc]
+        newer = {**b.every, "*IDN?": acme("*IDN?", IDN.replace("3.0", "3.1"))}
         lost = acme("*OPC?", errors=["AmbiguousIO: no reply to 'Orion'"])
-        many = [acme(f"SOURce1:FREQuency {n + 1}") for n in range(200)]
-        for records, why in (
-            (whole[:-1], "cited commands are missing (1)"),
+        list_lost = acme("SYSTem:ERRor?", errors=["DeviceGone"])
+        many = [acme(f"SOURce1:FREQuency {n + 1}") for n in range(1000)]
+        rows = [
+            (whole, None),
+            (whole[:-1], "queries are missing (1)"),
+            ([*whole[:-1], acme("*OPC?", " ")], "queries are missing (1)"),
             ([*whole[:-1], lost], "errors came back (1)"),
             ([*whole, acme("SYSTem:ERRor?", '-113,"Orion"')], "errors came back (1)"),
-            (
-                [*whole, acme("SYSTem:ERRor?", errors=["DeviceGone"])],
-                "errors came back",
-            ),
+            ([*whole, list_lost], "errors came back (1)"),
             ([*whole, acme("*IDN?", "5")], "wasn't this instrument's"),
-            ([*whole, acme("*IDN?", idn.replace("3.0", "3.1"))], "firmware changed"),
-            ([*whole[:-1], *many, last], "commands aren't shown"),
+            ([*whole, newer["*IDN?"]], "firmware changed"),
+            ([BEFORE, *newer.values(), opc], "firmware changed"),  # since the log
+            ([*whole, *many], "commands aren't shown"),
             (whole[1:], "the log starts after the test began"),
             ([*whole, '{"type": "comm'], "damaged (1)"),
             ([*whole, acme("*OPC?")], "damaged (1)"),  # neither a reply nor an error
-            ([before, {**last, "ago": 9}, *whole[1:]], "clock was set"),
+            ([BEFORE, {**opc, "ago": 9}, *whole[1:]], "clock was set"),
             ([], "the log starts after the test began"),
-        ):
-            said, end = await ends(*records)
-            assert end.startswith("INCOMPLETE: this can't") and why in end, why
-            assert "Orion" not in said
-            assert ("*OPC?" in said) is (why != "commands aren't shown")
-        assert "No command was found in what's left of the log" in said
-        said, end = await ends({**before, "ago": 90}, *whole[1:], minutes=70)
-        assert "Beamfind restarted in that time" in end
+        ]
+        ends = [(await b.ends(*records), why) for records, why in rows]
+        early = [{**BEFORE, "ago": 90}, *whole[1:]]
+        ends.append((await b.ends(*early, minutes=70), "Beamfind restarted"))
+        with monkeypatch.context() as small:
+            small.setattr(report, "LOG_BYTES", 9000)
+            ends.append((await b.ends(*whole), "only its newest part was read"))
         monkeypatch.setattr(journal, "time", SimpleNamespace(time=b.app.wall))
         with monkeypatch.context() as full, pytest.raises(journal.JournalError):
             full.setattr(b.app.journal, "_audit", tmp_path / "gone" / "audit.jsonl")
             full.setitem(b.app.journal._kinds, b.app.journal._audit, {})
             b.app.journal.audit(None, "acme", "*OPC", None, [])
-        said, end = await ends(*whole)
-        assert "a command couldn't be recorded" in end
+        ends.append((await b.ends(*whole), "a command couldn't be recorded"))
+    for (said, end, out), why in ends:
+        begins = "INCOMPLETE: this can't" if why else "Every other cited query"
+        assert end.startswith(begins) and (why or "") in end, (why, end)
+        assert "Orion" not in said
+        assert ("command_query" in out.next) is ("Queries missing" in said)
 
 
 BENCH_OF_ANNA = (
@@ -188,79 +216,73 @@ BENCH_OF_ANNA = (
     .replace('"A1B2C3D4"', '"A10KLMNP"')
     .replace('instrument_serial = "1234567"   # the meter', 'instrument_serial = "1"')
 )
+ANNA = SimpleNamespace(pw_name="annab", pw_gecos="Anna Berg,,,", pw_dir="/people/annab")
+SCOPE_IDN = "TEKTRONIX,MSO2024B,{},CF:91.1CT FV:v1.56"
+IN_THE_LOG = [
+    sent("scope", "*IDN?", SCOPE_IDN.format("C012345")),
+    sent("meter", "*IDN?", "FLUKE, 45, 1, 2.5 D2.0"),
+    sent("supply", "*IDN?", "KEITHLEY INSTRUMENTS,2230-30-1,9876543,1.15-1.03"),
+    sent("afg", "*IDN?", "TEKTRONIX,AFG2021,0000012,SCPI:99.0 FV:1.1.9"),
+    sent("scope", "*IDN?", "OTHER,M1,88,1.0"),
+    sent("scope", "CH1:SCAle?", errors=["ToolError: expected 'C012345'"]),
+    sent("scope", 'D0:LABel "Reactor"'),
+    sent("scope", "D0:LABel?", "COOLANT"),
+    sent("scope", "D0:LABel?", "ISOTOPE"),
+    sent("scope", "SET?", ':CH1:LABEL "Orion"'),
+    sent("scope", ':CH1:LABEL "Orion";:ACQ:STATE 0'),
+    sent("scope", "HARDCopy START", "PRIVATE"),
+    sent("scope", "ALLEv?", '256,"File not found; Orion.tfw"'),
+]
+LOGGED = ["coolant", "isotope", "reactor", "orion", "private", "88"]
+READINGS = "1.0 V, 1 A, 11 Ω, 12 V, 2026-12-23, 0.1234567 V, 4096, serial at 9600 baud"
+# The instrument, the computer's name and Claude's words, then what must be gone from
+# them, compared without case, and what has to stay.
+PRIVATE = [
+    ("scope", "pc", "nothing", LOGGED, ["v1.56", "nothing"]),
+    ("meter", "pc", READINGS, [], [READINGS, "45, (serial number left out), 2.5 D2.0"]),
+    ("scope", "pc", "c012345 or C01-2345 or C 012 345", ["2345", " 345", "]5"], []),
+    ("scope", "pc", "S/N C01 2345, serial 123 4567", ["2345", "4567"], []),
+    ("scope", "pc", "C01\u200b2345 or 0000012", ["2345", "000"], []),
+    ("scope", "pc", "cable A10-KLMNP, supply C01234", ["klmnp", "c01234"], []),
+    ("scope", "pc", "SN9876543x", ["9876", "6543"], []),
+    ("scope", "pc", "/dev/serial/by-id/usb-FTDI_ZX81QQ-if00", ["zx81"], []),
+    ("scope", "pc", SCOPE_IDN.format("7777"), ["7777"], []),
+    ("scope", "pc", '"usb_serial": "B7", S/N 42Z', ['"b7"', "42z"], []),
+    ("scope", "Bergs-Laptop", "bergs-laptop.fritz.box, BERGS LAPTOP", ["laptop"], []),
+    ("scope", "pc", "Annab ran it; Anna Berg watched", ["anna", "berg"], []),
+    ("scope", "pc", "/people/annab/x.png", ["people", "x.png"], []),
+    ("scope", "pc", "/home/zoe/Blue Project/plan", ["zoe", "blue", "plan"], []),
+    ("scope", "pc", "ssh lena@otherhost", ["lena", "otherhost"], []),
+    # A computer called like something of Beamfind's own takes nothing of that away.
+    ("scope", "scale", "on scale", ["on scale"], ["CH1:SCAle?"]),
+    ("scope", "beamfind", "on beamfind", ["on beamfind"], ["Beamfind 0."]),
+    ("scope", "scope", "on scope", ["on scope"], ["?\n\nScope\n", "MSO2024B"]),
+]
 
 
 async def test_nothing_private_gets_out(tmp_path, monkeypatch):
-    """In the report or the link, wherever it was and however it was written. ``left``
-    is what must be gone, compared without case."""
-    who = SimpleNamespace(
-        pw_name="annab", pw_gecos="Anna Berg,,,", pw_dir="/srv/people/annab"
-    )
-    monkeypatch.setattr(report.pwd, "getpwuid", lambda uid: who)
-    monkeypatch.setattr(report.socket, "gethostname", lambda: "Bergs-Laptop")
-    idn = "TEKTRONIX,MSO2024B,{},CF:91.1CT FV:v1.56"
-    in_the_log = [
-        sent("scope", "*IDN?", idn.format("C012345")),
-        sent("supply", "*IDN?", "KEITHLEY INSTRUMENTS,2230-30-1,9876543,1.15-1.03"),
-        sent("scope", "*IDN?", "OTHER,M1,88,1.0"),
-        sent("scope", "CH1:SCAle?", errors=["ToolError: expected 'C012345'"]),
-        sent("scope", 'D0:LABel "Reactor"'),
-        sent("scope", "D0:LABel?", "COOLANT"),
-        sent("scope", "D0:LABel?", "ISOTOPE"),
-        sent("scope", "SET?", ':CH1:LABEL "Orion"'),
-        sent("scope", ':CH1:LABEL "Orion";:ACQ:STATE 0'),
-        sent("scope", "HARDCopy START", "PRIVATE"),
-        sent("scope", "ALLEv?", '256,"File not found; Orion.tfw"'),
-    ]
-    in_words = {
-        "serial c012345, or C01-2345, or C 012 345": ["2345", " 345", "]5"],
-        "S/N C01 2345, serial 123 4567": ["2345", "4567"],
-        "SN9876543x": ["9876", "6543"],
-        "/dev/serial/by-id/usb-FTDI_Cable_ZX81QQ-if00": ["zx81"],
-        idn.format("7777"): ["7777"],
-        '"usb_serial": "B7", S/N 42Z': ['"b7"', "42z"],
-        "on bergs-laptop.fritz.box and BERGS LAPTOP": ["laptop"],
-        "Annab ran it; Anna Berg watched": ["anna", "berg"],
-        "/srv/people/annab/x.png /home/zoe/Blue Project/plan": [
-            "people",
-            "zoe",
-            "plan",
-        ],
-        "ssh lena@otherhost": ["lena", "otherhost"],
-    }
-    readings = "1.0 V, 1 A, 11 Ω, 0.1234567 V, 4096, serial at 9600 baud"
-    gone = {"coolant", "isotope", "reactor", "orion", "private", "88"}.union(
-        *in_words.values()
-    )
+    """In the report or the link, wherever it was and however it was written, and
+    nothing else is lost."""
+    monkeypatch.setattr(report.pwd, "getpwuid", lambda uid: ANNA)
+    wrong = []
     async with example_bench(tmp_path, BENCH_OF_ANNA) as b:
-        log(b.app, sent("scope", "*IDN?", ago=50), *in_the_log)
-        words = "\n".join(in_words)
-        for field in ("result", "mismatch"):
-            out = await reported(b, "scope", **{field: f"{words}\n{readings}"})
-            assert {"commands", "result", "mismatch"} <= filled(out.link).keys()
-            for whole in (out.report, *filled(out.link).values()):
-                whole = whole.replace("0.1234567 V", "")
-                assert not [part for part in gone if part in whole.lower()]
-            assert readings in out.report and "v1.56" in out.report
-        assert sum(int(line.split(": ")[1]) for line in out.blanked) >= len(in_words)
-        # The meter's own serial number is a "1".
-        log(b.app, sent("meter", "*IDN?", "FLUKE, 45, 1, 2.5 D2.0"))
-        out = await reported(b, "meter", result=readings)
-        assert (
-            readings in out.report
-            and "45, (serial number left out), 2.5 D2.0" in out.report
-        )
-        assert "too short" in out.next
-        # A computer called "scope" takes neither the sheet nor the model with it.
-        monkeypatch.setattr(report.socket, "gethostname", lambda: "scope")
-        out = await reported(b, "scope", result="scope")
-        assert filled(out.link)["title"] == "Scope sheet: MSO2024B"
-        assert filled(out.link)["result"] == report.MARK
+        log(b.app, sent("scope", "*IDN?", ago=50), *IN_THE_LOG)
+        for unit, computer, words, gone, stays in PRIVATE:
+            monkeypatch.setattr(report.socket, "gethostname", lambda pc=computer: pc)
+            out = await reported(b, unit, mismatch=words, result=words)
+            everything = "\n".join([out.report, *filled(out.link).values()])
+            left = [part for part in gone if part in everything.lower()]
+            lost = [part for part in stays if part not in out.report]
+            wrong += [(words, left, lost)] * bool(left or lost)
+            assert "too short" in out.next  # the meter's is a "1"
+    assert not wrong
 
 
 async def test_the_link(tmp_path, monkeypatch):
     """Every field arrives whole; what doesn't fit is named; a safety problem has none."""
-    nasty = "50 % & a#b? | <b>x</b> ![t](http://x)\n@anna #12 100 µA + 1;2=3\n```\nopen"
+    nasty = (
+        "50 % & a#b? | <b>x</b> ![t](http://x)\n@anna #12 1\u202e µA + 1;2=3\n```\nopen"
+    )
     async with example_bench(tmp_path) as b:
         log(b.app, sent("supply", "SYSTEM:POSETUP?", "a`|</details>\n```\n", ago=5))
         out = await reported(b, "supply", mismatch=nasty, result=nasty, parts="1 to 3")
@@ -271,7 +293,7 @@ async def test_the_link(tmp_path, monkeypatch):
         assert (fields["sheet"], fields["parts"]) == ("Supply", "1 to 3")
         assert (fields["model"], fields["firmware"]) == ("2230-30-1", "1.15-1.03")
         for name in ("mismatch", "result"):
-            assert fields[name] == nasty.replace("```", "'''")
+            assert fields[name] == nasty.replace("```", "'''").replace("\u202e", " ")
         for name in ("mismatch", "result", "commands"):
             assert f"```text\n{fields[name]}\n```" in out.report
             assert "```" not in fields[name]

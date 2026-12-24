@@ -709,6 +709,8 @@ flag to false. All shipped catalogs turn it on.
    ordinary sets and `ctx.request` for sets returning data. Pass entry IDs and arguments. Let
    `src/beamfind/catalog/scpi.py` render the catalog wire. Never forward a direct command as
    typed.
+   Give the query that reads the instrument's own error list the ID `system.error`, or `events.all` as on
+   the scope. A bench test's report finds errors by these two IDs, and would miss any under another.
 4. Give `internal` a reason when only the worker or driver may send a form. Use `refused` for an
    entry or form nobody may send. Test the direct paths in `src/beamfind/command_tools.py`. A 2220
    must reject CH3 both before queuing (`check_parsed`) and before sending (`check_wire`).
@@ -961,10 +963,14 @@ bench verification. List every checked model and firmware combination in `checke
 A model whose commands come from its manual (`from_manual`) is confirmed on one firmware by a
 [bench sheet result](bench-sheets/README.md) for that model. The report ends with the commands.
 
-1. Read the last line. **Only "Nothing is missing" confirms the model.** Otherwise it says INCOMPLETE and
-   why, such as an error, a gap in the log or a command that's missing, and it takes another run.
-2. Check the steps.
-3. In the catalog, copy each text into `verified_by_profile` under the row's profile, with the issue's
+1. Read the last line. **Only "Every cited query was answered, with no error" confirms the model.**
+   "Every other" means that a line above names queries that weren't seen and that `command_query` doesn't
+   take: only a tool may send them, or the catalog cites them without their argument. Look at each.
+   Otherwise it says INCOMPLETE and why, such as an error, a gap in the log or a query that's missing, and
+   it takes another run.
+2. Check the steps, and read the line "Settings not tried". Nobody has seen those work on this model: they
+   still rest on the manual's page. If one of them matters, ask for it before you confirm the model.
+3. In the catalog, copy each query's text into `verified_by_profile` under the row's profile, with the issue's
    number as its record.
 4. Add the report's firmware, exactly as it stands there, to the row's `bench_checked`. Change
    `checked_text` with it.

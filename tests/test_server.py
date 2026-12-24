@@ -1175,7 +1175,6 @@ async def test_every_tools_result_matches_its_listed_output_schema(
                 {
                     "instrument": "supply",
                     "began": "2026-12-23T10:00:00+01:00",
-                    "sheet": "supply",
                     "parts": "1",
                     "mismatch": "None",
                     "result": "matched",

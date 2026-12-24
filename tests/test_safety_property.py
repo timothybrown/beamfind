@@ -908,7 +908,6 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
         {
             "instrument": st.sampled_from([UNIT, "nosuch"]),
             "began": st.sampled_from(["2026-12-23T10:00:00+01:00", "nosuch"]),
-            "sheet": st.just("supply"),
             "parts": st.just("1"),
             "mismatch": st.just("None"),
             "result": st.just("matched"),
