@@ -26,6 +26,7 @@ import time
 import uuid
 from collections.abc import Callable, Generator, Iterator
 from contextlib import closing
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -193,6 +194,19 @@ def _lines_from_end(f: BinaryIO) -> Iterator[tuple[int, bytes]]:
 
 class JournalError(Exception):
     """A record couldn't be written or read. After a failed intent, write nothing."""
+
+
+@dataclass(frozen=True)
+class LogPart:
+    """The audit records since some time, oldest first. ``reaches_back`` is whether an
+    older one was found before them, ``cut`` whether some of the log wasn't read, and
+    ``damaged`` counts the lines among them that aren't records."""
+
+    records: list[dict]
+    reaches_back: bool = False
+    cut: bool = False
+    damaged: int = 0
+    problem: str | None = None
 
 
 class Journal:
@@ -484,6 +498,40 @@ class Journal:
             records = list(islice(newest_first, limit))
         records.reverse()
         return records
+
+    def audit_since(self, since_wall: float, most: int) -> LogPart:
+        """The audit records since ``since_wall``, from the log's last ``most`` bytes. It
+        holds the lock only to take the log's length, which then ends with a whole
+        line, so that no turn-off's record waits for the reading."""
+        try:
+            with self._audit.open("rb") as f:
+                with self._lock:
+                    end = f.seek(0, os.SEEK_END)
+                start = max(0, end - most)
+                f.seek(start)
+                data = f.read(end - start)
+        except FileNotFoundError:
+            return LogPart([])
+        except OSError as e:
+            raise JournalError(f"{self._audit}: can't read it: {e}") from e
+        lines = data.removesuffix(b"\n").split(b"\n") if data else []
+        if start > 0:
+            del lines[0]  # it may begin in the middle
+        records, damaged, reaches_back = [], 0, False
+        for line in reversed(lines):
+            try:
+                record = _record(line, _AUDIT_RECORDS)
+            except JournalError:
+                record = None
+            if record is None:
+                damaged += 1
+            elif record["wall_time"] < since_wall:
+                reaches_back = True
+                break
+            else:
+                records.append(record)
+        records.reverse()
+        return LogPart(records, reaches_back, start > 0, damaged)
 
     # The helpers below are called with the lock held.
 
