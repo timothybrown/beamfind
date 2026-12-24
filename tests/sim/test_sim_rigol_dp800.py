@@ -245,16 +245,35 @@ def test_tracking_copies_the_volts_and_sync_the_switch():
     # One way only. The partner is live and moves, and writing the same value counts.
     supply.send(":OUTP CH1,OFF", ":OUTP CH2,ON")
     supply.sim.panel_set_pair(track_together=False)
+    supply.sim.panel_set_track("CH1", False)
     supply.sim.panel_set_track("CH2", False)
     assert supply.ask(":SYST:TRACKM?") == "INDE"
     supply.send(":SOUR2:VOLT 7")
     assert volts() == ["5.00", "7.00", "1.00"]
+    supply.sim.panel_set_track("CH1", True)
     supply.send(":SOUR1:VOLT 5")
     assert volts() == ["5.00", "5.00", "1.00"]
     assert supply.sim.measured("CH2") == (5.0, 0.0)
     assert supply.changes("volts")[-1] == ("server", "CH2", Decimal("5.00"))
 
+    # The partner takes no volts of its own, and with sync no switch either.
+    supply.send(":SOUR2:VOLT 7", ":SOUR2:CURR 2", ":OUTP CH2,OFF")
+    assert volts() == ["5.00", "5.00", "1.00"] and supply.on() == []
+    assert supply.ask(":SOUR2:CURR?") == "2.000"
+    supply.sim.panel_set_pair(sync=True)
+    supply.send(":OUTP CH2,ON")
+    supply.sim.panel_output_key("CH2")
+    assert supply.on() == []
+    supply.send(":OUTP CH1,ON", ":OUTP CH2,OFF")
+    assert supply.on() == ["CH1", "CH2"]
+    supply.send(":OUTP CH1,OFF")
+    assert supply.on() == []
+    with pytest.raises(ValueError):
+        supply.sim.panel_set("CH2", volts="7")
+
+    supply.sim.panel_set_pair(sync=False)
     supply.sim.panel_set_track("CH1", False)
+    supply.send(":OUTP CH2,ON")
     supply.sim.panel_set_pair(sync=True)
     assert supply.ask(":SYST:ONOFFS?") == "ON"
     supply.send(":OUTP CH1,OFF")

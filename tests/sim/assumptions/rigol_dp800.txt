@@ -1,11 +1,11 @@
 # What the simulator in src/beamfind/sim/rigol_dp800.py assumes. Its comments call this
 # list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
 # the bench has settled it. A line break reads as a space. The pages are those of the
-# DP800 Programming Guide, PGH03109-1110, as it prints them (DP800 PG). What the guide
-# doesn't say is marked as a guess. It's the one that's harder for a driver, except
-# where the entry says otherwise. Two guesses have a setting that plays another supply,
-# and a driver's tests run each way: recovers_by (Clears) and label_only_clear (What
-# that clears).
+# DP800 Programming Guide, PGH03109-1110, as it prints them (DP800 PG), and of the DP800
+# User's Guide, UGH04109-1110 (DP800 UG). What neither says is marked as a guess. It's
+# the one that's harder for a driver, except where the entry says otherwise. Two guesses
+# have a setting that plays another supply, and a driver's tests run each way:
+# recovers_by (Clears) and label_only_clear (What that clears).
 
 Identity: *IDN? gives the maker, the model, the serial number and the digital board's
 version, with commas between (DP800 PG p. 2-24). Guess: the maker reads RIGOL
@@ -146,7 +146,8 @@ settled on the bench.
 Readings: the guide's examples have four, four and three decimals for volts, amps and
 watts (DP800 PG p. 2-34, and the picture on p. 4-6). Guess: the same on every model.
 They are exact and settle at once, and an output that is off reads zero, which are
-easier guesses: a load can hold a charge. Not yet settled on the bench.
+easier guesses: a load can hold a charge, which left_volts plays. Not yet settled on the
+bench.
 
 Output modes: constant voltage, constant current, or UR between them (DP800 PG p. 2-53).
 Guess: UR when the load draws exactly the current set, and CV when the output is off, so
@@ -203,6 +204,12 @@ factory, turning it on or off for one does so for both. In the other mode each h
 own, and only changes to a channel whose own is on are copied (pp. 2-66, 2-126, 5-9).
 Not yet settled on the bench.
 
+Only one of the pair tracked: the other then takes no volts of its own, and with on/off
+sync no switch either. It only follows the tracked one (DP800 UG pp. 2-10, 2-12). The
+guide says so of the panel. Guess: a command for it does nothing and queues no error, so
+an OFF for that channel alone leaves it on. It still takes its own current. Not yet
+settled on the bench.
+
 A live partner: page 2-66 of the DP800 PG says that tracking doesn't affect the actual
 output, though :APPLy moves a live one (p. 2-8). Guess: a live partner's output moves.
 Not yet settled on the bench.
@@ -236,8 +243,9 @@ the bench.
 
 Timer: it runs its own volts and amps, group by group, while it and the output are both
 on (DP800 PG pp. 2-65, 2-133). The same pages warn that turning it on changes the
-output's state. Guess: it never turns an output on. That's the easier guess, though it
-hides the timer until the next ON brings its levels and not the setpoints. Not yet
+output's state, where the user's guide has its value, and only while the output is on
+(DP800 UG p. 2-25). Guess: it never turns an output on. That's the easier guess, though
+it hides the timer until the next ON brings its levels and not the setpoints. Not yet
 settled on the bench.
 
 What the timer hides: guess: the setpoint queries go on giving the setpoints, so only a
