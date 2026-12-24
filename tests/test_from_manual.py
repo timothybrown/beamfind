@@ -384,7 +384,7 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
             assert name not in app.file_config.units
             right = {"unconfirmed": needed}
             added = edited(await edit(client, name, after=after | right, shown=shown))
-            assert ("Offer the user its bench sheet, once" in str(added)) is needed
+            assert ("`/mcp__beamfind__bench_test new1`" in str(added)) is needed
             assert ("unconfirmed" in await table(client, name)) is needed
         # False is no line at all, since an older release refuses a key it doesn't know.
         lines = [path.read_text().count("unconfirmed")]

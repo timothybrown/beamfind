@@ -105,8 +105,8 @@ prompt. Their names start with the instrument's.
   DMM4020 or 8808A, some 10 A changes can open or close a circuit, and changing mA
   ranges can break it briefly.
 
-**11. Pass on a bench sheet that an add's notes offer.** Do it once. On a no, don't ask
-again.
+**11. Pass on the bench test that an add's notes offer.** Do it once. On a no, don't ask
+again. On a yes, it comes after step 12: the notes give the command to type.
 
 **12. Finish with a fresh start.** Before the first real work, have the user type
 `/clear`, or start a new session, in every session that was open. Only then does Claude
