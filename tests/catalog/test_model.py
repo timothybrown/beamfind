@@ -488,6 +488,63 @@ def test_verification_per_profile_names_exact_rendered_texts():
         catalog_of(ranges)
 
 
+def cited(entry: dict, **changes: object) -> dict:
+    """``entry`` with ``changes`` to its form, in place of any bench record."""
+    [form] = [entry[kind] for kind in ("set", "query") if kind in entry]
+    form.pop("verified_on_bench", None)
+    form |= changes
+    return entry
+
+
+def test_a_manuals_page_counts_only_where_its_asked_for():
+    """A citation names a query's exact text or a set's header, on one profile. It counts
+    only for a model that nobody has confirmed (``manual``). There, a record that names no
+    profile was made on another model and doesn't."""
+    from tools.coverage import form_status
+
+    ranges = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", {})
+    pages = {"a": {"RANGE1?": "Acme PG p. 7"}, "b": {"RANGE2?": "Acme PG p. 8"}}
+    cat = catalog_of(
+        cited(ranges, verified_by_profile={}, manual_by_profile=pages),
+        cited(request_entry(), manual_by_profile={"a": {"HARDCOPY": "Acme PG p. 9"}}),
+        cited(query_entry(), verified_on_bench="on another model"),
+        queries_require_verification=True,
+    )
+    ranged = cat.entry("range.reading").query
+    image, plain = cat.entry("image.capture").set, cat.entry("slow.reading").query
+    assert cat.unverified(ranged, "RANGE1?", "a", manual=True) is None
+    assert cat.unverified(image, "HARDCOPY START", "a", manual=True) is None
+    for form, text, profile in (
+        (ranged, "RANGE2?", "a"),
+        (image, "HARDCOPY START", "b"),
+        (plain, "SLOW:READING?", "a"),
+    ):
+        why = cat.unverified(form, text, profile, manual=True)
+        assert why and why.startswith(f"{text} has no manual page or bench record")
+    # Any other model keeps to the bench. Before the profile is known either will do.
+    assert "isn't verified" in cat.unverified(ranged, "RANGE1?", "a", any_profile=True)
+    assert "isn't verified" in cat.unverified(image, "HARDCOPY START", "a")
+    for form in (ranged, plain):
+        assert cat.unverified(form, any_profile=True, manual=True) is None
+    assert cat.backing(ranged, "RANGE1?", "a") == "manual, Acme PG p. 7"
+    assert form_status(cat, cat.entry("range.reading"), "query") == (
+        "unverified; from the manual on a: RANGE1? (Acme PG p. 7); b: RANGE2? (Acme PG"
+        " p. 8)"
+    )
+    for text, page, message in (
+        (
+            "HARDCOPY START",
+            "Acme PG p. 9",
+            "what comes before its arguments, 'HARDCOPY'",
+        ),
+        ("HARDCOP", "Acme PG p. 9", "cited text 'HARDCOP' isn't a rendering"),
+        ("HARDCOPY", "Acme PG", "'Acme PG' isn't a citation"),
+    ):
+        entry = cited(request_entry(), manual_by_profile={"a": {text: page}})
+        with pytest.raises(ValidationError, match=re.escape(message)):
+            catalog_of(entry, queries_require_verification=True)
+
+
 def test_coverage_lists_verification_per_profile():
     """The coverage matrix shows, for a query verified per profile, each profile's
     verified texts, and calls one verified on no profile unverified, as the meter's

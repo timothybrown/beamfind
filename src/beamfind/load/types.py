@@ -185,8 +185,7 @@ class LoadLimitsResult(ToolResult):
 
 
 class InputOffArgs(ToolInput):
-    """No arguments: a load has one input. The server lets only this turn-off's own
-    arguments through while the service restarts."""
+    """No arguments: a load has one input."""
 
 
 @dataclass(frozen=True)

@@ -1277,7 +1277,11 @@ async def test_failed_member_cap_blocks_a_pair_until_restored(bench, rows, membe
         assert not result.is_error, text(result)
 
 
-async def test_a_failed_ch3_cap_stops_a_pair_enabled_before_preparation(bench, rows):
+@pytest.mark.parametrize("overtaken", [False, True])
+async def test_a_failed_ch3_cap_stops_a_pair_enabled_before_preparation(
+    bench, rows, overtaken
+):
+    """With a stop waiting too: it never holds up the put-back's own OUTPUT OFF."""
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
         sim.panel_enable("CH1", True)
@@ -1289,11 +1293,15 @@ async def test_a_failed_ch3_cap_stops_a_pair_enabled_before_preparation(bench, r
         await wait_until(lambda: sim.received[-1:] == ["VOLTAGE:LIMIT 3.6"])
         sim.panel_press_output()
         assert "CH1" in sim.live()
-        sim.garble_next("VOLTAGE:LIMIT?")
+        if overtaken:
+            app.workers["supply"].begin_safe()
+        else:
+            sim.garble_next("VOLTAGE:LIMIT?")
         release.set()
         result = await task
         said = text(result)
-        assert result.is_error and "CH3's cap read back" in said, said
+        why = "a stop ran after this" if overtaken else "CH3's cap read back"
+        assert result.is_error and why in said, said
         wire = sim.received[mark:]
         assert "OUTPUT OFF" in wire and not sim.master and not sim.live(), said
         assert "whole supply off, verified off" in said, said
@@ -1660,7 +1668,7 @@ async def test_combined_stop_identity_refusal_names_bench_safe(
             assert sim.clears > clears
         assert sim.received[mark:] == ["*IDN?"]
         assert sim.live() == {"CH1", "CH2"}
-        assert "bench_safe still turns the outputs off" in text(result)
+        assert "Try bench_safe" in text(result)
         safe = await client.call_tool("bench_safe")
         assert not safe.is_error and safe.structured_content["all_off"], text(safe)
         assert not sim.live()

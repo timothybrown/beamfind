@@ -50,6 +50,9 @@ async def test_verbatim(bench, session, mode):
             "notices"
         ] and line in await supply_notices(client)
         if mode in ("local", "recheck"):
+            # The stop left no lease: a write takes the supply into remote and holds it.
+            hold = {"channels": {"CH1": {"enabled": False}}}
+            assert not (await client.call_tool("supply_configure", hold)).is_error
             sim.press_menu()
             assert (await client.call_tool("supply_output_on", ON)).is_error
             assert app.leases.taken_back("supply")

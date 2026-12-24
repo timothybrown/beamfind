@@ -108,18 +108,11 @@ from beamfind.words import listed
 from beamfind.workers import (
     Cancelled,
     Health,
-    Priority,
     Refused,
     SequenceContext,
     UnitState,
 )
 
-# What a turn-off that didn't read off says (the 2230's wording); the driver's
-# ``_still_off`` adds the family's fixed outputs.
-STILL_OFF = (
-    "Try bench_safe to stop switchable outputs past any lease. If it cannot confirm"
-    " off, stop the generator at the panel."
-)
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
 # The last of a grant's notes: what bounds an armed output's time on, and what its
@@ -958,8 +951,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             else:
                 continue
             if state.health is Health.QUARANTINED:
-                stop = "the generator is set aside after a fault, so only bench_safe"
-                stop += " turns it off and reads it again"
+                stop = "the generator is set aside after a fault, and"
+                stop += (
+                    f" {unit}_output_off or bench_safe turns it off and reads it again"
+                )
             elif live == "on":
                 stop = f"{way}, and {unit}_output_off requests a stop"
             else:
@@ -1055,10 +1050,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Every Beamfind turn-off. A poisoned link is cleared first, and on
         the emergency route the identity is checked before any write. Then
         OFF goes to each channel, and every output is read afresh. Once this
-        sequence runs, no lease, drain, quarantine or reading stops it, though
-        output_off is still refused at admission as any ordinary call is; only
-        bench_safe goes past that. Nothing here waits on the disk before an
-        OFF."""
+        sequence runs, no lease, drain, quarantine or reading stops it. Nothing
+        here waits on the disk before an OFF."""
         # Any turn-off, by any route, ends the covers on its channels.
         self._end_covers(channels)
         unit = self.unit.name
@@ -1199,71 +1192,31 @@ class GeneratorDriver(GeneratorHooks, Driver):
         its identity. Request a stop on each switchable output and read it."""
         return self._turn_off(ctx, list(self.unit.limits), emergency=True)
 
-    def _named(self, names: list[str] | None) -> tuple[list[str], list[str]]:
-        """The model's channels a turn-off names, in any case, and the names it
-        lacks. None or no names mean every channel."""
-        if not names:
-            return list(self.unit.limits), []
-        known = {ch.casefold(): ch for ch in self.unit.limits}
-        keys = [(n, n.strip().casefold()) for n in names]
-        named = [known[key] for _, key in keys if key in known]
-        lacking = [n for n, key in keys if key not in known]
-        return list(dict.fromkeys(named)), list(dict.fromkeys(lacking))
-
     @tool(
         name="output_off",
         title="Turn off generator outputs",
         effect=Effect.CONFIGURE,
-        on_invalid=lambda driver, _: driver._still_off(),
     )
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Ask the generator to turn off one or more outputs and check whether each reads off.
         Fixed outputs stay live. Omit channels to request a
-        stop on all switchable outputs. This jumps the queue without asking.
+        stop on all switchable outputs. This jumps the queue without asking, and works
+        past leases, a restart and faults. Another session or a grant can turn an
+        output on again. The result says so.
         Check each reading for off, on or unknown. See cannot_switch for fixed outputs."""
-        unit = self.unit.name
-        channels, lacking = self._named(args.channels)
-        if not channels:
-            raise ToolError(
-                f"Nothing was sent: {unit} has no channel {listed(lacking)}. It has"
-                f" only {listed(self.unit.limits)}.",
-                unit=unit,
-                next_step=(
-                    f"Name {listed(self.unit.limits)} or omit channels to request a"
-                    f" stop on all switchable outputs. {self._still_off()}"
-                ),
-            )
 
-        def turn_off(ctx: SequenceContext) -> SafeReport:
+        def stop(ctx: SequenceContext, named: list[str] | None) -> SafeReport:
+            channels = named or list(self.unit.limits)
             report = self._turn_off(ctx, channels, emergency=ctx.identity_delegated)
-            for name in lacking:
-                ctx.note(
-                    f"{name} isn't a channel of {unit}, which has only"
-                    f" {listed(self.unit.limits)}, so there was nothing to turn off"
-                    " there"
-                )
             left = [ch for ch in channels if report.outputs.get(ch) != "off"]
             if left:
                 read = ", ".join(f"{ch} reads {report.outputs.get(ch)}" for ch in left)
-                ctx.note(f"{read} after this turn-off; {self._still_off()}")
+                ctx.note(f"{read} after this turn-off. {self.stop_failed()}")
             return report
 
-        route = call.authority.route
-        try:
-            return await call.app.workers[unit].submit(
-                turn_off,
-                label=f"{unit}_output_off",
-                authority=call.authority,
-                writes=True,
-                deadline_s=TURN_OFF_S,
-                priority=Priority.SAFE,
-                allow_unhealthy=route == "safe",
-            )
-        except Exception as error:
-            raised = self._failed_stop(call, error, lacking)
-            if raised is error:
-                raise
-            raise raised from error
+        return await self.own_stop(
+            call, args.channels, self.unit.limits, stop, deadline_s=TURN_OFF_S
+        )
 
     def _link_error(self, error: OSError, action: str) -> ToolError:
         unit = self.unit.name
@@ -1273,58 +1226,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
             unit=unit,
             next_step=None
             if any("bench_safe" in n for n in notes)
-            else self._still_off(),
+            else self.stop_failed(),
         )
         for note in notes:
             raised.add_note(note)
         return raised
-
-    def _failed_stop(
-        self, call: CallContext, error: Exception, lacking: list[str]
-    ) -> Exception:
-        """What a failed output_off raises: every failed stop names bench_safe,
-        which still works, and the panel too while the link can't be cleared.
-        A bare OSError becomes a ToolError, which the server shows."""
-        unit = self.unit.name
-        stop = self.panel_stop()
-        raised: Exception = error
-        if isinstance(error, OSError):
-            raised = self._link_error(error, "the turn-off")
-        for name in lacking:
-            raised.add_note(
-                f"{name} isn't a channel of {unit}, which has only"
-                f" {listed(self.unit.limits)}"
-            )
-        shown = [
-            str(raised),
-            getattr(raised, "next_step", None) or "",
-            *getattr(raised, "__notes__", ()),
-        ]
-        # The worker adds the fallback on most routes, but not on every refusal,
-        # and its fallback doesn't name the family's fixed outputs.
-        fixed = self._fixed_live().strip()
-        if not any("bench_safe" in text for text in shown):
-            raised.add_note(self._still_off())
-        elif fixed and not any(fixed in text for text in shown):
-            raised.add_note(fixed)
-        standing = self._panel_notice(self.unit.limits)
-        uncleared = self._cannot_clear(error) or standing in (
-            call.app.workers[unit].state.notices
-        )
-        if uncleared and not any(stop in text for text in shown):
-            raised.add_note(f"If {unit}'s output may be on: {stop}")
-        return raised
-
-    def _cannot_clear(self, error: BaseException | None) -> bool:
-        """Whether the family says a fault behind ``error`` left the link
-        uncleared."""
-        seen: set[int] = set()
-        while error is not None and id(error) not in seen:
-            if self.cannot_clear(error):
-                return True
-            seen.add(id(error))
-            error = error.__cause__ or error.__context__
-        return False
 
     def _waveforms(self) -> WaveformHooks:
         if not isinstance(self, WaveformHooks):
@@ -1447,11 +1353,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     # Turning on and live changes. The envelope a person approves bounds the
     # turn-on; the cover it leaves bounds every unmarked live write after it.
-
-    def _still_off(self) -> str:
-        """What a turn-off that didn't read off says, with each fixed output
-        named live in the family's own words."""
-        return f"{STILL_OFF}{self._fixed_live()}"
 
     def _fixed_live(self) -> str:
         """Each fixed output named live, from the family's own words, each after
@@ -2046,7 +1947,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         session=ctx.authority.session,
                         op_id=op_id,
                         generation=ctx.unit.generation,
-                        safe_epoch=ctx.unit.safe_epoch,
+                        safe_epoch=ctx.safe_epoch,
                         deadline=plan.deadline,
                         envelope=envelopes[channel],
                         grant_id=grant_id,
@@ -2061,7 +1962,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     elif readings[channel] != "on":
                         ctx.note(
                             f"{channel} reads {readings[channel]} after ON;"
-                            f" {self._still_off()}"
+                            f" {self.stop_failed()}"
                         )
                 result = OutputOnResult(
                     op_id=op_id,
@@ -2073,7 +1974,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 )
             return result
         except BaseException:
-            status = "unknown"
+            status = "failed" if ctx.unsent else "unknown"  # as the worker journals it
             raise
         finally:
             if op_id is not None:
@@ -2541,7 +2442,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     session=ctx.authority.session,
                     op_id=op_id,
                     generation=ctx.unit.generation,
-                    safe_epoch=ctx.unit.safe_epoch,
+                    safe_epoch=ctx.safe_epoch,
                     deadline=plan.deadline,
                     envelope=envelope,
                     grant_id=ctx.authority.grant_id
@@ -2574,7 +2475,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         except BaseException:
             if op_id is not None:
-                status = "unknown"
+                status = "failed" if ctx.unsent else "unknown"
                 if sent:
                     # What was sent isn't established: no unmarked live
                     # authority until a read does.
@@ -2842,6 +2743,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             label=f"{unit}_limits_lower",
             authority=call.authority,
             writes=True,
+            outlives_stops=True,
             deadline_s=30,
         )
 

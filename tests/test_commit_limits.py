@@ -59,7 +59,7 @@ MODELS = {"2230": "2230-30-1", "2220": "2220-30-1"}
 # What the gate's refusals say (the App's and the worker's own words).
 PROMPT_ONLY = "raising limits needs the user's approval in Claude Code's prompt"
 NEVER_COMMITS = "a bench_safe sequence never commits"
-BENCH_SAFE_RAN = "bench_safe ran after this call was made"
+STOP_RAN = "a stop ran after this call was made"
 NOT_IN_FORCE = "isn't the limits in force"
 NOT_EVERY_CHANNEL = (
     "a raise's before and after each name every channel with limits in the bench"
@@ -475,9 +475,9 @@ async def test_bench_safe_during_the_recheck_refuses(bench, session):
     finally:
         release.set()
     outcome = results["raise"]
-    assert isinstance(outcome, Refused) and BENCH_SAFE_RAN in outcome.reason, outcome
+    assert isinstance(outcome, Refused) and STOP_RAN in outcome.reason, outcome
     op = refused_after_intent(bench)
-    assert BENCH_SAFE_RAN in op["outcome_detail"]["reason"]
+    assert STOP_RAN in op["outcome_detail"]["reason"]
     assert not results["safe"].is_error, text(results["safe"])
     assert bench.sims["supply"].live() == set()
 
@@ -643,7 +643,7 @@ async def test_bench_safe_begun_at_the_commit_point_refuses_an_output_on(
         mark = len(sim.received)
         on = await c.call_tool("supply_output_on", on_args())
     said = text(on)
-    assert BENCH_SAFE_RAN in said, said
+    assert STOP_RAN in said, said
     assert on.is_error
     assert "OUTPUT ON" not in sim.received[mark:]
     assert sim.live() == set()
@@ -660,7 +660,7 @@ async def test_bench_safe_begun_at_the_commit_point_refuses_a_raise(bench, sessi
     mark = len(sim.received)
     outcome = await attempt(bench, session, before, changed(before, "CH1", volts=12.0))
     said = outcome.reason if isinstance(outcome, Refused) else repr(outcome)
-    assert BENCH_SAFE_RAN in said, said
+    assert STOP_RAN in said, said
     refused_after_intent(bench)
     assert not any("OUTP" in sent or "LIM" in sent for sent in sim.received[mark:])
 
@@ -698,7 +698,7 @@ async def test_bench_safe_during_an_armed_calls_second_check_wins(bench, session
         finally:
             release.set()
     said = text(results["on"])
-    assert results["on"].is_error and BENCH_SAFE_RAN in said, said
+    assert results["on"].is_error and STOP_RAN in said, said
     assert "OUTPUT ON" not in sim.received[mark:]
     assert not results["safe"].is_error, text(results["safe"])
     assert sim.live() == set()
@@ -740,7 +740,7 @@ async def test_bench_safe_begun_before_a_raise_commits_wins(bench, session):
     finally:
         release.set()
     outcome = results["raise"]
-    assert isinstance(outcome, Refused) and BENCH_SAFE_RAN in outcome.reason, outcome
+    assert isinstance(outcome, Refused) and STOP_RAN in outcome.reason, outcome
     refused_after_intent(bench)
     assert not results["safe"].is_error, text(results["safe"])
     assert sim.live() == set()
@@ -850,7 +850,7 @@ async def test_bench_safe_ends_the_grants_only_after_every_epoch_moved(
     assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]
     assert epochs == [epoch + 1], epochs
     said = text(results["on"])
-    assert results["on"].is_error and BENCH_SAFE_RAN in said, said
+    assert results["on"].is_error and STOP_RAN in said, said
     assert not results["safe"].is_error, text(results["safe"])
     assert sim.live() == set()
     refused_after_intent(bench, AFTER_INTENT)
@@ -912,7 +912,7 @@ async def test_bench_safe_moves_every_units_epoch_at_once(
             held.release.set()
     assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]
     said = text(results["on"])
-    assert results["on"].is_error and BENCH_SAFE_RAN in said, said
+    assert results["on"].is_error and STOP_RAN in said, said
     assert not results["safe"].is_error, text(results["safe"])
     assert sim.live() == set() and app.sims["aux"].live() == set()
     refused_after_intent(app, AFTER_INTENT)

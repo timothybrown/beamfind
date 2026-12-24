@@ -45,17 +45,18 @@ async def test_a_panel_turn_on_since_the_last_read_blocks_a_restart(tmp_path):
         assert r.sim.input_on and not ADAPTER.is_remote(r.sim)
 
 
-@pytest.mark.parametrize("way_out", ["load_input_off", "bench_safe"])
 async def test_a_restart_with_the_input_on_is_refused_as_busy_with_the_way_out(
-    tmp_path, way_out
+    tmp_path,
 ):
     async with restartable(tmp_path) as (r, stop):
         r.turn_on()
         [_, reason] = (await refusal(r, stop)).split("can't restart now: ")
-        assert reason.startswith("load: load INPUT last read on") and way_out in reason
+        assert (
+            reason.startswith("load: load INPUT last read on")
+            and "load_input_off" in reason
+        )
         # What it says to do works on an input turned on at the panel.
-        assert not (await r.tool(way_out)).is_error and not r.sim.input_on
-        await r.tool("bench_release", instruments=["load"])  # load_input_off's lease
+        assert not (await r.tool("load_input_off")).is_error and not r.sim.input_on
         restarted = await r.tool("bench_restart")
         assert not restarted.is_error, text(restarted)
         assert r.app.draining and stop.is_set()
@@ -103,7 +104,7 @@ async def unplugged_when_on(r, patcher):
     [
         (user_has_the_panel, [], "after bench_reclaim"),
         (a_stop_waits, [], "load_status"),
-        (set_aside, [], "so only bench_safe turns it off"),
+        (set_aside, [], "load_input_off or bench_safe turns it off"),
         (not_supported, [], "at the panel, the user can run beamfind restart --force"),
         (
             switched_off_when_on,

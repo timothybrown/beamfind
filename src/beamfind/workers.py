@@ -5,13 +5,24 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 
 - **The commit gate.** An energizing or destructive action passes ``ctx.commit``, the
   point of no return, under the item's lock. Before it, a caller that goes away stops
-  the sequence; the gate also refuses after ``bench_safe``, while draining, when the
+  the sequence; the gate also refuses after any stop, while draining, when the
   unit isn't healthy or its transport needs recovery, and when ``authorize`` refuses.
   Then the intent is journaled, outside the lock, and every check runs again under
   it once the intent is written (final review F4): a refusal there journals the
   intent as failed, with nothing sent, and its audit event names the operation.
   Only then may the sequence send the write. After it, the worker owns the item to
   its end and journals the outcome, whatever happens to the caller.
+- **Stops.** Below, a bench_safe item is any on the route ``"safe"``: bench_safe's own,
+  an instrument's own stop (``Driver.own_stop``) or the service timer's.
+- **A stop makes earlier calls stale.** bench_safe moves every instrument's count of
+  stops (``safe_epoch``), and an instrument's own stop moves that one's, in the same
+  step as it is queued. On an instrument with outputs, a call that writes and was made
+  before a stop goes no further (``InstrumentWorker._overtaken``): it is refused
+  before its preparation, at its commit, and right before each write but clean-up, a
+  framing and a write that only takes energy away (``ctx.taking_energy_away``). Never
+  a stop, a read or a limits lower. The service timer's stop moves no count, so calls
+  that wait behind it still run. Only the running call gives way to it, at its next
+  write.
 - **An approved call begins soon or not at all.** Somebody who said Yes and saw
   nothing happen may be at the wiring by now. So a call approved in Claude Code's
   prompt or by an arming grant is refused, with nothing of it sent, if it hasn't begun
@@ -39,7 +50,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 - **Opening and identity** (Design 5.2). An item that finds the transport closed opens
   a new one (``open_transport()``, then ``.open()``; a closed one is never reused).
   Each open is a new connection generation, announced to ``on_generation``. Then
-  ``driver.identify`` runs. Only PASSIVE queries go out on a connection until an
+  ``driver.identify`` runs. Only ``*IDN?`` goes out on a connection until an
   ``*IDN?`` reply on it is accepted (``driver.check_identity``): that reply is the
   connection's one identity record, ``UnitState.identity``, which every later
   ``*IDN?`` reply replaces. In the worker's own identify the gate opens only once
@@ -73,8 +84,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   gone, or can't be opened or identified, is ABSENT, and the next call opens it again.
   After ambiguous I/O the sequence stops, and the only further I/O is
   ``driver.recover``, whose answer is the health: OK, QUARANTINED (every call is
-  refused but bench_safe's, until a bench_safe verifies every output off or a later
-  recover says OK) or WEDGED (each call gets one reopen attempt). Each change to
+  refused but a stop, until one verifies every output off or a later recover says
+  OK) or WEDGED (each call gets one reopen attempt). Each change to
   ABSENT, QUARANTINED or WEDGED is announced to ``on_unreachable``.
 - **A unit without outputs** (its driver's ``quarantine_exit`` is
   ``"reenumeration"``) leaves a quarantine another way, since bench_safe never
@@ -183,10 +194,12 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
-# What a unit's turn-off that failed adds, unless it already names bench_safe.
+# What a stop of an instrument's own that failed says to do next.
 TURN_OFF_FALLBACK = (
     "Try bench_safe to stop all switchable outputs. Check that they read off"
 )
+# Why a call that a stop has overtaken goes no further.
+STOP_RAN = "a stop ran after this call was made"
 BENCH_FILE_FROZEN = (
     "a bench-file change couldn't be completed in memory: run beamfind restart"
 )
@@ -292,10 +305,10 @@ class Authority:
     shown (ruling R43), so it is left out of the repr, and with it out of the repr
     of everything holding an Authority (CallContext, the worker's items).
 
-    ``safe_epochs`` is each unit's bench_safe epoch when the server received the
+    ``safe_epochs`` is each unit's count of stops when the server received the
     call. An item submitted with it keeps that epoch (or the unit's own, if lower),
-    so a bench_safe that began while the call was still on its way to the worker
-    refuses it at its commit. It says when the call was made, not who approved it,
+    so a stop accepted while the call was still on its way to the worker
+    makes it stale. It says when the call was made, not who approved it,
     so it doesn't take part in comparing Authorities.
 
     ``waited`` gives the seconds since the server received the call, time asleep
@@ -367,7 +380,7 @@ class UnitState:
     # notice: queued as its first identity is accepted, taken by the first caller
     # who will read them (``take_connection_notes``), dropped with the connection.
     connection_notes: list[str] = field(default_factory=list)
-    safe_epoch: int = 0
+    safe_epoch: int = 0  # how many stops were accepted here: see the module docstring
     # Whether the driver left the unit in remote under a session's hold ("held"),
     # returned it to local ("local"), or may have left it in remote ("unknown"); only
     # the driver's record_remote and report_takeover change it. remote_since is the
@@ -477,6 +490,9 @@ class _Item:
     startup: bool = False
     # The clean stop's hand-back: it runs whoever holds the unit.
     final: bool = False
+    # Whether a stop accepted since this call was made refuses it, and its writes give
+    # way to any turn-off that waits behind it.
+    stale_after_stop: bool = False
     # A background item's schedule; None for every other item. A background item is
     # the worker's own: it never opens, identifies, runs on_connect or reopens.
     background: _Background | None = None
@@ -589,13 +605,21 @@ class SequenceContext:
         self._change_id: str | None = None
         self._outcome: tuple[Status, dict] = ("done", {})
         self._wrote = False  # whether any set form may have reached the instrument
-        self._sent_writes: list[str] | None = None
+        self._writes: list[str] = []  # the caller's writes that went out, in order
+        self._reporting = False  # inside report_writes_on_error()
+        # The refusal of a write for a stop that ran or waits (``_check_age``).
+        self._gave_way: Refused | None = None
+        # How many of its writes had gone out at its commit (not a raise's, which
+        # changes the bench file), and whether a stop refused the next one.
+        self._writes_at_commit: int | None = None
+        self._first_refused = False
         # On the worker's wall clock: when the last counted write's send began, the
         # call's stimulus (``finished``), None until one counts; and when the send of
         # the command now being sent began.
         self._write_wall: float | None = None
         self._send_wall: float | None = None
         self._framing = 0  # how many framing() blocks are open
+        self._taking_away: tuple[str, ...] = ()  # taking_energy_away()'s entries
         self._busy_reason: str | None = None  # the open busy() block's, if any
         # Remote while held: the unit's mode as the item began, and whether this
         # item has reported a takeover, or found the unit taken back when it
@@ -725,7 +749,7 @@ class SequenceContext:
         """Whether a turn-off (bench_safe, or this unit's output-off tool) is queued
         behind this sequence: work that is only optional stops at its next safe
         boundary, so the turn-off isn't kept waiting for it. Memory only."""
-        return self._worker._turn_off_waiting()
+        return bool(self._worker._turn_off_waiting())
 
     @property
     def bench_frozen(self) -> bool:
@@ -841,9 +865,9 @@ class SequenceContext:
         under the name it gives (``clear_text``), the attempt and its result, a
         failed or unanswered one included. The clear is bounded by the transport's
         ``clear_budget_s`` within the sequence's deadline. A recovery or turn-off
-        on a poisoned link gets the full clear budget. It's the one thing that
-        may go out before identity is checked, and in recovery; clean-up never
-        sends it. A transport that doesn't describe its clear is refused, with
+        on a poisoned link gets the full clear budget. Besides ``*IDN?`` it's
+        the one thing that may go out before identity is checked, and in recovery;
+        clean-up never sends it. A transport that doesn't describe its clear is refused, with
         nothing sent. A clear that fails raises, and an ambiguous one leaves the
         transport poisoned, so recovery runs as after any ambiguous I/O."""
         if self._closed:
@@ -928,10 +952,23 @@ class SequenceContext:
             self._framing -= 1
 
     @contextmanager
+    def taking_energy_away(self, *entries: str) -> Iterator[None]:
+        """A sequence that only takes energy away, such as putting back the enables of
+        a turn-on that was refused. ``entries`` are the outputs' switches it turns off:
+        inside it, one of those with every argument false or 0 goes out even for a call
+        that a stop has overtaken. Any other write is still refused then."""
+        outer, self._taking_away = self._taking_away, entries
+        try:
+            yield
+        finally:
+            self._taking_away = outer
+
+    @contextmanager
     def optional_io(self, sent: list[tuple[str, dict | None]]) -> Iterator[None]:
         """Work that is only optional, such as a limits change's cap work once the
         bench file is written: before each command, a turn-off queued behind this
-        sequence raises TurnOffFirst instead, so it waits for no more I/O. Each
+        sequence, or a stop accepted since its call was made, raises TurnOffFirst
+        instead, so it waits for no more I/O. Each
         command that goes out is appended to ``sent`` as its entry ID (a query's
         ending in "?") and arguments, so the caller can say what a stopped write
         left. Memory only."""
@@ -944,7 +981,7 @@ class SequenceContext:
     def _yield_to_turn_off(self, entry: str, args: dict | None) -> None:
         if self._optional is None:
             return
-        if self._worker._turn_off_waiting():
+        if self._worker._turn_off_waiting() or self._worker._overtaken(self._item):
             raise TurnOffFirst(f"a turn-off was waiting, so {entry} wasn't sent")
         self._optional.append((entry, args))
 
@@ -1059,7 +1096,7 @@ class SequenceContext:
         self._check_cleanup(form)
         self._check_identity(form, "set")
         text = self._render(form, args)
-        self._before_write(form)
+        self._before_write(form, text, entry_id, args)
         if block is None:
             self._transact(text, kind="set", form=form, expect=self._set_reply(form))
         else:
@@ -1189,21 +1226,53 @@ class SequenceContext:
         if parsed.kind == "query":
             self._check_verified(form, text, entry.id)
             return self._read(entry.id, text, form)
-        self._before_write(form)
+        self._before_write(form, text, entry.id, parsed.args)
         self._transact(text, kind="set", form=form, expect=self._set_reply(form))
         return None
 
-    def _before_write(self, form: Form) -> None:
+    def _before_write(
+        self, form: Form, text: str, entry_id: str, args: Mapping | None
+    ) -> None:
         """The driver's ``before_write`` for a set form about to go, rendered: one
         the caller's sequence sends, not a framing's or the worker's own, the writes
         ``_count_write`` counts. Then, for every set, the identity again, since what
         the hook read may have voided it, and an approved call's stale identity
-        (``identity_stale``)."""
+        (``identity_stale``). Last, the call's age."""
         if not (self._worker_io or self._framing):
             self._worker._driver.before_write(self, form)
         # What the hook read may have voided the identity (a meter's power-on bit).
         self._check_identity(form, "set")
         self._check_identity_kept(form)
+        self._check_age(text, entry_id, args)
+
+    def _check_age(self, text: str, entry_id: str, args: Mapping | None) -> None:
+        """Right before a write: refuse one of a call that a stop has overtaken, or that
+        a turn-off waits behind, such as the service timer's, which makes no call stale.
+        Never clean-up, recovery, the worker's own set-up, what frames the sequence, or
+        a write that takes energy away (``taking_energy_away``). A note says what the
+        call had already sent."""
+        exempt = (
+            self._cleaning
+            or self._recovering
+            or self._worker_io
+            or self._framing
+            or (entry_id in self._taking_away and args and not any(args.values()))
+        )
+        if exempt or not self._item.stale_after_stop:
+            return
+        if self._worker._overtaken(self._item):
+            why, then = STOP_RAN, ""
+        elif waiting := self._worker._turn_off_waiting():
+            why = f"a turn-off was waiting ({waiting})"
+            then = f"; once it has finished, check {self.unit.name}_status first"
+        else:
+            return
+        refusal = self._gave_way = Refused(f"{why}, so {text} wasn't sent{then}")
+        self._first_refused = self._writes_at_commit == len(self._writes)
+        if sent := self._writes:
+            what = ", ".join(sent) if len(sent) <= 4 else f"{len(sent)} settings"
+            refusal.add_note(f"Sent before that: {what}")
+        raise refusal
 
     def _check_identity_kept(self, form: Form) -> None:
         """An approved call (route prompt or arming) whose identity was lost during
@@ -1284,23 +1353,29 @@ class SequenceContext:
         changed."""
         return self._wrote
 
+    @property
+    def unsent(self) -> bool:
+        """Whether this call sent nothing after its commit but what takes energy away,
+        because a stop refused its first write, so its outcome is known: failed. False
+        after a lost reply or device, and for a raise."""
+        return self._first_refused and not self._fault_after_commit
+
     @contextmanager
     def report_writes_on_error(self) -> Iterator[None]:
         """On failure name the caller's settings sent in this block. Opt in only
         for short, public commands. A returned send doesn't establish acceptance."""
-        if self._sent_writes is not None:
+        if self._reporting:
             raise RuntimeError("write reporting is already active")
-        self._sent_writes = []
+        self._reporting, start = True, len(self._writes)
         try:
             yield
         except Exception as error:
-            if self._sent_writes:
-                error.add_note(
-                    "Settings sent before the failure: " + ", ".join(self._sent_writes)
-                )
+            sent = self._writes[start:]
+            if sent and error is not self._gave_way:  # which says so itself
+                error.add_note("Settings sent before the failure: " + ", ".join(sent))
             raise
         finally:
-            self._sent_writes = None
+            self._reporting = False
 
     @property
     def cleaning(self) -> bool:
@@ -1426,6 +1501,12 @@ class SequenceContext:
     def note(self, text: str) -> None:
         self._notes.append(text)
 
+    @property
+    def safe_epoch(self) -> int:
+        """The instrument's count of stops as this call was made. A cover is stamped
+        with it, so a stop accepted since, even before the commit returned, ends it."""
+        return self._item.safe_epoch
+
     # Helpers
 
     @contextmanager
@@ -1477,34 +1558,22 @@ class SequenceContext:
             )
 
     def _check_identity(self, form: Form, kind: Literal["set", "query"]) -> None:
-        """Until the connection is identified, only PASSIVE queries go out: nothing
-        that changes the instrument (Design 5.2). Identified means an ``*IDN?``
-        reply accepted on this connection (the identity record), and in the
-        worker's own identify, identify's return confirmed against it
-        (``_confirm_identity``). That holds on every route: a bench_safe item whose
-        identity is delegated goes to the driver's emergency_off, which identifies
-        the device before its first write.
-
-        On a prompt link (``prompt_dialect``) only the identity query goes out
-        before then, since any other line may change a meter. The transport's own
-        clear isn't a form, and ``clear`` sends it."""
+        """Until the connection is identified, only the identity query goes out: a
+        query that is harmless on one instrument can change another, or go
+        unanswered there (Design 5.2). The transport's own clear isn't a form, and
+        ``clear`` sends it. Identified means an ``*IDN?`` reply accepted on this
+        connection (the identity record), and in the worker's own identify,
+        identify's return confirmed against it (``_confirm_identity``). That holds on
+        every route: a bench_safe item whose identity is delegated goes to the
+        driver's emergency_off, which identifies the device first."""
         if self._worker._identified and self.unit.identity is not None:
             return
-        if (
-            kind == "query"
-            and form.effect is Effect.PASSIVE
-            and (not self._prompt_link() or self._identity_form(form))
-        ):
+        if kind == "query" and self._identity_form(form):
             return
         raise Refused(
             f"{form.wire} wasn't sent: {self.unit.name}'s identity hasn't been checked"
             " on this connection"
         )
-
-    def _prompt_link(self) -> bool:
-        """Whether every line on the link gets a prompt (``prompt_dialect``): a serial
-        meter's, where a line that isn't the identity query may change the meter."""
-        return getattr(self.transport, "prompt_dialect", False) is True
 
     def _identity_form(self, form: Form) -> bool:
         """Whether ``form`` is the catalog's identity query (``*IDN?``)."""
@@ -1627,7 +1696,7 @@ class SequenceContext:
             self._sends_returned += 1
         except DeadlineExceeded as error:
             self._in_flight = None
-            if self._sent_writes is None:
+            if not self._reporting:
                 raise
             raise DeadlineExceeded(
                 f"deadline passed before sending {text!r}"
@@ -1674,11 +1743,10 @@ class SequenceContext:
         if kind == "set" and not (self._worker_io or self._framing):
             self._wrote = True
             self._write_wall = self._send_wall
-            if self._sent_writes is not None:
-                if uncertain:
-                    self.note(f"Delivery uncertain: {text}")
-                else:
-                    self._sent_writes.append(text)
+            if not uncertain:
+                self._writes.append(text)
+            elif self._reporting:
+                self.note(f"Delivery uncertain: {text}")
 
     def _note_fault(self, error: BaseException) -> None:
         """Remember the first lost device and the first ambiguous I/O, and whether
@@ -1956,12 +2024,16 @@ class InstrumentWorker:
         deadline_s: float,
         priority: Priority = Priority.NORMAL,
         allow_unhealthy: bool = False,
+        overtakes: bool = False,
+        outlives_stops: bool = False,
     ) -> T:
         """Queue ``fn`` and wait for its result. If this wait is cancelled before the
         sequence commits, the sequence is skipped or stopped; after, it runs on.
         A sessionless safe item runs on through a drain even if its wait ends. Its
-        commit is refused after any bench_safe begun since the call was received
-        (``authority.safe_epochs``), or, without that, since now.
+        commit is refused after any stop accepted since the call was received
+        (``authority.safe_epochs``), or, without that, since now, and so is an earlier
+        write on an instrument with outputs, unless it ``outlives_stops`` (a limits
+        lower). An instrument's own stop ``overtakes``: the count moves as it is queued.
 
         A quarantined unit refuses every call but a bench_safe item's, which passes
         ``allow_unhealthy=True`` (ledger ruling R1). A unit told to refuse its calls
@@ -1984,7 +2056,7 @@ class InstrumentWorker:
             )
         if allow_unhealthy and authority.route != "safe":
             raise ValueError(
-                "allow_unhealthy is only for bench_safe's items, whose route is 'safe'"
+                "allow_unhealthy is only for a stop's items, whose route is 'safe'"
             )
         loop = asyncio.get_running_loop()
         received = (authority.safe_epochs or {}).get(self.unit.name)
@@ -1999,6 +2071,8 @@ class InstrumentWorker:
                 and self._recovery is None
             ):
                 raise UnitUnavailable(self._unavailable_text(), self.state)
+            if overtakes:
+                self.safe_epoch_moved()
             epoch = self.state.safe_epoch
             if isinstance(received, int) and not isinstance(received, bool):
                 epoch = min(epoch, received)  # never later than the unit's own
@@ -2011,6 +2085,11 @@ class InstrumentWorker:
                 priority=Priority(priority),
                 allow_unhealthy=allow_unhealthy,
                 safe_epoch=epoch,
+                stale_after_stop=writes
+                and self._output_bearing
+                and authority.route != "safe"
+                and priority is not Priority.SAFE
+                and not outlives_stops,
                 loop=loop,
                 future=loop.create_future(),
             )
@@ -2058,7 +2137,7 @@ class InstrumentWorker:
             self._refusal = reason
 
     def begin_safe(self) -> int:
-        """Start a bench_safe: every item submitted before now is refused at its commit."""
+        """Start a bench_safe: every item submitted before now is stale."""
         with self._lock:
             return self.safe_epoch_moved()
 
@@ -2067,6 +2146,10 @@ class InstrumentWorker:
         (``App.begin_safe``, which moves every unit's epoch in one step)."""
         self.state.safe_epoch += 1
         return self.state.safe_epoch
+
+    def _overtaken(self, item: _Item) -> bool:
+        """Whether a stop was accepted since a call that it makes stale was made."""
+        return item.stale_after_stop and item.safe_epoch < self.state.safe_epoch
 
     def request_hand_back(self, *, block: bool = True) -> bool:
         """Queue one hand-back item if the unit may be in remote (its ``remote`` is
@@ -2776,6 +2859,8 @@ class InstrumentWorker:
             ctx.check_cancelled()
             if refusal := self._frozen_refusal(item):
                 raise refusal
+            if self._overtaken(item):
+                raise Refused(f"{STOP_RAN}, so nothing was sent")
             if item.authority is HAND_BACK:
                 # The worker's own: never opens, identifies or runs on_connect. It
                 # checks again that it is still needed (the clean stop's ignores the
@@ -3370,8 +3455,8 @@ class InstrumentWorker:
         """After the driver's identify: the connection is identified, and the write
         gate opens, only if the latest ``*IDN?`` reply on it was accepted (the
         record, which only ``_observe_identity`` sets) and identify returned that
-        same identity. Until then nothing but PASSIVE queries went out, identify's
-        own included. Anything else is refused, with nothing written."""
+        same identity. Until then nothing but ``*IDN?`` went out. Anything else is
+        refused, with nothing written."""
         record = self.state.identity
         if record is not None and identity == record:
             self._identified = True
@@ -3556,7 +3641,7 @@ class InstrumentWorker:
         transport and drop what was known about its state. Returns what was tried.
 
         The unit is absent, unless it was quarantined before this item: that lasts
-        until bench_safe verifies its outputs off or a later recover says OK. The
+        until a stop verifies its outputs off or a later recover says OK. The
         quarantine of this item's own escalation (``_escalate``) only let its second
         attempt go ahead, so it ends with that attempt."""
         self._close()
@@ -3571,7 +3656,7 @@ class InstrumentWorker:
             until = (
                 f": {self._next_step(Health.QUARANTINED)}"
                 if self._recovery is not None
-                else " until bench_safe verifies its outputs off"
+                else " until a stop verifies its outputs off"
             )
             self._notice(
                 f"{state.name} went away (unplugged or power-cycled) during"
@@ -3638,7 +3723,7 @@ class InstrumentWorker:
         self._close()
         tried += "; closed the transport"
         if health is Health.WEDGED and current is Health.QUARANTINED:
-            # Only OK from recover, or bench_safe verifying off, ends a quarantine.
+            # Only OK from recover, or a stop verifying all off, ends a quarantine.
             self._notice(
                 f"{self.unit.name} wedged again ({reason}) while quarantined; it stays"
                 " quarantined"
@@ -3649,15 +3734,15 @@ class InstrumentWorker:
 
     def _unreachable(self, reason: str) -> None:
         """The unit couldn't be opened or identified: ABSENT, unless it is quarantined
-        or wedged, which only recovery or bench_safe ends."""
+        or wedged, which only recovery or a stop that reads every output off ends."""
         with self._lock:
             if self.state.health in (Health.QUARANTINED, Health.WEDGED):
                 return
         self._set_health(Health.ABSENT, reason)
 
     def _end_quarantine_if_verified(self, item: _Item) -> None:
-        """End a quarantine or wedge after bench_safe confirms that every
-        switchable output is off without a fault."""
+        """End a quarantine or wedge after a stop, bench_safe's or the instrument's own,
+        confirms that every switchable output is off without a fault."""
         if item.authority.route != "safe" or not self.state.off_verified:
             return
         transport = self._transport
@@ -3691,11 +3776,12 @@ class InstrumentWorker:
                 "%s: the audit log couldn't record a notice: %s", self.unit.name, e
             )
 
-    def _turn_off_waiting(self) -> bool:
-        """Whether a turn-off is queued behind the running item: bench_safe's
-        item, or a unit's output-off tool (a SAFE item, not the startup's)."""
+    def _turn_off_waiting(self) -> str | None:
+        """The label of a turn-off queued behind the running item, or None: bench_safe's,
+        a unit's own, the service timer's or the clean stop's (a SAFE item, not the
+        startup's)."""
         with self._lock:
-            return any(i.turn_off for i in self._pending)
+            return next((i.label for i in self._pending if i.turn_off), None)
 
     def _fault(
         self,
@@ -3879,6 +3965,7 @@ class InstrumentWorker:
                     item.state = _ItemState.RUNNING
         if refusal is not None:
             self._refused_after_intent(ctx, op_id, refusal, AFTER_INTENT)
+        ctx._writes_at_commit = len(ctx._writes)
         return op_id
 
     def _commit_limits(
@@ -4005,7 +4092,7 @@ class InstrumentWorker:
     ) -> None:
         """``_commit_point``'s checks, with the worker's lock held."""
         if ctx._item.safe_epoch < self.state.safe_epoch:
-            raise Refused("bench_safe ran after this call was made")
+            raise Refused(STOP_RAN)
         if self.draining:
             raise Refused(RESTARTING)
         if self.state.generation != generation:
@@ -4146,7 +4233,7 @@ class InstrumentWorker:
             generation = self.state.generation
             health = self.state.health
         if item.safe_epoch < unit_epoch:
-            raise Refused("bench_safe ran after this call was made")
+            raise Refused(STOP_RAN)
         if draining:
             raise Refused(RESTARTING)
         if health is not Health.OK:
@@ -4208,7 +4295,10 @@ class InstrumentWorker:
         ctx: SequenceContext, error: BaseException | None
     ) -> tuple[Status, dict]:
         """A committed item's outcome: unknown if it raised, or met ambiguous I/O or a
-        lost device after the commit; otherwise what the sequence set."""
+        lost device after the commit; otherwise what the sequence set. One that a stop
+        refused before it sent anything (``ctx.unsent``) failed."""
+        if error is not None and ctx.unsent:
+            return "failed", {"reason": str(error)}
         if error is not None:
             return "unknown", {"error": _describe(error)}
         fault = ctx._ambiguous or ctx._gone
@@ -4293,8 +4383,7 @@ class InstrumentWorker:
         """Read the instrument's error queue once, unless the transport is poisoned or
         the device has gone. Returns what stopped the read, if anything.
 
-        The read passes the write gate like any other: reading the queue removes
-        entries, so a form that isn't PASSIVE (the 2230's) is refused, and the
+        The read passes the write gate like any other: it is refused, and the
         refusal returned, unless the connection is identified (an ``*IDN?`` reply
         accepted on it). After a failed bench_safe sequence that the worker didn't
         identify for (on a quarantined or wedged unit), the queue isn't read at all:
@@ -4347,21 +4436,6 @@ class InstrumentWorker:
                 result.notes[:0] = pending
             else:
                 notes = [*pending, *notes]
-        if (
-            error is not None
-            and item.writes
-            and item.priority is Priority.SAFE
-            and not item.allow_unhealthy
-            and not any(
-                "bench_safe" in text
-                for text in [str(error), *notes, *getattr(error, "__notes__", ())]
-            )
-        ):
-            # A unit's turn-off that failed: bench_safe still turns it off.
-            notes = [
-                *notes,
-                f"{TURN_OFF_FALLBACK}. If it cannot confirm off, stop at the panel.",
-            ]
         if notes:
             if cancelled:
                 log.info(

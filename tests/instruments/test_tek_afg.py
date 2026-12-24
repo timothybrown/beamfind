@@ -158,22 +158,47 @@ async def test_a_live_configure_moves_the_offset_before_the_amplitude(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_a_cover_ends_on_bench_safe_or_a_reconnect_alone(tmp_path):
-    # Nothing else ends the cover here, with the output left on: bench_safe's
-    # epoch moved alone, and a cover from an older connection than the unit's.
+@pytest.mark.parametrize("ends", ["bench_safe", "own_stop", "in_turn_on", "reconnect"])
+async def test_a_cover_ends_on_any_stop_or_a_reconnect_alone(
+    tmp_path, monkeypatch, ends
+):
+    # Nothing else ends the cover here, with the output left on: the count of stops
+    # moved alone, by bench_safe, by the generator's own stop that never got to the
+    # wire, or as the turn-on was reading its ON back; or an older connection's cover.
+    async def change():
+        return await live._call(r, "wave_configure", {"frequency": 2000})
+
     async with live._live_rig(ADAPTER, tmp_path) as r:
         await live._ready(r)
+        send_on, worker = r.driver._send_on, r.app.workers["wave"]
+
+        def then_a_stop(ctx, channel):
+            send_on(ctx, channel)
+            worker.begin_safe()
+
+        if ends == "in_turn_on":
+            monkeypatch.setattr(r.driver, "_send_on", then_a_stop)
         await live._turn_on(r)
-        r.app.begin_safe()
-        result = await live._call(r, "wave_configure", {"frequency": 2000})
-        assert result.is_error and "bench_safe ran since" in text(result), text(result)
-        live._ok(await live._call(r, "wave_output_off"))
-        await live._turn_on(r)
-        covers = r.driver._covers()
-        cover = covers[r.channel]
-        covers[r.channel] = replace(cover, generation=cover.generation - 1)
-        result = await live._call(r, "wave_configure", {"frequency": 2000})
-        assert result.is_error and "reconnected since" in text(result), text(result)
+        # A stop that names no output of the generator's leaves the cover as it was.
+        absent = await live._call(r, "wave_output_off", {"channels": ["CH9"]})
+        assert absent.is_error and "no output CH9" in text(absent)
+        if ends != "in_turn_on":
+            live._ok(await change())
+        if ends == "bench_safe":
+            r.app.begin_safe()
+        elif ends == "own_stop":
+            with monkeypatch.context() as m:
+                refused = Refused("not sent")
+                m.setattr(worker, "_frozen_refusal", lambda item: refused)
+                assert (await live._call(r, "wave_output_off")).is_error
+        elif ends == "reconnect":
+            [(channel, cover)] = r.driver._covers().items()
+            older = replace(cover, generation=cover.generation - 1)
+            r.driver._covers()[channel] = older
+        result = await change()
+        why = "reconnected since" if ends == "reconnect" else "a stop ran since"
+        assert result.is_error and why in text(result), text(result)
+        assert ADAPTER.is_on(r.sim)
 
 
 @pytest.mark.anyio

@@ -318,8 +318,8 @@ REPORTED = {
         ["supply is absent since start-up"],
     ),
     "refused": (
-        lambda: Refused("bench_safe ran after this call was made"),
-        ["bench_safe ran after this call was made"],
+        lambda: Refused("a stop ran after this call was made"),
+        ["a stop ran after this call was made"],
     ),
     "cancelled": (lambda: Cancelled(), ["before the point of no return"]),
     "ambiguous": (
@@ -1550,27 +1550,23 @@ async def test_check_write_refuses_before_queueing(mode, app, session):
     assert not any(m.startswith("VOLTAGE ") for m in sim.received[mark:])
 
 
-async def test_a_lease_refusing_output_off_names_bench_safe(app, session):
-    """Final review F28: another session's lease refuses this session's
-    supply_output_off (Design 10), and the refusal names what still turns the
-    outputs off; it says nothing of bench_safe to a write that doesn't turn off."""
+async def test_a_lease_refuses_a_write_but_never_output_off(app, session):
+    """Another session's lease refuses this session's configure, and the refusal says
+    nothing of stopping. It doesn't refuse supply_output_off."""
     other = new_session("session B")
     await open_connection(app, other)
     await app.lease_call(
         app.leases.reserve, ["supply"], other.token, other.label, 10.0, "a sweep"
     )
     async with Client(server=build_server(app), mode="legacy") as c:
-        off = await c.call_tool("supply_output_off")
         configure = await c.call_tool(
             "supply_configure", {"channels": {"CH1": {"volts": 2.0}}}
         )
-    assert off.is_error and configure.is_error
-    assert f"supply is held by session B ({other.public_id})" in text(off)
-    assert (
-        "bench_safe requests a stop on every switchable output, past any lease"
-        in text(off)
-    )
-    assert "bench_safe" not in text(configure)
+        off = await c.call_tool("supply_output_off")
+    assert configure.is_error and "bench_safe" not in text(configure)
+    assert f"supply is held by session B ({other.public_id})" in text(configure)
+    assert not off.is_error, text(off)
+    assert set(off.structured_content["outputs"].values()) == {"off"}
 
 
 @pytest.mark.parametrize("mode", MODES)

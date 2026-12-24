@@ -466,7 +466,7 @@ async def output_off_sends_off_then_verifies(r):
     mark = len(r.tap.received)
     with pytest.raises(ToolError, match="CH9") as refused:
         await r.tool("output_off", channels=["CH9"])
-    assert "bench_safe" in refused.value.next_step
+    assert "bench_safe" in refused.value.__notes__[-1]
     assert r.sent(mark) == [] and r.adapter.is_on(r.sim)
 
 
@@ -505,73 +505,63 @@ async def off_is_only_a_read_of_off(r):
     assert not r.adapter.is_on(r.sim)
 
 
-async def bench_safe_turns_off_past_leases_and_quarantine_and_lists_fixed_outputs(r):
-    r.adapter.turn_on(r.sim)
-    await r.tool("status")
-    r.held = True
-    with pytest.raises(Refused) as refused:
-        await r.tool("output_off")
-    assert any("bench_safe" in note for note in refused.value.__notes__)
-    assert r.adapter.is_on(r.sim)
+async def every_stop_goes_past_leases_and_quarantine_and_lists_fixed_outputs(r):
+    async def own_stop():
+        return await r.tool("output_off")
 
-    # A lost reply on a link that can't be cleared quarantines the unit.
-    r.adapter.jam_link(r)
-    r.lose_next(r.adapter.output)
-    with pytest.raises(AmbiguousIO):
+    async def off(stop):
+        report = await stop()
+        assert report.outputs == {r.channel: "off"}, report
+        assert not r.adapter.is_on(r.sim)
+        assert report.cannot_switch == r.fixed()
+        assert r.worker.state.health is Health.OK
+
+    for stop in (own_stop, r.bench_safe):
+        r.held = False
+        r.adapter.turn_on(r.sim)
         await r.tool("status")
-    assert r.worker.state.health is Health.QUARANTINED
-    r.adapter.unjam_link(r)
-    r.tap.drop = None
+        r.held = True
+        await off(stop)
 
-    # A stop admitted just before a drain is refused by the worker.
+        # A lost reply on a link that can't be cleared quarantines the unit.
+        r.adapter.turn_on(r.sim)
+        r.adapter.jam_link(r)
+        r.lose_next(r.adapter.output)
+        with pytest.raises(AmbiguousIO):
+            await r.tool("status")
+        assert r.worker.state.health is Health.QUARANTINED
+        r.adapter.unjam_link(r)
+        r.tap.drop = None
+        await off(stop)
+
+    # A drain keeps neither out.
     r.worker.drain()
-    with pytest.raises(UnitUnavailable) as refused:
-        await r.tool("output_off")
-    shown = str(refused.value) + "".join(getattr(refused.value, "__notes__", ()))
-    assert "bench_safe" in shown
-
-    report = await r.bench_safe()
-    assert report.outputs == {r.channel: "off"}, report
-    assert not r.adapter.is_on(r.sim)
-    assert report.cannot_switch == r.fixed()
-    assert r.worker.state.health is Health.OK
+    for stop in (own_stop, r.bench_safe):
+        r.adapter.turn_on(r.sim)
+        await off(stop)
 
 
 async def a_turn_off_after_a_lost_reply_clears_the_link_first(r):
-    r.adapter.turn_on(r.sim)
+    async def own_stop():
+        return await r.tool("output_off")
+
     await r.tool("status")
-
-    # bench_safe's own verifying read is lost: it escalates once, and its
+    # The stop's own verifying read is lost: it escalates once, and its
     # emergency route clears the link and identifies before sending again.
-    r.lose_next(r.adapter.output)
-    mark = len(r.tap.received)
-    report = await r.bench_safe()
-    sent = r.sent(mark)
-    assert sent[:2] == [r.adapter.off, r.adapter.output]
-    again = sent.index(r.adapter.off, 1)
-    between = sent[2:again]
-    assert len(between) >= 2 and set(between) == {r.adapter.identify}
-    assert sent[again:] == [r.adapter.off, r.adapter.output]
-    assert report.outputs == {r.channel: "off"}
-    assert any("escalated" in note for note in report.notes)
-    assert r.worker.state.health is Health.OK
-
-    # The output_off route recovers in place: the resync, then a fresh read.
-    r.adapter.turn_on(r.sim)
-    r.lose_next(r.adapter.output)
-    mark = len(r.tap.received)
-    with pytest.raises(AmbiguousIO) as lost:
-        await r.tool("output_off")
-    assert any("bench_safe" in note for note in lost.value.__notes__)
-    sent = r.sent(mark)
-    assert sent[:2] == [r.adapter.off, r.adapter.output]
-    assert set(sent[2:-1]) == {r.adapter.identify} and len(sent[2:-1]) >= 2
-    assert sent[-1] == r.adapter.output
-    assert r.worker.state.health is Health.OK
-    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "off"
-    mark = len(r.tap.received)
-    assert (await r.tool("output_off")).outputs == {r.channel: "off"}
-    assert r.sent(mark) == [r.adapter.off, r.adapter.output]
+    for stop in (r.bench_safe, own_stop):
+        r.adapter.turn_on(r.sim)
+        r.lose_next(r.adapter.output)
+        mark = len(r.tap.received)
+        report = await stop()
+        sent = r.sent(mark)
+        assert sent[:2] == [r.adapter.off, r.adapter.output]
+        again = sent.index(r.adapter.off, 1)
+        between = sent[2:again]
+        assert len(between) >= 2 and set(between) == {r.adapter.identify}
+        assert sent[again:] == [r.adapter.off, r.adapter.output]
+        assert report.outputs == {r.channel: "off"}
+        assert any("escalated" in note for note in report.notes)
+        assert r.worker.state.health is Health.OK
     assert not (await r.tool("status")).errors
 
 
@@ -604,7 +594,7 @@ async def a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel
     assert report.outputs == {r.channel: "unknown"}
     assert report.cannot_switch == r.fixed()
     assert any(stop in note for note in report.notes)
-    with pytest.raises(UnitUnavailable) as refused:
+    with pytest.raises(TransportError) as refused:
         await r.tool("output_off")
     notes = getattr(refused.value, "__notes__", [])
     assert "bench_safe" in str(refused.value) + "".join(notes)
@@ -763,8 +753,9 @@ def _shown(error):
 
 async def a_mixed_list_keeps_its_unknown_names_when_the_stop_fails(r):
     await r.tool("status")
+    r.adapter.jam_link(r)
     r.lose_next(r.adapter.output)
-    with pytest.raises(AmbiguousIO) as failure:
+    with pytest.raises((ToolError, TransportError)) as failure:
         await r.tool("output_off", channels=[r.channel, "CH9"])
     assert "CH9" in _shown(failure.value)
 
@@ -1682,6 +1673,16 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
     assert _ops(r)[-1]["status"] == "unknown"
     _ok(await _call(r, "wave_output_off"))
 
+    # Nor does a reply lost after ON end its timer: the output may be on.
+    r.tap.drop = lambda m: m == r.adapter.output and r.adapter.is_on(r.sim)
+    lost = await _call(r, "wave_output_on", await _preview(r))
+    r.tap.drop = None
+    assert lost.is_error and r.adapter.is_on(r.sim)
+    op = _ops(r)[-1]
+    assert op["status"] == "unknown"
+    assert [o.op_id for o in r.driver.timer.obligations(ch)] == [op["op_id"]]
+    _ok(await _call(r, "wave_output_off"))
+
     # A deadline passed before ON sends nothing, and the commit failed.
     begin = r.driver.timer.begin
 
@@ -1997,7 +1998,7 @@ CHECKS = {
         arb_save_commits_before_copy_and_is_refused_while_its_slot_may_play,
         output_off_sends_off_then_verifies,
         off_is_only_a_read_of_off,
-        bench_safe_turns_off_past_leases_and_quarantine_and_lists_fixed_outputs,
+        every_stop_goes_past_leases_and_quarantine_and_lists_fixed_outputs,
         a_turn_off_after_a_lost_reply_clears_the_link_first,
         a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel_way,
         busy_reasons_name_on_and_unknown_outputs,

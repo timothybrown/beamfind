@@ -22,14 +22,14 @@ import time
 import pytest
 import test_keithley2230_base as base
 from pydantic import ValidationError
-from test_keithley2230_base import SAFE, TOKEN, _no_progress, panel_on, wait_until
+from test_keithley2230_base import TOKEN, _no_progress, panel_on, wait_until
 
 from beamfind.effects import Effect
 from beamfind.instruments import keithley2230 as k2230
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded
-from beamfind.workers import Authority, Health, Priority, Refused, SequenceContext
+from beamfind.workers import Authority, Health, Refused, SequenceContext
 
 pytestmark = pytest.mark.anyio
 
@@ -890,41 +890,60 @@ async def test_a_stop_after_the_master_was_turned_on_puts_back_the_enables(make_
     assert ops(rig) == []
 
 
-async def test_bench_safe_refuses_a_stale_output_on_and_its_enables_go_back(make_rig):
-    # Ruling R38 (review probe H): an output_on queued before a bench_safe runs its
-    # preparation after it, and is refused only at its commit; the enables it made
-    # are put back, so a later press of the panel's Output key lights nothing.
+@pytest.mark.parametrize("stopped", ["enabling", "committed"])
+async def test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back(
+    make_rig, monkeypatch, stopped
+):
+    # Ruling R38 (review probe H): a stop overtakes an output_on that is enabling its
+    # channel, or that has committed and not yet sent OUTPUT ON. It sends nothing more
+    # but the put-back, which the stop doesn't refuse, so a later press of the panel's
+    # Output key lights nothing.
     rig = await ready(make_rig)
-    release = rig.hold_next("OUTPUT?")  # keeps the worker busy with a status call
-    status = asyncio.create_task(call(rig, "status"))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT?"])
-    on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.state.queued == 1)
-    rig.worker.begin_safe()
-    safe = asyncio.create_task(
-        rig.run(
-            rig.driver.make_safe,
-            authority=SAFE,
-            priority=Priority.SAFE,
-            label="bench_safe",
-        )
-    )
-    await wait_until(lambda: rig.state.queued == 2)
-    release.set()
-    await status
-    report = await safe
-    assert report.outputs == {"CH1": "off", "CH2": "off", "CH3": "off"} | {
-        "V1+V2": "off",
-        "I1+I2": "off",
-    }
-    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+    commit = rig.worker._commit
+
+    def commit_then_a_stop(*args):
+        op_id = commit(*args)
+        rig.worker.begin_safe()
+        return op_id
+
+    if stopped == "committed":
+        monkeypatch.setattr(rig.worker, "_commit", commit_then_a_stop)
+        on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
+    else:
+        release = rig.hold_next("OUTPUT:ENABLE 1")
+        on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
+        await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+        rig.worker.begin_safe()
+        release.set()
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
         await on
     assert put_back(rig, "CH1")
     assert enables(rig) == ALL_DISABLED
     rig.sim.panel_press_output()
     assert rig.sim.live() == set()
     assert "OUTPUT ON" not in rig.sim.received
-    assert ops(rig) == []
+    assert [op["status"] for op in ops(rig)] == (
+        ["failed"] if stopped == "committed" else []
+    )
+
+
+async def test_a_stopped_turn_on_names_the_timers_that_it_left_off(make_rig):
+    """Both channels were enabled already, so nothing is put back, and only the note
+    tells that CH1 has lost its timer."""
+    rig = await ready(make_rig)
+    for name in ("CH1", "CH2"):
+        rig.sim.panel_enable(name, True)
+        rig.sim.channels[name].timer_on = True
+    release = rig.hold_next("OUTPUT:TIMER OFF")
+    expect = CH1_5V | {"CH2": {"volts": 1.0, "amps": 0.1}}
+    on = asyncio.create_task(call(rig, "output_on", on_args(expect, timer_s="none")))
+    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:TIMER OFF"])
+    rig.worker.begin_safe()
+    release.set()
+    with pytest.raises(Refused, match="a stop ran after this call was made") as e:
+        await on
+    assert [rig.sim.channels[n].timer_on for n in ("CH1", "CH2")] == [False, True]
+    assert "No output timer is on for CH1 now." in notes_of(e.value)
 
 
 async def test_a_put_back_that_fails_names_the_channel_left_enabled(make_rig):
@@ -1552,14 +1571,14 @@ async def test_output_on_turns_a_timer_off_only_after_its_commit(make_rig):
 
 @pytest.mark.usefixtures("set_live_enabled")
 async def test_set_live_with_no_timer_turns_the_channels_timer_off(make_rig):
-    """timer_s "none" on set_live: the live channel's timer is turned off, read back
-    off before the setpoints are written; nothing is due."""
+    """timer_s "none" on set_live: the live channel's timer is turned off once the new
+    setpoints are in, and read back off; nothing is due."""
     rig = await ready(make_rig)
     await call(rig, "output_on", on_args(CH1_5V, timer_s=60))
     mark = len(rig.sim.received)
     result = await call(rig, "set_live", live_args(volts=4.0, timer_s="none"))
     sent = rig.sent_since(mark)
-    assert sent.index("OUTPUT:TIMER OFF") < sent.index("VOLTAGE 4")
+    assert sent.index("VOLTAGE 4") < sent.index("OUTPUT:TIMER OFF")
     assert not any(m.startswith("OUTPUT:TIMER:DELAY ") for m in sent)
     assert (result.after.volts_set, result.timer.on, result.due_by) == (
         4.0,
@@ -1571,6 +1590,42 @@ async def test_set_live_with_no_timer_turns_the_channels_timer_off(make_rig):
     op = ops(rig)[-1]
     assert (op["status"], op["detail"]["timer_s"]) == ("done", "none")
     assert any("output timer is off, as approved" in n for n in result.notes)
+
+
+@pytest.mark.usefixtures("set_live_enabled")
+@pytest.mark.parametrize("ignored", ["VOLTAGE 8", "CURRENT 0.1"])
+async def test_a_setpoint_that_does_not_take_keeps_the_old_timer(make_rig, ignored):
+    rig = await ready(make_rig)
+    await call(rig, "output_on", on_args(CH1_5V, timer_s=60))
+    rig.sim.ignore_next(ignored)
+    change = live_args(volts=8.0, amps=0.1, timer_s="none")
+    result = await call(rig, "set_live", change)
+    assert rig.sim.channels["CH1"].timer_on and ops(rig)[-1]["status"] == "failed"
+    assert any("its timer 60 s (on), not 8 V and 0.1 A" in n for n in result.notes)
+
+
+@pytest.mark.usefixtures("set_live_enabled")
+@pytest.mark.parametrize("sent", ["VOLTAGE 4", "CURRENT 0.3"])
+async def test_a_stop_during_a_change_to_no_timer_leaves_the_old_timer_on(
+    make_rig, sent
+):
+    """A stop of another channel comes between its writes: the channel stays on, so it
+    keeps the timer that it had."""
+    rig = await ready(make_rig)
+    await call(rig, "output_on", on_args(CH1_5V, timer_s=60))
+    due = rig.sim.channels["CH1"].timer_deadline
+    release = rig.hold_next(sent)
+    change = live_args(volts=4.0, amps=0.3, timer_s="none")
+    changing = asyncio.create_task(call(rig, "set_live", change))
+    await wait_until(lambda: rig.sim.received[-1:] == [sent])
+    rig.worker.begin_safe()
+    release.set()
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
+        await changing
+    ch1 = rig.sim.channels["CH1"]
+    assert rig.sim.live() == {"CH1"}
+    assert (ch1.timer_on, ch1.timer_deadline) == (True, due)
+    assert ops(rig)[-1]["status"] == "unknown"  # some of it went out
 
 
 def test_timer_s_takes_none_and_says_so(unit_config):

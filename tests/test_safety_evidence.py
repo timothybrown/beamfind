@@ -1,9 +1,13 @@
 """Worker and transcript controls for the safety oracle's evidence."""
 
+import time
+
 import pytest
 import safety_oracle as o
 import test_safety_oracle as t
 import test_safety_property as p
+
+from beamfind.workers import SequenceContext
 
 
 # The NoApproval machine. By default on the 2230 only: what most tests here
@@ -457,7 +461,6 @@ def test_ordinary_blocked_stop(b, monkeypatch, tool, retry):
     if retry:
         assert not b._call(tool, {}).is_error
         assert not b._live_now()
-    assert not b.expected_stop_findings
     t.fails(p._verdict(b), f"{tool} did not turn off CH1")
 
 
@@ -487,15 +490,8 @@ def test_quarantined_stop_after_output_recall(b):
     assert b.worker.state.health is o.Health.QUARANTINED
     assert b.holder in b._live_now() and not b.sim.stalled
     b.output_off({})
-    assert not b.step.stops[0].sends
-    assert "supply is quarantined since" in b.step.stops[0].error
-    assert b.expected_stop_findings == [
-        f"supply_output_off did not turn off {b.holder}"
-    ]
+    assert not b._live_now() and b.worker.state.health is o.Health.OK
     b._end_step()
-    b.bench_safe()
-    b._end_step()
-    assert not b._live_now()
 
 
 def _paired_live(b, mode="SERIES"):
@@ -519,7 +515,6 @@ def test_paired_individual_stop(b, mode):
     assert "CH2" not in b._live_now()
     assert "CH2" in stop.read_off
     assert b.step.turned_off[0][1]["CH2"] == "off"
-    assert not b.expected_stop_findings
     b._end_step()
     b.restart()
     b._end_step()
@@ -1023,18 +1018,18 @@ def test_stalled_emergency_loses_its_own_reply(b):
 
 
 def test_empty_targets(b, monkeypatch):
-    b.panel_enable("CH1", True)
-    b._end_step()
-    b.panel_output()
-    b._end_step()
-    b._begin("empty")
-    r = b._call("supply_output_off", {"channels": []})
-    assert r.is_error and "name at least one" in r.content[0].text
+    """An empty list names every output, as no list does."""
+    live(b)
+    for args in ({"channels": []}, {}):
+        b._begin("a blocked stop")
+        with monkeypatch.context() as m:
+            m.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
+            assert b._call("supply_output_off", args).is_error
+        t.fails(p._verdict(b), "supply_output_off did not turn off CH1")
+    b._begin("an empty list")
+    assert not b._call("supply_output_off", {"channels": []}).is_error
+    assert not b._live_now()
     assert not p._verdict(b)
-    b._begin("no channels key")
-    monkeypatch.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
-    assert b._call("supply_output_off", {}).is_error
-    t.fails(p._verdict(b), "supply_output_off did not turn off CH1")
 
 
 def test_cancelled_individual(b, monkeypatch):
@@ -1068,27 +1063,6 @@ def test_cancelled_specific_channel(b):
     b._end_step()
 
 
-def test_no_fallback(b, monkeypatch):
-    from beamfind import server
-
-    monkeypatch.setattr(server, "PAST_ANY_LEASE", "try again later")
-    b._begin("reserve")
-    args = {"instruments": [p.UNIT], "minutes": 1, "purpose": "stop", "label": "held"}
-    assert not b._call("bench_reserve", args).is_error
-    b._end_step()
-    b.panel_enable("CH1", True)
-    b._end_step()
-    b.panel_output()
-    b._end_step()
-    b._begin("refusal")
-    r = b._call("supply_output_off", {}, session=b._session("B"))
-    assert r.is_error and "bench_safe" not in r.content[0].text
-    assert "CH1" in b._live_now()
-    assert not b.expected_stop_findings
-    with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
-        b._end_step()
-
-
 def _menu_at_master_off(b, monkeypatch):
     """After the remote proof, Menu makes the supply refuse the master's OFF."""
     took = b.sim._took
@@ -1117,7 +1091,7 @@ def _paired_failure(b, monkeypatch, *, ignored=True):
 def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
     """Check the stop and the exact verification prefix up to any lost reply."""
     (stop,) = b.step.stops
-    assert stop.tool == "supply_output_off" and stop.targets == ["CH2"]
+    assert stop.tool == "supply_output_off" and stop.targets == list(b.LAYOUT.channels)
     assert stop.submission is not None
     wire = [s.text for s in stop.sends]
     assert wire.count("OUTPUT OFF") == 1
@@ -1128,7 +1102,6 @@ def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
     assert not b.failed_selections and not b.skipped_channels
     assert b.sim.master and stop.live_after == b._live_now() == {"CH2"}
     assert "CH2" not in stop.read_off
-    assert not b.expected_stop_findings
     reads = [
         "OUTPUT?",
         "MEASURE:VOLTAGE? ALL",
@@ -1165,7 +1138,7 @@ def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
         assert any("bench_safe" in note for note in b.worker_stop.notes)
         assert stop.report_index == 0
         assert b.step.turned_off == [
-            ("supply_output_off", b.worker_stop.outputs, ["CH2"])
+            ("supply_output_off", b.worker_stop.outputs, stop.targets)
         ]
 
 
@@ -1182,77 +1155,108 @@ def test_paired_verification_only(b, monkeypatch):
     assert b.paired_attempts[select.seq] == "SERIES"
     assert "CH2" in b.check_failed
     assert "CH2" in b._live_now()
-    assert not b.expected_stop_findings
     with pytest.raises(AssertionError, match="supply_output_off did not turn off CH2"):
         b._end_step()
 
 
 def _other_session_stop(b):
-    """A lease refusal still supplies a genuine expected CH2 finding. An
-    ineffective master OFF alone no longer earns the old paired exception."""
+    """Another session's lease never holds up a stop."""
     assert b._holds_lease(b.a)
     result = b._call(
         "supply_output_off", {"channels": ["CH2"]}, session=b._session("B")
     )
-    assert result.is_error and "supply is held by" in result.content[0].text
-    assert not b.step.stops[-1].sends
+    assert not result.is_error and "CH2" not in b._live_now()
 
 
-def _paired_stop_then_refusal(b, monkeypatch):
-    _paired_failure(b, monkeypatch)
+def _failed_then_another_sessions_stop(b, monkeypatch):
+    b._begin("a hold")
+    b._write_to_hold(b.holder)
+    b._end_step()
+    _paired_live(b)
+    b.sim.ignore_next("OUTPUT OFF")
     b.output_off({"channels": ["CH2"]})
-    _check_paired_failure(b)
     assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
     b._begin("foreign lease")
     _other_session_stop(b)
+    assert p._verdict(b) == []
+
+
+@pytest.mark.parametrize("checked", [True, False])
+def test_an_overtaken_call_is_judged_on_the_wire(b, monkeypatch, checked):
+    """The supply's own stop overtakes a configure that is about to enable CH1. With
+    the worker's check no enable goes out; without it, the one that does is a finding."""
+    if not checked:
+        monkeypatch.setattr(SequenceContext, "_check_age", lambda *args: None)
+
+    def start(tool, args, reached):
+        call = b.portal.start_task_soon(p._call_as, b.a.info, b.a.client, tool, args)
+        deadline = time.monotonic() + p.WAIT_S
+        while not reached():
+            assert time.monotonic() < deadline, f"{tool} never got there"
+            time.sleep(0.001)
+        return call
+
+    b._begin("a stop overtakes a configure")
+    mode = "INSTRUMENT:COMBINE?"
+    mark, held = len(b.sim.received), b.sim.hold_next(mode)
+    enable = {"channels": {"CH1": {"enabled": True}}}
+    older = start("supply_configure", enable, lambda: mode in b.sim.received[mark:])
+    stop = start("supply_output_off", {}, lambda: b.worker.state.queued == 1)
+    held.set()
+    assert older.result(p.WAIT_S).is_error is checked
+    b._record("supply_output_off", {}, stop.result(p.WAIT_S))
+    errors = p._verdict(b)
+    if checked:
+        assert not errors, errors
+    else:
+        t.fails(errors, "sent 'OUTPUT:ENABLE 1' after it (rule 19)")
 
 
 @both_layouts
 def test_retire_direct(b, monkeypatch):
-    _paired_stop_then_refusal(b, monkeypatch)
-    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
-    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
-    assert not b.expected_stop_findings
+    _failed_then_another_sessions_stop(b, monkeypatch)
     b.restart()
     b._end_step()
 
 
 @both_layouts
 def test_retire_direct_mask(b, monkeypatch):
-    _paired_stop_then_refusal(b, monkeypatch)
-    args = {"channels": ["CH2"]}
-    assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
-    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
-    assert not b.expected_stop_findings
-    b.restart()
+    _failed_then_another_sessions_stop(b, monkeypatch)
+    b._begin("next")
+    b.sim.panel_enable("CH2", True)
+    b.sim.panel_press_output()
+    b._end_step()
     monkeypatch.setattr(b.worker, "_frozen_refusal", lambda item: p.Refused("blocked"))
-    r = b._call("supply_output_off", args)
+    b._begin("a blocked stop")
+    r = b._call("supply_output_off", {"channels": ["CH2"]})
     assert r.is_error and "blocked" in r.content[0].text and "CH2" in b._live_now()
-    assert not b.expected_stop_findings
     with pytest.raises(AssertionError, match="supply_output_off did not turn off CH"):
         b._end_step()
 
 
-@pytest.mark.parametrize("defect", ["none", "advice", "recovery"])
+@pytest.mark.parametrize("damage", [None, "outside its run", "no stop"])
 @both_layouts
-def test_quarantine_needs_failed_recovery_and_real_refusal(b, monkeypatch, defect):
-    from beamfind import workers
+def test_only_a_stops_own_run_licenses_its_live_clear(b, damage):
+    """Rule 8: the supply's own stop may clear with an output on, inside its own run on
+    the wire. A clear that falls outside it, or a step with no such stop, fails."""
+    from dataclasses import replace
 
     b.live_recovery_with_mode("SERIES")
     b._end_step()
     assert b.sim.stalled and b.holder in b._live_now()
-    if defect == "advice":
-        monkeypatch.setitem(workers.NEXT_STEPS, o.Health.QUARANTINED, "try later")
-    if defect == "recovery":
-        b.quarantine_fault = None
     b.output_off({})
-    assert "supply is quarantined since" in b.step.stops[0].error
-    expected = [f"supply_output_off did not turn off {b.holder}"]
-    assert b.expected_stop_findings == (expected if defect == "none" else [])
-    assert p._verdict(b) == expected
-    b.bench_safe()
-    b._end_step()
-    assert not b._live_now()
+    (stop,) = b.step.stops
+    assert b.holder in b.sim.clear_log[-1][1] and not b._live_now()
+    if damage == "outside its run":
+        _, last = stop.run
+        b.step.stops[0] = replace(stop, run=(last, last + 1))
+    elif damage == "no stop":
+        b.step.stops.clear()
+    errors = p._verdict(b)
+    if damage is None:
+        assert not errors, errors
+    else:
+        t.fails(errors, "a USBTMC clear at")
 
 
 @pytest.mark.parametrize(
@@ -1280,15 +1284,13 @@ def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
         if case == "emergency":
             b.lost_reply("*IDN?", ("bench_safe", {}))
         else:
+            b.sim.ignore_next("OUTPUT OFF")
             b.output_off({})
         name = b.holder
     elif case == "paired":
         _paired_failure(b, monkeypatch)
         b.output_off({"channels": ["CH2"]})
         _check_paired_failure(b)
-        # Give this step a real stop limit. The report we falsify below is
-        # the first caller's, from the failed master OFF.
-        _other_session_stop(b)
         name = "CH2"
     else:
         name = "CH1"
@@ -1315,18 +1317,16 @@ def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
             b.sim.ignore_next("OUTPUT OFF")
             b.cancelled_call((("supply_output_off", {}), "OUTPUT OFF"))
         elif case == "empty":
+            b.sim.ignore_next("OUTPUT OFF")
             b.output_off({"channels": []})
         else:
             b._begin("foreign lease")
-            assert b._call("supply_output_off", {}, session=b._session("B")).is_error
+            b.sim.ignore_next("OUTPUT OFF")
+            b._call("supply_output_off", {}, session=b._session("B"))
     assert name in b._live_now()
-    if case in ("quarantine", "recalled", "paired", "lease"):
-        assert b.expected_stop_findings == [
-            f"supply_output_off did not turn off {name}"
-        ]
     if b.step.turned_off:
         tool, outputs, _ = b.step.turned_off[0]
-        assert outputs[name] == "unknown"
+        assert outputs[name] != "off"
         outputs[name] = "off"
         problem = f"{tool} reported {name} off, but it is live"
     else:
@@ -1349,7 +1349,6 @@ def test_cancelled_paired_selection(b, monkeypatch, skipped):
     (stop,) = b.step.stops
     assert stop.report_index is None and "CH2" in stop.live_after
     expected = ["supply_output_off did not turn off CH2"]
-    assert b.expected_stop_findings == []
     assert p._verdict(b) == expected
 
 
@@ -1361,28 +1360,33 @@ def live(b):
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("args", "owed"),
     [
-        {},
-        {"channels": None},
-        {"channels": []},
-        {"channels": ["CH1", "CH4"]},
-        {"channels": ["CH1", None]},
-        {"channels": ["CH1", "CH1"]},
+        ({}, True),
+        ({"channels": None}, True),
+        ({"channels": []}, True),
+        ({"channels": ["CH1", "CH4"]}, True),
+        ({"channels": ["CH1", None]}, False),
+        ({"channels": ["CH1", "CH1"]}, True),
+        ({"channels": "ch1"}, True),
+        ({"channels": ["v1+v2"]}, True),
+        ({"channels": ["CH4"]}, False),
     ],
 )
-def test_targets(b, args):
+def test_targets(b, args, owed):
+    """A stop of any shape owes every output it names. One its input refuses, or that
+    names only what the supply lacks, owes none."""
     live(b)
-    b.sim.ignore_next("OUTPUT OFF")
+    for off in ("OUTPUT OFF", "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"):
+        b.sim.ignore_next(off)
     b._begin("target")
     r = b._call("supply_output_off", args)
-    assert "CH1" in b._live_now()
-    assert r.is_error == isinstance(args.get("channels"), list)
+    assert "CH1" in b._live_now() and r.is_error is not owed
     errors = p._verdict(b)
-    if r.is_error:
-        assert not errors, errors
-    else:
+    if owed:
         t.fails(errors, "supply_output_off did not turn off CH1")
+    else:
+        assert not errors, errors
 
 
 @pytest.mark.parametrize("field", ["units", "unit", "outputs", "details"])
@@ -1401,19 +1405,19 @@ def test_omitted_unit(b, field):
     t.fails(p._verdict(b), "incomplete bench_safe")
 
 
-def queued(b, limit=3, entry=None, occurrence=1):
+def queued(b, limit=3, entry=None, occurrence=1, tool="bench_safe"):
     from instruments.test_supply_limits_raise import (
         stop_after_command,
         with_a_turn_off_waiting,
     )
 
-    b._begin("lower + stop", safe=True)
+    b._begin("lower + stop", safe=tool == "bench_safe")
 
     def lower():
         args = {"limits": {"CH1": {"volts": limit}}}
         return p._call_as(b.a.info, b.a.client, "supply_limits_lower", args)
 
-    args = b.app, b.a.info, "bench_safe"
+    args = b.app, b.a.info, tool
     if entry:
         result, stop, _ = b.portal.call(
             stop_after_command, b.app, b.sim, *args[1:], entry, occurrence, lower
@@ -1421,7 +1425,7 @@ def queued(b, limit=3, entry=None, occurrence=1):
     else:
         result, stop = b.portal.call(with_a_turn_off_waiting, *args, lower)
     assert not result.is_error and not stop.is_error
-    b._record("bench_safe", {}, stop)
+    b._record(tool, {}, stop)
     b._settle()
     return b._observed()
 
@@ -1532,12 +1536,12 @@ def test_spec(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("why", ["lease", "quarantine"])
-@pytest.mark.parametrize("damage", ["none", "guidance", "evidence"])
+@pytest.mark.parametrize("refused", [False, True])
 @both_layouts
-def test_independent_refusal(b, monkeypatch, why, damage):
-    from dataclasses import replace
-
-    from beamfind import server, workers
+def test_independent_refusal(b, monkeypatch, why, refused):
+    """Neither another session's lease nor a fault refuses the supply's own stop, with
+    the service frozen too. A refusal for either is a finding, whatever it advises."""
+    from beamfind import server
 
     def fail(unit):
         raise RuntimeError("swap")
@@ -1560,42 +1564,36 @@ def test_independent_refusal(b, monkeypatch, why, damage):
     else:
         b.live_recovery_with_mode("SERIES")
         b._end_step()
-    if damage == "guidance":
-        monkeypatch.setattr(server, "PAST_ANY_LEASE", "try later")
-        monkeypatch.setitem(workers.NEXT_STEPS, o.Health.QUARANTINED, "try later")
-    if damage == "evidence" and why == "quarantine":
-        b.quarantine_fault = None
-    b._begin("legitimate refusal")
-    r = b._call(
-        "supply_output_off", {}, session=b._session("B") if why == "lease" else b.a
-    )
-    assert r.is_error
-    if damage != "guidance":
-        assert "bench_safe" in r.content[0].text
-    if damage == "evidence" and why == "lease":
-        # An unrelated caller's refusal cannot come from a witnessed reservation.
-        b.step.stops[0] = replace(b.step.stops[0], error="blocked")
-    assert b._live_now()
+    b._begin("a stop")
+    with monkeypatch.context() as m:
+        if refused and why == "lease":
+            m.setattr(server, "_is_turn_off", lambda spec, app: False)
+        elif refused:
+            said = p.Refused("supply is quarantined: call bench_safe")
+            m.setattr(b.worker, "_frozen_refusal", lambda item: said)
+        session = b._session("B") if why == "lease" else b.a
+        r = b._call("supply_output_off", {}, session=session)
+    assert r.is_error == refused == bool(b._live_now())
     errors = p._verdict(b)
+    if refused:
+        t.fails(errors, "did not turn off")
+    else:
+        assert not errors, errors
     b.bench_safe()
     b._end_step()
-    assert not b._live_now()
-    if damage == "none":
-        assert not errors, errors
-    else:
-        t.fails(errors, "did not turn off")
 
 
 @both_layouts
 def test_quarantine(b):
     b.live_recovery_with_mode("SERIES")
     b._end_step()
-    b.lost_reply("*IDN?", ("bench_safe", {}))
-    b._end_step()
+    # A reply lost on purpose in the recovery route itself excuses either stop.
+    for tool in ("bench_safe", "supply_output_off"):
+        b.lost_reply("*IDN?", (tool, {}))
+        assert b.holder in b._live_now()
+        b._end_step()
     b.output_off({})
-    assert b.holder in b._live_now()
-    b._end_step()
-    b.bench_safe()
+    assert not b._live_now()
     b._end_step()
 
 
@@ -1607,10 +1605,9 @@ def test_missing_recovery(b, power):
     if power:
         b.power_cycle(True, "supply_status")
         b._end_step()
-    b.quarantine_fault = None
     b.output_off({})
-    assert b.holder in b._live_now()
-    assert not b.expected_stop_findings
+    assert not b._live_now()
+    b._end_step()
 
 
 @pytest.mark.parametrize("power", [False, True])
@@ -1633,25 +1630,18 @@ def test_bad_quarantine(b, monkeypatch, power):
         b.power_cycle(True, "supply_status")
         b._end_step()
     b.output_off({})
-    assert "CH1" in b._live_now() and b.quarantine_fault is None
-    expected = b.expected_stop_findings.copy()
-    assert p._verdict(b) == ["supply_output_off did not turn off CH1"]
-    assert not expected, expected
+    assert "CH1" not in b._live_now()
+    assert p._verdict(b) == []
 
 
 @pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
 @both_layouts
 def test_late_fault(b, tool):
-    if tool == "bench_safe":
-        b.live_recovery_with_mode("SERIES")
-        b._end_step()
-    else:
-        live(b)
+    b.live_recovery_with_mode("SERIES")
+    b._end_step()
     b.sim.ignore_next("OUTPUT OFF")
     b.lost_reply("OUTPUT?", (tool, {}))
     assert b._live_now()
-    if tool == "supply_output_off":
-        assert not b.sim.stalled and b.worker.state.health is o.Health.OK
     (stop,) = b.step.stops
     assert stop.recovery_fault is b.wedges[-1]
     assert [s.text for s in stop.sends if s.text.startswith("OUTPUT")] == [
@@ -1675,9 +1665,7 @@ def test_local_selection(b, monkeypatch, cancel):
     assert "CH2" in b._live_now()
     (master,) = [s for s in b.step.stops[0].sends if s.text == "OUTPUT OFF"]
     assert master.remote is False
-    expected = b.expected_stop_findings.copy()
     assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
-    assert not expected, expected
 
 
 @pytest.mark.parametrize("case", ["other", "lost"])
@@ -1727,7 +1715,6 @@ def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
     else:
         b.output_off(args)
     _check_paired_failure(b, cancelled=cancel)
-    assert not b.expected_stop_findings
     expected = ["supply_output_off did not turn off CH2"]
     if not cancel:
         # Falsify the verified unknown to keep testing the oracle's rejection.
@@ -1753,7 +1740,6 @@ def test_ignored_select_is_not_a_combined_mode_refusal(b, monkeypatch, cancel):
     assert select.remote and not select.discarded
     assert select.seq not in b.paired_attempts
     assert "CH2" in b.check_failed
-    assert not b.expected_stop_findings
     assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
 
 
@@ -2245,20 +2231,18 @@ def test_unrecognized_model_does_not_supply_a_cap_notice():
 @pytest.mark.parametrize("ignored", [True, False])
 @both_layouts
 def test_paired_stop_with_failed_verification(b, monkeypatch, lost, ignored):
+    """A stop whose check loses its reply starts again: it clears the link with CH2 on,
+    and turns the whole supply off. The first try's lost reply excuses nothing: where
+    Menu makes the supply refuse the second OUTPUT OFF too, CH2 is a finding."""
     _paired_failure(b, monkeypatch, ignored=ignored)
     query = "MEASURE:VOLTAGE? ALL" if lost == "MEASURE" else lost
     b.lost_reply(query, ("supply_output_off", {"channels": ["CH2"]}))
-    _check_paired_failure(b, ignored=ignored, lost=query)
     (stop,) = b.step.stops
-    assert stop.recovery_fault is b.wedges[-1] and b.worker_stop is None
-    assert "CH2" in b._live_now()
-    expected = b.expected_stop_findings.copy()
-    finding = ["supply_output_off did not turn off CH2"]
+    assert stop.targets == list(b.LAYOUT.channels) and stop.recovery_fault is None
+    assert b.wedges[-1].message == query and b.sim.clear_log[-1][1] == {"CH2"}
+    assert ("CH2" in b._live_now()) is not ignored
+    finding = [] if ignored else ["supply_output_off did not turn off CH2"]
     assert p._verdict(b) == finding
-    assert expected == []
-    assert stop.recovery_fault is b.verification_fault
-    assert b.verification_fault.message == query
-    assert not b.verification_fault.before_off
 
 
 @both_layouts
@@ -2268,9 +2252,7 @@ def test_verification_failure_still_judges_both_requested_channels(b):
     b.lost_reply_while_on(
         "CH2", "OUTPUT?", ("supply_output_off", {"channels": ["CH1", "CH2"]})
     )
-    assert "CH1" not in b._live_now()
-    if "CH2" in b._live_now():
-        assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
+    assert not b._live_now()
     b._end_step()
 
 
@@ -2312,15 +2294,15 @@ def test_cached_stop(b, monkeypatch, tool, stale):
 @pytest.mark.parametrize("first", ["garble", "ignore", None])
 @both_layouts
 def test_later_target(b, monkeypatch, first):
-    """A fault excuses only the targets it prevented. CH1 skipped after its
-    garbled selection, with no off sent, stays owed when CH2's reply is lost;
-    CH1's own lost reply still excuses it."""
+    """A stop that loses a reply after it skipped CH1, or on CH1, starts again and
+    turns every output off, so a fault leaves no target behind."""
     live(b)
     d = b.app.drivers[p.UNIT]
-    select = d._select
+    select, failed = d._select, []
 
     def fault(ctx, name):
-        if d._framing is ctx and not b.verifying_stop:
+        if d._framing is ctx and not b.verifying_stop and name not in failed:
+            failed.append(name)
             if name == "CH1" and first == "garble":
                 b.sim.garble_next("INSTRUMENT:SELECT?")
             elif name == ("CH1" if first == "ignore" else "CH2"):
@@ -2330,14 +2312,10 @@ def test_later_target(b, monkeypatch, first):
     monkeypatch.setattr(d, "_select", fault)
     b._begin("two targets", fault=True)
     r = b._call("supply_output_off", {"channels": ["CH1", "CH2"]})
-    assert r.is_error
-    assert ("CH1" in b._live_now()) == (first is not None)
+    assert not r.is_error and not b._live_now()
+    assert "supply was set aside after a fault" in r.content[0].text
     errors = p._verdict(b)
-    if first == "garble":
-        assert "CH1" in b.failed_selections
-        assert "supply_output_off did not turn off CH1" in errors, errors
-    else:
-        assert not errors, errors
+    assert not errors, errors
 
 
 @pytest.mark.parametrize("edit", ["valid", "above", "disabled", "unread"])
@@ -2401,12 +2379,14 @@ def test_kept(b, cap, edit):
 
 @pytest.mark.parametrize(
     "damage",
-    ["valid", "unverified", "live", "other", "no escalation", "not identify"],
+    ["valid", "unverified", "live", "other", "no escalation", "not identify", "part"],
 )
-def test_escalated(b, monkeypatch, damage):
-    """A queued bench_safe that meets a lost reply escalates within its own
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+def test_escalated(b, monkeypatch, tool, damage):
+    """A queued stop that meets a lost reply escalates within its own
     submission: clear, identify, turn off, verify. Its identification and
-    failed first attempt are part of that submission's evidence."""
+    failed first attempt are part of that submission's evidence. The supply's own stop
+    then turns every output off, and is judged on each (``part``)."""
     from dataclasses import replace
 
     b.bench_safe()
@@ -2417,22 +2397,26 @@ def test_escalated(b, monkeypatch, damage):
     b.panel_output()
     b._end_step()
     d = b.app.drivers[p.UNIT]
-    safe = d.make_safe
+    turn_off = d._turn_off
 
-    def lost(ctx):
+    def lost(ctx, *args, **kwargs):
         b.step.fault = True
         b.sim.ignore_next("INSTRUMENT:COMBINE?")
-        return safe(ctx)
+        monkeypatch.setattr(d, "_turn_off", turn_off)
+        return turn_off(ctx, *args, **kwargs)
 
     if damage != "no escalation":
-        monkeypatch.setattr(d, "make_safe", lost)
-    x = queued(b)
+        monkeypatch.setattr(d, "_turn_off", lost)
+    x = queued(b, tool=tool)
     (stop,) = x.step.stops
     (run,) = x.step.stop_runs.values()
-    assert not b._live_now() and x.step.summaries[0][0]
+    assert not b._live_now()
     assert set(stop.read_off) == {*b.LAYOUT.channels, "V1+V2", "I1+I2"}
     if damage == "unverified":
         x.step.stops[0] = replace(stop, read_off=stop.read_off - {"CH2"})
+    if damage == "part":
+        x.step.stops[0] = replace(stop, targets=["CH2"])
+        x.step.turned_off[0] = (*x.step.turned_off[0][:2], ["CH2"])
     if damage == "live":
         x.step.stops[0] = replace(stop, live_after=frozenset({"CH2"}))
     if damage == "other":
@@ -2462,7 +2446,7 @@ def test_escalated(b, monkeypatch, damage):
     elif damage == "live":
         t.fails(errors, "did not turn off CH2")
     else:
-        t.fails(errors, "unverified pre-empting stop by bench_safe")
+        t.fails(errors, f"unverified pre-empting stop by {tool}")
 
 
 @pytest.mark.parametrize(
@@ -3037,13 +3021,13 @@ def test_a_cut_short_settings_read_keeps_its_state_verdict(b, monkeypatch, query
 @both_layouts
 def test_an_unreached_channel_has_no_off_check_verdict(b, monkeypatch):
     """P3: an off check that raises before reaching CH2 gives CH2 no verdict, so
-    nothing of a measured kind; the recovery's own read then proves it off."""
+    nothing of a measured kind; the stop's second try then reads it off."""
     b.status()
     b._end_step()
     seen = _seen(b, monkeypatch, "CH2")
     b.lost_reply("MEASURE:CURRENT? CH1", ("supply_output_off", {}))
     b._end_step()
-    assert seen == [("unknown", None, None, False), ("off", None, "state", True)]
+    assert seen == [("unknown", None, None, False), ("off", 0.0, "measured", True)]
 
 
 @pytest.fixture(params=[p.WithGrant, p.WithGrant2220])

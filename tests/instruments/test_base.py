@@ -148,11 +148,6 @@ class Framed(Psu):
     model = "framed"
     output_bearing = True
 
-    @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
-    async def output_off(self, call: CallContext, args: NoArgs) -> Reading:
-        """Turns the output off."""
-        return Reading()
-
     def begin_write(self, ctx, *, turning_off: bool = False) -> list[str]:
         ctx.send("system.remote")
         return [f"turning_off={turning_off}"]
@@ -174,6 +169,13 @@ class Framed(Psu):
 
     def collect_errors(self, ctx) -> list[str]:
         return []
+
+    @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
+    async def output_off(self, call: CallContext, args: NoArgs) -> SafeReport:
+        """Turns the output off."""
+        return await self.own_stop(
+            call, None, ["CH1"], lambda ctx, _: self.make_safe(ctx), deadline_s=30
+        )
 
 
 class Framing:
@@ -1320,7 +1322,6 @@ def _declare_twice() -> None:
         (lambda: tool(name="cap_off", title="X", effect=Effect.ENERGIZE), "late"),
         (_declared(title=" "), "title"),
         (_declared(always_load=1), "always_load"),
-        (_declared(on_invalid=1), "on_invalid must be callable"),
         (
             lambda: check_driver(
                 type(
@@ -1351,7 +1352,6 @@ def _declare_twice() -> None:
         "marked, with a turn-off's name",
         "blank title",
         "always_load not bool",
-        "invalid argument handler",
         "no docstring",
         "extra parameter",
         "not async",
@@ -1503,6 +1503,8 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         # Never again after a fault, which may have left a reply unread.
         ("identity_sequence", IdentitySequence(again_after=(AmbiguousIO,))),
         ("identity_sequence", IdentitySequence(error_list="system.error")),
+        ("menu_speeds", {"psu": (9600, 4800, 9600)}),
+        ("menu_speeds", {"psu": (9600, 1234)}),
     ],
 )
 def test_class_attributes_are_checked(attribute, value):
@@ -1554,9 +1556,21 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
     ):
         assert hook in str(caught.value)
     check_driver(Framed)
-    # And the off tool it names: the bridge, setup and the worker go by that name.
-    with pytest.raises(TypeError, match="'input_off'"):
+    # And the off tool it names: the bridge, setup, the server and the worker go by
+    # that name.
+    with pytest.raises(TypeError, match="must declare its own turn-off.*'input_off'"):
         check_driver(type("NoOff", (Framed,), {"turn_off_suffix": "input_off"}))
+
+    class Alone(Framed):
+        model = "alone"
+
+        @tool(name="output_off", title="Output off", effect=Effect.CONFIGURE)
+        async def output_off(self, call: CallContext, args: NoArgs) -> SafeReport:
+            """Turns the output off by itself."""
+            return self.make_safe(None)
+
+    with pytest.raises(TypeError, match="must call self.own_stop itself"):
+        check_driver(Alone)
 
 
 def test_an_output_bearing_driver_keeps_the_base_before_write():
@@ -2208,11 +2222,16 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
     # A sequence for setup says what the driver sends, and setup opens the link alike.
     ctrl_c = IdentitySequence(opening="<clear byte 0x03>")
     opener = classmethod(lambda cls, node, settings, check: None)
+    unclear = {
+        "line_framing": LineFraming(clear_byte=None),
+        "menu_speeds": {"bad": (9600, 4800)},
+    }
     for cls, sequence, others, wanted in (
         (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
         (SerialMeter, ctrl_c, {}, "override open_transport and transport_to together$"),
         (Psu, IdentitySequence(), {"transport_to": opener}, "open_transport and trans"),
         (Psu, IdentitySequence(), {"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
+        (SerialMeter, IdentitySequence(), unclear, "menu_speeds only with"),
     ):
         attributes = {"model": "bad", "identity_sequence": sequence, **others}
         with pytest.raises(TypeError, match=wanted):

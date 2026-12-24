@@ -57,7 +57,7 @@ COVER_REASONS = CoverReasons(
     missing="this session has no current approval to change {channel} while it is on",
     other_session="the approval for {channel} belongs to another session",
     reconnected="{name} reconnected since the range for {channel} was approved",
-    bench_safe="bench_safe ran since the range for {channel} was approved",
+    stopped="a stop ran since the range for {channel} was approved",
     deadline="{channel}'s timer deadline has passed",
     grant_ended="the grant that authorized changes to {channel} has ended",
 )

@@ -19,7 +19,8 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
   as shown at that load);
 - the service: each worker item (``call``, with its label, route, session and
   grant, then ``end``), each journal intent once synced and each outcome, each
-  ``bench_safe`` begun, and the bench file's limits as each is published;
+  ``bench_safe`` begun, each of the generator's own stops accepted (``stopped``, which
+  ends its covers and no grant), and the bench file's limits as each is published;
 - the harness: each grant the user approved (``grant``) and each ``bench_arm``
   asked for (``arm``, which ends the session's earlier grant), each output state a
   tool result or ``bench_status`` reported (``report``), each restart of the
@@ -57,7 +58,9 @@ The rules:
   approved through the prompt, or armed under a grant this check saw approved,
   still standing, whose range contains the intent's envelope and which outlasts
   its deadline. Just after the ``ON`` the peaks lie inside that envelope and the
-  limits in force, judged with the half step above. A panel turn-on is no violation.
+  limits in force, judged with the half step above. No ``ON`` goes out in a call made
+  before a ``bench_safe``, or before the generator's own stop. A panel turn-on is no
+  violation.
 - **G2** A server write reaches a live channel (one whose output is on) only if
   it is a turn-off, a display-basis write (the load, or Vpp), or framing (common
   and system commands but a trigger); or under a cover the writing session holds;
@@ -67,7 +70,7 @@ The rules:
   envelope and deadline) or when a ``set_live`` ends done (its new envelope); an
   uncertain ``set_live`` keeps the cover there was. It ends on any output reading
   that isn't on, any ``OFF``, a lost exchange or poison, a new descriptor, a
-  restart, ``bench_safe``, its deadline, or the end of the grant it was armed
+  restart, any stop accepted, its deadline, or the end of the grant it was armed
   under. Every state a covered write leaves lies inside the cover and the limits;
   every state a ``set_live`` leaves lies inside the hull of the peaks it started
   from and its new envelope, and inside the limits (and, armed, the grant). Each
@@ -398,6 +401,7 @@ class _Call:
     route: str
     session: str | None
     grant_id: str | None
+    made: int  # how many stops the log had as it was made
     intent: dict | None = None  # its energizing intent, once synced
     on_sent: set[str] = field(default_factory=set)
     live_bound: dict[str, _Bound] = field(default_factory=dict)
@@ -423,6 +427,7 @@ class _Checker:
         self.now = 0.0
         # The link.
         self.connection = 0
+        self.stops = 0  # each bench_safe and own stop so far
         self.identified = False
         self.in_step = True
         self.probed = False
@@ -494,7 +499,11 @@ class _Checker:
 
     def on_call(self, detail: dict) -> None:
         self.call = _Call(
-            detail["label"], detail["route"], detail["session"], detail["grant_id"]
+            detail["label"],
+            detail["route"],
+            detail["session"],
+            detail["grant_id"],
+            self.stops if detail.get("made") is None else detail["made"],
         )
 
     def on_end(self, detail: dict) -> None:
@@ -555,7 +564,13 @@ class _Checker:
         ):
             for channel, found in intent["detail"].get("envelope", {}).items():
                 self._ended_inside(call, channel, _range(found))
-                self.covers[channel] = self._cover(call, intent, _range(found))
+                if self._still_newest(call):
+                    self.covers[channel] = self._cover(call, intent, _range(found))
+
+    def _still_newest(self, call: _Call) -> bool:
+        """Whether no stop was accepted since the call was made: after one it may turn
+        nothing on, and leaves no cover."""
+        return call.made >= self.stops
 
     def _ended_inside(self, call: _Call, channel: str, envelope: Levels) -> None:
         """A ``set_live`` that ends done last read its peaks inside its new envelope,
@@ -631,8 +646,12 @@ class _Checker:
         return deadline is not None and float(deadline) <= grant["expires"]
 
     def on_safe(self, detail: dict) -> None:
-        self.covers.clear()
+        self.on_stopped(detail)
         self._end_grants()
+
+    def on_stopped(self, detail: dict) -> None:
+        self.stops += 1
+        self.covers.clear()
 
     def on_restart(self, detail: dict) -> None:
         self.call = None
@@ -757,6 +776,7 @@ class _Checker:
                 and call is not None
                 and channel in call.on_sent
                 and call.intent is not None
+                and self._still_newest(call)
             ):
                 envelope = call.intent["detail"]["envelope"][channel]
                 self.covers[channel] = self._cover(call, call.intent, _range(envelope))
@@ -786,6 +806,8 @@ class _Checker:
             self.find("G1", f"{channel} turned on in {label}")
             return
         call.on_sent.add(channel)
+        if not self._still_newest(call):
+            self.find("G1", f"{channel} turned on in a call made before a stop")
         if call.intent is None:
             self.find("G1", f"{channel} turned on before {call.label}'s intent")
             return
@@ -883,6 +905,7 @@ class GeneratorLog:
         self._lock = threading.Lock()
         self._checker = _Checker(unit, serial)
         self._judged = 0
+        self._stops = 0  # as the checker counts them
         event = sim._event
 
         def observed(origin: str, kind: str, detail: str) -> None:
@@ -932,6 +955,17 @@ class GeneratorLog:
             },
         )
         opener, run = worker._open_transport, worker._run_item
+        submit, made = worker.submit, {}
+
+        def stopping(kind):
+            self._stops += 1
+            self.note(kind)
+
+        async def submitted(fn, **kwargs):
+            if kwargs.get("overtakes"):  # an own stop accepted, not its second try
+                stopping("stopped")
+            made[fn] = self._stops
+            return await submit(fn, **kwargs)
 
         def open_transport():
             transport = opener()
@@ -946,6 +980,7 @@ class GeneratorLog:
                 route=authority.route,
                 session=authority.session,
                 grant_id=authority.grant_id,
+                made=made.pop(item.fn, None),
             )
             try:
                 return run(item, **kwargs)
@@ -954,6 +989,7 @@ class GeneratorLog:
 
         worker._open_transport = open_transport
         worker._run_item = run_item
+        worker.submit = submitted
         journal = worker._journal
         intent, outcome = journal.intent, journal.outcome
         ops: set[str] = set()
@@ -980,7 +1016,7 @@ class GeneratorLog:
         begin_safe, swap_unit = app.begin_safe, app.swap_unit
 
         def safe():
-            self.note("safe")
+            stopping("safe")
             return begin_safe()
 
         def swap(name, config):

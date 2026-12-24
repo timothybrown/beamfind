@@ -20,6 +20,14 @@ SIGTERM.
   ``BEAMFIND_TEST_STALL_AFTER`` reach the simulators; without it they're ignored.
 - ``--drain-s SECONDS`` (default 60) bounds a stop's wait for running sequences.
 
+**New tools in open sessions.** With ``BEAMFIND_TOOL_LIST_NOTICE=1`` in its
+environment, and only then, the service lets each open session know that the tools may
+have changed whenever it has restarted, so Claude Code lists them again by itself
+(``build_server``). It isn't in the bench file, where an older release would refuse it.
+A session needs Reconnect in ``/mcp`` once if it was open before the switch was turned
+on, or if Claude Code has stopped listening, which it can do without a word after
+several restarts close together.
+
 **Exit codes:** 0, stopped with every committed sequence finished; 1, a unit's work
 didn't finish within the drain (``App.unfinished`` says what, and whether its outcome
 is journaled), or the socket failed while serving; 2, it couldn't start (a bad
@@ -100,9 +108,9 @@ follows. Last, the audit log records a ``restart`` event, best effort: a failure
 logged and the stop stands.
 
 **Stopping** (rulings R36 and R50). On SIGTERM or SIGINT, ``app.stop(drain_s)`` sets
-``draining``, so every new call but ``bench_safe`` is refused as the service
-restarting, and drains the workers, while ``serve`` keeps accepting and serving
-connections: a reconnecting bridge still reaches ``bench_safe``, and is refused
+``draining``, so every new call but a stop (``bench_safe`` or an instrument's own)
+is refused as the service restarting, and drains the workers, while ``serve`` keeps accepting and serving
+connections: a reconnecting bridge still reaches those, and is refused
 anything else. A drain_if_idle hold ends there: this drain is for good. Once drained it waits up to ``REPLY_S`` for the calls still in flight
 to be answered, so a client hears how its call ended; only then is ``serve``
 cancelled, which closes every connection. A second signal while draining is logged
@@ -157,6 +165,8 @@ DRAIN_S = 60.0
 RELEASE_FILE = CATALOG_DIR.parent / "RELEASE"
 KILL_AFTER_ENV = "BEAMFIND_TEST_KILL_AFTER"
 STALL_AFTER_ENV = "BEAMFIND_TEST_STALL_AFTER"
+# The switch for the notice after a restart (module docstring).
+TOOL_LIST_NOTICE_ENV = "BEAMFIND_TOOL_LIST_NOTICE"
 # systemd's first passed descriptor (SD_LISTEN_FDS_START), and its variables.
 LISTEN_FD = 3
 ACTIVATION_VARIABLES = ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES")
@@ -643,7 +653,9 @@ async def serve_until_stopped(
         reason = f"{type(e).__name__}: {e}"
         log.exception("couldn't start: %s", reason)
         return EXIT_START
-    server = build_server(app)
+    server = build_server(
+        app, tool_list_notice=os.environ.get(TOOL_LIST_NOTICE_ENV) == "1"
+    )
     failed = finished = False
 
     async def serving(control: Control) -> None:
@@ -663,11 +675,11 @@ async def serve_until_stopped(
         control.stopping()  # a drain_if_idle hold ends: this drain is for good
         with anyio.CancelScope(shield=True):
             log.info(
-                "draining for up to %g s: new calls are refused, bench_safe still runs",
+                "draining for up to %g s: new calls are refused, stops still run",
                 drain_s,
             )
             # serve goes on meanwhile (ruling R50): a reconnecting bridge still
-            # reaches bench_safe, and is told the service is restarting.
+            # reaches the stops, and is told the service is restarting.
             finished = await app.stop(drain_s)
             await _answer_calls_in_flight(app)
         tg.cancel_scope.cancel()  # closes every connection

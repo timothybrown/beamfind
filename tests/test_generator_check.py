@@ -82,9 +82,16 @@ class Story:
 
     # The service
 
-    def call(self, label: str, route: str = "prompt", session: str = SESSION):
+    def call(
+        self,
+        label: str,
+        route: str = "prompt",
+        session: str = SESSION,
+        made: int | None = None,
+    ):
         grant = "g-1" if route == "arming" else None
-        self.see("call", label=label, route=route, session=session, grant_id=grant)
+        by = {"route": route, "session": session, "grant_id": grant}
+        self.see("call", label=label, made=made, **by)
 
     def grant(self, session=SESSION, channel="CH1", high=0.6, lasts=60) -> None:
         """A grant that ``session`` was given, for ``lasts`` seconds."""
@@ -125,11 +132,15 @@ class Story:
         *,
         label: str = "afg_output_on",
         route: str = "prompt",
+        made: int | None = None,
+        stopped: bool = False,
     ):
-        self.call(label, route)
+        self.call(label, route, made=0 if stopped else made)
         self.query("OUTPut1?", "0")
         self.intent(op_id, high, low, timer_s)
         self.output(True)
+        if stopped:
+            self.see("stopped")
         self.query("OUTPut1?", "1")
         self.see("outcome", op_id=op_id, status="done")
         self.end()
@@ -207,6 +218,9 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
         (ARMED | {"grant": {}, "timer_s": 61}, 1.0, None, SESSION, UNAPPROVED),
         (ARMED | {"grant": {}, "timer_s": None}, 1.0, None, SESSION, UNAPPROVED),
         ({"label": "afg_configure"}, 1.0, None, SESSION, ["in afg_configure"]),
+        ({"made": 0}, 1.0, None, SESSION, ["in a call made before a stop"]),
+        # The generator's own stop ends no grant.
+        (ARMED | {"grant": {}, "made": 1}, 1.0, None, SESSION, []),
         # Its envelope is inside the limits: only the peak it shows is past them.
         (
             {"high": 0.35},
@@ -221,6 +235,8 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
         ({}, 1.0, lambda story: None, OTHER, [UNCOVERED]),
         ({}, 1.0, Story.connect, SESSION, [UNCOVERED]),
         ({}, 1.0, lambda story: story.later(61), SESSION, [UNCOVERED]),
+        ({}, 1.0, lambda story: story.see("stopped"), SESSION, [UNCOVERED]),
+        ({"stopped": True}, 1.0, lambda story: None, SESSION, [UNCOVERED]),
         (ARMED | {"grant": {}}, 1.0, Story.new_grant_asked, SESSION, [UNCOVERED]),
     ],
     ids=[
@@ -235,10 +251,14 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
         "on_armed_with_a_timer_past_its_grant",
         "on_armed_with_no_timer",
         "on_in_another_tools_call",
+        "on_in_a_call_made_before_the_generators_own_stop",
+        "on_armed_after_the_generators_own_stop",
         "on_outside_the_limits",
         "live_under_another_sessions_cover",
         "live_under_an_older_connections_cover",
         "live_past_the_covers_deadline",
+        "live_after_the_generators_own_stop",
+        "live_after_an_own_stop_during_the_turn_on",
         "live_after_the_covers_grant_ended",
     ],
 )
@@ -251,6 +271,8 @@ def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
     how = {"high": 0.55, "low": -0.5} | how
     if (grant := how.pop("grant", None)) is not None:
         story.grant(**grant)
+    if "made" in how:
+        story.see("stopped")
     if how.pop("ended", False):
         story.new_grant_asked()
     story.turn_on("op-1", **how)
@@ -263,7 +285,8 @@ def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
         story.set(LIVE_LOW, amplitude="0.95", offset="0.025")
         story.end()
 
-    write_live(SESSION)  # its own cover, still standing
+    if "stopped" not in how:
+        write_live(SESSION)  # its own cover, still standing
     assert story.findings() == []
     then(story)
     write_live(session)

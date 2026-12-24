@@ -76,13 +76,15 @@ def initialize(request_id: object = 0) -> dict:
     }
 
 
-def initialize_result(request_id: object, version: str = HANDSHAKE_VERSION) -> dict:
+def initialize_result(
+    request_id: object, version: str = HANDSHAKE_VERSION, tools: dict | None = None
+) -> dict:
     return {
         "jsonrpc": "2.0",
         "id": request_id,
         "result": {
             "protocolVersion": version,
-            "capabilities": {"tools": {}},
+            "capabilities": {"tools": tools or {}},
             "serverInfo": {"name": "beamfind", "version": "0.1.0"},
         },
     }
@@ -417,12 +419,15 @@ def hello_token(peer: Peer) -> str:
     return token
 
 
-def handshake(client: BridgeProcess, peer: Peer, request_id: object = 0) -> None:
+def handshake(
+    client: BridgeProcess, peer: Peer, request_id: object = 0, tools: dict | None = None
+) -> None:
     """The handshake era's initialize, its result and the initialized notification."""
     client.send(initialize(request_id))
     assert peer.message() == initialize(request_id)
-    peer.send(initialize_result(request_id))
-    assert client.message() == initialize_result(request_id)
+    answer = initialize_result(request_id, tools=tools)
+    peer.send(answer)
+    assert client.message() == answer
     client.send(INITIALIZED)
     assert peer.message() == INITIALIZED
 
@@ -441,25 +446,31 @@ def open_session(client: BridgeProcess, peer: Peer, era: str) -> None:
     assert ids([client.message(), client.message()]) == [0, 1]
 
 
-def answer_replay(peer: Peer, number: int = 1, era: str = "handshake") -> None:
+def answer_replay(
+    peer: Peer, number: int = 1, era: str = "handshake", tools: dict | None = None
+) -> None:
     """Answer the replay; in the handshake era its notification follows."""
     replay_id = f"beamfind-bridge-replay-{number}"
     if era == "handshake":
-        peer.send(initialize_result(replay_id))
+        peer.send(initialize_result(replay_id, tools=tools))
         assert peer.message() == INITIALIZED
     else:
         peer.send(result(replay_id, supportedVersions=[era], capabilities={}))
 
 
 def accept_replay(
-    service: FakeService, token: str, number: int = 1, era: str = "handshake"
+    service: FakeService,
+    token: str,
+    number: int = 1,
+    era: str = "handshake",
+    tools: dict | None = None,
 ) -> Peer:
     """Accept the reconnected bridge: its hello with the same token, then the replay
     of what opened the session, answered."""
     peer = service.accept()
     assert hello_token(peer) == token
     assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}", era)
-    answer_replay(peer, number, era)
+    answer_replay(peer, number, era, tools)
     return peer
 
 
@@ -869,19 +880,32 @@ def test_death_before_the_initialize_reply(service, start_bridge):
     client.assert_secret(token)
 
 
-def test_replays_initialize_and_hides_reply(service, start_bridge):
+@pytest.mark.parametrize(
+    ("first", "replays"),
+    [
+        ({}, [{}, {}]),
+        ({"listChanged": True}, [{"listChanged": True}, {"listChanged": False}]),
+        ({"listChanged": False}, [{"listChanged": True}, {"listChanged": True}]),
+    ],
+)
+def test_replays_initialize_and_hides_reply(service, start_bridge, first, replays):
     """After a restart the bridge says hello with the same token, replays the
     client's initialize under its own ID and swallows the reply; the client sees
-    nothing of it. Each restart's replay has the next number, and no goodbye is ever
+    nothing of it but one notice to list the tools again, if that reply says
+    listChanged. Each restart's replay has the next number, and no goodbye is ever
     sent on a reconnect."""
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
-    handshake(client, peer)
-    for number in (1, 2):
+    handshake(client, peer, tools=first)
+    assert round_trip(client, peer, "first") == [result("first")]
+    notice = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
+    for number, tools in enumerate(replays, 1):
         service.restart()
-        peer = accept_replay(service, token, number)
-        assert ids(round_trip(client, peer, f"after-{number}")) == [f"after-{number}"]
+        peer = accept_replay(service, token, number, tools=tools)
+        after = f"after-{number}"
+        told = [notice] if tools.get("listChanged") else []
+        assert round_trip(client, peer, after) == [*told, result(after)]
     assert not any(b"replay" in line for line in client.received)
     for each in service.peers:
         assert not any(b"beamfind_bye" in line for line in each.lines)

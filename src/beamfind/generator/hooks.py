@@ -24,11 +24,6 @@ class GeneratorHooks(ABC):
         """An output query's reply as on or off, else unknown."""
 
     @abstractmethod
-    def cannot_clear(self, error: BaseException) -> bool:
-        """Whether this one exception (the class walks its causes) says the
-        link couldn't be cleared, so that the panel is the way to stop it."""
-
-    @abstractmethod
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
         """Send the channel's turn-off, and nothing else."""
 
