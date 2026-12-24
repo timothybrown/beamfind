@@ -4,10 +4,11 @@ body:
   - type: markdown
     attributes:
       value: >-
+        **Don't report a safety problem here.** That's anything that the [security policy](https://github.com/timothybrown/beamfind/blob/main/SECURITY.md) counts:
+        something turned on or changed without your approval, a limit was passed, a turn-off failed or left something on,
+        or anything was shown as off that was on or hadn't been read. If in doubt, report it privately, as the policy says.
         This issue is public. If Beamfind's link filled it in, read it through before you send it.
         Remove all serial numbers, the instrument's and the USB one, and any personal details.
-        If an output turned on or changed without your approval, or was shown as off while it was on, don't post it here.
-        Report it privately using the [security policy](https://github.com/timothybrown/beamfind/blob/main/SECURITY.md).
   - type: input
     id: sheet
     attributes:
@@ -48,6 +49,7 @@ body:
     attributes:
       label: What didn't match?
       description: Give each step's number, what you expected and what happened. If the sheet itself was wrong or unclear, say where. If everything matched, enter "None".
+      render: text
     validations:
       required: true
   - type: textarea
@@ -55,6 +57,7 @@ body:
     attributes:
       label: The filled-in result
       description: The form that Claude filled in from bench-sheets/result.md. Check again that every serial number is blanked.
+      render: text
     validations:
       required: true
   - type: textarea

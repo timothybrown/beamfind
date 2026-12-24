@@ -907,7 +907,7 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_report": st.fixed_dictionaries(
         {
             "instrument": st.sampled_from([UNIT, "nosuch"]),
-            "minutes": st.sampled_from([0, 1, 1440]),
+            "began": st.sampled_from(["2026-12-23T10:00:00+01:00", "nosuch"]),
             "sheet": st.just("supply"),
             "parts": st.just("1"),
             "mismatch": st.just("None"),

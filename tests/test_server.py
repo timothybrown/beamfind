@@ -1174,7 +1174,7 @@ async def test_every_tools_result_matches_its_listed_output_schema(
                 "bench_report",
                 {
                     "instrument": "supply",
-                    "minutes": 5,
+                    "began": "2026-12-23T10:00:00+01:00",
                     "sheet": "supply",
                     "parts": "1",
                     "mismatch": "None",

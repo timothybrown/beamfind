@@ -4,13 +4,15 @@ link to the form, and the sheet that ``/mcp__beamfind__bench_test`` gives."""
 import json
 import re
 from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from beamfind import report
+from beamfind import journal, report
 from beamfind.instruments.tek_afg import TekAFGFamily
 from tests.from_manual import acme_bench
 from tests.test_app_swap import from_file
@@ -30,7 +32,6 @@ SHEETS = {
     "load": "load",
 }
 ASKED = {
-    "minutes": 30,
     "parts": "1 to 3",
     "mismatch": "None",
     "result": "| 1 | matched |",
@@ -77,8 +78,15 @@ def log(app, *records):
     (app.config.state_dir / "audit.jsonl").write_text("".join(lines))
 
 
-async def reported(bench, unit, **asked):
-    asked = {"instrument": unit, "sheet": SHEETS[unit], **ASKED, **asked}
+async def reported(bench, unit, *, minutes=30, **asked):
+    began = datetime.fromtimestamp(bench.app.wall() - 60 * minutes, UTC).isoformat()
+    asked = {
+        "instrument": unit,
+        "sheet": SHEETS[unit],
+        "began": began,
+        **ASKED,
+        **asked,
+    }
     result = await bench.call("bench_report", **asked)
     assert not result.is_error, text(result)
     return SimpleNamespace(**result.structured_content)
@@ -89,69 +97,94 @@ def filled(link):
     return {name: value for name, [value] in parse_qs(urlsplit(link).query).items()}
 
 
+def whole_command(page, form, reply):
+    """A cited text with arguments that the form takes, and its reply if it has one."""
+
+    def value(arg):
+        if arg.type in ("number", "int"):
+            return f"{1 if arg.min is None else arg.min:.6g}"
+        return {"string": '"text"', "bool": "ON"}.get(arg.type) or arg.values[0]
+
+    given = ",".join(value(arg) for arg in form.args)
+    block = " <4 bytes, sha256=0a1b>" if form.block_arg else ""
+    return f"{page} {given}".strip() + block, reply if "?" in page else None
+
+
 async def test_the_commands_and_what_is_missing(tmp_path, monkeypatch):
     """Each text once, of this instrument and that time only. "Nothing is missing" is
-    said only of a whole log in which every cited command went out and worked."""
+    said only if every cited command worked and nothing else speaks against it."""
     monkeypatch.setitem(SHEETS, "acme", "generator")
     async with acme_bench(tmp_path, monkeypatch) as b:
         b.clock.sleep(3600)
-        cited = [
-            page
-            for entry in b.catalog.entries
-            for form in (entry.set, entry.query)
-            if form and not form.refused and not entry.refused
-            for page in form.manual_by_profile.get("acme", ())
-        ]
-        before = sent("acme", "SOURce1:FREQuency:CW 77", ago=40)
-        replies = {"SYSTem:ERRor?": '0,"No error"'}
-        every = [
-            sent("acme", page, replies.get(page, "5") if "?" in page else None)
-            for page in cited
-        ]
-        other = sent("other", "OUTPUT ON")
-        last = every.pop(cited.index("*OPC?"))
-        log(b.app, before, *every, other, last, last)
-        said = (await reported(b, "acme")).report
-        assert re.search(r"^2x +\*OPC\? +-> +5$", said, re.MULTILINE)
-        assert said.count("*OPC?") == 1
-        assert "OUTPUT ON" not in said and "77" not in said
-        assert "Nothing is missing" in said and "INCOMPLETE" not in said
+        idn = "ACME,AFG9999,1234567,SCPI:99.0 FV:3.0"
+        replies = {"SYSTem:ERRor?": '0,"No error"', "*IDN?": idn}
+        every = {}
+        for entry in b.catalog.entries:
+            for form in filter(None, (entry.set, entry.query)):
+                pages = form.manual_by_profile.get("acme", {})
+                if form.refused or entry.refused:
+                    continue
+                for page in list(pages):
+                    command, reply = whole_command(page, form, replies.get(page, "5"))
+                    if reply:  # a query is cited by its exact text
+                        pages[command] = pages.pop(page)
+                    every[page] = sent("acme", command, reply)
+        before = sent("acme", "SOURce1:FREQuency 77", ago=40)
+        last = every.pop("*OPC?")
+        whole = [before, *every.values(), sent("other", "OUTPUT ON"), last]
 
-        lost = sent("acme", "*OPC?", errors=["AmbiguousIO: no reply"])
-        refused = [
-            sent("acme", "SYSTem:ERRor?", '0,"No error"'),
-            sent("acme", "OUTPut1 ON"),
-            sent("acme", "SYSTem:ERRor?", '-113,"Undefined header"'),
-        ]
-        set_worked = [r for r in every if r["command"] != "OUTPut1"]
-        for records, minutes, missing, why in (
-            ([before, *every], 30, "*OPC?", None),
-            ([before, *every, lost], 30, "*OPC?", None),
-            ([before, *set_worked, last, *refused], 30, "OUTPut1", None),
-            ([*every, last], 30, None, "starts"),
-            ([before, *every, '{"type": "comm', last], 30, None, "1 line"),
-            ([{**before, "ago": 90}, *every, last], 80, None, "restarted"),
-            ([before], 30, "*OPC?", None),
-        ):
+        async def ends(*records, **asked):
             log(b.app, *records)
-            said = (await reported(b, "acme", minutes=minutes)).report
-            assert "Nothing is missing" not in said
-            assert ("INCOMPLETE" in said) is (why is not None)
-            assert why is None or why in said
-            gone = re.findall(r"^(?:Missing|Not in what).*: (.*)$", said, re.MULTILINE)
-            assert [missing in line.split("; ") for line in gone] == [True] * bool(
-                missing
-            )
-            if lost in records:
-                assert "AmbiguousIO: no reply" in said
-            if refused[-1] in records:
-                assert said.count("-113") == 2  # with the setting, and by itself
+            said = (await reported(b, "acme", **asked)).report.split("\n### ")[-1]
+            return said, said.splitlines()[-2]
+
+        said, end = await ends(*whole, last)
+        assert re.search(r"^2x  \*OPC\?  ->  5$", said, re.MULTILINE)
+        assert "OUTPUT ON" not in said and "77" not in said
+        assert end.startswith("Nothing is missing"), said
+
+        def acme(command, reply=None, **more):
+            return sent("acme", command, reply, **more)
+
+        lost = acme("*OPC?", errors=["AmbiguousIO: no reply to 'Orion'"])
+        many = [acme(f"SOURce1:FREQuency {n + 1}") for n in range(200)]
+        for records, why in (
+            (whole[:-1], "cited commands are missing (1)"),
+            ([*whole[:-1], lost], "errors came back (1)"),
+            ([*whole, acme("SYSTem:ERRor?", '-113,"Orion"')], "errors came back (1)"),
+            (
+                [*whole, acme("SYSTem:ERRor?", errors=["DeviceGone"])],
+                "errors came back",
+            ),
+            ([*whole, acme("*IDN?", "5")], "wasn't this instrument's"),
+            ([*whole, acme("*IDN?", idn.replace("3.0", "3.1"))], "firmware changed"),
+            ([*whole[:-1], *many, last], "commands aren't shown"),
+            (whole[1:], "the log starts after the test began"),
+            ([*whole, '{"type": "comm'], "damaged (1)"),
+            ([*whole, acme("*OPC?")], "damaged (1)"),  # neither a reply nor an error
+            ([before, {**last, "ago": 9}, *whole[1:]], "clock was set"),
+            ([], "the log starts after the test began"),
+        ):
+            said, end = await ends(*records)
+            assert end.startswith("INCOMPLETE: this can't") and why in end, why
+            assert "Orion" not in said
+            assert ("*OPC?" in said) is (why != "commands aren't shown")
+        assert "No command was found in what's left of the log" in said
+        said, end = await ends({**before, "ago": 90}, *whole[1:], minutes=70)
+        assert "Beamfind restarted in that time" in end
+        monkeypatch.setattr(journal, "time", SimpleNamespace(time=b.app.wall))
+        with monkeypatch.context() as full, pytest.raises(journal.JournalError):
+            full.setattr(b.app.journal, "_audit", tmp_path / "gone" / "audit.jsonl")
+            full.setitem(b.app.journal._kinds, b.app.journal._audit, {})
+            b.app.journal.audit(None, "acme", "*OPC", None, [])
+        said, end = await ends(*whole)
+        assert "a command couldn't be recorded" in end
 
 
 BENCH_OF_ANNA = (
     EXAMPLE.replace('"C000000"', '"C012345"')
-    # Without its zeros it begins another one, 9876543.
-    .replace('usb_serial = "1234567"          #', 'usb_serial = "00098765"  #')
+    # It begins the scope's.
+    .replace('usb_serial = "1234567"          #', 'usb_serial = "C01234"  #')
     .replace('"A1B2C3D4"', '"A10KLMNP"')
     .replace('instrument_serial = "1234567"   # the meter', 'instrument_serial = "1"')
 )
@@ -169,27 +202,36 @@ async def test_nothing_private_gets_out(tmp_path, monkeypatch):
     in_the_log = [
         sent("scope", "*IDN?", idn.format("C012345")),
         sent("supply", "*IDN?", "KEITHLEY INSTRUMENTS,2230-30-1,9876543,1.15-1.03"),
-        sent("scope", "CH1:SCAle?", errors=["serial: expected 'C012345'" + "x" * 300]),
-        sent("scope", "CH2:SCAle?", errors=["y" * 188 + " from C012345, and more"]),
+        sent("scope", "*IDN?", "OTHER,M1,88,1.0"),
+        sent("scope", "CH1:SCAle?", errors=["ToolError: expected 'C012345'"]),
         sent("scope", 'D0:LABel "Reactor"'),
-        sent("scope", "D1:LABel?", '"Coolant"'),
-        sent("scope", "SET?", ':CH1:LABEL "Isotope";:CH2:SCALE 1'),
+        sent("scope", "D0:LABel?", "COOLANT"),
+        sent("scope", "D0:LABel?", "ISOTOPE"),
+        sent("scope", "SET?", ':CH1:LABEL "Orion"'),
+        sent("scope", ':CH1:LABEL "Orion";:ACQ:STATE 0'),
+        sent("scope", "HARDCopy START", "PRIVATE"),
+        sent("scope", "ALLEv?", '256,"File not found; Orion.tfw"'),
     ]
     in_words = {
-        "serial c012345, or C01-2345, or C 012 345": ["2345", " 345"],
-        "it begins C0123… and C01234...": ["c0123"],
-        "SN9876543x": ["9876", "6543", "]43"],
+        "serial c012345, or C01-2345, or C 012 345": ["2345", " 345", "]5"],
+        "S/N C01 2345, serial 123 4567": ["2345", "4567"],
+        "SN9876543x": ["9876", "6543"],
         "/dev/serial/by-id/usb-FTDI_Cable_ZX81QQ-if00": ["zx81"],
         idn.format("7777"): ["7777"],
         '"usb_serial": "B7", S/N 42Z': ['"b7"', "42z"],
         "on bergs-laptop.fritz.box and BERGS LAPTOP": ["laptop"],
         "Annab ran it; Anna Berg watched": ["anna", "berg"],
-        "/srv/people/annab/x.png /home/zoe/plan.txt": ["people", "zoe", "plan"],
+        "/srv/people/annab/x.png /home/zoe/Blue Project/plan": [
+            "people",
+            "zoe",
+            "plan",
+        ],
         "ssh lena@otherhost": ["lena", "otherhost"],
-        "D0 is called REACTOR": ["reactor"],
     }
-    readings = "1.0 V, 1 A, 11 Ω, 0.1, 4096, serial at 9600 baud"
-    gone = {"coolant", "isotope"}.union(*in_words.values())
+    readings = "1.0 V, 1 A, 11 Ω, 0.1234567 V, 4096, serial at 9600 baud"
+    gone = {"coolant", "isotope", "reactor", "orion", "private", "88"}.union(
+        *in_words.values()
+    )
     async with example_bench(tmp_path, BENCH_OF_ANNA) as b:
         log(b.app, sent("scope", "*IDN?", ago=50), *in_the_log)
         words = "\n".join(in_words)
@@ -197,42 +239,64 @@ async def test_nothing_private_gets_out(tmp_path, monkeypatch):
             out = await reported(b, "scope", **{field: f"{words}\n{readings}"})
             assert {"commands", "result", "mismatch"} <= filled(out.link).keys()
             for whole in (out.report, *filled(out.link).values()):
+                whole = whole.replace("0.1234567 V", "")
                 assert not [part for part in gone if part in whole.lower()]
             assert readings in out.report and "v1.56" in out.report
         assert sum(int(line.split(": ")[1]) for line in out.blanked) >= len(in_words)
         # The meter's own serial number is a "1".
         log(b.app, sent("meter", "*IDN?", "FLUKE, 45, 1, 2.5 D2.0"))
         out = await reported(b, "meter", result=readings)
-        assert readings in out.report and "FLUKE, 45, [blanked], 2.5" in out.report
+        assert (
+            readings in out.report
+            and "45, (serial number left out), 2.5 D2.0" in out.report
+        )
         assert "too short" in out.next
+        # A computer called "scope" takes neither the sheet nor the model with it.
+        monkeypatch.setattr(report.socket, "gethostname", lambda: "scope")
+        out = await reported(b, "scope", result="scope")
+        assert filled(out.link)["title"] == "Scope sheet: MSO2024B"
+        assert filled(out.link)["result"] == report.MARK
 
 
-async def test_the_link(tmp_path):
+async def test_the_link(tmp_path, monkeypatch):
     """Every field arrives whole; what doesn't fit is named; a safety problem has none."""
-    nasty = "50 % & a#b? | <b>x</b> </details>\n@anna #12 100 µA + 1;2=3\n```\nopen"
+    nasty = "50 % & a#b? | <b>x</b> ![t](http://x)\n@anna #12 100 µA + 1;2=3\n```\nopen"
     async with example_bench(tmp_path) as b:
-        log(b.app, sent("supply", "*IDN?", 'a`|</details>@x#1&%0A"\n```\n', ago=5))
-        out = await reported(b, "supply", mismatch=nasty, result=nasty, parts="1 & 2")
+        log(b.app, sent("supply", "SYSTEM:POSETUP?", "a`|</details>\n```\n", ago=5))
+        out = await reported(b, "supply", mismatch=nasty, result=nasty, parts="1 to 3")
         assert out.link.startswith(report.NEW_ISSUE) and not out.paste
         fields = filled(out.link)
         assert fields["template"] == FORM.name
-        assert (fields["sheet"], fields["parts"]) == ("Supply", "1 & 2")
+        assert fields["title"] == "Supply sheet: 2230-30-1"
+        assert (fields["sheet"], fields["parts"]) == ("Supply", "1 to 3")
         assert (fields["model"], fields["firmware"]) == ("2230-30-1", "1.15-1.03")
         for name in ("mismatch", "result"):
-            assert fields[name].replace("\u200b", "") == f"{nasty}\n```"
-            assert not re.search(r"@\w|#\d|<[\w/]", fields[name])
-        assert "\\n```" in fields["commands"]  # one line, so it can't end its block
-        for name in ("mismatch", "result", "commands", "versions"):
-            assert fields[name] in out.report
+            assert fields[name] == nasty.replace("```", "'''")
+        for name in ("mismatch", "result", "commands"):
+            assert f"```text\n{fields[name]}\n```" in out.report
+            assert "```" not in fields[name]
 
-        for words, left_out in ((1200, {"commands", "result"}), (700, {"commands"})):
-            many = [sent("supply", f"VOLTAGE {n}.5") for n in range(200)]
-            log(b.app, *many)
+        worker = b.app.workers["supply"]
+        odd = replace(worker._last_identity, firmware="1.15 @alice #12 <b>x</b>")
+        monkeypatch.setattr(worker, "_last_identity", odd)
+        assert "alice" not in repr(await reported(b, "supply"))
+        with pytest.raises(AssertionError, match="parts"):
+            await reported(b, "supply", parts="1\n3")
+
+        log(b.app, *(sent("supply", f"VOLTAGE {n / 10}") for n in range(200)))
+        for words, versions, left_out in (
+            (700, "", {"commands"}),
+            (1200, "", {"commands", "result"}),
+            (1200, "v" * 6000, {"commands", "result", "mismatch", "versions"}),
+        ):
+            monkeypatch.setattr(report, "_versions", lambda said=versions: said)
             out = await reported(b, "supply", result="word " * words)
             assert len(out.link) <= report.LINK_MAX
-            assert report.FIELDS.keys() - filled(out.link).keys() == left_out
+            # An empty field isn't read back from a link.
+            there = filled(out.link).keys() | ({"versions"} - {versions and "versions"})
+            assert report.FIELDS.keys() - there == left_out
             assert out.paste == [f for i, f in report.FIELDS.items() if i in left_out]
-            assert "VOLTAGE 199.5" in out.report
+            assert "VOLTAGE 19.9" in out.report
 
         out = await reported(b, "supply", safety_problem=True)
         assert out.link is None and "issues/new" not in repr(out)
@@ -252,6 +316,8 @@ async def test_the_prompt_gives_each_instrument_its_sheet(tmp_path, monkeypatch)
             said = await given(instrument=unit)
             assert f"# {sheet.capitalize()} sheet" in said
             assert "# Bench sheet result" in said and f"`{unit}`" in said
+            [began] = re.findall(r"began at `(.+?)`", said)
+            assert datetime.fromisoformat(began).timestamp() == int(b.app.wall())
         for arguments in ({}, {"instrument": "nosuch"}):
             said = await given(**arguments)
             assert all(unit in said for unit in SHEETS) and " sheet\n" not in said
@@ -268,6 +334,11 @@ def test_the_form_has_every_field_that_the_link_fills():
     assert {i: label for _, i, label in found} == report.FIELDS
     # GitHub fills only text fields from a link.
     assert {kind for kind, *_ in found} <= {"input", "textarea"}
+    # What Claude wrote is shown there as it's typed, so nothing in it comes alive.
+    shown = re.findall(
+        r"id: (\w+)\n(?:      .+\n|    attributes:\n)+?      render: text", form
+    )
+    assert tuple(shown) == report.LITERAL
 
 
 async def test_every_tool_that_a_sheet_names_exists(tmp_path):

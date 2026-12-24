@@ -20,6 +20,7 @@ Session tokens are never written: records carry ``public_id(token)`` instead.
 
 import hashlib
 import json
+import math
 import os
 import threading
 import time
@@ -198,15 +199,17 @@ class JournalError(Exception):
 
 @dataclass(frozen=True)
 class LogPart:
-    """The audit records since some time, oldest first. ``reaches_back`` is whether an
-    older one was found before them, ``cut`` whether some of the log wasn't read, and
-    ``damaged`` counts the lines among them that aren't records."""
+    """The audit records since some time, in the log's order, and what says whether they
+    are all: ``reaches_back``, an older one came before them; ``cut``, only the log's end
+    was read; ``damaged``, how many lines aren't records; ``clock_set``, a record is
+    older than the one before it; ``lost``, a command since then couldn't be recorded."""
 
     records: list[dict]
     reaches_back: bool = False
     cut: bool = False
     damaged: int = 0
-    problem: str | None = None
+    clock_set: bool = False
+    lost: bool = False
 
 
 class Journal:
@@ -222,6 +225,8 @@ class Journal:
         # The line number at each offset of a bad audit line found reading backwards.
         # The file only grows, so a number found once stays right.
         self._audit_line_numbers: dict[int, int] = {}
+        # When a command last couldn't be recorded (wall time), for ``audit_since``.
+        self._command_lost: float | None = None
 
     @property
     def diagnostics(self) -> list[str]:
@@ -364,7 +369,11 @@ class Journal:
             return fields
 
         with self._lock:
-            self._append(self._audit, "command", record, sync=False)
+            try:
+                self._append(self._audit, "command", record, sync=False)
+            except JournalError:
+                self._command_lost = time.time()
+                raise
 
     def event(
         self,
@@ -502,7 +511,12 @@ class Journal:
     def audit_since(self, since_wall: float, most: int) -> LogPart:
         """The audit records since ``since_wall``, from the log's last ``most`` bytes. It
         holds the lock only to take the log's length, which then ends with a whole
-        line, so that no turn-off's record waits for the reading."""
+        line, so that no turn-off's record waits for the reading.
+
+        Once one record counts, all after it do, whatever their time. So do those after
+        the clock was set back, up to a day before ``since_wall``."""
+        with self._lock:
+            lost = self._command_lost is not None and self._command_lost >= since_wall
         try:
             with self._audit.open("rb") as f:
                 with self._lock:
@@ -511,27 +525,33 @@ class Journal:
                 f.seek(start)
                 data = f.read(end - start)
         except FileNotFoundError:
-            return LogPart([])
+            return LogPart([], lost=lost)
         except OSError as e:
             raise JournalError(f"{self._audit}: can't read it: {e}") from e
+        if len(data) != end - start:
+            raise JournalError(f"{self._audit}: only part of it could be read")
         lines = data.removesuffix(b"\n").split(b"\n") if data else []
         if start > 0:
             del lines[0]  # it may begin in the middle
-        records, damaged, reaches_back = [], 0, False
-        for line in reversed(lines):
+        records: list[dict] = []
+        damaged, reaches_back, clock_set, last = 0, False, False, -math.inf
+        for line in lines:
             try:
                 record = _record(line, _AUDIT_RECORDS)
             except JournalError:
                 record = None
             if record is None:
                 damaged += 1
-            elif record["wall_time"] < since_wall:
-                reaches_back = True
-                break
-            else:
+                continue
+            at = record["wall_time"]
+            if at < last and last > since_wall - 86400:
+                clock_set = True
+            last = at
+            if records or clock_set or at >= since_wall:
                 records.append(record)
-        records.reverse()
-        return LogPart(records, reaches_back, start > 0, damaged)
+            else:
+                reaches_back, damaged = True, 0
+        return LogPart(records, reaches_back, start > 0, damaged, clock_set, lost)
 
     # The helpers below are called with the lock held.
 
