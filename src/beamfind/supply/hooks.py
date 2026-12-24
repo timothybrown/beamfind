@@ -1,7 +1,8 @@
 """What a family supplies to the supply class: its commands and its replies' meaning.
 
 The class sees one switch for each output. A value that wasn't read is None or unknown,
-never a default."""
+never a default. For every reply of the wrong form the family calls the class's
+``misread``, since such a reply may belong to another question."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
@@ -20,8 +21,7 @@ class SupplyHooks(ABC):
 
     @abstractmethod
     def connected(self, ctx: SequenceContext) -> Connected:
-        """Read what the family needs to know about the supply on each connection, such
-        as its options. A full status asks for it again."""
+        """What the family reads once per connection. A full status calls it again."""
 
     @abstractmethod
     def read_output(self, ctx: SequenceContext, output: str) -> OutputState:
@@ -50,8 +50,7 @@ class SupplyHooks(ABC):
     @abstractmethod
     def movers(self, ctx: SequenceContext) -> list[str]:
         """Everything that is on, or couldn't be read, and could change an output by
-        itself, one line each, such as "CH1's timer is on". Leave the supply as it was
-        found."""
+        itself, one line each, such as "CH1's timer is on"."""
 
     def restarters(self, ctx: SequenceContext) -> list[str]:
         """Those of the ``movers`` that can turn an output on again after an OFF."""

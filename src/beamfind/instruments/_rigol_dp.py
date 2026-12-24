@@ -1,5 +1,4 @@
-"""Rigol's DP800 supplies over USBTMC: the DP832, DP822 and DP821, each with or without
-the A.
+"""Rigol's DP800 supplies: the DP832, DP822 and DP821, each with or without the A.
 
 Nobody on the project owns one. Every command is from Rigol's DP800 Programming Guide,
 PGH03109-1110 (DP800 PG), and what holds at the panel from its DP800 User's Guide,
@@ -13,12 +12,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
-from beamfind.instruments.base import (
-    Identity,
-    IdentitySequence,
-    OutputState,
-    ToolError,
-)
+from beamfind.instruments.base import Identity, IdentitySequence, OutputState, ToolError
 from beamfind.supply.driver import SupplyDriver
 from beamfind.supply.limits import Rated, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity
@@ -28,7 +22,6 @@ from beamfind.workers import SequenceContext
 
 FINE: Final = "DP8-ACCURACY"  # finer steps, DP800 PG p. 2-8
 TRIGGER: Final = "DP8-TRIGGER"  # the trigger inputs and outputs, DP800 PG p. 2-142
-LINES: Final = ("D0", "D1", "D2", "D3")
 ERRORS_MAX: Final = 25  # more than the simulated list holds; the guide gives no size
 
 # The forms of the replies. *OPT? names what's fitted, with a 0 for each place that has
@@ -51,19 +44,14 @@ class RigolRow(SupplyModelRow):
 
 
 # The rated values, not the slightly higher ones that can be set. DP800 UG pp. 5-1 and
-# 5-2, and for the DP822, which that guide lacks, DP800 PG p. 2-8.
+# 5-2, and for the DP822, which that guide lacks, DP800 PG p. 2-8. The models without
+# any are refused by name: one has a negative output, and two have outputs with ranges.
+_MA = ("0.001", "0.001")
 _FIGURES = {
-    "DP832": (
-        (30, 3, "0.001", "0.001"),
-        (30, 3, "0.001", "0.001"),
-        (5, 3, "0.001", "0.001"),
-    ),
+    "DP832": ((30, 3, *_MA), (30, 3, *_MA), (5, 3, *_MA)),
     "DP822": ((20, 5, "0.01", "0.001"), (5, 16, "0.01", "0.001")),
     "DP821": ((60, 1, "0.001", "0.0001"), (8, 10, "0.01", "0.001")),
-    # Known by name and refused: a negative output, and outputs with two ranges.
-    "DP831": (),
-    "DP813": (),
-    "DP811": (),
+    **dict.fromkeys(("DP831", "DP813", "DP811"), ()),
 }
 _ROWS = tuple(
     RigolRow(
@@ -102,6 +90,9 @@ class RigolDP800(SupplyDriver):
     # here would count as overriding the class's own.)
     _options = None
     _connection = None
+    # The output selected at the panel, while ``_programs`` has another one selected. A
+    # turn-off can cut that short, and the next read puts it back.
+    _selected = None
 
     def identify(self, ctx: SequenceContext) -> Identity:
         if ctx.unit.generation != self._connection:
@@ -155,7 +146,10 @@ class RigolDP800(SupplyDriver):
             reply = ctx.query(entry, args)
         except ContractViolation as error:
             reply = str(error)
-        return re.fullmatch(form, reply)
+        found = re.fullmatch(form, reply)
+        if found is None:
+            self.misread(entry, reply)
+        return found
 
     def _switch(
         self, ctx: SequenceContext, entry: str, args: dict[str, Any] | None = None
@@ -166,23 +160,19 @@ class RigolDP800(SupplyDriver):
     def connected(self, ctx: SequenceContext) -> Connected:
         if self._options is None and (found := self._ask(ctx, "common.opt", _OPTIONS)):
             self._options = frozenset(found[0].split(",")) - {"0"}
-        options = "The options couldn't be read."
+        fitted = "couldn't be read"
         if self._options is not None:
-            options = f"Options fitted: {listed(sorted(self._options)) or 'none'}."
+            fitted = listed(sorted(self._options)) or "none"
         found = self._ask(ctx, "system.poweron", "DEFAULT|LAST")
+        power_on = f"Power-on setting: {found[0] if found else "couldn't be read"}."
         first = []
-        if found is None:
-            power_on = "The power-on setting couldn't be read."
-        elif found[0] == "DEFAULT":
-            power_on = "Switched on, it starts with the factory's settings (DEFAULT)."
-        else:
-            # DP800 PG p. 2-123. A delayer or a trigger input comes back with the rest.
-            power_on = (
-                "Switched on, it goes back to the settings it had before (LAST). Its"
-                " guide says that the outputs stay off, which nobody has checked."
+        if found and found[0] == "LAST":  # DP800 PG p. 2-123
+            power_on += (
+                " The settings from before come back when it's switched on. Rigol says"
+                " that the outputs stay off, which nobody has checked."
             )
             first.append(power_on)
-        setup = [options, power_on]
+        setup = [f"Options fitted: {fitted}.", power_on]
         if self.row.profile == "dp821":  # DP800 UG p. 2-13
             setup.append("CH2's remote sense isn't read. Check it at the panel.")
         return Connected(setup, first)
@@ -197,12 +187,10 @@ class RigolDP800(SupplyDriver):
     def read_setpoints(
         self, ctx: SequenceContext, output: str
     ) -> tuple[float | None, float | None]:
-        found = [
-            self._ask(ctx, entry, _NUMBER, {"n": int(output[2:])})
-            for entry in ("source.voltage", "source.current")
-        ]
-        volts, amps = (None if reply is None else float(reply[1]) for reply in found)
-        return volts, amps
+        at = {"n": int(output[2:])}
+        volts = self._ask(ctx, "source.voltage", _NUMBER, at)
+        amps = self._ask(ctx, "source.current", _NUMBER, at)
+        return volts and float(volts[1]), amps and float(amps[1])
 
     def write_setpoint(
         self, ctx: SequenceContext, output: str, quantity: Quantity, value: float
@@ -222,10 +210,8 @@ class RigolDP800(SupplyDriver):
     def movers(self, ctx: SequenceContext) -> list[str]:
         found = []
         for output in self.row.pair:
-            at = {"channel": output}
-            found += _said(
-                f"{output}'s tracking", self._switch(ctx, "output.track", at)
-            )
+            state = self._switch(ctx, "output.track", {"channel": output})
+            found += _said(f"{output}'s tracking", state)
         if self.row.pair:
             found += _said("On/off sync", self._switch(ctx, "system.sync"))
         found += self._programs(ctx, "timer", "delayer")
@@ -242,7 +228,8 @@ class RigolDP800(SupplyDriver):
         selection is read after them, and they count only if it is still this one."""
         found = []
         with ctx.framing():
-            selected = self._ask(ctx, "instrument.nselect", "[1-3]")
+            if self._selected is None:
+                self._selected = self._ask(ctx, "instrument.nselect", "[1-3]")
             for output in self.row.channels:
                 ctx.send("instrument.nselect", {"channel": int(output[2:])})
                 states = {n: self._switch(ctx, f"{n}.state") for n in names}
@@ -250,17 +237,18 @@ class RigolDP800(SupplyDriver):
                 stayed = now is not None and now[0] == output[2:]
                 for name, state in states.items():
                     found += _said(f"{output}'s {name}", state if stayed else "unknown")
-            if selected is not None:
-                ctx.send("instrument.nselect", {"channel": int(selected[0])})
+            if self._selected is not None:
+                ctx.send("instrument.nselect", {"channel": int(self._selected[0])})
+                self._selected = None
         return found
 
     def _trigger_inputs(self, ctx: SequenceContext) -> list[str]:
         if self._options is None:
-            return ["The trigger inputs weren't read, since the options weren't"]
+            return ["The trigger inputs couldn't be read"]
         if TRIGGER not in self._options:
             return []
         found = []
-        for line in LINES:
+        for line in ("D0", "D1", "D2", "D3"):
             form = f"{line},({_SWITCH})"
             reply = self._ask(ctx, "trigger.in.state", form, {"line": line})
             state = "unknown" if reply is None else reply[1].lower()
@@ -284,8 +272,7 @@ class RigolDP800(SupplyDriver):
         ctx.send("system.local")
 
     def panel_stop(self) -> str:
-        """The keys work in remote too (DP800 PG p. 2-121) but can be locked, which
-        nothing here reads."""
+        """The keys work in remote (DP800 PG p. 2-121), but they can be locked."""
         return (
             "Press the On/Off key of each output that's on. If one stays on, switch the"
             " supply off."

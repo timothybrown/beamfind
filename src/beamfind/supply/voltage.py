@@ -1,5 +1,4 @@
-"""What a supply's results say of the voltage on an output that reads off. The switch
-alone says that it's off, and none of this changes that."""
+"""What a supply's results say of the voltage on an output whose switch reads off."""
 
 from typing import Final
 

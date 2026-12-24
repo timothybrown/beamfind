@@ -1,12 +1,16 @@
 """The Rigol DP800 family on the supply class, over its simulated supply."""
 
+from dataclasses import replace
 from functools import partial
 
 import pytest
 
 from beamfind.instruments._rigol_dp import RigolDP800
+from beamfind.instruments.base import ToolError
 from beamfind.sim.rigol_dp800 import SimRigolDP800
-from tests.supply.conformance import CHECKS, Adapter, run_conformance
+from beamfind.workers import Authority, Health
+from tests.supply.conformance import CHECKS, Adapter, run_conformance, supply_rig
+from tests.test_server import settle
 
 pytestmark = pytest.mark.anyio
 
@@ -58,6 +62,24 @@ MOVERS = {
         for line in ("D0", "D1", "D2", "D3")
     },
 }
+
+
+def hold_line(sim):
+    """A trigger input that turns CH1 on for as long as its wire is high."""
+    sim.panel_set_trigger_input("D0", True, type="HIGH", response="ON")
+    sim.drive_line("D0", True)
+
+
+def let_go(sim):
+    sim.drive_line("D0", False)
+    sim.panel_set_trigger_input("D0", False)
+
+
+def start_delayer(sim):
+    steps = [(False, 60), (True, 60)]
+    sim.panel_set_program("CH1", "delayer", True, steps, cycles=None)
+
+
 ADAPTER = Adapter(
     family=RigolDP800,
     make_sim=partial(SimRigolDP800, "DP832A"),
@@ -66,6 +88,8 @@ ADAPTER = Adapter(
     bench=BENCH,
     identify="*IDN?",
     connected=("*OPT?", ":SYSTem:POWEron?"),
+    comes_back=lambda sim: sim.panel_set_power_on(last=True),
+    said_of_that="The settings from before come back",
     state=":OUTPut? {ch}",
     off=":OUTPut {ch},OFF",
     volts=":SOURce{n}:VOLTage",
@@ -76,6 +100,18 @@ ADAPTER = Adapter(
     local=":SYSTem:LOCal",
     key=SimRigolDP800.panel_output_key,
     movers=MOVERS,
+    restarts=(
+        ("Trigger input D0", hold_line, let_go, True),
+        (
+            "CH1's delayer",
+            start_delayer,
+            lambda sim: sim.panel_set_program("CH1", "delayer", False),
+            False,
+        ),
+    ),
+    slow=":TIMEr?",
+    late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
+    not_asked="The trigger inputs couldn't be read",
     is_remote=lambda sim: sim.remote,
 )
 
@@ -85,3 +121,134 @@ async def test_conformance(check, tmp_path, monkeypatch):
     await run_conformance(
         ADAPTER, tmp_path=tmp_path, monkeypatch=monkeypatch, only=check
     )
+
+
+async def test_an_off_that_only_the_partner_takes_is_told_apart(tmp_path, monkeypatch):
+    """With on/off sync and only CH1 tracked, CH2 takes no OFF of its own and follows
+    CH1's (DP800 UG p. 2-12). If CH1 is off already, nothing turns CH2 off."""
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        await r.call("psu_status")
+        for first in ("CH1", "CH2"):
+            r.on(first)
+            r.sim.panel_set_pair(sync=True, track_together=False)
+            r.sim.panel_set_track("CH1", True)
+            if first == "CH1":
+                r.sim.panel_output_key("CH1")
+                r.sim.panel_output_key("CH1")  # CH2 comes on with it
+            found = await r.call("psu_output_off", channels=["CH2"])
+            stuck = first == "CH2"
+            assert r.sim.channel("CH2").output is stuck
+            assert found.data["outputs"] == {
+                "CH1": "off",
+                "CH2": "on" if stuck else "off",
+                "CH3": "off",
+            }
+            assert "CH2 didn't read off after the first OFF" in found.text
+            assert ("CH2 reads on after this turn-off" in found.text) is stuck
+            r.sim.panel_set_track("CH1", False)
+            r.sim.panel_set_pair(sync=False)
+            await r.stop()
+
+
+async def test_a_delayer_counts_only_for_the_output_that_stayed_selected(
+    tmp_path, monkeypatch
+):
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        r.sim.panel_set_program("CH2", "delayer", True, [(False, 60)])
+        r.sim.panel_select("CH3")
+        for moved in (False, True):
+            if moved:  # somebody selects another as Beamfind asks about CH2
+                r.tap.after = lambda text: (
+                    text == ":INSTrument:NSELect 2" and r.sim.panel_select("CH3")
+                )
+            status = (await r.call("psu_status", full=True)).data
+            reads = "couldn't be read" if moved else "is on"
+            assert f"CH2's delayer {reads}" in status["movers"]
+            assert f"CH2's delayer {reads}" in (await r.stop()).text
+            assert r.sim.selected == "CH3"
+        r.tap.after = None
+        # A stop that cuts the reading short leaves another selected until the next one.
+        asked = r.stop_after(":TIMEr?")
+        assert (await r.call("psu_status", full=True)).error
+        await asked[0]
+        assert r.sim.selected == "CH3"
+
+
+@pytest.mark.parametrize("recovers_by", ["clear", "reopen", "nothing"])
+async def test_a_late_reply_never_passes_for_another_outputs(
+    tmp_path, monkeypatch, recovers_by
+):
+    """The answer about CH1 comes after Beamfind has stopped waiting for it, and CH2 is
+    on and doesn't take its OFF. A clear, a reopening or neither puts the link right."""
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        await r.call("psu_status")
+        r.sim.recovers_by = recovers_by
+        r.on("CH2")
+        r.sim.reply_delay_s = 3.0
+        assert (await r.call("psu_status")).error
+        r.sim.reply_delay_s = 0.2
+        r.clock.sleep(3)
+        r.tap.drop = lambda text: text == ":OUTPut CH2,OFF"
+        for _ in range(3):
+            report = (await r.call("bench_safe")).data["units"]["psu"]["outputs"]
+            assert report["CH2"] != "off"
+            assert r.sim.channel("CH2").output
+            if recovers_by != "nothing":
+                assert report == {"CH1": "off", "CH2": "on", "CH3": "off"}
+        r.tap.drop = None
+        await r.call("bench_safe")
+        assert not any(r.live().values())
+
+
+@pytest.mark.parametrize(
+    "model,limits,missing",
+    [
+        (
+            "DP832",
+            "CH1, CH2, CH3",
+            [
+                ("trigger.in.state", {"line": "D0"}, ":TRIGger:IN? D0", "option"),
+                ("trigger.out.state", {"line": "D0"}, ":TRIGger:OUT? D0", "option"),
+                ("source.voltage", {"n": 1, "volts": 1.234}, None, "steps of 0.01"),
+                ("source.current", {"n": 1, "amps": 0.0015}, None, "steps of 0.001"),
+            ],
+        ),
+        (
+            "DP821",
+            "CH1, CH2",
+            [
+                ("output.state", {"channel": "CH3"}, ":OUTPut? CH3", "only CH1 and"),
+                ("output.state", {"channel": "CH3", "state": False}, None, "only CH1"),
+                ("source.voltage", {"n": 3, "volts": 1.0}, None, "only CH1 and CH2"),
+                ("instrument.nselect", {"channel": 3}, None, "only CH1 and CH2"),
+                ("source.current", {"n": 2, "amps": 0.001}, None, "steps of 0.01"),
+            ],
+        ),
+    ],
+)
+async def test_what_a_model_lacks_is_never_sent(
+    tmp_path, monkeypatch, model, limits, missing
+):
+    tables = "\n".join(f"{o} = {{ volts = 5, amps = 1 }}" for o in limits.split(", "))
+    start = BENCH.index("CH1 = {")
+    bench = BENCH[:start] + tables + BENCH[BENCH.index("\n\n[units.psu.wiring]") :]
+    adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
+    async with supply_rig(adapter, tmp_path, monkeypatch) as r:
+        assert not (await r.call("psu_status", full=True)).error
+        authority = Authority(r.people[0][0].token, "test", "none")
+        for entry, arguments, query, why in missing:
+
+            def send(ctx, entry=entry, arguments=arguments, query=query):
+                (ctx.send if query is None else ctx.query)(entry, arguments)
+
+            mark = len(r.sent)
+            with pytest.raises(ToolError, match=why):
+                await r.worker.submit(
+                    send, label="t", authority=authority, writes=True, deadline_s=9
+                )
+            if query is not None:
+                found = await r.call("command_query", instrument="psu", command=query)
+                assert found.error, found.text
+            await settle(r.app)
+            assert {*r.sent[mark:]} <= {ADAPTER.errors, ADAPTER.local}
+        assert r.state.health is Health.OK

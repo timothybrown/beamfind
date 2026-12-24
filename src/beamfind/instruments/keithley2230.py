@@ -201,12 +201,7 @@ from beamfind.supply.high_voltage import (
     high_voltage_text,
 )
 from beamfind.supply.limits import QUANTITIES as _QUANTITIES
-from beamfind.supply.limits import (
-    SUPPLY_FIELDS,
-    above_rating,
-    resolved,
-    unlimited,
-)
+from beamfind.supply.limits import SUPPLY_FIELDS, above_rating, resolved, unlimited
 from beamfind.supply.voltage import (
     OFF_VOLTS,
     about_the_setting,

@@ -1,12 +1,12 @@
 """What supplies share of their bench limits: the fields, and how a rating bounds them.
 
-A channel's limits are volts and amps, each a number or "none", which leaves only the
-rating to bound it, and the line above which a turn-on needs the person's extra
-confirmation. A supply that can be asked for a cap of its own adds that field."""
+Volts and amps are each a number or "none", which leaves only the rating to bound them.
+A supply that can be asked for a cap of its own adds that field."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Final
+from typing import Final, NamedTuple
 
 from beamfind.config import ChannelLimit
 from beamfind.instruments.base import ModelRow
@@ -20,23 +20,32 @@ SUPPLY_FIELDS: Final = (
 # volts and amps, with their units, as the limits' fields and every refusal name them.
 QUANTITIES: Final = (("volts", "V"), ("amps", "A"))
 
-type Rating = tuple[float, float]  # volts, amps
+
+class Rated(NamedTuple):
+    """What an output is rated for, and the steps that its settings go in."""
+
+    volts: float
+    amps: float
+    volts_step: Decimal
+    amps_step: Decimal
 
 
-def resolved(policy: ChannelPolicy, rating: Rating) -> ChannelLimit:
-    """The bounds ``policy`` sets on an output with this rating: each "none" is the
-    rating."""
+# The functions below take a ``Rated``, or just the volts and amps of one.
+
+
+def resolved(policy: ChannelPolicy, rating: Sequence) -> ChannelLimit:
+    """The bounds ``policy`` sets on an output: each "none" is the rating."""
     volts, amps = (
         rated if policy[name] == NONE else policy[name]
-        for (name, _), rated in zip(QUANTITIES, rating, strict=True)
+        for (name, _), rated in zip(QUANTITIES, rating, strict=False)
     )
     return ChannelLimit(volts=volts, amps=amps)
 
 
-def above_rating(output: str, policy: ChannelPolicy, rating: Rating) -> str | None:
+def above_rating(output: str, policy: ChannelPolicy, rating: Sequence) -> str | None:
     """Why ``policy`` can't be ``output``'s: a limit above its rating, named as
     ``<output>.<field>``, as the limits model names its own refusals."""
-    for (name, unit), rated in zip(QUANTITIES, rating, strict=True):
+    for (name, unit), rated in zip(QUANTITIES, rating, strict=False):
         value = policy[name]
         if value != NONE and value > rated:
             return (
@@ -46,12 +55,11 @@ def above_rating(output: str, policy: ChannelPolicy, rating: Rating) -> str | No
     return None
 
 
-def unlimited(output: str, policy: ChannelPolicy, rating: Rating) -> str | None:
-    """The warning for each of ``output``'s quantities whose limit is "none", naming
-    the rating that alone bounds it, or None if each has a number."""
+def unlimited(output: str, policy: ChannelPolicy, rating: Sequence) -> str | None:
+    """The warning for quantities whose limit is "none", or None if there are none."""
     unbounded = [
         (name, f"{rated:g} {unit}")
-        for (name, unit), rated in zip(QUANTITIES, rating, strict=True)
+        for (name, unit), rated in zip(QUANTITIES, rating, strict=False)
         if policy[name] == NONE
     ]
     if not unbounded:
@@ -59,16 +67,6 @@ def unlimited(output: str, policy: ChannelPolicy, rating: Rating) -> str | None:
     names = " or ".join(name for name, _ in unbounded)
     ratings = ", ".join(rated for _, rated in unbounded)
     return f"{output} has no {names} limit: only its {ratings} rating bounds it"
-
-
-@dataclass(frozen=True)
-class Rated:
-    """What an output is rated for, and the steps that its settings go in."""
-
-    volts: float
-    amps: float
-    volts_step: Decimal
-    amps_step: Decimal
 
 
 @dataclass(frozen=True)

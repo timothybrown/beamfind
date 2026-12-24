@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from beamfind import app as app_module
 from beamfind import daemon, setup_tools
 from beamfind.instruments.loader import load_drivers
+from beamfind.server import current_session
 from beamfind.supply.driver import SupplyDriver
 from beamfind.workers import Health
 from tests.conftest import FakeClock
@@ -33,6 +34,8 @@ class Adapter:
     bench: str
     identify: str
     connected: tuple[str, ...]  # what is read once per connection, before the outputs
+    comes_back: Callable  # has the settings come back at power-on
+    said_of_that: str
     state: str  # each with {ch} for the output, or {n} for its number
     off: str
     volts: str
@@ -45,6 +48,12 @@ class Adapter:
     # What can move an output by itself: how it's named, a function that turns it on or
     # off at the panel, and the query that reads it.
     movers: dict[str, tuple[Callable, str]]
+    # What turns CH1 on again after an OFF: its name, how to start and end it, and
+    # whether CH1 is on right after the stop.
+    restarts: tuple[tuple[str, Callable, Callable, bool], ...]
+    slow: str  # a query in the middle of the movers' reads
+    late: tuple[str, ...]  # what a stop asks after its outputs, but for the measurement
+    not_asked: str  # what a stop says if it is the first on its connection
     is_remote: Callable
 
 
@@ -53,9 +62,9 @@ def fill(text: str, output: str = "CH1") -> str:
 
 
 class Rig:
-    def __init__(self, adapter, app, sim, tap, clock, clients):
+    def __init__(self, adapter, app, sim, tap, clock, people):
         self.adapter, self.app, self.sim, self.tap = adapter, app, sim, tap
-        self.clock, self.clients = clock, clients
+        self.clock, self.people = clock, people  # each a session and its client
         self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
         self.state = self.worker.state
 
@@ -70,7 +79,12 @@ class Rig:
         """A tool call by one of the two sessions, with what went over the wire until
         everything it led to was over."""
         mark = len(self.sent)
-        result = await self.clients[who].call_tool(name, arguments)
+        session, client = self.people[who]
+        before = current_session.set(session)
+        try:
+            result = await client.call_tool(name, arguments)
+        finally:
+            current_session.reset(before)
         await settle(self.app)
         return SimpleNamespace(
             error=result.is_error,
@@ -106,14 +120,14 @@ class Rig:
 
     def stop_after(self, query, tool="psu_output_off", **arguments):
         """Ask for a stop as soon as this query has gone out. Returns a list that gets
-        the call's future."""
+        the call's task."""
         loop, asked = asyncio.get_running_loop(), []
 
         def ask(text):
             if text != query or asked:
                 return
             call = self.call(tool, who=1, **arguments)
-            asked.append(asyncio.run_coroutine_threadsafe(call, loop))
+            loop.call_soon_threadsafe(lambda: asked.append(loop.create_task(call)))
             until = time.monotonic() + 10
             while self.worker._turn_off_waiting() is None:
                 assert time.monotonic() < until
@@ -151,7 +165,8 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
         connected(app, "legacy", sessions[1]) as second,
     ):
         await settle(app)
-        yield Rig(adapter, app, sim, tap, clock, [first, second])
+        people = [*zip(sessions, (first, second), strict=True)]
+        yield Rig(adapter, app, sim, tap, clock, people)
 
 
 CHECKS = {}
@@ -200,9 +215,12 @@ CHECKS["nothing_but_the_identity_goes_to_a_model_it_only_knows"] = (
 async def connecting_reads_no_more_than_it_needs(r):
     a, outputs = r.adapter, r.all(r.adapter.state)
     assert r.sent == [a.identify, *outputs]  # with nobody there
+    a.comes_back(r.sim)
     first = await r.call("psu_status")
+    assert a.said_of_that in first.text
     assert first.sent[: len(a.connected) + 3] == [*a.connected, *outputs]
-    assert not set(a.connected) & set((await r.call("psu_status")).sent)
+    second = await r.call("psu_status")
+    assert not set(a.connected) & set(second.sent) and a.said_of_that not in second.text
     mark = len(r.sent)
     answer = await daemon.idle_answer(r.app, drain=False)
     assert answer["idle"], answer
@@ -329,7 +347,7 @@ async def a_setting_that_did_not_take_is_an_error(r):
         r.tap.drop = None
         r.answer(fill(what) + "?", "?!")
         found = await r.call("psu_configure", output="CH1", **{quantity: 1.0})
-        assert found.error and "couldn't be read back" in found.text, found.text
+        assert found.error and "nothing that can be read" in found.text, found.text
         r.answer(None, None)
 
 
@@ -362,7 +380,7 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         assert live["CH1"] == ("off" if lost == 1 else "on")
         assert (await r.bench())["outputs"] == live
         # It says that it went further than asked, and what to do if that didn't help.
-        assert "CH1 didn't read off after its OFF" in found.text
+        assert "CH1 didn't read off after the first OFF" in found.text
         assert "CH2 and CH3 too" in found.text
         assert ("CH1 reads on" in found.text) == (lost == 2)
         await r.stop()
@@ -403,3 +421,111 @@ async def every_stop_goes_past_a_hold_a_drain_and_a_fault(r):
     r.worker.drain()
     await r.stop()
     assert not any(r.live().values())
+
+
+@check
+async def a_stop_goes_out_before_the_next_query(r):
+    a = r.adapter
+    await r.call("psu_status")
+    configure = {"output": "CH2", "volts": 1.0}
+    for tool, arguments, query in (
+        ("psu_status", {}, a.volts.format(n=2) + "?"),
+        ("psu_status", {"full": True}, a.slow),
+        ("psu_configure", configure, a.slow),
+        ("psu_configure", configure, a.volts.format(n=2) + "?"),
+    ):
+        r.on("CH1")
+        mark, asked = len(r.sent), r.stop_after(query)
+        found = await r.call(tool, **arguments)
+        assert found.error and "turn-off went first" in found.text, found.text
+        r.tap.after = None
+        stop = await asked[0]
+        assert stop.data["outputs"] == dict.fromkeys(OUTPUTS, "off"), stop.text
+        at = r.sent.index(query, mark)
+        assert r.sent[at + 1 : at + 4] == r.all(a.off), (tool, r.sent[mark:])
+        await settle(r.app)
+
+
+@check
+async def a_stop_asks_for_nothing_it_could_do_without(r):
+    """The first thing on a connection, with every mover on: its OFFs go first, it
+    doesn't ask what a connection asks, and it says what it didn't read."""
+    a = r.adapter
+    for switch, _ in a.movers.values():
+        switch(r.sim, True)
+    mark = len(r.sent)
+    found = await r.stop()
+    assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off")
+    assert r.sent[mark : mark + 6] == [*r.all(a.off), *r.all(a.state)]
+    assert not set(a.connected) & set(r.sent)
+    assert a.not_asked in found.text
+
+
+@check
+async def a_stop_names_what_can_turn_an_output_on_again(r):
+    a = r.adapter
+    await r.call("psu_status")
+    for name, hold, release, stays_on in a.restarts:
+        hold(r.sim)
+        for tool in ("psu_output_off", "bench_safe"):
+            found = await r.call(tool)
+            said = f"{found.text}{found.data}"
+            assert f"{name} is on and can turn an output on again" in said, said
+            live = {o: "on" if on else "off" for o, on in r.live().items()}
+            report = found.data if "outputs" in found.data else {}
+            report = found.data.get("units", {}).get("psu", report)
+            assert report["outputs"] == live, said
+            assert live["CH1"] == ("on" if stays_on else "off")
+        release(r.sim)
+        assert "again" not in (await r.stop()).text
+
+
+@check
+async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
+    a = r.adapter
+    for lost in (a.measure, *a.late):
+        lost = fill(lost)
+        assert not (await r.call("psu_status")).error
+        r.tap.drop = lambda text, lost=lost: text == lost
+        for again in (False, True):
+            r.on("CH1", "CH3")
+            found = await r.stop()
+            assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off"), found.text
+            assert r.state.health is Health.OK and not any(r.live().values())
+            assert "didn't read" in found.text
+            assert (lost in found.sent) is (not again), lost
+        r.tap.drop = None
+        # A write reads all that again, and then so does a stop.
+        assert not (await r.call("psu_configure", output="CH1", volts=1.0)).error
+        assert lost in (await r.stop()).sent
+        await r.call("bench_release", instruments=["psu"])
+
+
+@check
+async def a_stop_that_gets_other_answers_calls_nothing_off(r):
+    """The link is a reply behind, so each query gets the answer to the one before."""
+    a = r.adapter
+    for first in ("5.00", None):
+        await r.call("psu_status")
+        r.on("CH2")
+        behind = [b"5.00\n"]
+
+        def late(text, behind=behind, first=first):
+            if text == a.identify and first is None:
+                behind.clear()  # a new connection puts it right
+            if not behind or "?" not in text:
+                return None
+            return lambda reply: (behind.append(reply), behind.pop(0))[1]
+
+        r.tap.rewrite = late
+        r.tap.drop = lambda text: text == fill(a.off, "CH2")
+        found = await r.call("psu_output_off")
+        said = f"{found.text}{found.data}"
+        report = found.data.get("outputs", {})
+        assert report.get("CH2") != "off", said
+        if first is None:
+            assert report == {"CH1": "off", "CH2": "on", "CH3": "off"}, said
+        else:
+            assert "off" not in report.values(), said
+        r.tap.rewrite = r.tap.drop = None
+        assert (await r.stop()).data["outputs"] == dict.fromkeys(OUTPUTS, "off")
