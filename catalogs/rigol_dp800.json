@@ -248,7 +248,7 @@
           {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
           {"name": "volts", "type": "number", "unit": "V", "min": 0.001, "max": 66, "safety": true}
         ],
-        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
         "manual_by_profile": {
           "dp832": {":OUTPut:OVP:VALue": "DP800 PG p. 2-61"},
           "dp822": {":OUTPut:OVP:VALue": "DP800 PG p. 2-61"},
@@ -293,7 +293,7 @@
           {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
           {"name": "state", "type": "bool"}
         ],
-        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
         "manual_by_profile": {
           "dp832": {":OUTPut:OVP": "DP800 PG p. 2-60"},
           "dp822": {":OUTPut:OVP": "DP800 PG p. 2-60"},
@@ -383,7 +383,7 @@
             "safety": true
           }
         ],
-        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
         "manual_by_profile": {
           "dp832": {":OUTPut:OCP:VALue": "DP800 PG p. 2-57"},
           "dp822": {":OUTPut:OCP:VALue": "DP800 PG p. 2-57"},
@@ -428,7 +428,7 @@
           {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
           {"name": "state", "type": "bool"}
         ],
-        "internal": "Beamfind keeps the trips at the limits: use <unit>_limits_lower or <unit>_limits_raise",
+        "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
         "manual_by_profile": {
           "dp832": {":OUTPut:OCP": "DP800 PG p. 2-56"},
           "dp822": {":OUTPut:OCP": "DP800 PG p. 2-56"},

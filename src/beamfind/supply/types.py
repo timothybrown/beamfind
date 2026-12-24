@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal, NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictFloat, StrictInt
 
 from beamfind.instruments.base import OutputState, ToolInput, ToolResult
+from beamfind.service_timer import MAX_TIMER_S
 
 type Quantity = Literal["volts", "amps"]
 type Regulation = Literal["CV", "CC", "UR"]
@@ -22,6 +23,14 @@ class Measured:
     regulation: Regulation | None = None
 
 
+class Trip(NamedTuple):
+    """One of an output's own shutoffs, as it read. None is unread."""
+
+    level: float | None
+    on: OutputState
+    tripped: bool | None
+
+
 class Connected(NamedTuple):
     """What a family read of the supply itself, a line each: all of it, and what
     belongs in a connection's first result."""
@@ -30,9 +39,17 @@ class Connected(NamedTuple):
     first: list[str]
 
 
+LimitTables = dict[
+    str, dict[str, StrictBool | StrictInt | StrictFloat | Literal["none"]]
+]
+
+
 class StatusArgs(ToolInput):
     full: bool = Field(
         False, description="Also read what the fields movers and setup say"
+    )
+    after: LimitTables | None = Field(
+        None, description="Every output's limits as a raise would have them"
     )
 
 
@@ -54,8 +71,12 @@ class SupplyStatus(ToolResult):
     model: str
     firmware: str
     serial: str
+    change: str | None = Field(description="The change line for limits_raise")
     notices: list[str]
     outputs: dict[str, OutputStatus]
+    timers: dict[str, dict] = Field(
+        description="When Beamfind tries to turn an output off, for each with a timer"
+    )
     movers: list[str] | None = Field(
         description="What is on, or couldn't be read, and can change an output by itself"
     )
@@ -75,3 +96,105 @@ class ConfigureResult(ToolResult):
     channel: str
     volts: float | None
     amps: float | None
+
+
+# The shortest timer leaves room for what goes out between the commit, where it starts,
+# and the turn-on.
+MIN_TIMER_S = 30.0
+TimerSeconds = (
+    Annotated[
+        float,
+        Field(strict=True, ge=MIN_TIMER_S, le=MAX_TIMER_S, allow_inf_nan=False),
+    ]
+    | Literal["none"]
+)
+TIMER = (
+    "Beamfind tries to turn off within this many seconds of {}, from 30. Or"
+    ' "none" for no timer'
+)
+Channels = Annotated[
+    list[str],
+    Field(min_length=1, description="The outputs, in the order they go on"),
+]
+
+
+class Expect(ToolInput):
+    """What an output is set to, as the supply holds it now."""
+
+    volts: Number
+    amps: Number
+
+
+HIGH_VOLTAGE = "The line for an output above its high-voltage line, word for word"
+
+
+class OutputOnArgs(ToolInput):
+    """What the person approves, in the order the prompt shows it."""
+
+    channels: Channels
+    expect: dict[str, Expect] = Field(
+        description="What each output is set to, as the supply holds it now"
+    )
+    timer_s: TimerSeconds = Field(description=TIMER.format("switching on"))
+    high_voltage: str | None = Field(
+        None, description=HIGH_VOLTAGE, exclude_if=lambda text: text is None
+    )
+    notes: list[str] = Field(description="Copy exactly from the preview")
+
+
+class OutputOnResult(ToolResult):
+    """What a turn-on or a live change did. The notes say what didn't go as asked, and
+    first which outputs came on if not all of them did."""
+
+    op_id: str
+    outputs: dict[str, OutputState] = Field(description="Every output, as read after")
+    set_to: dict[str, tuple[float | None, float | None]] = Field(
+        description="The volts and amps that each is set to"
+    )
+    measured: dict[str, Measured]
+    timer_s: float | Literal["none"]
+    deadline: str | None = Field(description="When Beamfind tries to turn them off")
+
+
+class SetLiveArgs(ToolInput):
+    """What changes comes last, where a long prompt opens."""
+
+    channel: str = Field(description="The output to change, such as CH1. It must be on")
+    expect_before: Expect
+    timer_s: TimerSeconds = Field(description=TIMER.format("the change"))
+    high_voltage: str | None = Field(None, description=HIGH_VOLTAGE)
+    volts: Number | None = None
+    amps: Number | None = None
+
+
+class PreviewOnArgs(ToolInput):
+    channels: Channels
+    timer_s: TimerSeconds | None = Field(
+        None, description="Leave out for the bench file's timer_default_s"
+    )
+
+
+class PreviewOnResult(ToolResult):
+    arguments: OutputOnArgs | None = Field(
+        description="The exact output_on arguments, or null while blocked"
+    )
+    blocked: str | None = Field(description="The first reason why output_on won't run")
+
+
+class LowerArgs(ToolInput):
+    limits: LimitTables = Field(
+        min_length=1, description="For each output, only the fields to lower"
+    )
+
+
+class RaiseArgs(ToolInput):
+    before: LimitTables = Field(min_length=1)
+    after: LimitTables = Field(min_length=1)
+    change: str = Field(description="Copy the change line exactly from status.")
+
+
+class SupplyLimitsResult(ToolResult):
+    op_id: str
+    change: str
+    before: LimitTables
+    after: LimitTables
