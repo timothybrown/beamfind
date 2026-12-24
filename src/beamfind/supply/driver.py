@@ -134,7 +134,6 @@ class SupplyDriver(SupplyHooks, Driver):
     (``InstrumentWorker._reopens``), so this class has no recovery of its own."""
 
     models: ClassVar[tuple[SupplyModelRow, ...]]
-    maker: ClassVar[str]  # as people call it, such as "Rigol"
     instrument_label = "supply"
     output_bearing = True
     quarantine_exit = "safe"
@@ -162,8 +161,6 @@ class SupplyDriver(SupplyHooks, Driver):
             raise TypeError(
                 "set local_key, and no_class_requests, since the class has no recovery"
             )
-        if not isinstance(getattr(cls, "maker", None), str):
-            raise TypeError("set maker, the maker's name as people say it")
         if not all(isinstance(row, SupplyModelRow) for row in cls.models):
             raise TypeError("models must contain SupplyModelRow entries")
         if inherits(cls, Driver, "check_wire"):
@@ -705,7 +702,6 @@ class SupplyDriver(SupplyHooks, Driver):
                 found,
                 timer_s,
                 self.rated,
-                maker=self.maker,
                 untested=ctx.unit.identity.unconfirmed,
             ),
         }

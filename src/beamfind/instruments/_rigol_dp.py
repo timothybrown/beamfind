@@ -88,7 +88,6 @@ class RigolDP800(SupplyDriver):
     vid = "1ab1"
     catalog_file = "rigol_dp800.json"
     family_label = "Rigol DP800"
-    maker = "Rigol"
     checked_text = None
     untested_sentence = "It should work, but stay within reach of its panel."
     local_key = "Back"  # DP800 UG p. 1-7

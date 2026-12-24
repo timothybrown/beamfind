@@ -135,7 +135,6 @@ ADAPTER = Adapter(
     local=":SYSTem:LOCal",
     key=SimRigolDP800.panel_output_key,
     load=load,
-    maker_says="Rigol gives it",
     cannot_switch="The trigger outputs D0 to D3",
     leave_volts=lambda sim, output, volts: sim.left_volts.update({output: volts}),
     movers=MOVERS,
@@ -387,7 +386,7 @@ async def test_what_a_model_lacks_is_never_sent(
             low = "CH2.amps: 0.005 A is too low for the supply's own shutoff"
             assert (low in found.text) is (model != "DP832"), found.text
         found = await r.call("psu_preview_output_on", channels=["CH1"])
-        unsaid = "goes from off to 5 V. Rigol gives no figure for how exact it is."
+        unsaid = "goes from off to 5 V. How exact that is isn't known."
         assert (unsaid in found.text) is (model == "DP822"), found.text
         authority = Authority(r.people[0][0].token, "test", "none")
         for entry, arguments, query, why in missing:

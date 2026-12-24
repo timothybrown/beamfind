@@ -89,24 +89,23 @@ def tolerance(rated: Rated, quantity: Quantity, level: float) -> Decimal | None:
     return None if figure is None else exact(level) * figure[0] + figure[1]
 
 
-def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated, maker: str) -> str:
+def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated) -> str:
     name, unit = SHUTOFFS[quantity]
-    now, then = one.trips[quantity], one.after[quantity]
-    level = f"{shown(then.level)} {unit}"
-    if now[:2] != then[:2]:
-        before = f"{shown(now.level)} {unit}" if now.on == "on" else "off"
-        what = f"goes from {before} to {level}"
-    else:
-        what, cap = f"stays at {level}", one.caps[quantity]
-        if cap is None:
-            what += ", set at the supply"
-        elif then.level < cap:
-            what += ", tighter than your limit"
-    off = tolerance(rated, quantity, then.level)
-    how = "no figure for how exact it is"
+    now, then, cap = one.trips[quantity], one.after[quantity], one.caps[quantity]
+    before = f"{shown(now.level)} {unit}" if now.on == "on" else "off"
+    how, why = "stays at" if now[:2] == then[:2] else f"goes from {before} to", ""
+    if cap is None:
+        why = ", set at the supply"
+    elif then.level < cap:
+        why = ", tighter than your limit"
+    off, exactly = tolerance(rated, quantity, then.level), ""
     if off is not None:
-        how = f"it ±{shown(float(off.quantize(Decimal('0.01'), ROUND_CEILING)))} {unit}"
-    return f"{one.output}'s {name} {what}. {maker} gives {how}."
+        off = shown(float(off.quantize(Decimal("0.01"), ROUND_CEILING)))
+        exactly = f", give or take {off} {unit}"
+    known = "" if off else " How exact that is isn't known."
+    return (
+        f"{one.output}'s {name} {how} {shown(then.level)} {unit}{exactly}{why}.{known}"
+    )
 
 
 def turn_on_notes(
@@ -114,7 +113,6 @@ def turn_on_notes(
     timer_s: float | str,
     rated: Callable[[str], Rated],
     *,
-    maker: str,
     untested: bool,
 ) -> list[str]:
     """The lines a turn-on of these outputs, in this order, is approved with."""
@@ -137,7 +135,7 @@ def turn_on_notes(
     for one in found:
         for quantity, trip in one.after.items():
             if trip.on == "on":
-                notes.append(_shutoff_line(one, quantity, rated(one.output), maker))
+                notes.append(_shutoff_line(one, quantity, rated(one.output)))
                 off = tolerance(rated(one.output), quantity, trip.level)
                 near = off is not None and exact(one.volts) >= exact(trip.level) - off
                 # Not for amps: half an amp either way would say it of nearly all.

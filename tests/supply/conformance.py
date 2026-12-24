@@ -78,7 +78,6 @@ class Adapter:
     key: Callable  # press an output's own key
     load: Callable  # has CH1 give 5 V, 0.5 A and 2.5 W once it's on
     leave_volts: Callable  # what stays on an output's terminals while it's off
-    maker_says: str  # how a figure for a shutoff begins
     cannot_switch: str  # what a stop says of the outputs that it can't turn off
     # What can move an output by itself: how it's named, a function that turns it on or
     # off at the panel, and the query that reads it. The first is tracking.
@@ -871,7 +870,7 @@ async def a_stop_writes_to_disk_only_after_its_last_off(r):
 
 # Prompts as a person sees them: what each output holds, with its own shutoffs as (volts or
 # amps, level, on), what the preview is asked, and its lines. In each, CH1 and CH2 have
-# CAPPED's limits, and {maker} is how the family begins a figure.
+# CAPPED's limits.
 PROMPTS = (
     (  # CH1's own are off, however tight. CH2's were set at the panel, tighter than asked.
         {
@@ -885,10 +884,10 @@ Power comes on a few seconds after your Yes, not at once. Leave the panel alone 
 then.
 Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and CH2 \
 stay on if Beamfind, the computer or USB fails.
-CH1's over-voltage shutoff goes from off to 5.5 V. {maker} ±0.53 V.
-CH1's over-current shutoff goes from off to 1 A. {maker} ±0.51 A.
-CH2's over-voltage shutoff stays at 11.2 V, tighter than your limit. {maker} ±0.56 V.
-CH2's over-current shutoff stays at 0.1 A, tighter than your limit. {maker} ±0.51 A.
+CH1's over-voltage shutoff goes from off to 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff goes from off to 1 A, give or take 0.51 A.
+CH2's over-voltage shutoff stays at 11.2 V, give or take 0.56 V, tighter than your limit.
+CH2's over-current shutoff stays at 0.1 A, give or take 0.51 A, tighter than your limit.
 CH1 is set to 5 V, so it may shut off at once.
 CH2 is set to 11 V, so it may shut off at once.
 If one doesn't come on, the others stay on without it.
@@ -903,8 +902,8 @@ Beamfind is untested on this supply. Stay within reach of its keys.
 Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
 then.
 No timer. CH1 can stay on for good.
-CH1's over-voltage shutoff stays at 5.5 V. {maker} ±0.53 V.
-CH1's over-current shutoff goes from 3 A to 1 A. {maker} ±0.51 A.
+CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff goes from 3 A to 1 A, give or take 0.51 A.
 CH1 comes on at 4.9 V, limited to 0.5 A.
 """,
     ),
@@ -917,8 +916,8 @@ Power comes on a few seconds after your Yes, not at once. Leave the panel alone 
 then.
 Beamfind tries to turn CH1 off within 3600 s of switching it on. CH1 stays on if \
 Beamfind, the computer or USB fails.
-CH1's over-voltage shutoff stays at 5.5 V. {maker} ±0.53 V.
-CH1's over-current shutoff stays at 1 A. {maker} ±0.51 A.
+CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff stays at 1 A, give or take 0.51 A.
 CH1 is set to 5 V, so it may shut off at once.
 CH1's over-voltage shutoff has tripped. Yes clears it. Do you know why it tripped?
 CH1 comes on at 5 V, limited to 0.5 A.
@@ -932,7 +931,7 @@ Beamfind is untested on this supply. Stay within reach of its keys.
 Power comes on a few seconds after your Yes, not at once. Leave the panel alone until \
 then.
 No timer. CH3 can stay on for good.
-CH3's over-voltage shutoff stays at 5.2 V, set at the supply. {maker} ±0.53 V.
+CH3's over-voltage shutoff stays at 5.2 V, give or take 0.53 V, set at the supply.
 CH3 comes on at 1 V, limited to 0.5 A.
 """,
     ),
@@ -952,7 +951,7 @@ async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
                     a.shutoff(r.sim, output, one[0], level=one[1], on=one[2])
         found = await r.call("psu_preview_output_on", **asked)
         given = found.data["arguments"]
-        assert given["notes"] == lines.format(maker=a.maker_says).strip().split("\n")
+        assert given["notes"] == lines.strip().split("\n")
         # A null would only push what matters out of the prompt's view.
         assert [*given][-1] == "notes" and "null" not in json.dumps(given), found.text
         expect = {o: {"volts": h[0], "amps": h[1]} for o, h in held.items()}
@@ -1084,7 +1083,7 @@ async def only_what_was_approved_goes_on(r):
         "amps": (lambda: a.set(r.sim, "CH1", 5, 0.4), "CH1 at 5 V, 0.4 A"),
         "a tighter shutoff": (
             lambda: shutoff("volts", on=True, level=5.3),
-            "stays at 5.3 V, tighter than your limit",
+            "stays at 5.3 V, give or take 0.53 V, tighter than your limit",
         ),
         "a shutoff that's gone": (
             lambda: shutoff("amps", on=False),
