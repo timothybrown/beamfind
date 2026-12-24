@@ -648,6 +648,7 @@ async def test_optional_settings_stay_unknown(bench):
             (lambda _: b"garbled\n") if cmd in {"CH4:SCAle?", "CH4:OFFSet?"} else None
         )
         data = await r.call()
+        assert data["summaries"]["CH4"]["position_div"] == 0
         for key in ("volts_per_div", "offset_v"):
             assert data["summaries"]["CH4"][key] is None
             assert r.store.get(data["capture_id"]).channels["CH4"].settings[key] is None
