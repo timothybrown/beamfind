@@ -1158,7 +1158,7 @@ async def nothing_goes_on_while_something_can_move_an_output(r):
 @check(limits=CAPPED)
 async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
     a = r.adapter
-    offs, at, length = r.all(a.off), 0, 1
+    offs, at, length = r.all(a.off), -1, 1  # the first goes through, for the length
     while at < length:
         await r.call("psu_status")
         r.set_up()
@@ -1178,11 +1178,11 @@ async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
                 assert time.monotonic() < until
                 time.sleep(0.001)
 
-        if at:  # the first goes through, to count the steps
+        if at >= 0:
             r.tap.after = ask
         found = await r.call("psu_output_on", **given)
         r.tap.after = None
-        if not at:
+        if at < 0:
             assert not found.error and r.live()["CH1"] and r.live()["CH2"], found.text
             length = len(found.sent)
             await r.stop()
@@ -1383,25 +1383,31 @@ async def its_own_shutoffs_are_set_before_an_on_and_never_loosened(r):
 @check(limits=CAPPED)
 async def a_trip_is_cleared_only_if_the_prompt_said_so(r):
     a = r.adapter
-    clear = fill(a.trips["volts"][3])
-    for only_the_label in (False, True):
+    for only_the_label, trips in (
+        (False, ["volts"]),
+        (True, ["amps"]),
+        (False, ["volts", "amps"]),
+    ):
+        clears = [fill(a.trips[quantity][3]) for quantity in trips]
+        clear = clears[-1]
         a.clears_only_the_label(r.sim, only_the_label)
         r.set_up()
         a.shutoff(r.sim, "CH1", "volts", on=True, level=5.5)
+        a.shutoff(r.sim, "CH1", "amps", on=True, level=1)
         given = await r.propose("CH1")
-        a.trip(r.sim)
+        a.trip(r.sim, *trips)
         found = await r.call("psu_output_on", **given)
         assert found.error and not r.sets(found.sent), found.text
 
         given = await r.propose("CH1")
-        r.tap.drop = lambda text: text == clear
+        r.tap.drop = lambda text, clear=clear: text == clear
         found = await r.call("psu_output_on", **given)
         r.tap.drop = None
-        assert found.error and "5.5 V, on, tripped" in found.text, found.text
-        assert fill(a.on) not in found.sent and clear in found.sent
+        assert found.error and ", on, tripped" in found.text, found.text
+        assert r.sets(found.sent) == clears
 
         found = await r.turn_on("CH1")
-        assert r.sets(found.sent)[-2:] == [clear, fill(a.on)]
+        assert r.sets(found.sent) == [clear, fill(a.on)]
         assert r.live()["CH1"] is not only_the_label
         if only_the_label:
             said = "CH1 still reads off. The shutoff that tripped may still block it."
@@ -1437,7 +1443,8 @@ async def what_the_preview_proposes_goes_through(r):
     assert given["timer_s"] == 30 and "null" not in json.dumps(given), found.text
     on = await r.call("psu_output_on", **given)
     assert not on.error and all(r.live().values()), on.text
-    assert r.sets(on.sent)[-3:] == [fill(a.on, o) for o in ("CH3", "CH1", "CH2")]
+    ons = [fill(a.on, o) for o in ("CH3", "CH1", "CH2")]  # and nothing in between
+    assert on.sent[on.sent.index(ons[0]) :][:3] == ons
     assert r.outcome() == "done" and len(r.timed()) == 3
     await r.stop()
     for names in (["CH1", "ch1"], ["CH4"], []):

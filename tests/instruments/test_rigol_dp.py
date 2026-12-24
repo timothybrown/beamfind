@@ -82,12 +82,21 @@ def shutoff(sim, output, quantity, *, on, level=None):
     sim.panel_set_protection(output, which, on=on, level=level)
 
 
-def trip(sim):
-    sim.panel_set("CH1", volts="5")
-    sim.panel_set_protection("CH1", "OVP", on=True, level="4")
+def trip(sim, *quantities):
+    """Trip the over-voltage shutoff, or these, and leave them at 5.5 V and 1 A."""
+    sim.panel_set("CH1", volts="5", amps="0.5")
+    sim.set_load("CH1", 20)
+    for quantity in quantities or ["volts"]:
+        shutoff(
+            sim, "CH1", quantity, on=True, level={"volts": 4, "amps": 0.1}[quantity]
+        )
     sim.panel_output_key("CH1")
-    sim.panel_set_protection("CH1", "OVP", level="5.5")
-    assert sim.channel("CH1").tripped and not sim.channel("CH1").output
+    sim.set_load("CH1", None)
+    assert len(sim.channel("CH1").tripped) == len(quantities or ["volts"])
+    for quantity in quantities or ["volts"]:
+        shutoff(
+            sim, "CH1", quantity, on=True, level={"volts": 5.5, "amps": 1}[quantity]
+        )
 
 
 def hold_line(sim):
