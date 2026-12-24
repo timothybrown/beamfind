@@ -15,7 +15,7 @@ from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import render
 from beamfind.effects import Effect
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
-from beamfind.supply.driver import SupplyDriver
+from beamfind.supply.driver import SeparateSwitchSupply
 from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.transports.base import ContractViolation
@@ -82,7 +82,7 @@ _ROWS = tuple(
 )
 
 
-class RigolDP800(SupplyDriver):
+class RigolDP800(SeparateSwitchSupply):
     model = "rigol_dp800"
     models = _ROWS
     vid = "1ab1"

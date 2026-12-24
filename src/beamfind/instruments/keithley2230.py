@@ -161,7 +161,6 @@ from beamfind.effects import Effect
 from beamfind.instruments._supply_limits import ChannelName, SupplyLimitsTools, _CapWork
 from beamfind.instruments.base import (
     CallContext,
-    Driver,
     Identity,
     IdentitySequence,
     ModelRow,
@@ -200,6 +199,7 @@ from beamfind.supply.high_voltage import (
 from beamfind.supply.limits import QUANTITIES as _QUANTITIES
 from beamfind.supply.limits import SUPPLY_LIMITS as _SHARED_LIMITS
 from beamfind.supply.limits import above_rating, resolved, unlimited
+from beamfind.supply.main_switch import MainSwitchSupply
 from beamfind.supply.voltage import (
     OFF_VOLTS,
     about_the_setting,
@@ -1270,7 +1270,7 @@ class _CapEnableRefused(ToolError):
         self.live, self.master = live, master
 
 
-class Keithley2230(SupplyLimitsTools, Driver):
+class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     """The Keithley 2220 and 2230 supplies. See the module docstring."""
 
     model = "keithley2230"
@@ -1283,7 +1283,6 @@ class Keithley2230(SupplyLimitsTools, Driver):
     untested_sentence = "It should work, but watch the first outputs you turn on."
     # Task 10: READ_STB fails with EIO on this firmware, so replies are read blind.
     stb_mode = StbMode.NONE
-    output_bearing = True
     # The owner's test, 2026-12-11: in remote mode every key but Menu is ignored, and
     # Menu returns the 2230 to local.
     local_key = "Menu"
