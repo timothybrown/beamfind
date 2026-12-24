@@ -314,6 +314,8 @@ async def loses_a_reply(b, link):
     if link in ("garbles CH1", "garbles the errors"):
         garbled = "OUTPut1?" if link == "garbles CH1" else ERRORS
         b.tap.rewrite = {garbled: lambda reply: b"5\n"}.get
+    elif link == "answers again":  # and has another way to quote its errors
+        b.tap.rewrite = {ERRORS: lambda reply: b"0,'No error'\n"}.get
     elif link in ("is a reply behind", "holds an old answer"):
         a_reply_behind(b, IDENTITY)
     elif link == HOLDS:

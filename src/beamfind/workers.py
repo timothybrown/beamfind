@@ -457,7 +457,7 @@ class TurnOffFirst(Exception):
 # SCPI's question for the next error in the instrument's list, and how its answer begins:
 # a number, then a message.
 _ERROR_QUERY = re.compile(r":?SYST(EM)?:ERR(OR)?(:NEXT)?\?", re.IGNORECASE)
-_ERROR_MESSAGE = re.compile(rb'\s*[+-]?\d+[\s,]+("|[^\W\d])')
+_ERROR_MESSAGE = re.compile(rb"""\s*[+-]?\d+[\s,]+(["']|[^\W\d])""")
 
 
 class _SkippedCleanup(TransportError):
