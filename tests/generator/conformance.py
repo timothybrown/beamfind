@@ -1784,6 +1784,8 @@ async def live_configure_outside_the_cover_or_another_sessions_is_refused_naming
         "another session",
         "wave_set_live",
     )
+    theirs = _ok(await _call(r, "wave_status", session=r.other))["channels"][r.channel]
+    assert theirs["output"] == "on" and theirs["cover"] is None
     assert _writes(r, mark) == []
     # A channel found on at the panel has no cover.
     _ok(await _call(r, "wave_output_off"))

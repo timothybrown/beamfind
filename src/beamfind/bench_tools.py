@@ -383,7 +383,9 @@ class UnitStatus(BaseModel):
         description="The panel could be used after the readings at observed_at",
     )
     outputs: dict[str, LastState] = Field(
-        description="last_read_off: it read off at observed_at, and the panel could be"
+        description="off: it read off while Beamfind kept the user from the panel. A"
+        " press of the panel's local key since then shows only at the next call to the"
+        " instrument. last_read_off: it read off at observed_at, and the panel could be"
         " used since. All unknown during a takeover."
     )
     voltages: dict[str, str] = Field(
@@ -968,8 +970,6 @@ def _panel_outputs(unit: UnitStatus, *, locked: bool, takeover_known: bool) -> N
             if live == "off":
                 unit.outputs[name] = "last_read_off"
                 unit.snapshot["channels"][name]["live"] = "last_read_off"
-        return
-    if not locked:  # nothing was read
         return
     if takeover_known and held_since_read(
         unit.remote, unit.remote_since, unit.observed_at
