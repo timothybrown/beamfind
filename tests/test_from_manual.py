@@ -7,6 +7,7 @@ from beamfind.catalog.scpi import parse
 from beamfind.config import ConfigError
 from beamfind.daemon import idle_answer
 from beamfind.generator.levels import format_change
+from beamfind.setup_tools import _ask_about_manual
 from beamfind.workers import Authority, Refused
 from tests.from_manual import (
     FIRMWARE,
@@ -92,6 +93,7 @@ async def test_without_the_line_every_call_but_a_turn_off_is_refused(
             assert result.is_error, name
             for words in (
                 "acme is model AFG9999 on firmware 3.1. Its commands come from",
+                "That includes the turn-off, so keep the panel in reach",
                 "add `unconfirmed = true` to its entry",
                 "acme_output_off and bench_safe still work",
             ):
@@ -434,6 +436,7 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
             wrong = {} if needed else {"unconfirmed": True}
             refused = await edit(client, name, after=after | wrong, shown=shown)
             assert refused.is_error and said in text(refused), text(refused)
+            assert ("so keep the panel in reach" in text(refused)) is needed
             assert name not in app.file_config.units
             right = {"unconfirmed": needed}
             added = edited(await edit(client, name, after=after | right, shown=shown))
@@ -495,7 +498,9 @@ async def notices(b):
 async def test_its_notice_stands_until_somebody_confirms_it(
     tmp_path, monkeypatch, line
 ):
-    said = "Its commands come from the manual. Every turn-on asks you, and no grant"
+    said = (
+        "come from the manual. That includes the turn-off, so keep the panel in reach."
+    )
     way = "add `unconfirmed = true` to its entry"
     async with acme_bench(tmp_path / "new", monkeypatch, line=line) as b:
         before = await notices(b)
@@ -504,6 +509,10 @@ async def test_its_notice_stands_until_somebody_confirms_it(
         b.sim.gone = False
         for shown in before + await notices(b):
             assert said in shown and (way in shown) is not line, shown
+        with monkeypatch.context() as m:  # one without outputs has none to turn on
+            m.setattr(Acme, "output_bearing", False)
+            asked = Acme.untested(b.state.identity) + _ask_about_manual(Acme)
+            assert "come from the manual" in asked and "turn-o" not in asked
     # Then a page doesn't count any more, so each query needs its record.
     with pytest.raises(ConfigError, match=r"a bench record for .*OUTPut2\?"):
         async with acme_bench(

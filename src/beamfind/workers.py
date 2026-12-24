@@ -231,10 +231,11 @@ _TAKEOVER_NOTICES = (TAKEN_BACK, TREATED_AS_TAKEN_BACK)
 # How the untested notice begins (``Driver.untested``): one stands at a time, for the
 # identity accepted on the connection.
 UNTESTED = "Not yet checked on a bench:"
-# What that notice adds for an instrument that nobody has confirmed.
-FROM_MANUAL = (
-    "Its commands come from the manual. Every turn-on asks you, and no grant covers it."
-)
+# What that notice adds for an instrument that nobody has confirmed, and then for one
+# with outputs. The first of those is what matters most to whoever accepts it.
+FROM_MANUAL = "Its commands come from the manual."
+TURN_OFF_UNTESTED = "That includes the turn-off, so keep the panel in reach."
+ASKS_EACH_TIME = "Every turn-on asks you, and no grant covers it."
 # Why no arming grant covers an instrument that nobody has confirmed.
 NO_GRANT = (
     "{}'s commands come from its manual and nobody has confirmed them on this model and"
@@ -3463,8 +3464,10 @@ class InstrumentWorker:
         if self._may_go(item):
             return
         assert self.state.identity is not None
+        untested = f" {TURN_OFF_UNTESTED}" if self._output_bearing else ""
         raise Refused(
-            f"{self.unit.name} is {self.state.identity.named}. {self._way_to_accept()}"
+            f"{self.unit.name} is {self.state.identity.named}.{untested}"
+            f" {self._way_to_accept()}"
         )
 
     def _unattended(self, item: _Item) -> bool:
@@ -3478,15 +3481,14 @@ class InstrumentWorker:
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
-        name = self.unit.name
-        text = (
-            "Every call but a turn-off is refused until the user accepts that. If they do,"
-            " add `unconfirmed = true` to its entry with bench_file_edit and restart"
-            " Beamfind."
+        how = (
+            "is refused until the user accepts that. If they do, add `unconfirmed = true`"
+            " to its entry with bench_file_edit and restart Beamfind."
         )
-        if self._output_bearing:
-            text += f" {name}_{self._driver.turn_off_suffix} and bench_safe still work."
-        return text
+        if not self._output_bearing:
+            return f"Every call {how}"
+        stop = f"{self.unit.name}_{self._driver.turn_off_suffix}"
+        return f"Every call but a turn-off {how} {stop} and bench_safe still work."
 
     def _connect(self, item: _Item, ctx: SequenceContext) -> None:
         """Run on_connect, the generation's protective set-up.
