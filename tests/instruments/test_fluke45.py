@@ -2572,11 +2572,105 @@ async def test_the_db_switch_is_refused_unsent_when_mod_is_unreadable(tmp_path):
 
 async def test_the_final_read_back_compares_every_setting_asked_for(tmp_path):
     # REL fixes the range, so autorange asked for in the same call isn't what the
-    # meter ends with: the call says so.
+    # meter ends with: the call says so, by the step that asked, and names no
+    # step that is in effect.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
         result = await rig.configure(autorange=True, rel=True)
         assert result.sent == ["AUTO", "REL"], result.sent
-        assert result.stopped is not None and "autorange" in result.stopped
+        assert result.stopped == "AUTO isn't in effect: AUTO? read 0, not 1"
+
+
+def not_taken(command: str):
+    """The meter answers ``=>`` to ``command`` and changes nothing."""
+    header, _, args = command.partition(" ")
+
+    def arrange(rig) -> None:
+        take = rig.sim._settings[header]
+        rig.sim._settings[header] = lambda given, t: (
+            None if given.strip() == args else take(given, t)
+        )
+
+    return arrange
+
+
+def unreadable(query: str):
+    def arrange(rig) -> None:
+        rig.sim._queries[query] = lambda t: "?"
+
+    return arrange
+
+
+def recalled(rig) -> None:
+    """An S key recalls a setup right after the step went."""
+    rig.sim.save_slot(1, function="OHMS")
+    run_step = rig.driver._run_step
+
+    def then_press(*args, **kwargs):
+        stopped = run_step(*args, **kwargs)
+        rig.sim.press_s(1)
+        return stopped
+
+    rig.driver._run_step = then_press
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "arrange", "sent", "said"),
+    [
+        (
+            "configure",
+            {"rate": "F"},
+            not_taken("RATE F"),
+            ["RATE F"],
+            "RATE F isn't in effect: RATE? read S, not F",
+        ),
+        (
+            "configure",
+            {"rate": "F"},
+            recalled,
+            ["RATE F"],
+            "after RATE F, the displays read primary OHMS",
+        ),
+        (
+            "configure",
+            {"hold": True},
+            unreadable("MOD?"),
+            ["HOLD"],
+            "HOLD isn't in effect: MOD? read unknown",
+        ),
+        (
+            "current_path",
+            {"rate": "F", "current_path": "changes rate"},
+            unreadable("RATE?"),
+            ["RATE F"],
+            "RATE F isn't in effect: RATE? read unknown, not F",
+        ),
+        # Not the last step of a marked call: the next one doesn't go.
+        (
+            "current_path",
+            {"function": "AAC", "range": 4, "rate": "F"}
+            | {"current_path": "changes function"},
+            not_taken("RANGE 4"),
+            ["AAC", "RANGE 4"],
+            "RANGE 4 isn't in effect: AUTO? read 1, not 0",
+        ),
+    ],
+    ids=["not taken", "recalled", "unread", "marked, unread", "marked, not the last"],
+)
+async def test_a_step_not_in_effect_is_named(tmp_path, tool, args, arrange, sent, said):
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+        arrange(rig)
+        if tool == "current_path":
+            args = args | {
+                "expect": {"primary": "ADC", "secondary": "off"},
+                "jack": "10A",
+                "wiring_mismatch": False,
+                "profile": "dmm4020",
+            }
+        result = await getattr(rig, tool)(**args)
+        assert result.sent == sent
+        assert result.stopped and said in result.stopped, result.stopped
 
 
 async def test_a_lost_read_back_still_says_what_was_sent(tmp_path):

@@ -41,7 +41,7 @@ import functools
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
@@ -1803,9 +1803,11 @@ class Fluke45Family(MeterDriver):
     ) -> ConfigureResult:
         """meter_configure: every step judged by the effect table before anything
         is sent, in the state it will run in (the displays read in this sequence,
-        carried forward by each earlier step); then each sent in order, read back,
-        with the probes the table asks for. A step the table doesn't call
-        CONFIGURE refuses the call with nothing sent, naming meter_current_path."""
+        carried forward by each earlier step); then each sent in order, with the
+        probes the table asks for, and read back before the next (``_run_step``); the
+        last by the one reading at the end, which every step is judged by again. A
+        step the table doesn't call CONFIGURE refuses the call with nothing sent,
+        naming meter_current_path."""
         unit = self.unit.name
         with self.changing(ctx) as found:
             before = self._read_now(ctx)
@@ -1861,10 +1863,12 @@ class Fluke45Family(MeterDriver):
                                 ),
                             )
                     count = len(sent)
-                    stopped = self._run_step(ctx, step, sent, expected)
+                    probing = "after" in judged.probe
+                    check = probing or step is not steps[-1]
+                    stopped = self._run_step(ctx, step, sent, expected, check=check)
                     # An entry the meter took is probed even if its read-back differs:
                     # the circuit may be closed, and a mismatch must still be found.
-                    if len(sent) > count and "after" in judged.probe:
+                    if len(sent) > count and probing:
                         probe = self._probe(ctx)
                         probes.append(probe)
                         if probe.outcome != "10A":
@@ -1879,7 +1883,9 @@ class Fluke45Family(MeterDriver):
                 # The read-back too: a failure in it still says what was sent.
                 after_read = self._read_back(ctx)
             if stopped is None and sent:
-                stopped = _settings_as_asked(args, after_read)
+                stopped = _not_in_effect(
+                    steps, state, _answers(after_read), _displays(after_read)
+                )
         notes = _found_notes(unit, found)
         if stopped is not None:
             notes.append(
@@ -1950,12 +1956,19 @@ class Fluke45Family(MeterDriver):
         raise ToolError(what, unit=unit, next_step=next_step)
 
     def _run_step(
-        self, ctx: SequenceContext, step: _Step, sent: list[str], expected: Displays
+        self,
+        ctx: SequenceContext,
+        step: _Step,
+        sent: list[str],
+        expected: Displays,
+        *,
+        check: bool,
     ) -> str | None:
-        """Send one step and read it back: its own setting, and both displays,
-        which the next step was judged by (an S key may recall a setup even in
-        remote). None if it did what it was expected to, else why the call
-        stops."""
+        """Send one step and, with ``check``, read it back: its own setting, and both
+        displays, which the next step was judged by (an S key may recall a setup even
+        in remote). None if it did what it was expected to, else why the call stops.
+        The last step needs no check of its own, unless a probe follows it: the
+        call's one reading at the end comes right after it."""
         try:
             ctx.send(step.entry, step.args)
         except InstrumentRefused as refused:
@@ -1965,18 +1978,19 @@ class Fluke45Family(MeterDriver):
         sent.append(step.text)
         if isinstance(step.op, Wires):
             self.wire_mode_as_sent = step.op.wires
-        problems = [] if step.check is None else [step.check(self, ctx)]
+        if not check:
+            return None
+        answers = {query: self._answer(ctx, query) for query in step.reads}
         read = Displays(
             self._known(self._function(ctx, 1)), self._known(self._function(ctx, 2))
         )
-        if read != expected:
-            problems.append(
-                f"the displays read primary {read.primary or 'unknown'}, secondary"
-                f" {read.secondary or 'unknown'}, not primary {expected.primary},"
-                f" secondary {expected.secondary}"
-            )
-        found = [problem for problem in problems if problem is not None]
-        return f"after {step.text}, {'; '.join(found)}" if found else None
+        return _not_in_effect([step], expected, answers, read)
+
+    def _answer(self, ctx: SequenceContext, query: str) -> int | str | None:
+        """What a question of ``_ASKED_BY`` answers now."""
+        n = {"n": 1} if query == "RANGE1?" else None
+        reply = self._reply(ctx, _ASKED_BY[query], n)
+        return int(reply) if reply is not None and reply.isdigit() else reply
 
     def _read_now(self, ctx: SequenceContext) -> MeterConfiguration:
         """The settings as this sequence read them (the comparison, after
@@ -2002,7 +2016,7 @@ class Fluke45Family(MeterDriver):
         op: Operation,
         entry: str,
         args: dict | None,
-        check: _Check | None,
+        reads: _Reads | None,
         profile: str | None,
     ) -> _Step:
         """A step, refused with nothing sent if the meter's profile lacks its
@@ -2041,7 +2055,7 @@ class Fluke45Family(MeterDriver):
                 f" {form.refuse_when[HOLD_BEYOND_PROFILE]}",
                 unit=unit,
             )
-        return _Step(op, entry, args, render(form, args or {}), check)
+        return _Step(op, entry, args, render(form, args or {}), reads or {})
 
     def _function_step(self, display: str, function: str, profile: str | None) -> _Step:
         if display == "primary":
@@ -2049,7 +2063,7 @@ class Fluke45Family(MeterDriver):
                 Function("primary", function),
                 f"function.{function.lower()}",
                 None,
-                None,  # the displays' read-back covers it
+                None,  # the displays cover it
                 profile,
             )
         if function == OFF:
@@ -2066,7 +2080,7 @@ class Fluke45Family(MeterDriver):
             Function("secondary", function),
             entry,
             {"d": 2},
-            None,  # the displays' read-back covers it
+            None,  # the displays cover it
             profile,
         )
 
@@ -2114,7 +2128,7 @@ class Fluke45Family(MeterDriver):
                     RangeOp("DBCLR"),
                     "modifier.dbclr",
                     None,
-                    _check_bits(DB | DBPOWER | FIXES_RANGE, 0),
+                    {"MOD?": (DB | DBPOWER | FIXES_RANGE, 0)},
                 )
             )
         if args.range is not None:
@@ -2123,20 +2137,20 @@ class Fluke45Family(MeterDriver):
                     RangeOp("RANGE"),
                     "range.set",
                     {"code": args.range},
-                    _check_range(args.range),
+                    {"AUTO?": 0, "RANGE1?": args.range},
                 )
             )
         elif args.autorange is True:
-            steps.append(step(RangeOp("AUTO"), "range.auto", None, _check_auto(1)))
+            steps.append(step(RangeOp("AUTO"), "range.auto", None, {"AUTO?": 1}))
         elif args.autorange is False:
-            steps.append(step(RangeOp("FIXED"), "range.fixed", None, _check_auto(0)))
+            steps.append(step(RangeOp("FIXED"), "range.fixed", None, {"AUTO?": 0}))
         if args.rate is not None:
             steps.append(
                 step(
                     Rate(args.rate),
                     "rate",
                     {"speed": args.rate},
-                    _check_rate(args.rate),
+                    {"RATE?": args.rate},
                 )
             )
         # Compare before Touch Hold: COMP turns Touch Hold on, and COMPCLR
@@ -2163,7 +2177,7 @@ class Fluke45Family(MeterDriver):
                     Neutral(entry),
                     entry,
                     None,
-                    _check_bits(COMP, COMP if args.compare else 0),
+                    {"MOD?": (COMP, COMP if args.compare else 0)},
                 )
             )
         if args.hold_threshold is not None:
@@ -2172,7 +2186,7 @@ class Fluke45Family(MeterDriver):
                     Neutral("HOLDTHRESH"),
                     "modifier.holdthresh",
                     {"threshold": args.hold_threshold},
-                    _check_number("modifier.holdthresh", args.hold_threshold),
+                    {"HOLDTHRESH?": args.hold_threshold},
                 )
             )
         if args.hold is not None:
@@ -2182,7 +2196,7 @@ class Fluke45Family(MeterDriver):
                     Neutral(entry),
                     entry,
                     None,
-                    _check_bits(HOLD, HOLD if args.hold else 0),
+                    {"MOD?": (HOLD, HOLD if args.hold else 0)},
                 )
             )
         if args.db_ref is not None:
@@ -2191,19 +2205,19 @@ class Fluke45Family(MeterDriver):
                     Neutral("DBREF"),
                     "modifier.dbref",
                     {"code": args.db_ref},
-                    _check_number("modifier.dbref", args.db_ref),
+                    {"DBREF?": args.db_ref},
                 )
             )
         if enter is not None:
             op, entry, bit = enter
-            steps.append(step(RangeOp(op), entry, None, _check_bits(DB | DBPOWER, bit)))
+            steps.append(step(RangeOp(op), entry, None, {"MOD?": (DB | DBPOWER, bit)}))
         if args.rel_base is not None:
             steps.append(
                 step(
                     RangeOp("RELSET"),
                     "modifier.relset",
                     {"base": args.rel_base},
-                    _check_bits(REL, REL),
+                    {"MOD?": (REL, REL)},
                 )
             )
         elif args.rel is not None:
@@ -2211,7 +2225,7 @@ class Fluke45Family(MeterDriver):
                 ("REL", "modifier.rel") if args.rel else ("RELCLR", "modifier.relclr")
             )
             steps.append(
-                step(RangeOp(op), entry, None, _check_bits(REL, REL if args.rel else 0))
+                step(RangeOp(op), entry, None, {"MOD?": (REL, REL if args.rel else 0)})
             )
         if args.minmax is not None:
             op, entry, bits = {
@@ -2220,7 +2234,7 @@ class Fluke45Family(MeterDriver):
                 "both": ("MNMX", "modifier.mnmx", MINMAX),
                 "off": ("MMCLR", "modifier.mmclr", 0),
             }[args.minmax]
-            steps.append(step(RangeOp(op), entry, None, _check_bits(MINMAX, bits)))
+            steps.append(step(RangeOp(op), entry, None, {"MOD?": (MINMAX, bits)}))
         if args.trigger is not None:
             steps.append(self._trigger_step(args.trigger, profile))
         return steps
@@ -2294,13 +2308,13 @@ class Fluke45Family(MeterDriver):
                 "trigger",
                 {"type": trigger},
                 f"TRIGGER {trigger}",
-                None,
+                {},
             )
         return self._step(
             Trigger(trigger),
             "trigger",
             {"type": trigger},
-            _check_number("trigger", trigger),
+            {"TRIGGER?": trigger},
             profile,
         )
 
@@ -2389,21 +2403,20 @@ class Fluke45Family(MeterDriver):
                     state = displays
                     for step in steps:
                         count = len(sent)
-                        stopped = self._run_step(ctx, step, sent, after(step.op, state))
-                        entered = (
+                        # An entry to DC or AC current, where the probe can run.
+                        probing = (
                             isinstance(step.op, Function)
                             and step.op.display == "primary"
                             and step.op.function in DC_AC_CURRENT
                             and state.primary != step.op.function
-                        )
-                        state = after(step.op, state)
-                        # An entry the meter took is probed even if its read-back differs.
-                        if (
-                            len(sent) > count
-                            and entered
                             and self.unit.current_jack == "10A"
                             and profile == DMM4020_PROFILE
-                        ):
+                        )
+                        state = after(step.op, state)
+                        check = probing or step is not steps[-1]
+                        stopped = self._run_step(ctx, step, sent, state, check=check)
+                        # An entry the meter took is probed even if its read-back differs.
+                        if len(sent) > count and probing:
                             probe = self._probe(ctx)
                             if probe.outcome == "mismatch" and recorded:
                                 # The approval said a mismatch was recorded: the probe
@@ -2420,13 +2433,17 @@ class Fluke45Family(MeterDriver):
                                 )
                         if stopped is not None:
                             break
+                    # The read-back too: a failure in it still says what was sent.
+                    after_read = self._read_back(ctx)
+                    if stopped is None:
+                        stopped = _not_in_effect(
+                            steps, state, _answers(after_read), _displays(after_read)
+                        )
                     if stopped is not None:
                         ctx.set_outcome(
                             "unknown" if sent else "failed",
                             {"stopped": stopped, "sent": sent},
                         )
-                    # The read-back too: a failure in it still says what was sent.
-                    after_read = self._read_back(ctx)
         except ToolError as refused:
             # On the Fluke 45 profile every refusal says where range names come
             # from, those of the call's start (a power-up, a takeover) too.
@@ -2472,7 +2489,7 @@ class Fluke45Family(MeterDriver):
                 "db": ("DBCLR", "modifier.dbclr", DB | DBPOWER | FIXES_RANGE),
             }[args.clear]
             steps.append(
-                self._step(RangeOp(op), entry, None, _check_bits(mask, 0), profile)
+                self._step(RangeOp(op), entry, None, {"MOD?": (mask, 0)}, profile)
             )
         if args.range is not None:
             steps.append(
@@ -2480,13 +2497,13 @@ class Fluke45Family(MeterDriver):
                     RangeOp("RANGE"),
                     "range.set",
                     {"code": args.range},
-                    _check_range(args.range),
+                    {"AUTO?": 0, "RANGE1?": args.range},
                     profile,
                 )
             )
         elif args.autorange:
             steps.append(
-                self._step(RangeOp("AUTO"), "range.auto", None, _check_auto(1), profile)
+                self._step(RangeOp("AUTO"), "range.auto", None, {"AUTO?": 1}, profile)
             )
         if args.rate is not None:
             steps.append(
@@ -2494,7 +2511,7 @@ class Fluke45Family(MeterDriver):
                     Rate(args.rate),
                     "rate",
                     {"speed": args.rate},
-                    _check_rate(args.rate),
+                    {"RATE?": args.rate},
                     profile,
                 )
             )
@@ -2715,21 +2732,32 @@ def _resolution(
 
 # --- The current path's helpers ----------------------------------------------------
 
-# A step's read-back: what differs from what it was expected to do, or None.
-type _Check = Callable[[Fluke45Family, SequenceContext], str | None]
+# What questions answer once a step is in effect: a value, or MOD?'s mask and bits.
+type _Reads = dict[str, int | str | tuple[int, int]]
+
+# The questions a step can be read back with, and the catalog entry of each.
+_ASKED_BY = {
+    "AUTO?": "range.auto",
+    "RANGE1?": "range.query",
+    "RATE?": "rate",
+    "MOD?": "modifier.query",
+    "HOLDTHRESH?": "modifier.holdthresh",
+    "DBREF?": "modifier.dbref",
+    "TRIGGER?": "trigger",
+}
 
 
 @dataclass(frozen=True)
 class _Step:
     """One step of a settings call: the table's operation, the catalog entry and
-    arguments that send it, its text as sent, and its read-back (None where the
-    meter can't read the setting back)."""
+    arguments that send it, its text as sent, and what reads back once it is in
+    effect (nothing where the meter can't read the setting back)."""
 
     op: Operation
     entry: str
     args: dict | None
     text: str
-    check: _Check | None
+    reads: _Reads
 
 
 @dataclass
@@ -2758,74 +2786,54 @@ def jack_condition(condition: str) -> str:
     return CONDITIONS.get(condition, condition)
 
 
-def _settings_as_asked(args: ConfigureArgs, read: MeterConfiguration) -> str | None:
-    """None if the settings read back after a configure call are every one it
-    asked for that reads back, else what differs: a later step can undo an
-    earlier one. The wire mode, the compare limits and the REL base aren't
-    compared (the first can't be read back, the others have no read-back of
-    their own here)."""
-    found: list[str] = []
-    if args.function is not None:
-        display = getattr(read, args.display)
-        if display.function != args.function:
-            found.append(
-                f"the {args.display} display read {display.function or 'unknown'},"
-                f" not {args.function}"
-            )
-    elif args.clear_secondary and read.secondary.on is not False:
-        found.append("the secondary display didn't read off")
-    primary = read.primary
-    if args.range is not None and (
-        primary.autorange is not False or primary.range_code != args.range
-    ):
+def _answers(read: MeterConfiguration) -> dict[str, int | str | None]:
+    """What the questions of ``_ASKED_BY`` answered in one reading."""
+    auto = read.primary.autorange
+    return {
+        "AUTO?": None if auto is None else int(auto),
+        "RANGE1?": read.primary.range_code,
+        "RATE?": read.rate,
+        "MOD?": read.modifiers,
+        "HOLDTHRESH?": read.hold_threshold,
+        "DBREF?": read.db_ref,
+        "TRIGGER?": read.trigger,
+    }
+
+
+def _not_in_effect(
+    steps: list[_Step],
+    expected: Displays,
+    answers: Mapping[str, int | str | None],
+    read: Displays,
+) -> str | None:
+    """None if the displays read as expected after ``steps`` and every setting reads
+    back as its step sent it, else each that doesn't, by its step. An unknown answer
+    doesn't. A step answers for a modifier bit only until a later one sets it (DBCLR,
+    then REL), but for its own setting even if a later one undid it (AUTO, then REL,
+    which fixes the range)."""
+    found = []
+    later = 0  # the modifier bits a later step set
+    for step in reversed(steps):
+        off = []
+        for query, want in step.reads.items():
+            answer = answers[query]
+            shown = f"{query} read {'unknown' if answer is None else answer}"
+            if isinstance(want, tuple):
+                mask, bits = want[0] & ~later, want[1]
+                later |= mask
+                if mask and (not isinstance(answer, int) or (answer ^ bits) & mask):
+                    off.append(shown)
+            elif answer != want:
+                off.append(f"{shown}, not {want}")
+        if off:
+            found.append(f"{step.text} isn't in effect: {' and '.join(off)}")
+    if read != expected:
         found.append(
-            f"the range read {primary.range_code} with autorange"
-            f" {primary.autorange}, not range {args.range} fixed"
+            f"after {steps[-1].text}, the displays read primary"
+            f" {read.primary or 'unknown'}, secondary {read.secondary or 'unknown'},"
+            f" not primary {expected.primary}, secondary {expected.secondary}"
         )
-    if args.autorange is not None and primary.autorange != args.autorange:
-        found.append(f"autorange read {primary.autorange}, not {args.autorange}")
-    for name, value in (
-        ("rate", args.rate),
-        ("hold_threshold", args.hold_threshold),
-        ("db_ref", args.db_ref),
-        ("trigger", args.trigger),
-    ):
-        if value is not None and getattr(read, name) != value:
-            found.append(f"{name} read {getattr(read, name)}, not {value}")
-    modifiers = _modifiers_as_asked(args, read)
-    if modifiers is not None:
-        found.append(modifiers)
-    if not found:
-        return None
-    return f"after the last step, {'; '.join(found)}"
-
-
-def _modifiers_as_asked(args: ConfigureArgs, read: MeterConfiguration) -> str | None:
-    """None if the modifiers read back after a configure call are the ones it
-    asked for, else what differs."""
-    mask = bits = 0
-
-    def want(field_mask: int, field_bits: int) -> None:
-        nonlocal mask, bits
-        mask = mask & ~field_mask | field_mask
-        bits = bits & ~field_mask | field_bits
-
-    if args.db is not None:
-        want(DB | DBPOWER, {"db": DB, "power": DBPOWER, "off": 0}[args.db])
-    if args.rel_base is not None or args.rel is not None:
-        want(REL, REL if args.rel_base is not None or args.rel else 0)
-    if args.minmax is not None:
-        want(MINMAX, {"min": MIN, "max": MAX, "both": MINMAX, "off": 0}[args.minmax])
-    if args.compare is not None:
-        want(COMP, COMP if args.compare else 0)
-    if args.hold is not None:
-        want(HOLD, HOLD if args.hold else 0)
-    if not mask:
-        return None
-    found = read.modifiers
-    if found is not None and found & mask == bits:
-        return None
-    return f"MOD? read {found}, not the modifiers asked for ({bits} in the bits {mask})"
+    return "; ".join(reversed(found)) or None
 
 
 def _add_range_table(error: ToolError) -> None:
@@ -2890,48 +2898,3 @@ def _direct_operation(parsed: ParsedCommand) -> Operation:
     if wire == "TRIGGER":
         return Trigger(int(args.get("type", 0)))
     return Neutral(wire)
-
-
-def _check_number(entry: str, value: int) -> _Check:
-    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
-        read = meter._number(ctx, entry)
-        return None if read == value else f"it read back {read}, not {value}"
-
-    return check
-
-
-def _check_range(code: int) -> _Check:
-    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
-        auto = meter._number(ctx, "range.auto")
-        read = meter._number(ctx, "range.query", {"n": 1})
-        if auto == 0 and read == code:
-            return None
-        return f"AUTO? read {auto} and RANGE1? {read}, not 0 and {code}"
-
-    return check
-
-
-def _check_auto(value: int) -> _Check:
-    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
-        read = meter._number(ctx, "range.auto")
-        return None if read == value else f"AUTO? read {read}, not {value}"
-
-    return check
-
-
-def _check_rate(rate: str) -> _Check:
-    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
-        read = meter._reply(ctx, "rate")
-        return None if read == rate else f"RATE? read {read}, not {rate}"
-
-    return check
-
-
-def _check_bits(mask: int, bits: int) -> _Check:
-    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
-        read = meter._number(ctx, "modifier.query")
-        if read is not None and read & mask == bits:
-            return None
-        return f"MOD? read {read}"
-
-    return check
