@@ -531,36 +531,16 @@ def test_a_manuals_page_counts_only_where_its_asked_for():
         "unverified; from the manual on a: RANGE1? (Acme PG p. 7); b: RANGE2? (Acme PG"
         " p. 8)"
     )
-    # A wire's leading colon goes out with it, so a citation has it too.
-    colon = per_profile_entry("range.reading", "RANGE<n>", ":RANGE{n}?", {})
-    pages = {"a": {":RANGE1?": "Acme PG p. 7"}}
-    cat = catalog_of(
-        cited(colon, manual_by_profile=pages), queries_require_verification=True
-    )
-    ranged = cat.entry("range.reading").query
-    assert cat.unverified(ranged, ":RANGE1?", "a", manual=True) is None
-    for entry, text, page, message in (
+    for text, page, message in (
         (
-            colon,
-            "RANGE1?",
-            "Acme PG p. 7",
-            "cited text 'RANGE1?' isn't a rendering of :RANGE{n}?",
-        ),
-        (
-            request_entry(),
             "HARDCOPY START",
             "Acme PG p. 9",
             "what comes before its arguments, 'HARDCOPY'",
         ),
-        (
-            request_entry(),
-            "HARDCOP",
-            "Acme PG p. 9",
-            "cited text 'HARDCOP' isn't a rendering",
-        ),
-        (request_entry(), "HARDCOPY", "Acme PG", "'Acme PG' isn't a citation"),
+        ("HARDCOP", "Acme PG p. 9", "cited text 'HARDCOP' isn't a rendering"),
+        ("HARDCOPY", "Acme PG", "'Acme PG' isn't a citation"),
     ):
-        entry = cited(entry, manual_by_profile={"a": {text: page}})
+        entry = cited(request_entry(), manual_by_profile={"a": {text: page}})
         with pytest.raises(ValidationError, match=re.escape(message)):
             catalog_of(entry, queries_require_verification=True)
 

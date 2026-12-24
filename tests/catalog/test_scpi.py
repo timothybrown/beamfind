@@ -812,6 +812,20 @@ def test_render_refuses_refused_forms(tmp_path, cat):
         # One colon may lead, as some manuals print it. No other may be extra.
         (setting("source.voltage", "set.wire", "::VOLTAGE"), "doesn't spell"),
         (setting("source.voltage", "set.wire", "VOLTAGE:"), "doesn't spell"),
+        # It goes out with the wire, so a citation without it names another text.
+        (
+            setting(
+                "source.voltage",
+                "query",
+                {
+                    "wire": ":VOLTAGE?",
+                    "effect": "PASSIVE",
+                    "reply": "line",
+                    "manual_by_profile": {"a": {"VOLTAGE?": "Acme PG p. 7"}},
+                },
+            ),
+            r"'VOLTAGE\?' isn't a rendering of :VOLTAGE\?",
+        ),
         (setting("voltage.triggered", "set.wire", "VOLTAGE:LEVEL"), "doesn't spell"),
         (
             setting(
