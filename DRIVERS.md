@@ -444,6 +444,8 @@ row holds it to stricter rules until an instrument's firmware is in the row's `b
 says what they are for the person at the bench. It's a fact about a model, so a family can have
 confirmed models beside it. For the driver they mean this:
 
+- **Give the new model a catalog of its own.** A form in a shared one has a `verified_on_bench` record of
+  the other model, and can't take the `verified_by_profile` record that confirming this one needs.
 - **Cite the manual for every command, sets included,** in the form's `manual_by_profile`: for the row's
   `profile`, each text and its page, such as `{"dp800": {"OUTPut:STATe? CH1": "DP800 PG p. 2-63"}}`. Name
   a query by its exact text, and a set by what comes before its arguments, with each infix filled:
@@ -464,6 +466,9 @@ confirmed models beside it. For the driver they mean this:
 - **On such a connection every reply has to make sense,** or the stop reports each output as unknown: an
   output reads on or off, and `SYSTem:ERRor?` answers a number, a comma or space, then the message.
   Beamfind doesn't look at an error query of another name. No reading there ends a timer.
+- **An output that never reads on or off leaves no way back after a lost reply.** Every stop then reports
+  each output as unknown, a pending timer tries for good, and only `beamfind restart --force` helps. So a
+  bench sheet reads each output on and off first.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 
