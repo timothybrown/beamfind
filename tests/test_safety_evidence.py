@@ -3042,6 +3042,7 @@ def test_a_readback_judges_ch2_by_its_own_verdict(g, monkeypatch, tool, lost):
     output ends; with an ALL reading lost, _read_measured gives no verdict and
     CH2's state verdict from the readback's own bits stands."""
     if tool == "output_on":
+        g._enable_first("CH1")
         g._begin(tool)
         pre = g._call("supply_preview_output_on", {"channels": ["CH1"]})
         args = {"channels": ["CH1"], "expect": pre.structured_content["expect"]}

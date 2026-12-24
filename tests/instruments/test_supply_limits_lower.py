@@ -18,7 +18,7 @@ from beamfind.sim.keithley2230 import Sim2230
 from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Refused, SequenceContext, TurnOffFirst
 from tests import test_server as server
-from tests.conftest import FakeClock
+from tests.conftest import FakeClock, set_up
 from tests.instruments.test_supply_limits_raise import (
     CAP_STOPS,
     STOPPED_AS,
@@ -92,7 +92,7 @@ def bench(tmp_path, layout, session):
         clock = FakeClock()
         model = f"{layout}-30-1"
         simulator = NoticeSim if audit else Sim2230
-        sim = simulator(model=model, clock=clock.monotonic)
+        sim = set_up(simulator(model=model, clock=clock.monotonic))
         sims = {"supply": sim}
         if second:
             body += "\n" + body.replace("units.supply", "units.second").replace(
@@ -354,6 +354,7 @@ async def test_unknown_preflight_refusal_accounts_for_reconnect_setup(
 async def test_lower_installs_a_managed_cap(bench, layout, live):
     channel = "CH3" if layout == "2230" else "CH1"
     async with bench() as (_app, sim, _path, client):
+        sim.panel_enable("CH1", False)
         if live:
             panel_on(sim, channel)
         mark = len(sim.sent)
@@ -983,6 +984,7 @@ async def assert_live_without_timer(client, channel):
 async def test_lower_preserves_untouched_live_output(bench, layout, twice):
     async with bench() as (_app, sim, _path, client):
         live = "CH3" if layout == "2230" else "CH2"
+        sim.panel_enable("CH1", False)
         panel_on(sim, live)
         status = await client.call_tool("supply_status", {})
         assert not status.is_error, text(status)
@@ -1363,6 +1365,7 @@ async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
     the next connection) installs the cap before anything is turned on again."""
     channel, other = ("CH3", "CH1") if layout == "2230" else ("CH1", "CH2")
     async with bench() as (app, sim, _path, client):
+        sim.panel_enable("CH1", False)
         panel_on(sim, other)
         mark = len(sim.sent)
         lowered, stopped = await with_a_turn_off_waiting(
@@ -1391,6 +1394,7 @@ async def test_a_waiting_turn_off_goes_before_a_lowers_cap_work(
         # What the notice promises: output_on installs it before turning it on
         # (the master switch takes both enabled channels).
         both = sorted([channel, other])
+        set_up(sim, *both)
         on = await client.call_tool(
             "supply_output_on",
             {
@@ -1756,6 +1760,7 @@ async def test_a_waiting_turn_off_stops_a_lower_at_its_next_command(
     channel, other = ("CH3", "CH1") if layout == "2230" else ("CH1", "CH2")
     entry = ("voltage.limit.state?", 1) if stop == "reading" else CAP_STOPS[stop]
     async with bench() as (app, sim, _path, client):
+        sim.panel_enable("CH1", False)
         panel_on(sim, other)
         lowered, stopped, mark = await stop_after_command(
             app,
@@ -1799,6 +1804,7 @@ async def test_a_waiting_turn_off_stops_a_lower_at_its_next_command(
         # The next step: output_on installs the cap before turning it on (the
         # master switch takes both enabled channels).
         both = sorted([channel, other])
+        set_up(sim, *both)
         on = await client.call_tool(
             "supply_output_on",
             {

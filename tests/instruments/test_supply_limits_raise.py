@@ -21,7 +21,7 @@ from beamfind.effects import Effect
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Priority, SequenceContext
 from tests import test_server as server
-from tests.conftest import FakeClock
+from tests.conftest import FakeClock, set_up
 from tests.output_audit import check_stop
 from tests.test_app_swap import write_bench
 from tests.test_command_tools import panel_on
@@ -89,6 +89,7 @@ def bench(tmp_path, layout, session):
             clock=clock.monotonic,
             **({} if seq is None else {"seq": seq}),
         )
+        set_up(sim)
         if path is None:
             path = write_bench(tmp_path, body(layout))
         app = daemon.build_app(

@@ -32,6 +32,7 @@ from conftest import (
     FakeClock,
     FakeSysfs,
     power_on_notices,
+    set_up,
 )
 from pydantic import ValidationError
 
@@ -677,7 +678,7 @@ async def test_output_on_requires_only_managed_caps(make_rig, unit_config, layou
     rig = make_rig(**opt_in_cap_options(unit_config, layout))
     await rig.initialize()
     rig.sim.panel_set_vlimit("CH1", 12, False)
-    rig.sim.panel_set("CH1", volts=0, amps=0)
+    set_up(rig.sim).panel_set("CH1", volts=0, amps=0)
     mark = len(rig.sim.sent)
     result = await rig.call("output_on", output_on_args("CH1", 0, 0))
     assert result.live["CH1"] == "on"
@@ -687,7 +688,7 @@ async def test_output_on_requires_only_managed_caps(make_rig, unit_config, layou
     await rig.call("configure", {"channels": {"CH1": {"enabled": False}}})
     managed = OTHER[layout.name]
     rig.sim.panel_set_vlimit(managed, 5, True)
-    rig.sim.panel_set(managed, volts=0, amps=0)
+    set_up(rig.sim, managed).panel_set(managed, volts=0, amps=0)
     mark = len(rig.sim.sent)
     result = await rig.call("output_on", output_on_args(managed, 0, 0))
     assert result.live[managed] == "on"
@@ -700,14 +701,14 @@ async def test_output_on_requires_only_managed_caps(make_rig, unit_config, layou
         wire.index("VOLTAGE:LIMIT 3.6")
         < wire.index("VOLTAGE:LIMIT?", wire.index("VOLTAGE:LIMIT 3.6"))
         < wire.index("VOLTAGE:LIMIT:STATE ON")
-        < wire.index("OUTPUT:ENABLE 1")
+        < wire.index("OUTPUT ON")
     )
 
 
 @layouts
 async def test_found_cap_is_reported_and_binds(make_rig, unit_config, layout):
     rig = make_rig(**opt_in_cap_options(unit_config, layout))
-    rig.sim.panel_set("CH1", volts=6, amps=0.2)
+    set_up(rig.sim).panel_set("CH1", volts=6, amps=0.2)
     rig.sim.panel_set_vlimit("CH1", 5, True)
     await rig.initialize()
     status = (await rig.call("status")).channels["CH1"]
@@ -790,7 +791,7 @@ async def test_cap_value_verified_before_enabled(make_rig, unit_config, layout):
     managed = OTHER[layout.name]
     # The value write is lost (no effect, no error), so its readback doesn't match.
     rig.sim.ignore_next("VOLTAGE:LIMIT 3.6")
-    rig.sim.panel_set(managed, volts=5, amps=0.2)
+    set_up(rig.sim, managed).panel_set(managed, volts=5, amps=0.2)
     await rig.initialize()
     assert "VOLTAGE:LIMIT 3.6" in rig.sim.received
     assert rig.sim.channels[managed].vlimit_on is False
@@ -811,7 +812,7 @@ async def test_connect_cap_lowers_an_off_setpoint_and_says_so(
     # limit (§7.3) no longer holds, so it isn't given.
     rig = make_rig(**opt_in_cap_options(unit_config, layout))
     managed = OTHER[layout.name]
-    rig.sim.panel_set(managed, volts=5, amps=0.2)
+    set_up(rig.sim, managed).panel_set(managed, volts=5, amps=0.2)
     await rig.initialize()
     assert cap_writes(rig) == [
         (managed, "VOLTAGE:LIMIT 3.6"),
@@ -858,7 +859,7 @@ async def test_output_on_cap_lowers_another_off_setpoint_and_says_so(
     await rig.initialize()
     rig.sim.panel_set_vlimit(managed, 6, False)
     rig.sim.panel_set(managed, volts=5)
-    rig.sim.panel_set("CH1", volts=2, amps=0.1)
+    set_up(rig.sim).panel_set("CH1", volts=2, amps=0.1)
     result = await rig.call("output_on", output_on_args("CH1", 2, 0.1))
     assert result.live["CH1"] == "on"
     assert rig.sim.live() == {"CH1"}
@@ -2107,7 +2108,8 @@ async def test_a_combined_2220_turns_on_through_ch1(make_rig, unit_config, mode)
     rig = make_rig(unit=unit, model="2220-30-1")
     await rig.initialize()
     settings = {pair: {"volts": 2.0, "amps": 0.1}}
-    await rig.call("configure", {"combine": mode.lower(), "channels": settings})
+    enabled = {pair: settings[pair] | {"enabled": True}}
+    await rig.call("configure", {"combine": mode.lower(), "channels": enabled})
     mark = len(rig.sim.received)
     result = await rig.call(
         "output_on",
@@ -2125,7 +2127,7 @@ async def test_a_combined_2220_turns_on_through_ch1(make_rig, unit_config, mode)
     assert sent[select + 1] == "INSTRUMENT:SELECT?"
     on = sent.index("OUTPUT ON")
     assert "OUTPUT:TIMER?" in sent[sent.index("OUTPUT:TIMER ON") : on]
-    assert "OUTPUT:ENABLE?" in sent[sent.index("OUTPUT:ENABLE 1") : on]
+    assert "OUTPUT:ENABLE 1" not in sent
     assert "OUTPUT?" in sent[on + 1 :]
     assert rig.driver._local_sign is None
     assert (rig.sim.remote, rig.sim.selected) == (False, "CH1")

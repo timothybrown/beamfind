@@ -2299,8 +2299,9 @@ MUTANTS = (
         'assert said == "a stop ran after this call was made, so nothing was sent"',
     ),
     Mutant(
-        "STOP_HOLDS_UP_THE_PUT_BACK",
-        "a stop refuses the put-back of a turn-on that it overtook, so its enable stays",
+        "STOP_HOLDS_UP_A_DISABLE",
+        "a stop refuses the disable in a configure that it overtook, so the channel stays"
+        " enabled",
         None,
         (
             (
@@ -2309,12 +2310,8 @@ MUTANTS = (
                 "",
             ),
         ),
-        tuple(
-            f"{_ENERGIZE}::test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back"
-            f"[{stopped}]"
-            for stopped in ("enabling", "committed")
-        ),
-        'assert put_back(rig, "CH1")',
+        (f"{_ENERGIZE}::test_a_stop_never_holds_up_a_configures_disable",),
+        'assert rig.sim.channels["CH1"].enabled is False',
     ),
     Mutant(
         "SETUP_ARMABLE_IGNORED",

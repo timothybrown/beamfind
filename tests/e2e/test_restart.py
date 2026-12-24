@@ -55,7 +55,7 @@ FINISH_S = 30.0
 POLL_S = 0.1
 SIM_POLL_S = 0.002
 
-CH1 = {"channels": {"CH1": {"volts": 5.0, "amps": 0.2}}}
+CH1 = {"channels": {"CH1": {"volts": 5.0, "amps": 0.2, "enabled": True}}}
 EXPECT = {"CH1": {"volts": 5.0, "amps": 0.2}}
 ON = {"channels": ["CH1"], "expect": EXPECT, "timer_s": 300}
 ARM = {
@@ -349,9 +349,9 @@ async def test_client_gone_mid_call_is_consistent(
             [event] = cancelled_events(state, gone)
             assert event["detail"]["reason"] == CALLER_GONE
             assert sim["master"] is False
-            # Ruling R38: what it enabled before it stopped, it disabled again.
-            assert sim["channels"]["CH1"]["enabled"] is False
-            # Only the enable was read back, so CH1 isn't shown off yet.
+            # What the person enabled stays enabled.
+            assert sim["channels"]["CH1"]["enabled"] is True
+            # Not every reading had come back, so CH1 may not be shown off yet.
             assert supply(report)["outputs"]["CH1"] in ("off", "unknown")
             await ok(observer, "supply_status", {})
             assert supply(await status(observer))["outputs"] == ALL_OFF
