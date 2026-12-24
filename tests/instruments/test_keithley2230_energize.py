@@ -1593,10 +1593,11 @@ async def test_set_live_with_no_timer_turns_the_channels_timer_off(make_rig):
 
 
 @pytest.mark.usefixtures("set_live_enabled")
-async def test_a_setpoint_that_does_not_take_keeps_the_old_timer(make_rig):
+@pytest.mark.parametrize("ignored", ["VOLTAGE 8", "CURRENT 0.1"])
+async def test_a_setpoint_that_does_not_take_keeps_the_old_timer(make_rig, ignored):
     rig = await ready(make_rig)
     await call(rig, "output_on", on_args(CH1_5V, timer_s=60))
-    rig.sim.ignore_next("CURRENT 0.1")
+    rig.sim.ignore_next(ignored)
     change = live_args(volts=8.0, amps=0.1, timer_s="none")
     result = await call(rig, "set_live", change)
     assert rig.sim.channels["CH1"].timer_on and ops(rig)[-1]["status"] == "failed"

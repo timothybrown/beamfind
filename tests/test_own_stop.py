@@ -261,6 +261,14 @@ async def test_a_stop_tries_once_more_when_the_link_comes_back(bench, name):
     assert outputs(result) == {"off"} and not on(bench, name)
     assert len(tries) == 2 and "started again on a new connection" in text(result)
     assert "Every grant for it has ended" in text(result)
+    if name == "load":  # its serial link doesn't show a cable that was out
+        return
+    # Plugged back in before the stop, which then gets there at its first try.
+    sim.gone = True
+    sim.gone = False
+    result = await bench.call(STOPS[name], **asked)
+    assert outputs(result) == {"off"} and len(tries) == 3
+    assert "on a new connection, so every grant for it has ended" in text(result)
 
 
 async def test_a_stop_goes_on_if_its_caller_leaves(bench):

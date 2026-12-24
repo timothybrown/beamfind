@@ -1264,7 +1264,7 @@ class SequenceContext:
             why, then = STOP_RAN, ""
         elif waiting := self._worker._turn_off_waiting():
             why = f"a turn-off was waiting ({waiting})"
-            then = "; try again once it has finished"
+            then = f"; once it has finished, check {self.unit.name}_status first"
         else:
             return
         refusal = self._gave_way = Refused(f"{why}, so {text} wasn't sent{then}")
