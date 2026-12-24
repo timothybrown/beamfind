@@ -122,7 +122,7 @@ Beamfind can carry a driver that was written from the manufacturer's manual alon
 - **If an answer makes no sense in such a turn-off, every output is reported as unknown,** since the others may be answers to other questions.
 - **A notice says so** with the first result on each connection and in `bench_status`.
 
-**A firmware update brings the question back,** even for a model that was confirmed before.
+**A firmware update can bring these rules back,** even for a model that was confirmed on the firmware before. They hold until somebody confirms the new one, and every arming grant for the instrument ends as Beamfind finds it. An entry without the line then needs it.
 
 ### Direct commands
 

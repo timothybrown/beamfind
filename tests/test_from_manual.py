@@ -6,6 +6,7 @@ import pytest
 from beamfind.catalog.scpi import parse
 from beamfind.config import ConfigError
 from beamfind.daemon import idle_answer
+from beamfind.generator.levels import format_change
 from beamfind.workers import Authority, Refused
 from tests.from_manual import FIRMWARE, PAGE, Acme, Confirmed, acme_bench, use_acme
 from tests.generator.test_timer import turn_on as start_timer
@@ -20,6 +21,7 @@ OFF = ["OUTPut1 OFF", "OUTPut2 OFF"]
 OUTPUTS = ["OUTPut1?", "OUTPut2?"]
 ERRORS = "SYSTem:ERRor?"
 LIMITS = {ch: {"high": 0.5, "low": -0.5, "load": "high_z"} for ch in ("CH1", "CH2")}
+IDN = {"instrument": "acme", "command": "*IDN?"}
 WIDER = {ch: {"high": 2.0, "low": -2.0, "load": "high_z"} for ch in ("CH1", "CH2")}
 
 
@@ -29,8 +31,9 @@ async def new_firmware(b, how):
     if how == "power cycle":
         b.sim.power_cycle()
         b.clock.sleep(14)
+    if how != "same connection":
         return
-    # On the same connection, as a link through a cable would have it.
+    # On the same connection, as a serial cable would have it.
     authority = Authority(b.session.token, "test", "none")
     await b.worker.submit(
         lambda ctx: ctx.identity_stale("it restarted"),
@@ -41,7 +44,15 @@ async def new_firmware(b, how):
     )
 
 
-@pytest.mark.parametrize("how", ["power cycle", "same connection"])
+async def raise_limits(b):
+    before = b.driver.unit.limits
+    change = format_change(
+        b.driver._configured_row(b.driver.unit), "acme", before, WIDER
+    )
+    return await b.call("acme_limits_raise", before=before, after=WIDER, change=change)
+
+
+@pytest.mark.parametrize("how", ["power cycle", "same connection", "query", "raise"])
 async def test_without_the_line_every_call_but_a_turn_off_is_refused(
     tmp_path, monkeypatch, how
 ):
@@ -49,22 +60,25 @@ async def test_without_the_line_every_call_but_a_turn_off_is_refused(
         edited(await b.call("acme_configure", channel="CH1", amplitude=1))
         preview = edited(await b.call("acme_preview_output_on", channels=["CH1"]))
         await new_firmware(b, how)
-        # The very call that finds out sends nothing after it.
+        # The very call that finds out sends nothing after it, even one that asks for
+        # itself.
         mark, ran = len(b.tap.received), []
-        found = await b.call("acme_status")
+        if how == "raise":
+            found = await raise_limits(b)
+        elif how == "query":
+            found = await b.call("command_query", **IDN)
+        else:
+            found = await b.call("acme_status")
         assert b.tap.received[mark:] == ["*IDN?"], text(found)
         b.worker.schedule_background("w", ran.append, interval_s=1, deadline_s=5)
-        limits = b.driver.unit.limits
         direct = {"instrument": "acme"}
         results = {
-            "status": found,
+            how: found,
             "configure": await b.call("acme_configure", channel="CH1", offset=0.1),
             "output_on": await b.call("acme_output_on", **preview["arguments"]),
             "lower": await b.call("acme_limits_lower", limits=LIMITS),
-            "raise": await b.call(
-                "acme_limits_raise", before=limits, after=WIDER, change="x"
-            ),
-            "query": await b.call("command_query", **direct, command="*IDN?"),
+            "limits_raise": await raise_limits(b),
+            "command_query": await b.call("command_query", **IDN),
             "set": await b.call("command_set", **direct, command="SOUR1:FREQ 2000"),
         }
         for name, result in results.items():
@@ -377,7 +391,8 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
     assert [sim.received for sim in sims] == [[b"*IDN?\n"]] * 2
 
 
-async def test_no_grant_covers_it_whenever_it_was_given(tmp_path, monkeypatch):
+@pytest.mark.parametrize("used", [False, True])
+async def test_no_grant_covers_it_whenever_it_was_given(tmp_path, monkeypatch, used):
     levels = {"CH1": {"high": 0.6, "low": -0.6}}
     async with acme_bench(tmp_path, monkeypatch, cls=Confirmed) as b:
         edited(await b.call("acme_configure", channel="CH1", amplitude=1))
@@ -388,13 +403,18 @@ async def test_no_grant_covers_it_whenever_it_was_given(tmp_path, monkeypatch):
         turn_on = {"channels": ["CH1"], "envelope": levels, "timer_s": 60}
         preview = edited(await b.call("acme_preview_output_on", **turn_on))
         call = {"tool": "acme_output_on", "arguments": preview["arguments"]}
-        # The grant stands, and the armed call itself finds the new firmware.
-        await new_firmware(b, "same connection")
-        armed = await b.call("bench_armed_call", **call)
-        assert armed.is_error and "no arming grant covers it" in text(armed), text(
-            armed
-        )
-        assert not any(m.startswith("OUTPut1 ON") for m in b.tap.received)
+        if used:  # it covers changes while CH1 is on, until a call finds the firmware
+            edited(await b.call("bench_armed_call", **call))
+            edited(await b.call("acme_configure", channel="CH1", frequency=2000))
+            await new_firmware(b, "query")
+            edited(await b.call("command_query", **IDN))
+            live = await b.call("acme_configure", channel="CH1", frequency=3000)
+            assert live.is_error and b.sim.setup.frequency == 2000
+        else:  # the grant stands, and the armed call itself finds it
+            await new_firmware(b, "same connection")
+            armed = await b.call("bench_armed_call", **call)
+            assert armed.is_error and "no arming grant covers it" in text(armed)
+            assert not any(m.startswith("OUTPut1 ON") for m in b.tap.received)
         # Now it's known, so neither tool asks the instrument for more than its name.
         b.sim.gone = True
         await b.call("acme_status")

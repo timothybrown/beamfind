@@ -460,7 +460,8 @@ _ERROR_MESSAGE = re.compile(rb'\s*[+-]?\d+[\s,]+("|[^\W\d])')
 
 
 class _SkippedCleanup(TransportError):
-    """Clean-up met a poisoned transport; ``cleanup()`` ends quietly on it."""
+    """Clean-up met a poisoned transport, or a call that has ended (``_ended``);
+    ``cleanup()`` ends quietly on it."""
 
 
 class _ItemState(StrEnum):
@@ -694,6 +695,8 @@ class SequenceContext:
         self._set_aside = False
         self._cleared = False
         self._out_of_step: str | None = None
+        # Why nothing more goes out: the call found firmware it may not go on with.
+        self._ended: str | None = None
         self._recovering = False
         # What the sequence asked for should the link fail after it (if_link_fails).
         self._link_failed: Callable[[], None] | None = None
@@ -1772,6 +1775,10 @@ class SequenceContext:
             text = payload
         if self._closed:
             raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
+        if self._ended is not None:
+            if self._cleaning:
+                raise _SkippedCleanup(f"{text!r} wasn't sent")
+            raise Refused(self._ended)
         transport = self.transport
         if transport is None:
             raise TransportError(f"the transport isn't open; {text!r} wasn't sent")
@@ -3559,6 +3566,11 @@ class InstrumentWorker:
         if self._recovery is not None:
             self._recovery.opened(transport)
         self._unidentify()
+        self._new_connection()
+
+    def _new_connection(self) -> None:
+        """Begin the next connection generation, on a link just opened, or on one whose
+        instrument has restarted (``_observe_identity``)."""
         self._on_connect_done = False
         state = self.state
         # A new connection drops what was cached about the last one (Design 5.2),
@@ -3711,7 +3723,12 @@ class InstrumentWorker:
         checked identify's return. Refused (any failure of the check counts), the
         connection is unidentified (``_unidentify``) and the refusal is raised, so
         the call fails with it, naming the fields that failed, rather than with
-        what that leaves refused."""
+        what that leaves refused.
+
+        Firmware that nobody has confirmed, where the last reply on this connection gave
+        a confirmed one, means that it restarted: a new connection begins, which ends
+        every grant and cover for it. A call that may not go on with that ends here, with
+        nothing more sent."""
         try:
             identity = self._driver.check_identity(reply)
         except Exception as e:
@@ -3727,11 +3744,22 @@ class InstrumentWorker:
             raise
         with self._lock:
             self.state.ever_identified = True
+        if (
+            identity.unconfirmed
+            and not self.unconfirmed
+            and self._notes_queued == self.state.generation
+        ):
+            self._new_connection()
         self.state.identity = self._last_identity = identity
         self._identity_reply = reply
         if ctx._stage != "identify":
             self._identified = True
             self._accepted(identity)
+            try:
+                self._check_accepted(ctx._item)
+            except Refused as e:
+                ctx._ended, ctx._skip_errors = str(e), True
+                raise
 
     def _confirm_identity(self, identity: Identity | None) -> None:
         """After the driver's identify: the connection is identified, and the write
