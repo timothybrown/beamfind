@@ -1133,6 +1133,7 @@ class Driver:
 
         only = f", not only {listed(named)}" if named else ""
         again = False
+        connection = 0  # as this stop was asked for; 0 for none yet
 
         def sequence(ctx: SequenceContext) -> SafeReport:
             whole = ctx.identity_delegated or again or not named
@@ -1147,6 +1148,11 @@ class Driver:
                 ctx.note(
                     f"{unit} was set aside after a fault, so this stop covered every"
                     f" output{only}. Every grant for it has ended"
+                )
+            elif connection and ctx.unit.generation != connection and not again:
+                ctx.note(
+                    f"this stop reached {unit} on a new connection, so every grant for"
+                    " it has ended"
                 )
 
             def link_failed() -> None:
@@ -1178,6 +1184,7 @@ class Driver:
                     unit=unit,
                     next_step="name one of those, or leave channels out to stop them all",
                 )
+            connection = call.app.workers[unit].state.generation
             with anyio.CancelScope(shield=True):
                 try:
                     report = await submit()

@@ -1673,6 +1673,16 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
     assert _ops(r)[-1]["status"] == "unknown"
     _ok(await _call(r, "wave_output_off"))
 
+    # Nor does a reply lost after ON end its timer: the output may be on.
+    r.tap.drop = lambda m: m == r.adapter.output and r.adapter.is_on(r.sim)
+    lost = await _call(r, "wave_output_on", await _preview(r))
+    r.tap.drop = None
+    assert lost.is_error and r.adapter.is_on(r.sim)
+    op = _ops(r)[-1]
+    assert op["status"] == "unknown"
+    assert [o.op_id for o in r.driver.timer.obligations(ch)] == [op["op_id"]]
+    _ok(await _call(r, "wave_output_off"))
+
     # A deadline passed before ON sends nothing, and the commit failed.
     begin = r.driver.timer.begin
 
