@@ -15,8 +15,8 @@ from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import render
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.supply.driver import SupplyDriver
-from beamfind.supply.limits import Rated, SupplyModelRow
-from beamfind.supply.types import Connected, Measured, Quantity
+from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
+from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.transports.base import ContractViolation
 from beamfind.words import listed
 from beamfind.workers import SequenceContext
@@ -36,25 +36,31 @@ _ERROR = r"([+-]?\d+)[\s,]+\D.*"
 
 @dataclass(frozen=True)
 class RigolRow(SupplyModelRow):
-    """Per output: volts, amps, and the step of its amps without and with the
-    high-resolution option. ``pair`` are the outputs that can track each other."""
+    """Per output: volts, amps, and the step of its amps and of its over-current level,
+    each without and with the high-resolution option. ``tolerance`` is how far off its
+    shutoffs may act (``Shutoff``). ``pair`` are the outputs that can track each other."""
 
     profile: str
-    figures: tuple[tuple[float, float, str, str], ...] = ()
+    figures: tuple[tuple[float, float, tuple[str, str], tuple[str, str]], ...] = ()
+    tolerance: tuple[Decimal, Decimal] | None = None
     pair: tuple[str, ...] = ()
 
 
 # The rated values, not the slightly higher ones that can be set. DP800 UG pp. 5-1 and
 # 5-2, and for the DP822, which that guide lacks, DP800 PG p. 2-8. No guide gives the
-# DP822's steps: they're inferred from the decimals printed there. The models without any
-# are refused by name: one has a negative output, and two have outputs with ranges.
-_MA = ("0.001", "0.001")
+# DP822's steps: they're inferred from the decimals printed there. An over-current level's
+# step is the lowest one that DP800 PG p. 2-52 gives, which is a guess. The models without
+# any are refused by name: one has a negative output, and two have outputs with ranges.
+_MA, _TEN_MA, _FINER = ("0.001", "0.001"), ("0.01", "0.001"), ("0.01", "0.0001")
 _FIGURES = {
-    "DP832": ((30, 3, *_MA), (30, 3, *_MA), (5, 3, *_MA)),
-    "DP822": ((20, 5, "0.01", "0.001"), (5, 16, "0.01", "0.001")),
-    "DP821": ((60, 1, "0.001", "0.0001"), (8, 10, "0.01", "0.001")),
+    "DP832": ((30, 3, _MA, _MA), (30, 3, _MA, _MA), (5, 3, _MA, _MA)),
+    "DP822": ((20, 5, _TEN_MA, _FINER), (5, 16, _TEN_MA, _TEN_MA)),
+    "DP821": ((60, 1, ("0.001", "0.0001"), _FINER), (8, 10, _TEN_MA, _TEN_MA)),
     **dict.fromkeys(("DP831", "DP813", "DP811"), ()),
 }
+# Half a percent and 0.5 V or 0.5 A (DP800 UG p. 5-3). That guide lacks the DP822.
+_TOLERANCE = (Decimal("0.005"), Decimal("0.5"))
+_TRIPS = {"volts": "ovp", "amps": "ocp"}
 _ROWS = tuple(
     RigolRow(
         "RIGOL TECHNOLOGIES",
@@ -65,6 +71,7 @@ _ROWS = tuple(
         channels=tuple(f"CH{n}" for n in range(1, len(figures) + 1)),
         profile=name.lower(),
         figures=figures,
+        tolerance=None if name == "DP822" else _TOLERANCE,
         pair=("CH1", "CH2") if name == "DP832" else (),
         from_manual=True,
     )
@@ -79,6 +86,7 @@ class RigolDP800(SupplyDriver):
     vid = "1ab1"
     catalog_file = "rigol_dp800.json"
     family_label = "Rigol DP800"
+    maker = "Rigol"
     checked_text = None
     untested_sentence = "It should work, but stay within reach of its panel."
     local_key = "Back"  # DP800 UG p. 1-7
@@ -96,11 +104,14 @@ class RigolDP800(SupplyDriver):
     def rated(self, output: str) -> Rated:
         """The coarser steps until the options are read. They fit either way."""
         row = self.row
-        volts, amps, *steps = row.figures[row.channels.index(output)]
+        volts, amps, steps, trip_steps = row.figures[row.channels.index(output)]
         fine = FINE in (self._options or ())
-        return Rated(
-            volts, amps, Decimal("0.001" if fine else "0.01"), Decimal(steps[fine])
-        )
+        volts_step = Decimal("0.001" if fine else "0.01")
+        shutoffs = {
+            "volts": Shutoff(volts_step, row.tolerance),
+            "amps": Shutoff(Decimal(trip_steps[fine]), row.tolerance),
+        }
+        return Rated(volts, amps, volts_step, Decimal(steps[fine]), shutoffs)
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         """What a set or a query names that this supply lacks. The catalog's pages
@@ -204,14 +215,29 @@ class RigolDP800(SupplyDriver):
         mode = self._ask(ctx, "output.regulation", "CV|CC|UR", at) if on else None
         return Measured(*values, None if mode is None else mode[0])
 
+    def read_trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
+        at, found = {"channel": output}, {}
+        for quantity, name in _TRIPS.items():
+            level = self._ask(ctx, f"output.{name}.level", _NUMBER, at)
+            on = self._switch(ctx, f"output.{name}.state", at)
+            tripped = self._ask(ctx, f"output.{name}.tripped", "YES|NO", at)
+            found[quantity] = Trip(
+                level and float(level[1]), on, tripped and tripped[0] == "YES"
+            )
+        return found
+
     # What can change an output by itself
 
-    def movers(self, ctx: SequenceContext) -> dict[str, OutputState]:
-        """Tracking last, as late as can be before a write that it would copy."""
+    def movers(
+        self, ctx: SequenceContext, outputs: Sequence[str]
+    ) -> dict[str, OutputState]:
+        """Tracking last, as late as can be before a write that it would copy. It and
+        the sync reach only the pair (DP800 UG pp. 2-10, 2-12)."""
         found = self._programs(ctx, "timer", "delayer") | self._trigger_inputs(ctx)
-        if self.row.pair:
+        pair = self.row.pair if set(self.row.pair) & set(outputs) else ()
+        if pair:
             found["On/off sync"] = self._switch(ctx, "system.sync")
-        for output in self.row.pair:
+        for output in pair:
             state = self._switch(ctx, "output.track", {"channel": output})
             found[f"{output}'s tracking"] = state
         return found

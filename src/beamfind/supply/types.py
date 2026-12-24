@@ -6,6 +6,7 @@ from typing import Annotated, Literal, NamedTuple
 from pydantic import BaseModel, Field
 
 from beamfind.instruments.base import OutputState, ToolInput, ToolResult
+from beamfind.service_timer import MAX_TIMER_S
 
 type Quantity = Literal["volts", "amps"]
 type Regulation = Literal["CV", "CC", "UR"]
@@ -20,6 +21,14 @@ class Measured:
     amps: float | None = None
     watts: float | None = None
     regulation: Regulation | None = None
+
+
+class Trip(NamedTuple):
+    """One of an output's own shutoffs, as it read. None is unread."""
+
+    level: float | None
+    on: OutputState
+    tripped: bool | None
 
 
 class Connected(NamedTuple):
@@ -78,3 +87,64 @@ class ConfigureResult(ToolResult):
     channel: str
     volts: float | None
     amps: float | None
+
+
+# The shortest timer leaves room for what goes out between the Yes, where it starts, and
+# the turn-on.
+MIN_TIMER_S = 30.0
+TimerSeconds = Annotated[
+    Annotated[
+        float,
+        Field(strict=True, ge=MIN_TIMER_S, le=MAX_TIMER_S, allow_inf_nan=False),
+    ]
+    | Literal["none"],
+    Field(
+        description="Seconds from the Yes until Beamfind tries to turn off, from 30, or"
+        ' "none" for no timer'
+    ),
+]
+Channels = Annotated[
+    list[str],
+    Field(min_length=1, description="The outputs, in the order they go on"),
+]
+
+
+class Expect(ToolInput):
+    """What an output is set to, as the supply holds it now."""
+
+    volts: Number
+    amps: Number
+
+
+HIGH_VOLTAGE = "The line for an output above its high-voltage line, word for word"
+
+
+class OutputOnArgs(ToolInput):
+    """What the person approves, in the order the prompt shows it."""
+
+    channels: Channels
+    expect: dict[str, Expect] = Field(
+        description="What each output is set to, as the supply holds it now"
+    )
+    timer_s: TimerSeconds
+    high_voltage: str | None = Field(
+        None, description=HIGH_VOLTAGE, exclude_if=lambda text: text is None
+    )
+    notes: list[str] = Field(description="Copy exactly from the preview")
+
+
+class PreviewOnArgs(ToolInput):
+    channels: Channels
+    timer_s: TimerSeconds | None = Field(
+        None, description="Leave out for the bench file's timer_default_s"
+    )
+
+
+class PreviewOnResult(ToolResult):
+    arguments: OutputOnArgs | None = Field(
+        description="The exact output_on arguments, or null while blocked"
+    )
+    blocked: str | None = Field(description="The first reason why output_on won't run")
+    shutoffs: list[str] = Field(
+        description="Where the supply's own shutoffs may act, by its maker's figures"
+    )

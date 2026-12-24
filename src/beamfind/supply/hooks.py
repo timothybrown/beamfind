@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 
 from beamfind.instruments.base import OutputState
 from beamfind.supply.limits import Rated
-from beamfind.supply.types import Connected, Measured, Quantity
+from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.workers import SequenceContext
 
 
@@ -48,10 +48,19 @@ class SupplyHooks(ABC):
     def read_measured(self, ctx: SequenceContext, output: str, on: bool) -> Measured:
         """What the output gives, and how it regulates if it reads ``on``."""
 
+    def read_trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
+        """The supply's own shutoffs on this output's volts and amps. A supply without
+        one leaves it out."""
+        return {}
+
     @abstractmethod
-    def movers(self, ctx: SequenceContext) -> dict[str, OutputState]:
+    def movers(
+        self, ctx: SequenceContext, outputs: Sequence[str]
+    ) -> dict[str, OutputState]:
         """Each thing that could change an output by itself, such as "CH1's timer", and
-        whether it's on, off or unknown."""
+        whether it's on, off or unknown. One that only carries a change from one output
+        to another counts if it can reach from or to one of ``outputs``, which are those
+        that a call changes."""
 
     def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """Those of the ``movers`` that can turn an output on again after an OFF."""

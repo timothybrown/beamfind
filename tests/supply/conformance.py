@@ -10,7 +10,7 @@ import itertools
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 from beamfind import app as app_module
@@ -33,6 +33,21 @@ from tests.test_server import (
 )
 
 OUTPUTS = ("CH1", "CH2", "CH3")
+# Limits for the checks that turn an output on: CH1 and CH2 with both of their own
+# shutoffs, and CH3 without.
+CAPS = "supply_volts_cap = true, supply_amps_cap = true"
+CAPPED = {
+    "CH1": f"volts = 5.5, amps = 1, {CAPS}",
+    "CH2": f"volts = 12.5, amps = 1, {CAPS}",
+    "CH3": 'volts = "none", amps = "none"',
+}
+
+
+def with_limits(bench, limits):
+    """This bench file with other limits, a table's text for each output."""
+    start, end = bench.index("CH1 = {"), bench.index("\n\n[units.psu.wiring]")
+    tables = "\n".join(f"{output} = {{ {text} }}" for output, text in limits.items())
+    return bench[:start] + tables + bench[end:]
 
 
 @dataclass(frozen=True)
@@ -57,10 +72,12 @@ class Adapter:
     key: Callable  # press an output's own key
     load: Callable  # has CH1 give 5 V, 0.5 A and 2.5 W once it's on
     leave_volts: Callable  # what stays on an output's terminals while it's off
+    maker_says: str  # how a figure for a shutoff begins
     cannot_switch: str  # what a stop says of the outputs that it can't turn off
     # What can move an output by itself: how it's named, a function that turns it on or
     # off at the panel, and the query that reads it. The first is tracking.
     movers: dict[str, tuple[Callable, str]]
+    pair_only: tuple[str, ...]  # those of them that can't reach CH3
     spoiled: str  # a damaged answer to the first of ``connected``
     nothing_fitted: str  # the shortest that says that nothing is
     # What turns CH1 on again after an OFF: its name, how to start and end it, and
@@ -68,6 +85,9 @@ class Adapter:
     restarts: tuple[tuple[str, Callable, Callable, bool], ...]
     ends_on: Callable  # has CH1 come on by itself in a second, and then stay on
     slow: str  # a query in the middle of the movers' reads
+    set: Callable  # set an output's volts and amps at the panel
+    shutoff: Callable  # set one of its own shutoffs at the panel: on or off, and where
+    trip: Callable  # have CH1's over-voltage shutoff trip, with 5 V on it
     late: tuple[str, ...]  # what a stop asks after its outputs, but for the measurement
     not_asked: str  # what a stop says if it is the first on its connection
     is_remote: Callable
@@ -230,6 +250,8 @@ def check(function=None, **how):
 
 async def run_conformance(adapter, *, tmp_path, monkeypatch, only):
     function, how = CHECKS[only]
+    if "limits" in how:
+        adapter = replace(adapter, bench=with_limits(adapter.bench, how["limits"]))
     make = getattr(adapter, how.get("make", "make_sim"))
     async with supply_rig(adapter, tmp_path, monkeypatch, make) as rig:
         await function(rig)
@@ -384,8 +406,8 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
                 switch(r.sim, True)
             else:
                 r.answer(query, "?!")
-            # CH1's volts can go to CH2 as well, and CH3 has nothing to do with it.
-            for output in ("CH1", "CH3"):
+            # CH1's volts can go to CH2 as well. That never reaches CH3.
+            for output in ("CH1",) if name in a.pair_only else ("CH1", "CH3"):
                 found = await r.call("psu_configure", channel=output, volts=1.0)
                 assert found.error and name in found.text, (name, how, found.text)
                 assert ("at the panel" in found.text) is (how == "on"), found.text
@@ -413,6 +435,7 @@ async def only_an_output_that_reads_off_is_set(r):
             r.answer(fill(a.state), "?!")
         found = await r.call("psu_configure", channel="CH1", volts=1.0, amps=1.0)
         assert found.error and "psu_output_off" in found.text, found.text
+        assert ("psu_set_live" in found.text) is (state == "on"), found.text
         assert not any(text.startswith(":SOUR") for text in found.sent)
         assert (await r.bench())["outputs"]["CH1"] == state
     # One that's on doesn't matter to another.
@@ -794,3 +817,113 @@ async def a_stop_writes_to_disk_only_after_its_last_off(r):
         last = max(i for i, text in enumerate(r.sent) if text.endswith(",OFF"))
         assert found.sent.count(fill(a.off)) == 2
         assert len(written) == 1 and written[0] > last + len(OUTPUTS), (again, written)
+
+
+# Turning on
+
+
+@check(limits=CAPPED)
+async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
+    a = r.adapter
+    a.set(r.sim, "CH1", 5, 0.5)
+    a.shutoff(r.sim, "CH1", "volts", on=False, level=3)
+    a.set(r.sim, "CH2", 11, 0.2)
+    a.shutoff(r.sim, "CH2", "volts", on=True, level=11.2)
+    a.shutoff(r.sim, "CH2", "amps", on=True, level=0.1)
+    found = await r.call("psu_preview_output_on", channels=["CH1", "CH2"], timer_s=60.0)
+    given = found.data["arguments"]
+    assert [*given][-1] == "notes" and "high_voltage" not in given, found.text
+    assert given["expect"] == {
+        "CH1": {"volts": 5.0, "amps": 0.5},
+        "CH2": {"volts": 11.0, "amps": 0.2},
+    }
+    start = [
+        "Beamfind is untested on this supply. Stay within reach of its keys.",
+        "Power comes on a few seconds after your Yes, not at once.",
+    ]
+    panels = "shutoff stays at {}, set at the supply."
+    ends = "CH1 comes on at 5 V, limited to 0.5 A."
+    assert given["notes"] == [
+        *start,
+        (
+            "Beamfind tries to turn CH1 and CH2 off 60 s after your Yes. CH1 and CH2 stay"
+            " on if Beamfind, the computer or USB fails."
+        ),
+        f"CH1's over-voltage shutoff goes from off to 5.5 V. {a.maker_says} ±0.53 V.",
+        f"CH1's over-current shutoff goes from off to 1 A. {a.maker_says} ±0.51 A.",
+        f"CH2's over-voltage {panels.format('11.2 V')} {a.maker_says} ±0.56 V.",
+        f"CH2's over-current {panels.format('0.1 A')} {a.maker_says} ±0.5 A.",
+        "CH1 is set to 5 V, so it may shut off at once.",
+        "CH2 is set to 11 V, so it may shut off at once.",
+        f"{ends} CH2 follows at once, at 11 V, limited to 0.2 A.",
+    ]
+    assert found.data["shutoffs"][0] == (
+        "CH1's over-voltage shutoff may act anywhere from 4.9725 to 6.0275 V."
+    )
+
+    a.set(r.sim, "CH1", 4.9, 0.5)
+    a.shutoff(r.sim, "CH1", "volts", on=True, level=5.5)
+    a.shutoff(r.sim, "CH1", "amps", on=True, level=3)
+    found = await r.call("psu_preview_output_on", channels=["ch1"], timer_s="none")
+    assert found.data["arguments"]["notes"] == [
+        *start,
+        "No timer. CH1 can stay on for good.",
+        f"CH1's over-voltage shutoff stays at 5.5 V. {a.maker_says} ±0.53 V.",
+        f"CH1's over-current shutoff goes from 3 A to 1 A. {a.maker_says} ±0.51 A.",
+        ends.replace("5 V", "4.9 V"),
+    ]
+
+    a.trip(r.sim)
+    found = await r.call("psu_preview_output_on", channels=["CH1"])
+    notes = found.data["arguments"]["notes"]
+    assert notes[-2:] == [
+        (
+            "CH1's over-voltage shutoff has tripped. Yes clears it. Do you know why it"
+            " tripped?"
+        ),
+        ends,
+    ]
+    assert " 3600 s after your Yes" in notes[2]  # the bench file's own
+    # The bench file asks for none here, but one that's on is said all the same.
+    a.set(r.sim, "CH3", 1, 0.5)
+    a.shutoff(r.sim, "CH3", "volts", on=True, level=5.2)
+    found = await r.call("psu_preview_output_on", channels=["CH3"], timer_s="none")
+    assert found.data["arguments"]["notes"][3:] == [
+        f"CH3's over-voltage {panels.format('5.2 V')} {a.maker_says} ±0.53 V.",
+        "CH3 comes on at 1 V, limited to 0.5 A.",
+    ]
+
+
+@check(limits=CAPPED)
+async def nothing_goes_on_at_its_own_shutoff(r):
+    a = r.adapter
+    for output, volts, amps, shutoff, why in (
+        ("CH1", 5.499, 0.999, None, None),
+        ("CH1", 5.5, 0.5, None, "isn't a step below 5.5 V"),
+        ("CH1", 5, 1, None, "isn't a step below 1 A"),
+        ("CH1", 5.6, 0.5, None, "above its limit of 5.5 V"),
+        ("CH1", 5, 1.1, None, "above its limit of 1 A"),
+        # Set at the panel. Amps may lie above theirs, as with any fuse.
+        (
+            "CH1",
+            5,
+            0.5,
+            ("volts", 3.6),
+            "over-voltage shutoff is at 3.6 V, below its 5",
+        ),
+        ("CH1", 5, 0.5, ("volts", 5), "over-voltage shutoff is at 5 V, too close to"),
+        ("CH1", 5, 0.5, ("volts", 5.001), None),
+        ("CH1", 5, 0.5, ("amps", 0.2), None),
+        ("CH3", 5, 0.5, ("volts", 5), "Press Back, then OVP, and raise it"),
+        ("CH3", 5, 0.5, ("volts", 5.1), None),
+        ("CH3", 5, 0.5, ("volts", 3, False), None),
+    ):
+        a.set(r.sim, output, volts, amps)
+        if shutoff:
+            quantity, level, *off = shutoff
+            a.shutoff(r.sim, output, quantity, on=not off, level=level)
+        found = await r.call("psu_preview_output_on", channels=[output])
+        assert (found.data["arguments"] is None) is bool(why), found.text
+        assert why is None or why in found.data["blocked"], found.text
+        for quantity in ("volts", "amps"):
+            a.shutoff(r.sim, output, quantity, on=False)

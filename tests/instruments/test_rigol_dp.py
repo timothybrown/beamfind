@@ -9,7 +9,14 @@ from beamfind.instruments._rigol_dp import RigolDP800
 from beamfind.instruments.base import ToolError
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
-from tests.supply.conformance import CHECKS, Adapter, run_conformance, supply_rig
+from tests.supply.conformance import (
+    CAPS,
+    CHECKS,
+    Adapter,
+    run_conformance,
+    supply_rig,
+    with_limits,
+)
 from tests.test_server import settle
 
 pytestmark = pytest.mark.anyio
@@ -69,6 +76,20 @@ def load(sim):
     sim.set_load("CH1", 10)
 
 
+def shutoff(sim, output, quantity, *, on, level=None):
+    which = {"volts": "OVP", "amps": "OCP"}[quantity]
+    level = None if level is None else str(level)
+    sim.panel_set_protection(output, which, on=on, level=level)
+
+
+def trip(sim):
+    sim.panel_set("CH1", volts="5")
+    sim.panel_set_protection("CH1", "OVP", on=True, level="4")
+    sim.panel_output_key("CH1")
+    sim.panel_set_protection("CH1", "OVP", level="5.5")
+    assert sim.channel("CH1").tripped and not sim.channel("CH1").output
+
+
 def hold_line(sim):
     """A trigger input that turns CH1 on for as long as its wire is high."""
     sim.panel_set_trigger_input("D0", True, type="HIGH", response="ON")
@@ -105,9 +126,11 @@ ADAPTER = Adapter(
     local=":SYSTem:LOCal",
     key=SimRigolDP800.panel_output_key,
     load=load,
+    maker_says="Rigol gives it",
     cannot_switch="The trigger outputs D0 to D3",
     leave_volts=lambda sim, output, volts: sim.left_volts.update({output: volts}),
     movers=MOVERS,
+    pair_only=("CH1's tracking", "CH2's tracking", "On/off sync"),
     spoiled="0,0,0,0,0,DP8-TRIGGE",
     nothing_fitted="0",
     restarts=(
@@ -123,6 +146,11 @@ ADAPTER = Adapter(
         "CH1", "delayer", True, [(False, 1)], end="ON"
     ),
     slow=":TIMEr?",
+    set=lambda sim, output, volts, amps: sim.panel_set(
+        output, volts=str(volts), amps=str(amps)
+    ),
+    shutoff=shutoff,
+    trip=trip,
     late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
     not_asked="A trigger input, if it has any, couldn't be read",
     is_remote=lambda sim: sim.remote,
@@ -187,6 +215,22 @@ async def test_a_delayer_counts_only_for_the_output_that_stayed_selected(
         r.tap.after = press
         await reads("couldn't be read")
         assert r.sim.selected == "CH2"
+
+
+async def test_only_the_pair_waits_for_what_moves_it(tmp_path, monkeypatch):
+    """Tracking and the sync reach CH1 and CH2, and never CH3."""
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        for name in ADAPTER.pair_only:
+            switch, _ = MOVERS[name]
+            switch(r.sim, True)
+            for outputs in (["CH3"], ["CH1"], ["CH2"], ["CH3", "CH1"]):
+                free = outputs == ["CH3"]
+                found = await r.call("psu_configure", channel=outputs[-1], volts=1.0)
+                assert found.error is not free, (name, outputs, found.text)
+                found = await r.call("psu_preview_output_on", channels=outputs)
+                blocked = found.data["blocked"]
+                assert blocked is None if free else name in blocked, found.text
+            switch(r.sim, False)
 
 
 @pytest.mark.parametrize("recovers_by", ["clear", "reopen", "nothing"])
@@ -274,12 +318,8 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
 async def test_what_a_model_lacks_is_never_sent(
     tmp_path, monkeypatch, model, limits, missing
 ):
-    caps = "supply_volts_cap = true, supply_amps_cap = true"
-    tables = "\n".join(
-        f"{o} = {{ volts = 5, amps = 1, {caps} }}" for o in limits.split(", ")
-    )
-    start = BENCH.index("CH1 = {")
-    bench = BENCH[:start] + tables + BENCH[BENCH.index("\n\n[units.psu.wiring]") :]
+    tables = dict.fromkeys(limits.split(", "), f"volts = 5, amps = 1, {CAPS}")
+    bench = with_limits(BENCH, tables)
     adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
     async with supply_rig(adapter, tmp_path, monkeypatch) as r:
         full = await r.call("psu_status", full=True)
@@ -290,6 +330,10 @@ async def test_what_a_model_lacks_is_never_sent(
         assert not full.error, full.text
         assert (":INSTrument:NSELect 3" in full.sent) is (model == "DP832")
         r.answer(None, None)
+        r.sim.panel_set("CH1", volts="1", amps="0.5")
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        unsaid = "goes from off to 5 V. Rigol gives no figure for how exact it is."
+        assert (unsaid in found.text) is (model == "DP822"), found.text
         authority = Authority(r.people[0][0].token, "test", "none")
         for entry, arguments, query, why in missing:
 

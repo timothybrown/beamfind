@@ -1,0 +1,167 @@
+"""What a person approves when a supply's outputs turn on: what each output holds, what
+the turn-on does with the supply's own shutoffs, and the lines that say so.
+
+The lines are the server's, compared word for word with the call's. A long prompt opens
+at its end, so what the turn-on does is the last one, and what may stop a person comes
+right before it. Nothing here talks to a supply."""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Final
+
+from beamfind.catalog.scpi import _decimal as shown
+from beamfind.instruments.base import ToolError
+from beamfind.supply.limits import Rated
+from beamfind.supply.types import Quantity, Trip
+from beamfind.words import listed
+
+# Each shutoff's name, its unit and its key at the panel.
+SHUTOFFS: Final = {
+    "volts": ("over-voltage shutoff", "V", "OVP"),
+    "amps": ("over-current shutoff", "A", "OCP"),
+}
+
+
+def exact(value: float) -> Decimal:
+    return Decimal(str(value))
+
+
+@dataclass(frozen=True)
+class Ready:
+    """An output as it was read before a change, or as a change would leave it. ``caps``
+    are the levels that the bench file asks the supply's shutoffs for, None for none."""
+
+    output: str
+    volts: float
+    amps: float
+    trips: Mapping[Quantity, Trip]
+    caps: Mapping[Quantity, float | None]
+
+    @property
+    def after(self) -> dict[Quantity, Trip]:
+        """The shutoffs as they must read before an ON. One that's on and as tight as
+        the bench file asks, or tighter, stays: it may be somebody's own fuse."""
+        found = {}
+        for quantity, now in self.trips.items():
+            cap = self.caps[quantity]
+            stays = cap is None or (now.on == "on" and now.level <= cap)
+            found[quantity] = Trip(*(now[:2] if stays else (cap, "on")), False)
+        return found
+
+    def check_shutoffs(self, rated: Rated, keys: str) -> None:
+        """Refuse volts that aren't a step below the over-voltage shutoff, or either
+        value if it isn't a step below what the bench file asks a shutoff for. An
+        over-current shutoff set at the panel may lie below the amps, as a fuse does
+        (DP800 UG p. 2-3). ``keys`` is what to press at the panel first."""
+        for quantity, cap in self.caps.items():
+            name, unit, key = SHUTOFFS[quantity]
+            value = getattr(self, quantity)
+            step = getattr(rated, f"{quantity}_step")
+            if cap is not None and exact(value) + step > exact(cap):
+                most = max((exact(cap) - step) // step * step, Decimal(0))
+                raise ToolError(
+                    f"{self.output}'s {shown(value)} {unit} isn't a step below"
+                    f" {shown(cap)} {unit}, where your bench file wants its {name}.",
+                    next_step=f"Set at most {shown(float(most))} {unit}.",
+                )
+            now = self.trips[quantity]
+            if quantity == "amps" or now.on != "on":
+                continue
+            if exact(value) + step > exact(now.level):
+                how = "below" if now.level < value else "too close to"
+                raise ToolError(
+                    f"{self.output}'s {name} is at {shown(now.level)} {unit}, {how} its"
+                    f" {shown(value)} {unit}.",
+                    next_step=f"Press {keys}, then {key}, and raise it or switch it off.",
+                )
+
+
+def tolerance(rated: Rated, quantity: Quantity, level: float) -> Decimal | None:
+    """How far from its level a shutoff may act, or None if no guide says."""
+    figure = rated.shutoffs[quantity].tolerance
+    return None if figure is None else exact(level) * figure[0] + figure[1]
+
+
+def ranges(one: Ready, rated: Rated) -> list[str]:
+    """Where each shutoff that will be on may act."""
+    lines = []
+    for quantity, trip in one.after.items():
+        name, unit, _ = SHUTOFFS[quantity]
+        if trip.on == "on" and (off := tolerance(rated, quantity, trip.level)):
+            low, high = (float(exact(trip.level) + by) for by in (-off, off))
+            lines.append(
+                f"{one.output}'s {name} may act anywhere from {shown(max(low, 0))} to"
+                f" {shown(high)} {unit}."
+            )
+    return lines
+
+
+def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated, maker: str) -> str:
+    name, unit, _ = SHUTOFFS[quantity]
+    now, then = one.trips[quantity], one.after[quantity]
+    level = f"{shown(then.level)} {unit}"
+    if now[:2] != then[:2]:
+        before = f"{shown(now.level)} {unit}" if now.on == "on" else "off"
+        what = f"goes from {before} to {level}"
+    elif then.level == one.caps[quantity]:
+        what = f"stays at {level}"
+    else:
+        what = f"stays at {level}, set at the supply"
+    off = tolerance(rated, quantity, then.level)
+    how = "no figure for how exact it is"
+    if off is not None:
+        how = f"it ±{shown(float(off.quantize(Decimal('0.01'), ROUND_HALF_UP)))} {unit}"
+    return f"{one.output}'s {name} {what}. {maker} gives {how}."
+
+
+def turn_on_notes(
+    found: Sequence[Ready],
+    timer_s: float | str,
+    rated: Callable[[str], Rated],
+    *,
+    maker: str,
+    untested: bool,
+) -> list[str]:
+    """The lines a turn-on of these outputs, in this order, is approved with."""
+    names = listed(one.output for one in found)
+    notes = ["Power comes on a few seconds after your Yes, not at once."]
+    if untested:
+        notes.insert(
+            0, "Beamfind is untested on this supply. Stay within reach of its keys."
+        )
+    if timer_s == "none":
+        notes.append(f"No timer. {names} can stay on for good.")
+    else:
+        stay = "stays" if len(found) == 1 else "stay"
+        notes.append(
+            f"Beamfind tries to turn {names} off {shown(timer_s)} s after your Yes."
+            f" {names} {stay} on if Beamfind, the computer or USB fails."
+        )
+    at_once, tripped = [], []
+    for one in found:
+        for quantity, trip in one.after.items():
+            if trip.on == "on":
+                notes.append(_shutoff_line(one, quantity, rated(one.output), maker))
+                off = tolerance(rated(one.output), quantity, trip.level)
+                near = off is not None and exact(one.volts) >= exact(trip.level) - off
+                # Not for amps: half an amp either way would say it of nearly all.
+                if quantity == "volts" and near:
+                    at_once.append(
+                        f"{one.output} is set to {shown(one.volts)} V, so it may shut"
+                        " off at once."
+                    )
+            if one.trips[quantity].tripped:
+                tripped.append(
+                    f"{one.output}'s {SHUTOFFS[quantity][0]} has tripped. Yes clears it."
+                    " Do you know why it tripped?"
+                )
+    comes = "comes on"
+    last = []
+    for one in found:
+        last.append(
+            f"{one.output} {comes} at {shown(one.volts)} V, limited to"
+            f" {shown(one.amps)} A."
+        )
+        comes = "follows at once,"
+    return [*notes, *at_once, *tripped, " ".join(last)]

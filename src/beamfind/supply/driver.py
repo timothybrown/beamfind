@@ -5,8 +5,8 @@ Each output has one switch, and somebody can press its key at any moment. So a r
 covers every output or leaves the others unknown, and off is only what read off."""
 
 import time
-from collections.abc import Callable, Mapping
-from contextlib import AbstractContextManager, suppress
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, suppress
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar
@@ -30,11 +30,14 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
-from beamfind.limits import ChannelPolicy, LimitsError
+from beamfind.limits import NONE, ChannelPolicy, LimitsError
 from beamfind.output import readings as output_readings
 from beamfind.service_timer import OffMark, TimerBook, TimerHooks
+from beamfind.supply.approval import Ready, exact, ranges, shown, turn_on_notes
+from beamfind.supply.high_voltage import crosses, high_voltage_text
 from beamfind.supply.hooks import SupplyHooks
 from beamfind.supply.limits import (
+    QUANTITIES,
     SUPPLY_LIMITS,
     SupplyModelRow,
     above_rating,
@@ -42,9 +45,14 @@ from beamfind.supply.limits import (
     unlimited,
 )
 from beamfind.supply.types import (
+    MIN_TIMER_S,
     ConfigureArgs,
     ConfigureResult,
+    Expect,
+    OutputOnArgs,
     OutputStatus,
+    PreviewOnArgs,
+    PreviewOnResult,
     Quantity,
     StatusArgs,
     SupplyStatus,
@@ -75,6 +83,7 @@ class SupplyDriver(SupplyHooks, Driver):
     (``InstrumentWorker._reopens``), so this class has no recovery of its own."""
 
     models: ClassVar[tuple[SupplyModelRow, ...]]
+    maker: ClassVar[str]  # as people call it, such as "Rigol"
     instrument_label = "supply"
     output_bearing = True
     quarantine_exit = "safe"
@@ -87,6 +96,8 @@ class SupplyDriver(SupplyHooks, Driver):
     _set_up: int | None = None
     # The first reply of the wrong form in this sequence, in words (``misread``).
     _odd: str | None = None
+    # The outputs that this write changes, or none for all of them (``_changing``).
+    _changes: Sequence[str] = ()
     # Whether what a stop could do without (``_look_further``) began and never all came,
     # or got an odd answer. A write or a full status that reads it all clears this.
     _unanswered = False
@@ -100,11 +111,14 @@ class SupplyDriver(SupplyHooks, Driver):
             raise TypeError(
                 "set local_key, and no_class_requests, since the class has no recovery"
             )
+        if not isinstance(getattr(cls, "maker", None), str):
+            raise TypeError("set maker, the maker's name as people say it")
         if not all(isinstance(row, SupplyModelRow) for row in cls.models):
             raise TypeError("models must contain SupplyModelRow entries")
         if inherits(cls, Driver, "check_wire"):
             raise TypeError("implement check_wire, to refuse what a model lacks")
-        check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, "restarters"))
+        optional = ("restarters", "read_trips")
+        check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, *optional))
         check_kept(
             cls,
             SupplyDriver,
@@ -148,7 +162,27 @@ class SupplyDriver(SupplyHooks, Driver):
             return None
         if channel not in self.row.channels:
             return f"{channel}: a {self.row.idn_model} has no {channel}"
-        return above_rating(channel, policy, self.rated(channel))
+        if problem := above_rating(channel, policy, self.rated(channel)):
+            return problem
+        for quantity, unit in QUANTITIES:
+            if self._cap(channel, quantity, policy) == 0:
+                step = self.rated(channel).shutoffs[quantity].step
+                return (
+                    f"{channel}.supply_{quantity}_cap: the supply's own shutoff can't go"
+                    f" below {step} {unit}"
+                )
+        return None
+
+    def _cap(
+        self, output: str, quantity: Quantity, policy: ChannelPolicy
+    ) -> float | None:
+        """The level that ``policy`` asks one of the supply's own shutoffs for, down to
+        its step, or None if it doesn't ask."""
+        if policy[f"supply_{quantity}_cap"] is not True:
+            return None
+        limit = exact(getattr(self.resolve(output, policy), quantity))
+        step = self.rated(output).shutoffs[quantity].step
+        return float(limit // step * step)
 
     def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
         """Never above the rating: the file's limits are older than the identity."""
@@ -209,15 +243,30 @@ class SupplyDriver(SupplyHooks, Driver):
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
     ) -> list[str]:
-        """Before a write, everything that can change an output by itself must be off:
-        with tracking, a setting for one output also goes to another."""
         self._odd = None
         if turning_off:
             return []
-        unit = self.unit.name
         with ctx.optional_io([]):
             errors = self.collect_errors(ctx)
-            found = self.movers(ctx)
+            self._require_still(ctx, self._changes or list(self.unit.limits))
+        return [f"In the error list before this call: {text}" for text in errors]
+
+    @contextmanager
+    def _changing(self, ctx: SequenceContext, outputs: Sequence[str]) -> Iterator[list]:
+        """A write sequence that changes only these outputs, and gives way to a turn-off
+        before each command. Yields the errors from before it."""
+        self._changes = outputs
+        try:
+            with self.write_sequence(ctx) as found, ctx.optional_io([]):
+                yield found
+        finally:
+            self._changes = ()
+
+    def _require_still(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        """Before a write to ``outputs``, everything that can change an output by itself
+        must be off: with tracking, a setting for one output also goes to another."""
+        unit = self.unit.name
+        found = self.movers(ctx, outputs)
         if self._odd is None:
             self._unanswered = False
         if moving := _lines(found, MOVES):
@@ -232,7 +281,6 @@ class SupplyDriver(SupplyHooks, Driver):
                 unit=unit,
                 next_step=way,
             )
-        return [f"In the error list before this call: {text}" for text in errors]
 
     def end_write(self, ctx: SequenceContext) -> None:
         """Read the errors, but before a turn-off that waits, or after a turn-off, ask
@@ -346,7 +394,7 @@ class SupplyDriver(SupplyHooks, Driver):
             with ctx.optional_io([]):
                 outputs = {o: self._output_status(ctx, o) for o in self.unit.limits}
                 if full:
-                    movers = _lines(self.movers(ctx), MOVES)
+                    movers = _lines(self.movers(ctx, list(outputs)), MOVES)
                     setup = self.connected(ctx).setup
                 errors = self.collect_errors(ctx)
                 if full and self._odd is None:
@@ -385,9 +433,14 @@ class SupplyDriver(SupplyHooks, Driver):
         )
 
     def _gave_way(self, what: str) -> ToolError:
-        unit = self.unit.name
+        unit, first = self.unit.name, "A turn-off went first"
+        views = {output: self.timer.view(output) for output in self.unit.limits}
+        if due := [
+            output for output, view in views.items() if view and view["overdue"]
+        ]:
+            first = f"{listed(due)}'s timer came due"
         return ToolError(
-            f"A turn-off went first, so this {what} of {unit} stopped.",
+            f"{first}, so this {what} of {unit} stopped.",
             unit=unit,
             next_step=f"Once it has finished, call {unit}_status.",
         )
@@ -425,7 +478,7 @@ class SupplyDriver(SupplyHooks, Driver):
         targets = {q: self._target(output, q, v, notes) for q, v in wanted.items()}
         with ctx.report_writes_on_error():
             try:
-                with self.write_sequence(ctx) as found, ctx.optional_io([]):
+                with self._changing(ctx, [output]) as found:
                     self._require_off(ctx, output)
                     ctx.check_cancelled()
                     for quantity, value in targets.items():
@@ -470,18 +523,162 @@ class SupplyDriver(SupplyHooks, Driver):
             )
         return target
 
-    def _require_off(self, ctx: SequenceContext, output: str) -> None:
+    def _read_now(self, ctx: SequenceContext, output: str) -> OutputState:
         live = self._read_one(ctx, output)
         if live != live_in(ctx.unit.snapshot, output):
             # Somebody has used the panel, so what the others read is out of date too.
             self._record(ctx, {output: live})
+        return live
+
+    def _require_off(self, ctx: SequenceContext, output: str) -> None:
+        live, unit = self._read_now(ctx, output), self.unit.name
         if live != "off":
+            change = (
+                f"Change it with {unit}_set_live, or turn" if live == "on" else "Turn"
+            )
             raise ToolError(
                 f"Nothing was changed: {output} reads {live}, and only an output that"
                 " reads off can be set.",
-                unit=self.unit.name,
-                next_step=f"Turn it off with {self.unit.name}_output_off first.",
+                unit=unit,
+                next_step=f"{change} it off with {unit}_output_off first.",
             )
+
+    # Turning on
+
+    def _named(self, names: Sequence[str]) -> list[str]:
+        """These outputs, in this order, by the names they have here."""
+        known = {output.casefold(): output for output in self.unit.limits}
+        found = [known.get(name.casefold()) for name in names]
+        if None in found or len(set(found)) != len(found):
+            raise ToolError(
+                f"Name one or more of {listed(self.unit.limits)}, each once.",
+                unit=self.unit.name,
+            )
+        return found
+
+    def _timer_problem(self) -> str | None:
+        """Why no output may be turned on: nothing would turn it off at its deadline."""
+        if self.timer is not None and not self.timer.is_stopped():
+            return None
+        unit = self.unit.name
+        return (
+            f"{unit}'s service timer has stopped, so no output can be turned on until the"
+            f" service restarts. Turn off what's on with {unit}_output_off or bench_safe,"
+            " then use bench_restart."
+        )
+
+    def _read_ready(self, ctx: SequenceContext, output: str) -> Ready:
+        """What an output holds. Refused if anything of it couldn't be read, or if any
+        answer so far was odd, since the link may then be a reply behind."""
+        volts, amps = self.read_setpoints(ctx, output)
+        trips = self.read_trips(ctx, output)
+        values = volts, amps, *(value for trip in trips.values() for value in trip)
+        if self._odd is not None or None in values or "unknown" in values:
+            why = self._odd or f"{output} couldn't all be read"
+            raise ToolError(
+                f"{why}, so what {output} holds isn't known.",
+                unit=self.unit.name,
+                next_step="Try again.",
+            )
+        policy = self.policy(output)
+        caps = {quantity: self._cap(output, quantity, policy) for quantity in trips}
+        return Ready(output, volts, amps, trips, caps)
+
+    def _ready(self, ctx: SequenceContext, output: str) -> Ready:
+        """An output as a turn-on needs it: off, and set to what may go on."""
+        live, unit = self._read_now(ctx, output), self.unit.name
+        if live != "off":
+            way = f"{unit}_set_live changes an output that's on."
+            raise ToolError(
+                f"{output} reads {live}, and only an output that reads off is turned on.",
+                unit=unit,
+                next_step=way if live == "on" else f"Use {unit}_output_off first.",
+            )
+        one, limit = self._read_ready(ctx, output), self.ceilings(output)
+        for quantity, symbol in QUANTITIES:
+            value, most = getattr(one, quantity), getattr(limit, quantity)
+            if value > most:
+                raise ToolError(
+                    f"{output} is set to {shown(value)} {symbol}, above its limit of"
+                    f" {shown(most)} {symbol}.",
+                    unit=unit,
+                    next_step=f"Set at most {shown(most)} {symbol}.",
+                )
+        one.check_shutoffs(self.rated(output), self.local_key)
+        return one
+
+    def _approval(
+        self, ctx: SequenceContext, found: Sequence[Ready], timer_s: float | str
+    ) -> dict[str, Any]:
+        """The arguments of a turn-on that the server words: what these outputs hold,
+        and the text that the person approves."""
+        lines = {one.output: self.policy(one.output)["high_voltage_v"] for one in found}
+        return {
+            "expect": {o.output: Expect(volts=o.volts, amps=o.amps) for o in found},
+            "high_voltage": high_voltage_text(
+                (one.output, one.volts, line)
+                for one in found
+                if (line := lines[one.output]) != NONE and crosses(one.volts, line)
+            ),
+            "notes": turn_on_notes(
+                found,
+                timer_s,
+                self.rated,
+                maker=self.maker,
+                untested=ctx.unit.identity.unconfirmed,
+            ),
+        }
+
+    def _preview_on(
+        self, ctx: SequenceContext, channels: list[str], timer_s: float | str
+    ) -> PreviewOnResult:
+        """Read what a turn-on would, and stop where it would."""
+        self._odd = None
+        found: list[Ready] = []
+        try:
+            with ctx.optional_io([]):
+                if (blocked := self._timer_problem()) is None:
+                    self._require_still(ctx, channels)
+                    found = [self._ready(ctx, output) for output in channels]
+        except TurnOffFirst:
+            ctx.skip_error_collection()
+            raise self._gave_way("preview") from None
+        except ToolError as error:
+            blocked = f"{error.what} {error.next_step}"
+        self._give_back(ctx)
+        arguments = None
+        if found:
+            given = self._approval(ctx, found, timer_s)
+            arguments = OutputOnArgs(channels=channels, timer_s=timer_s, **given)
+        return PreviewOnResult(
+            arguments=arguments,
+            blocked=blocked,
+            shutoffs=[s for o in found for s in ranges(o, self.rated(o.output))],
+        )
+
+    @tool(
+        name="preview_output_on",
+        title="Preview turning on supply outputs",
+        effect=Effect.PASSIVE,
+    )
+    async def preview_output_on(
+        self, call: CallContext, args: PreviewOnArgs
+    ) -> PreviewOnResult:
+        """Preview turning on one or more of the supply's outputs, and change nothing.
+        Copy arguments exactly to output_on. If there are none, blocked gives the first
+        reason. shutoffs says where the supply's own shutoffs may act, which the prompt
+        leaves out, so tell the user if that matters for their circuit."""
+        unit, timer_s = self.unit.name, args.timer_s
+        channels = self._named(args.channels)
+        if timer_s is None:
+            timer_s = max(MIN_TIMER_S, float(self.unit.timer_default_s))
+        return await call.app.workers[unit].submit(
+            lambda ctx: self._preview_on(ctx, channels, timer_s),
+            label=f"{unit}_preview_output_on",
+            authority=call.authority,
+            writes=False,
+            deadline_s=READ_S,
+        )
 
     # The service timer
 

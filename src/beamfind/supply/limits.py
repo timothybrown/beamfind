@@ -2,7 +2,7 @@
 which leaves only the rating. A cap asks for the supply's own shutoff at that limit, so it
 needs a number. A supply without one of the shutoffs leaves its cap out of ``caps``."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final, NamedTuple
@@ -25,13 +25,24 @@ SUPPLY_LIMITS: Final = LimitsModel(
 QUANTITIES: Final = (("volts", "V"), ("amps", "A"))
 
 
+class Shutoff(NamedTuple):
+    """How a supply's own shutoff takes its level: the step, which is also the lowest,
+    and how far off it may act, as a share of the level and a fixed part. None if no
+    guide says."""
+
+    step: Decimal
+    tolerance: tuple[Decimal, Decimal] | None
+
+
 class Rated(NamedTuple):
-    """What an output is rated for, and the steps that its settings go in."""
+    """What an output is rated for, the steps that its settings go in, and its shutoffs
+    on volts and amps."""
 
     volts: float
     amps: float
     volts_step: Decimal
     amps_step: Decimal
+    shutoffs: Mapping[str, Shutoff]
 
 
 # The functions below take a ``Rated``, or just the volts and amps of one.
