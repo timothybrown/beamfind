@@ -48,7 +48,9 @@ class ApprovedChange:
         return stopped if self.timer.is_stopped() else ""
 
     def outcome(self, status: Status, detail: dict) -> None:
-        """What the journal and the timer both get, unless something raises after it."""
+        """What the journal and the timer both get, unless something raises after it.
+        ``failed`` only if nothing went live, since it drops the timer of every output
+        in the plan. If some did, it's ``unknown``."""
         self.status = status
         self.ctx.set_outcome(status, detail)
 

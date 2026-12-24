@@ -384,12 +384,13 @@ The generator and load classes use five shared modules. Use them for a new class
   restart. The class adds its own words, and says who turned an output on.
 - **`src/beamfind/output/approved.py`** frames a turn-on, or a live change that asks first. Open
   `ApprovedChange` around the write sequence, make every check, then plan the timer on every output
-  that the change makes live, which can be more than the call named. Its `commit` takes that plan, the
-  rest of the intent and the final values of each of those outputs, and starts the timer. Ask
-  `stop_line` right before each ON or live write, and don't send it if there's an answer. Give
-  `outcome` the result, and keep a `cover` for each output whose live changes the call approved and
-  that reads on with nothing against it, such as a tripped shutoff. The timer settles as the change
-  closes, whatever happened, with what the journal gets.
+  that the call turns on or changes while it's on, which can be more than it named. Its `commit`
+  takes that plan, the rest of the intent and the final values of each of those outputs, and starts
+  the timer. Ask `stop_line` right before each ON or live write, and don't send it if there's an
+  answer. Give `outcome` the result: `failed` only if nothing went live, since it drops the timer of
+  every output in the plan, and `unknown` if some did. Keep a `cover` for each output whose live
+  changes the call approved and that reads on with nothing against it, such as a tripped shutoff.
+  The timer settles as the change closes, whatever happened, with what the journal gets.
 - **`src/beamfind/service_timer.py`** turns an output off at a deadline, retries until it reads off
   and restores pending timers after a restart. Return `TimerHooks` from `service_timer()`, with
   `new_book` and `turn_off`. `turn_off` is the timer's own turn-off. Send each OFF alone inside
