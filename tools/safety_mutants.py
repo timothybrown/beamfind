@@ -573,6 +573,7 @@ _HELD_TAKEOVER = (
 
 # The generator's guards.
 _APPROVED = "src/beamfind/output/approved.py"
+_BEGIN = "        self.timer.begin(self.op_id, plan)\n"
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
 _GEN_TIMER = "src/beamfind/service_timer.py"
@@ -3682,7 +3683,13 @@ MUTANTS = (
         "LOAD_TIMER_UNRECORDED",
         "a load's turn-on journals its timer and never starts it",
         None,
-        ((_APPROVED, "        self.timer.begin(self.op_id, plan)\n", ""),),
+        (
+            (
+                _APPROVED,
+                _BEGIN,
+                '        if self.timer.instrument != "load":\n    ' + _BEGIN,
+            ),
+        ),
         _load_check(
             "input_on_journals_its_timer_and_settles_it_on_every_outcome", "done"
         ),
