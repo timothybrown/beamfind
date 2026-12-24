@@ -282,6 +282,8 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
         else:
             said = str(await b.call(stop))
             assert "unknown" not in read or "Channel On/Off" in said  # its panel
+            tried = link == "fails as its time runs out"
+            assert ("tried to clear it once" in said) is tried
         assert b.tap.received[mark:] == sent
         assert b.sim.cleared == cleared and not recovered
         [unit] = edited(await b.call("bench_status"))["units"]

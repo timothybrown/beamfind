@@ -3363,6 +3363,7 @@ class InstrumentWorker:
         """On a new connection, ask who it is. Without the right answer, clear the link
         once, the last resort, and ask once more. If that fails too, the way to stop it is
         its panel or its power switch. The clear's own time comes on top of the stop's."""
+        tried = ""
         while True:
             try:
                 return self._identify(ctx)
@@ -3378,24 +3379,25 @@ class InstrumentWorker:
             if clear is None or ctx._cleared:
                 break
             ctx._cleared = True
-            began = self._clock()
+            tried, began = " and tried to clear it once", self._clock()
             try:
                 clear(ctx.deadline)
             except Exception as error:  # noqa: BLE001 - reported below
                 failed = error
                 ctx._note_fault(error)
-                ctx._audit("USBTMC clear", None, [_describe(error)])
+                if not isinstance(error, DeadlineExceeded):  # that one never went out
+                    ctx._audit("USBTMC clear", None, [_describe(error)])
                 break
             ctx._audit("USBTMC clear", None, [])
+            tried = " and cleared it once"
             ctx.deadline += self._clock() - began
             ctx._ambiguous = None  # the lost answer is dealt with
         from beamfind.instruments.base import ToolError
 
         ctx._link_remade = True  # no further try
         name = self.unit.name
-        cleared = " and cleared it once" if ctx._cleared else ""
         raise ToolError(
-            f"Beamfind opened {name}'s connection again{cleared}, and it still didn't say"
+            f"Beamfind opened {name}'s connection again{tried}, and it still didn't say"
             f" who it is ({failed}). Its outputs are unknown.",
             unit=name,
             next_step=self._by_hand(),
