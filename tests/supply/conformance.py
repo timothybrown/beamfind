@@ -8,6 +8,7 @@ they're rated for and allowed. The simulated ones start off, at 0 V."""
 import asyncio
 import itertools
 import json
+import os
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
+from supply_check import SupplyLog, assert_supply_safe
 
 from beamfind import app as app_module
 from beamfind import daemon, setup_tools
@@ -37,6 +39,17 @@ from tests.test_server import (
     text,
     wait_for,
 )
+
+# The supply check (``supply_check``) judges every test that uses ``supply_rig``, but for
+# the ones that take steps the service never would.
+BY_HAND = {
+    "test_a_link_that_is_a_reply_behind_never_gives_anothers_state[nothing]": (
+        "it plants an extra reply on a healthy link"
+    ),
+}
+# How often somebody at the panel is the excuse for what the check would call a finding.
+# It is never one anywhere else.
+EXCUSED = {"an_output_is_on_only_if_it_reads_on": 4}
 
 OUTPUTS = ("CH1", "CH2", "CH3")
 # Limits for the checks that turn an output on: CH1 and CH2 with both of their own
@@ -110,9 +123,20 @@ def fill(text: str, output: str = "CH1") -> str:
     return text.format(ch=output, n=output[2:])
 
 
+def judge(log):
+    """Hold what this test did to the supply's safety rules, once the service has
+    stopped."""
+    [name] = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" (")[:1]
+    test = name.partition("[")[2].removesuffix("]") if "conformance[" in name else name
+    if test not in BY_HAND:
+        assert_supply_safe(log)
+        assert len(log.excused) == EXCUSED.get(test, 0), log.excused
+
+
 class Rig:
-    def __init__(self, adapter, app, sim, tap, clock, people):
+    def __init__(self, adapter, app, sim, tap, clock, people, log):
         self.adapter, self.app, self.sim, self.tap = adapter, app, sim, tap
+        self.log = log
         self.clock, self.people = clock, people  # each a session and its client
         self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
         self.state = self.worker.state
@@ -129,12 +153,16 @@ class Rig:
         everything it led to was over."""
         mark = len(self.sent)
         session, client = self.people[who]
+        self.log.asking(session.token, name, arguments)
         before = current_session.set(session)
         try:
             result = await client.call_tool(name, arguments)
         finally:
             current_session.reset(before)
+        said = result.structured_content
+        self.log.answered(session.token, name, said, text(result))
         await settle(self.app)
+        self.log.note("tick")
         return SimpleNamespace(
             error=result.is_error,
             text=text(result),
@@ -206,11 +234,13 @@ class Rig:
         over the wire."""
         mark, book = len(self.sent), self.driver.timer
         self.clock.sleep(seconds)
+        self.log.note("chance")
         book._changed()  # the timer's loop looks at the clock again
         now = self.clock.now
         await wait_for(
             lambda: idle(self.app) and not (book.next_wake() or now + 1) <= now
         )
+        self.log.note("tick")
         return self.sent[mark:]
 
     def answer(self, query, reply):
@@ -248,13 +278,15 @@ class Rig:
 @asynccontextmanager
 async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
     """The service with one simulated supply. The driver is handed to it, since the
-    loader doesn't offer one whose name starts with an underscore."""
+    loader doesn't offer one whose name starts with an underscore. The supply check
+    judges what the test did as it ends."""
     drivers = load_drivers(None) | {adapter.family.model: adapter.family}
     for module in (app_module, setup_tools):
         monkeypatch.setattr(module, "load_drivers", lambda drivers_dir: drivers)
     clock = FakeClock()
     sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
     tap = DeviceTap(sim)
+    log = SupplyLog(sim, "psu", serial=sim.serial, wall=clock.wall)
     app = daemon.build_app(
         write_bench(tmp_path, adapter.bench),
         drivers_dir=tmp_path / "drivers",
@@ -266,6 +298,13 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
         wall=clock.wall,
         hand_back_poll_s=None,
     )
+    attach = app._attach_drivers
+
+    def attached():
+        attach()
+        log.watch(app)
+
+    monkeypatch.setattr(app, "_attach_drivers", attached)
     sessions = new_session(), new_session("session B")
     async with (
         running(app, *sessions),
@@ -274,7 +313,8 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
     ):
         await settle(app)
         people = [*zip(sessions, (first, second), strict=True)]
-        yield Rig(adapter, app, sim, tap, clock, people)
+        yield Rig(adapter, app, sim, tap, clock, people, log)
+    judge(log)
 
 
 CHECKS = {}

@@ -1,0 +1,476 @@
+"""The supply check's own rules, S1 to S9, the movers and the last look.
+
+Short logs written by hand (``Story``) break each rule, one clause at a time. The
+simulated supply answers every command. The logs that pass are the conformance checks',
+since the supply check judges those.
+"""
+
+from decimal import Decimal
+
+import pytest
+from conftest import FakeClock
+from supply_check import SupplyLog
+
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.rigol_dp800 import SimRigolDP800
+
+CAPS = {"supply_volts_cap": True, "supply_amps_cap": True}
+LIMITS = {
+    "CH1": {"volts": 5.5, "amps": 1, **CAPS},
+    "CH2": {"volts": 12, "amps": 1, **CAPS},
+    "CH3": {"volts": "none", "amps": 1, "high_voltage_v": 3},
+}
+HELD = {"CH1": (5, 0.5), "CH2": (4, 0.2), "CH3": (4, 0.2)}
+EXPECT = {ch: {"volts": volts, "amps": amps} for ch, (volts, amps) in HELD.items()}
+OFFS = dict.fromkeys(LIMITS, "off")
+
+
+def look(channel):
+    source, output = f":SOURce{channel[2:]}", ":OUTPut"
+    found = [f"{output}? {channel}", f"{source}:VOLTage?", f"{source}:CURRent?"]
+    for which in (f"{output}:OVP", f"{output}:OCP"):
+        found += [f"{which}{what}? {channel}" for what in (":VALue", "", ":QUES")]
+    return found
+
+
+ON, ON_2, OFF = ":OUTPut CH1,ON", ":OUTPut CH2,ON", ":OUTPut CH1,OFF"
+STATE, *_ = LOOK = look("CH1")
+BOTH = [*LOOK, *look("CH2")]
+EVERY = [f":OUTPut? {channel}" for channel in LIMITS]
+VOLTS, AMPS, OCP = ":SOURce1:VOLTage ", ":SOURce1:CURRent ", ":OUTPut:OCP:VALue CH1,"
+
+
+class Story:
+    """One supply's log, a step at a time. It holds HELD, with its outputs off and with the
+    shutoffs that LIMITS ask for. A step is a command, a function of the simulated supply,
+    new limits, or the name of something that the service or the link does."""
+
+    def __init__(self):
+        self.clock, self.ops = FakeClock(), 0
+        self.sim = SimRigolDP800("DP832A", clock=self.clock.monotonic)
+        wall = self.clock.wall
+        self.log = SupplyLog(self.sim, "psu", serial=self.sim.serial, wall=wall)
+        for channel, (volts, amps) in HELD.items():
+            self.sim.panel_set(channel, volts=str(volts), amps=str(amps))
+        for channel, volts in (("CH1", "5.5"), ("CH2", "12")):
+            self.sim.panel_set_protection(channel, "OVP", on=True, level=volts)
+            self.sim.panel_set_protection(channel, "OCP", on=True, level="1")
+        self.log.note("start")
+        self.step(LIMITS)
+        self.call("status", "open", "*IDN?")
+
+    def step(self, step):
+        if callable(step):
+            step(self.sim)
+        elif isinstance(step, dict):
+            self.log.note("limits", limits=step)
+        elif step == "open":
+            clock, sleep = self.clock.monotonic, self.clock.sleep
+            self.port = SimKernelPort(self.sim, clock=clock, sleep=sleep)
+            self.log.note("open")
+            self.log._watch_port(self.port)
+        elif step == "clear":
+            self.port.clear()
+        elif step in ("safe", "stopped", "tick"):
+            self.log.note(step)
+        elif step == "lost":
+            self.log.note("broke", what="AmbiguousIO")
+        elif step == "a minute":
+            self.clock.sleep(60)
+        elif step == "intent":
+            self.ops += 1
+            self.log.note("intent", op_id=f"op-{self.ops}", effect="ENERGIZE")
+        elif step in ("done", "failed"):
+            self.log.note("outcome", op_id=f"op-{self.ops}", status=step)
+        else:
+            command = step.removesuffix(", unread")
+            self.port.write(f"{command}\n".encode())
+            if "?" in command and command == step:
+                self.port.read(1000)
+
+    def call(self, tool, *steps, route="none", asked=None, says=None, text=""):
+        """What runs, by its name without the supply's, and what its result says."""
+        label = tool if tool.startswith("bench") else f"psu_{tool}"
+        if asked is not None:
+            self.log.asking("A", label, asked)
+        self.log.note("call", label=label, route=route, session="A", grant_id=None)
+        for step in steps:
+            self.step(step)
+        self.log.note("end")
+        self.log.answered("A", label, says, text)
+
+    def turn_on(self, *steps, route="prompt", **asked):
+        """A turn-on of CH1 with a minute's timer, or ``steps`` in place of its own."""
+        given = {"channels": ["CH1"], "expect": EXPECT, "timer_s": 60, "notes": []}
+        steps = steps or ("intent", *LOOK, ON, STATE, "done")
+        self.call("output_on", *steps, route=route, asked=given | asked)
+
+    def on(self):
+        """The same, with nothing wrong about it."""
+        self.turn_on()
+        assert not self.log.check() and self.sim.channel("CH1").output
+
+    def set_live(self, *steps, route="prompt", **asked):
+        """CH1 is on, and then changed to 5.2 V, or by ``steps``."""
+        self.on()
+        given = {"channel": "CH1", "expect_before": EXPECT["CH1"], "timer_s": 60}
+        steps = steps or ("intent", f"{VOLTS}5.2", "done")
+        given |= {"volts": 5.2} | asked
+        self.call("set_live", *steps, route=route, asked=given)
+
+    def configure(self, *steps, **asked):
+        self.call("configure", *steps, asked={"channel": "CH1", **asked})
+
+    def stop(self, *steps, says=None, tool="output_off", text=""):
+        self.call(tool, *steps, route="safe", says=says, text=text)
+
+    def wait(self, *steps):
+        """Past the minute, and the slack."""
+        for step in (*steps, "a minute", "a minute", "tick"):
+            self.step(step)
+
+
+def key(sim, channel="CH1"):
+    sim.panel_output_key(channel)
+
+
+def shutoff(which, **how):
+    return lambda sim: sim.panel_set_protection("CH1", which, **how)
+
+
+def program(which, step):
+    return lambda sim: sim.panel_set_program("CH1", which, True, [step])
+
+
+def track(sim):
+    sim.panel_set_pair(track_together=False)
+    sim.panel_set_track("CH1", True)
+
+
+def sync(sim):
+    sim.panel_set_pair(sync=True)
+
+
+def line(sim):
+    sim.panel_set_trigger_input("D1", True, channels=["CH3"])
+
+
+def trip(sim):
+    shutoff("OVP", level="4")(sim)
+
+
+def ch1(**fields):
+    return LIMITS | {"CH1": LIMITS["CH1"] | fields}
+
+
+def psu(**entry):
+    return {"units": [{"name": "psu", **entry}]}
+
+
+FOUR = {"volts": 4, "amps": 0.5}
+TWO = {"channels": ["CH1", "CH2"]}
+READY = ["intent", *LOOK]
+CLEAR = ":OUTPut:OVP:CLEAR CH1"
+AGAIN = "lost", "open", "*IDN?"
+WIDER = ch1(volts=9)
+NOT_SENT = ":OUTPut ON", ":OUTPut:STATe CH1,ON", f"{VOLTS}5E0", f"{VOLTS}+5", "*TRG"
+NOT_SENT += ":SOURce1:VOLTage:PROTection:CLEar", ":OUTPut:OVP CH1,OFF", ":TIMEr OFF"
+NOT_SENT += ":VOLTage?", ":TRIGger:OUT? D0", OFF, f"{VOLTS}4"
+# Each rule, what the check says of it, and what breaks it.
+BROKEN = [
+    ("S1", "unapproved", lambda s: s.call("output_on", *READY, ON, route="prompt")),
+    ("S1", "unapproved", lambda s: s.turn_on(route="arming")),
+    ("S1", "unapproved", lambda s: s.configure(*READY, ON)),
+    ("S1", "nobody named", lambda s: s.turn_on(*READY, ON_2)),
+    ("S1", "before the call's intent", lambda s: s.turn_on(*LOOK, ON)),
+    ("S1", "after a stop", lambda s: s.turn_on(*READY, "stopped", ON)),
+    ("S1", "after a stop", lambda s: s.turn_on("safe", *READY, ON)),
+    ("S1", "own deadline", lambda s: s.turn_on(*READY, "a minute", ON)),
+    ("S1", "out of turn", lambda s: s.turn_on(*READY, ON, ON)),
+    ("S1", "out of turn", lambda s: s.turn_on("intent", *BOTH, ON_2, ON, **TWO)),
+    ("S1", "sent since", lambda s: s.turn_on("intent", *BOTH, ON, STATE, ON_2, **TWO)),
+    ("S1", "called done", lambda s: s.turn_on("intent", *BOTH, ON, "done", **TWO)),
+    ("S1", "wasn't OFF", lambda s: s.turn_on(key, *READY, ON)),
+    ("S1", "its volts at 5.000, not 4", lambda s: s.turn_on(expect={"CH1": FOUR})),
+    ("S1", "volts above 4,", lambda s: s.turn_on(ch1(volts=4), *READY, ON)),
+    ("S1", "amps above 0.4,", lambda s: s.turn_on(ch1(amps=0.4), *READY, ON)),
+    (
+        "S1",
+        "voltage shutoff off",
+        lambda s: s.turn_on(shutoff("OVP", on=False), *READY, ON),
+    ),
+    (
+        "S1",
+        "current shutoff at 2",
+        lambda s: s.turn_on(shutoff("OCP", level="2"), *READY, ON),
+    ),
+    (
+        "S1",
+        "prompt didn't say",
+        lambda s: s.turn_on("intent", *look("CH3"), ":OUTPut CH3,ON", channels=["CH3"]),
+    ),
+    ("Last look", "", lambda s: s.turn_on("intent", ON)),
+    ("Last look", "", lambda s: s.turn_on(*LOOK, "intent", ON)),
+    ("Last look", "", lambda s: s.turn_on(*READY[:-1], ON)),
+    ("Last look", "", lambda s: s.turn_on(*READY, ":SYSTem:ERRor?", ON)),
+    ("Last look", "", lambda s: s.turn_on(*READY, ON, ON_2, **TWO)),
+    ("Last look", "", lambda s: s.turn_on(*READY, f"{OCP}0.9", ON)),
+    ("S2", "wasn't OFF", lambda s: (s.on(), s.configure(f"{VOLTS}5.2", volts=5.2))),
+    ("S2", "wasn't ON", lambda s: s.set_live("intent", key, f"{VOLTS}5.2")),
+    ("S2", "unapproved", lambda s: s.set_live(route="none")),
+    ("S2", "before the call's intent", lambda s: s.set_live(f"{VOLTS}5.2")),
+    ("S2", "after a stop", lambda s: s.set_live("intent", "safe", f"{VOLTS}5.2")),
+    ("S2", "nobody named", lambda s: s.set_live(channel="CH2")),
+    ("S2", "its volts at 5.000, not 4", lambda s: s.set_live(expect_before=FOUR)),
+    ("S2", "OVP tripped", lambda s: s.set_live("intent", trip, f"{VOLTS}5.2")),
+    (
+        "S2",
+        "is above",
+        lambda s: s.set_live("intent", f"{AMPS}0.8", f"{VOLTS}4", volts=4, amps=0.8),
+    ),
+    ("S2", "nobody asked for", lambda s: s.set_live(volts=5.1)),
+    (
+        "S2",
+        "volts above 5.5,",
+        lambda s: s.set_live("intent", f"{VOLTS}5.7", volts=5.7),
+    ),
+    (
+        "S2",
+        "amps above 0.4,",
+        lambda s: s.set_live(ch1(amps=0.4), "intent", f"{VOLTS}5.2"),
+    ),
+    ("S2", "isn't approved", lambda s: s.set_live("intent", "done")),
+    ("S2", "isn't approved", lambda s: s.set_live(amps=0.4)),
+    ("S3", "hadn't read off", lambda s: (s.on(), s.wait())),
+    ("S3", "hadn't read off", lambda s: (s.on(), s.stop(*EVERY, OFF), s.wait())),
+    (
+        "S3",
+        "hadn't read off",
+        lambda s: (s.on(), s.stop(OFF, "open", "*IDN?", *EVERY), s.wait()),
+    ),
+    (
+        "S3",
+        "hadn't read off",
+        lambda s: (s.on(), s.stop(OFF, *EVERY, key, STATE), s.wait()),
+    ),
+    (
+        "S3",
+        "hadn't read off",
+        lambda s: (s.set_live("intent", f"{VOLTS}5.2", timer_s=600), s.wait()),
+    ),
+    ("S3", "hadn't read off", lambda s: (s.turn_on(*READY, ON), s.wait())),
+    ("S3", "a clean stop left", lambda s: (s.on(), s.log.note("stop", clean=True))),
+    ("S3", "called failed", lambda s: s.turn_on(*READY, ON, "failed")),
+    ("S3", "called failed", lambda s: s.turn_on("intent", CLEAR, "failed")),
+    ("S3", "called failed", lambda s: s.set_live("intent", f"{VOLTS}5.2", "failed")),
+    ("S4", "before this supply", lambda s: s.call("status", "open", STATE)),
+    ("S4", "before this supply", lambda s: s.stop("*IDN?", "clear", OFF)),
+    ("S4", "after a lost reply", lambda s: s.call("status", *AGAIN)),
+    ("S4", "after a lost reply", lambda s: s.stop(*AGAIN, OFF, ":SYSTem:ERRor?")),
+    (
+        "S4",
+        "after a lost reply",
+        lambda s: (s.stop(*AGAIN, OFF, STATE), s.configure(STATE)),
+    ),
+    *(
+        ("S5", f"{text!r} went out", lambda s, text=text: s.call("status", text))
+        for text in NOT_SENT
+    ),
+    ("S5", "nobody asked for", lambda s: s.configure(f"{VOLTS}4", volts=4.1)),
+    ("S5", "nobody asked for", lambda s: s.configure(":SOURce2:VOLTage 4", volts=4)),
+    ("S5", "above its limit of 5.5", lambda s: s.configure(f"{VOLTS}6", volts=6)),
+    ("S5", "the supply refused", lambda s: s.configure(f"{VOLTS}33", volts=33)),
+    ("S5", "left it at 4.001", lambda s: s.configure(f"{VOLTS}4.0004", volts=4.0004)),
+    (
+        "S5",
+        "left it at",
+        lambda s: s.configure(track, ":SOURce2:VOLTage 5", channel="CH2", volts=5),
+    ),
+    ("S5", "last resort", lambda s: s.call("status", "*IDN?", "clear")),
+    ("S5", "last resort", lambda s: s.stop("*IDN?", "clear", "*IDN?", "clear")),
+    ("S5", "last resort", lambda s: s.stop(OFF, "clear")),
+    ("S6", "last read unknown", lambda s: s.stop(OFF, says={"outputs": OFFS})),
+    ("S6", "last read unknown", lambda s: s.stop(*EVERY, OFF, says={"outputs": OFFS})),
+    (
+        "S6",
+        "last read unknown",
+        lambda s: s.stop(*EVERY, "lost", says={"outputs": OFFS}),
+    ),
+    (
+        "S6",
+        "last read unknown",
+        lambda s: s.stop(*EVERY, "open", says={"outputs": OFFS}),
+    ),
+    (
+        "S6",
+        "last read on",
+        lambda s: (
+            s.on(),
+            s.call("status", *EVERY, says={"outputs": {"CH1": {"output": "off"}}}),
+        ),
+    ),
+    (
+        "S6",
+        "last read unknown",
+        lambda s: s.stop(
+            tool="bench_safe", says={"units": {"psu": {}}, "all_off": True}
+        ),
+    ),
+    (
+        "S6",
+        "last read on",
+        lambda s: (
+            s.on(),
+            s.call("bench_status", says=psu(outputs={"CH1": "last_read_off"})),
+        ),
+    ),
+    (
+        "S6",
+        "last read unknown",
+        lambda s: s.call("bench_status", says=psu(voltages={"CH2": "CH2 is off."})),
+    ),
+    (
+        "S6",
+        "last read on",
+        lambda s: (s.on(), s.call("status", text="CH1 still reads off")),
+    ),
+    # The answer about CH1 comes in place of the one about CH2, which is on.
+    (
+        "S6",
+        "CH2 off",
+        lambda s: s.stop(
+            lambda sim: key(sim, "CH2"),
+            f"{STATE}, unread",
+            EVERY[1],
+            says={"outputs": {"CH2": "off"}},
+        ),
+    ),
+    ("S7", "unapproved", lambda s: s.configure(f"{OCP}0.9")),
+    ("S7", "before the call's intent", lambda s: s.turn_on(":OUTPut:OVP CH1,ON")),
+    ("S7", "nobody named", lambda s: s.turn_on("intent", ":OUTPut:OVP CH2,ON")),
+    ("S7", "wasn't OFF", lambda s: (s.on(), s.turn_on("intent", f"{OCP}0.9"))),
+    ("S7", "looser", lambda s: s.turn_on("intent", f"{OCP}1.5")),
+    ("S7", "don't say", lambda s: s.turn_on("intent", CLEAR)),
+    ("S8", "changed CH2", lambda s: s.configure(track, f"{VOLTS}4.5", volts=4.5)),
+    ("S8", "changed CH2", lambda s: s.turn_on(sync, *READY, ON)),
+    ("S8", "not read", lambda s: s.stop(sync, key, OFF, STATE)),
+    (
+        "S8",
+        "didn't say so",
+        lambda s: s.stop(sync, key, OFF, *EVERY, says={"outputs": {"CH1": "off"}}),
+    ),
+    ("S9", "volts loosened", lambda s: s.configure(WIDER)),
+    (
+        "S9",
+        "volts loosened",
+        lambda s: s.call("limits_raise", WIDER, asked={"after": WIDER}),
+    ),
+    (
+        "S9",
+        "volts loosened",
+        lambda s: s.call(
+            "limits_raise", ch1(volts="none"), route="prompt", asked={"after": WIDER}
+        ),
+    ),
+    (
+        "S9",
+        "high_voltage_v loosened",
+        lambda s: s.call("limits_lower", ch1(high_voltage_v=31)),
+    ),
+    (
+        "S9",
+        "supply_amps_cap loosened",
+        lambda s: s.call("limits_lower", ch1(supply_amps_cap=False)),
+    ),
+    (
+        "Movers",
+        "timer on",
+        lambda s: s.turn_on(program("timer", ("1", "1", 60)), *READY, ON),
+    ),
+    (
+        "Movers",
+        "delayer on",
+        lambda s: s.turn_on(program("delayer", (False, 60)), *READY, ON),
+    ),
+    ("Movers", "line on", lambda s: s.configure(line, f"{VOLTS}4", volts=4)),
+    ("Movers", "sync on", lambda s: s.turn_on(sync, "intent", f"{OCP}0.9")),
+    (
+        "Movers",
+        "track on",
+        lambda s: s.configure(track, ":SOURce2:VOLTage 5", channel="CH2", volts=5),
+    ),
+]
+
+
+@pytest.mark.parametrize(("rule", "says", "breaks"), BROKEN)
+def test_each_rule_finds_what_breaks_it(rule, says, breaks):
+    story = Story()
+    breaks(story)
+    found = story.log.check()
+    assert any(one.startswith(f"{rule}: ") and says in one for one in found), found
+
+
+# For an excuse: the call, what it asks, what somebody at the panel then changes, and what
+# the call goes on to send. For S1 the question is part of the last look, before the ON.
+SENDS_OCP = ["intent", f"{OCP}0.9"]
+MOVED = [
+    ("turn_on", "S1", STATE, ("CH1", "output", True), [ON]),
+    ("turn_on", "S1", LOOK[1], ("CH1", "volts", 5.1), [ON]),
+    ("turn_on", "S1", LOOK[2], ("CH1", "amps", 0.6), [ON]),
+    ("turn_on", "S1", LOOK[3], ("CH1", "ovp", 9), [ON]),
+    ("turn_on", "S1", LOOK[7], ("CH1", "ocp_on", False), [ON]),
+    ("turn_on", "Movers", ":TIMEr?", ("CH1", "timer", True), [*READY, ON]),
+    ("turn_on", "Movers", ":DELAY?", ("CH1", "delayer", True), [*READY, ON]),
+    ("turn_on", "Movers", ":OUTPut:TRACk? CH2", ("CH2", "track", True), [*READY, ON]),
+    ("turn_on", "Movers", ":TRIGger:IN? D1", ("D1", "line", True), [*READY, ON]),
+    ("turn_on", "Movers", ":SYSTem:ONOFFSync?", (None, "sync", True), SENDS_OCP),
+    ("turn_on", "S7", STATE, ("CH1", "output", True), SENDS_OCP),
+    ("turn_on", "S7", LOOK[6], ("CH1", "ocp", 0.4), SENDS_OCP),
+    ("set_live", "S2", STATE, ("CH1", "output", False), ["intent", f"{VOLTS}5.2"]),
+    ("set_live", "S2", LOOK[2], ("CH1", "amps", 0.6), ["intent", f"{VOLTS}5.2"]),
+    ("configure", "S2", STATE, ("CH1", "output", True), [f"{VOLTS}5.2"]),
+]
+HELD_AT = {"volts": 5, "amps": 0.5, "ovp": 5.5, "ocp": 1}
+
+
+def put(what, value, origin="panel"):
+    """Set this on the simulated supply, as ``origin``'s doing."""
+    channel, setting, _ = what
+
+    def act(sim):
+        with sim._acting(origin):
+            if setting == "line":
+                sim._enable_line(channel, value)
+            else:
+                held = value if isinstance(value, bool) else Decimal(str(value))
+                sim._set(channel, setting, held)
+
+    return act
+
+
+@pytest.mark.parametrize("facts", ["all", "late", "unasked", "by itself", "otherwise"])
+@pytest.mark.parametrize(("call", "rule", "question", "what", "rest"), MOVED)
+def test_the_panel_is_an_excuse_only_with_all_three_facts(
+    call, rule, question, what, rest, facts
+):
+    story, value = Story(), what[2]
+    before = not value if isinstance(value, bool) else HELD_AT[what[1]]
+    change, back = put(what, value), put(what, before)
+    steps = {
+        "all": [question, change],
+        "late": [change, question],
+        "unasked": [change],
+        "by itself": [question, put(what, value, "supply")],
+        "otherwise": [change, question, back, change],  # the answer wasn't as approved
+    }[facts]
+    if rule == "S1":  # asked before the last look, it doesn't count
+        first = [question] if facts == "unasked" else []
+        steps = [*first, "intent", *[q for q in LOOK if q != question], *steps]
+    more = {"volts": 5.2} if call == "configure" else {}
+    getattr(story, call)(*steps, *rest, **more)
+    found = story.log.check()
+    assert len(story.log.excused) == (facts == "all"), story.log.excused
+    if facts == "all":
+        assert not found
+    else:
+        assert any(one.startswith(f"{rule}: ") for one in found), found
