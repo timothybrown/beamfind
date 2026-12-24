@@ -16,6 +16,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.transports.base import ReplyKind
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 
@@ -181,15 +182,17 @@ def test_the_simulated_supply_takes_every_command(catalog, profile, a):
         assert render(parsed.form, parsed.args) == text
         assert catalog.unverified(parsed.form, text, profile, manual=True) is None
         port.write(text.encode("ascii") + b"\n")
+        return parsed.form
 
     for wire, (_, arguments) in SETS.items():
         for text in filled(f"{wire} {arguments}".rstrip(), profile):
             send(text)
             assert not sim.errors, text
     for text, (_, reply) in queries(profile).items():
-        send(text)
-        answer = port.read(256).decode("ascii").removesuffix("\n")
-        assert re.fullmatch(reply, answer), (text, answer)
+        form = send(text)
+        assert form.reply is ReplyKind.LINE and form.deadline_s > sim.reply_delay_s
+        answer = port.read(form.max_bytes).decode("ascii")
+        assert re.fullmatch(f"({reply})\n", answer), (text, answer)
 
 
 def test_the_clear_that_turns_the_output_on_is_refused_in_every_spelling(catalog):
@@ -237,6 +240,9 @@ def test_no_direct_command_changes_the_supply(catalog):
                 check_form(tool, catalog, parse(catalog, text), "psu")
             assert "psu_" in str(why.value)  # the tool that does it
     assert internal == SETS.keys()
+    # Whoever sends the switch may want it off, so the ways to do that come first.
+    why = catalog.entry("output.state").set.internal
+    assert re.search("<unit>_output_off.*bench_safe.*<unit>_output_on", why)
 
 
 def test_a_channel_is_always_named_and_is_the_models_own(catalog):

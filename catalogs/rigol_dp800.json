@@ -49,7 +49,7 @@
       "header": ":SYSTem:ERRor?",
       "page": "2-118",
       "group": ":SYSTem Commands",
-      "description": "Takes the next error off the queue: its number and its text.",
+      "description": "Reads a number and a text from the error queue, and takes errors off it. The guide leaves open whether that is one or all of them.",
       "pattern": "SYSTem:ERRor",
       "query": {
         "wire": ":SYSTem:ERRor?",
@@ -57,7 +57,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "reading an error removes it, so only Beamfind reads them: use <unit>_status",
+        "internal": "reading takes errors off the queue, so only Beamfind reads them: use <unit>_status",
         "manual_by_profile": {
           "dp832": {":SYSTem:ERRor?": "DP800 PG p. 2-118"},
           "dp822": {":SYSTem:ERRor?": "DP800 PG p. 2-118"},
@@ -70,7 +70,7 @@
       "header": ":OUTPut[:STATe]",
       "page": "2-63",
       "group": ":OUTPut Commands",
-      "description": "One channel's output switch, ON or OFF.",
+      "description": "One channel's output switch, ON or OFF. With on/off sync, the partner can switch too (p. 2-122). With the channel's timer on, the output comes up at the timer's levels (p. 2-133). A trigger output can be set to react to the switch (p. 2-151).",
       "pattern": "OUTPut[:STATe]",
       "set": {
         "wire": ":OUTPut",
@@ -79,7 +79,7 @@
           {"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]},
           {"name": "state", "type": "bool"}
         ],
-        "internal": "use <unit>_output_on or <unit>_output_off",
+        "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn on, use <unit>_output_on",
         "manual_by_profile": {
           "dp832": {":OUTPut": "DP800 PG p. 2-63"},
           "dp822": {":OUTPut": "DP800 PG p. 2-63"},
@@ -109,7 +109,7 @@
       "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
       "page": "2-90",
       "group": ":SOURce Commands",
-      "description": "One channel's voltage setpoint in volts. Write the channel's number after SOURce. No model here takes more than 63 V on any channel (p. 2-8).",
+      "description": "One channel's voltage setpoint in volts. Write the channel's number after SOURce. No model here takes more than 63 V on any channel (p. 2-8). With tracking on, the partner's setpoint changes too (p. 2-66). The guide has a DP832's CH3 go down to -5.3 V (p. 2-8) but gives it a positive trip level (p. 2-52). Only positive volts are taken here.",
       "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
       "infixes": {"n": [1, 3]},
       "set": {
@@ -348,13 +348,13 @@
       "header": ":OUTPut:OVP:CLEAR",
       "page": "2-59",
       "group": ":OUTPut Commands",
-      "description": "Clears one channel's over-voltage trip without turning the output on. CLEAR has no short form here.",
+      "description": "Clears what :OUTPut:OVP:QUES? answers for one channel, and doesn't turn the output on. The guide leaves open whether the output can come on again afterwards. CLEAR has no short form here.",
       "pattern": "OUTPut:OVP:CLEAR",
       "set": {
         "wire": ":OUTPut:OVP:CLEAR",
         "effect": "ENERGIZE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
-        "internal": "a cleared trip lets the output come on again: use <unit>_output_on",
+        "internal": "use <unit>_output_on, which clears a trip before it turns an output on",
         "manual_by_profile": {
           "dp832": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
           "dp822": {":OUTPut:OVP:CLEAR": "DP800 PG p. 2-59"},
@@ -483,13 +483,13 @@
       "header": ":OUTPut:OCP:CLEAR",
       "page": "2-55",
       "group": ":OUTPut Commands",
-      "description": "Clears one channel's over-current trip without turning the output on. CLEAR has no short form here.",
+      "description": "Clears what :OUTPut:OCP:QUES? answers for one channel, and doesn't turn the output on. The guide leaves open whether the output can come on again afterwards. CLEAR has no short form here.",
       "pattern": "OUTPut:OCP:CLEAR",
       "set": {
         "wire": ":OUTPut:OCP:CLEAR",
         "effect": "ENERGIZE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
-        "internal": "a cleared trip lets the output come on again: use <unit>_output_on",
+        "internal": "use <unit>_output_on, which clears a trip before it turns an output on",
         "manual_by_profile": {
           "dp832": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
           "dp822": {":OUTPut:OCP:CLEAR": "DP800 PG p. 2-55"},
@@ -732,7 +732,7 @@
       "header": ":SYSTem:POWEron",
       "page": "2-123",
       "group": ":SYSTem Commands",
-      "description": "What the supply starts up with: its defaults or its last settings.",
+      "description": "What the supply starts up with: its defaults, or with LAST its last settings. LAST doesn't bring the outputs back on.",
       "pattern": "SYSTem:POWEron",
       "query": {
         "wire": ":SYSTem:POWEron?",
@@ -752,7 +752,7 @@
       "header": ":SYSTem:LOCal",
       "page": "2-121",
       "group": ":SYSTem Commands",
-      "description": "Gives the panel back its keys.",
+      "description": "Ends remote control, so the panel's keys work again unless they are locked. A display that was switched off comes on again (p. 2-20).",
       "pattern": "SYSTem:LOCal",
       "set": {
         "wire": ":SYSTem:LOCal",
@@ -913,7 +913,7 @@
       "description": "Sets off a trigger that is waiting for the bus.",
       "pattern": "*TRG",
       "set": {"wire": "*TRG", "effect": "ENERGIZE"},
-      "refused": "never sent because a trigger changes outputs by itself. Use <unit>_configure or <unit>_set_live"
+      "refused": "never sent because it sets off a trigger, which changes the channels' levels. To set levels, use <unit>_configure or <unit>_set_live"
     },
     {
       "id": "initiate",
@@ -923,7 +923,7 @@
       "description": "Makes the trigger system ready, or sets it off at once. IMMediate stands only in the syntax on p. 2-30.",
       "pattern": "INITiate[:IMMediate]",
       "set": {"wire": ":INITiate", "effect": "ENERGIZE"},
-      "refused": "never sent because a trigger changes outputs by itself. Use <unit>_configure or <unit>_set_live"
+      "refused": "never sent because it can set off a trigger, which changes the channels' levels. To set levels, use <unit>_configure or <unit>_set_live"
     },
     {
       "id": "trigger.in.immediate",
@@ -933,7 +933,7 @@
       "description": "Does the same as INITiate.",
       "pattern": "TRIGger:IN:IMMEdiate",
       "set": {"wire": ":TRIGger:IN:IMMEdiate", "effect": "ENERGIZE"},
-      "refused": "never sent because a trigger changes outputs by itself. Use <unit>_configure or <unit>_set_live"
+      "refused": "never sent because it can set off a trigger, which changes the channels' levels. To set levels, use <unit>_configure or <unit>_set_live"
     },
     {
       "id": "trigger.in.source_type",
@@ -1085,7 +1085,7 @@
       "description": "Puts back the factory settings and empties the error queue.",
       "pattern": "*RST",
       "set": {"wire": "*RST", "effect": "ENERGIZE"},
-      "refused": "never sent because it changes setpoints and trips in one step. Use <unit>_configure"
+      "refused": "never sent because it puts back the factory settings, trips included. To set levels, use <unit>_configure"
     },
     {
       "id": "common.rcl",
@@ -1095,7 +1095,7 @@
       "description": "Loads a state saved in the supply.",
       "pattern": "*RCL",
       "set": {"wire": "*RCL", "effect": "ENERGIZE"},
-      "refused": "never sent because it changes setpoints and trips in one step. Use <unit>_configure"
+      "refused": "never sent because a saved state replaces the present settings. To set levels, use <unit>_configure"
     },
     {
       "id": "memory.load",
@@ -1105,7 +1105,7 @@
       "description": "Loads a saved state, timer list or delayer list.",
       "pattern": "MEMory[:STATe]:LOAD",
       "set": {"wire": ":MEMory:LOAD", "effect": "ENERGIZE"},
-      "refused": "never sent because it changes setpoints and trips in one step. Use <unit>_configure"
+      "refused": "never sent because the file can replace the settings, or the groups that the timer or the delayer runs. To set levels, use <unit>_configure"
     },
     {
       "id": "mass.load",
@@ -1115,7 +1115,7 @@
       "description": "Loads a file from a USB drive.",
       "pattern": "MMEMory:LOAD",
       "set": {"wire": ":MMEMory:LOAD", "effect": "ENERGIZE"},
-      "refused": "never sent because it changes setpoints and trips in one step. Use <unit>_configure"
+      "refused": "never sent because the file can replace the settings, or the groups that the timer or the delayer runs. To set levels, use <unit>_configure"
     },
     {
       "id": "recall.local",
@@ -1125,7 +1125,7 @@
       "description": "Loads a state saved in the supply.",
       "pattern": "RECAll:LOCal",
       "set": {"wire": ":RECAll:LOCal", "effect": "ENERGIZE"},
-      "refused": "never sent because it changes setpoints and trips in one step. Use <unit>_configure"
+      "refused": "never sent because a saved state replaces the present settings. To set levels, use <unit>_configure"
     },
     {
       "id": "recall.external",
@@ -1135,7 +1135,7 @@
       "description": "Loads a state from a USB drive.",
       "pattern": "RECAll:EXTErnal",
       "set": {"wire": ":RECAll:EXTErnal", "effect": "ENERGIZE"},
-      "refused": "never sent because it changes setpoints and trips in one step. Use <unit>_configure"
+      "refused": "never sent because a saved state replaces the present settings. To set levels, use <unit>_configure"
     },
     {
       "id": "preset.apply",
@@ -1145,7 +1145,7 @@
       "description": "Loads the defaults or a preset, as the panel's Preset key does.",
       "pattern": "PRESet[:APPLy]",
       "set": {"wire": ":PRESet", "effect": "ENERGIZE"},
-      "refused": "never sent because it changes setpoints and trips in one step. Use <unit>_configure"
+      "refused": "never sent because a preset replaces levels and trips at once. To set levels, use <unit>_configure"
     },
     {
       "id": "preset.key",
@@ -1165,7 +1165,7 @@
       "description": "Selects a channel and sets its voltage and current.",
       "pattern": "APPLy",
       "set": {"wire": ":APPLy", "effect": "ENERGIZE"},
-      "refused": "never sent because it also selects the channel. Use <unit>_configure or <unit>_set_live"
+      "refused": "never sent because it can change the selected channel or depend on it. To set levels, use <unit>_configure or <unit>_set_live"
     },
     {
       "id": "instrument.sele",
@@ -1175,7 +1175,7 @@
       "description": "Selects a channel by name. The guide has it in two spellings on one page.",
       "pattern": "INSTrument[:SELEct]",
       "set": {"wire": ":INSTrument:SELEct", "effect": "CONFIGURE"},
-      "refused": "never sent because Beamfind names the channel in each command. Use INSTrument:NSELect? to read the selected one"
+      "refused": "never sent because Beamfind selects a channel only by number, to read its timer and delayer. INSTrument:NSELect? reads which one is selected"
     },
     {
       "id": "instrument.sel",
@@ -1184,7 +1184,7 @@
       "group": ":INSTrument Commands",
       "description": "Selects a channel by name. The other spelling of the same command.",
       "pattern": "INSTrument[:SELect]",
-      "refused": "never sent because Beamfind names the channel in each command. Use INSTrument:NSELect? to read the selected one"
+      "refused": "never sent because Beamfind selects a channel only by number, to read its timer and delayer. INSTrument:NSELect? reads which one is selected"
     },
     {
       "id": "system.keys",
@@ -1241,9 +1241,9 @@
       "header": "[:SOURce[<n>]]:VOLTage:RANGe",
       "page": "2-97",
       "group": ":SOURce Commands",
-      "description": "The voltage and current range of a DP811 or DP813.",
+      "description": "The voltage and current range of a DP811 or DP813. They have one channel, so the number is only ever 1.",
       "pattern": "SOURce<n>:VOLTage:RANGe",
-      "infixes": {"n": [1, 3]},
+      "infixes": {"n": [1, 1]},
       "set": {"wire": ":SOURce{n}:VOLTage:RANGe", "effect": "ENERGIZE"},
       "refused": "never sent because only the single-channel models have ranges, and this driver runs none of them"
     },
@@ -1252,7 +1252,7 @@
       "header": "[:SOURce[<n>]]:VOLTage:RANGe",
       "page": "2-97",
       "group": ":SOURce Commands",
-      "description": "The voltage and current range of a DP811 or DP813. Without a number it acts on the selected channel.",
+      "description": "The voltage and current range of a DP811 or DP813. They have one channel, so the number is only ever 1. It may be left out.",
       "pattern": "[SOURce:]VOLTage:RANGe",
       "set": {"wire": ":VOLTage:RANGe", "effect": "ENERGIZE"},
       "refused": "never sent because only the single-channel models have ranges, and this driver runs none of them"
