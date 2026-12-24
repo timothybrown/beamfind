@@ -57,8 +57,9 @@ class SupplyHooks(ABC):
         return {}
 
     @abstractmethod
-    def read_errors(self, ctx: SequenceContext) -> list[str]:
-        """Empty the supply's error list, and return what was in it."""
+    def read_error(self, ctx: SequenceContext) -> str | None:
+        """Take the next error from the supply's list. None if there is none, or if the
+        answer can't be read."""
 
     @abstractmethod
     def release_panel(self, ctx: SequenceContext) -> None:

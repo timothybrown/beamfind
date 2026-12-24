@@ -111,6 +111,9 @@ ADAPTER = Adapter(
             False,
         ),
     ),
+    ends_on=lambda sim: sim.panel_set_program(
+        "CH1", "delayer", True, [(False, 1)], end="ON"
+    ),
     slow=":TIMEr?",
     late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
     not_asked="A trigger input couldn't be read",
@@ -211,6 +214,11 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
                 return lambda reply: (behind.append(reply), behind.pop(0))[1]
 
         r.tap.rewrite = shifted
+        if recovers_by != "nothing":  # a second try says nothing of the first one's
+            r.on("CH2")
+            assert "after this turn-off" not in (await r.stop()).text
+            assert not (await r.call("psu_status")).error
+            behind.append(b"5.00\n")
         await stops_tell_the_truth()
         r.tap.rewrite = None
         await r.stop()

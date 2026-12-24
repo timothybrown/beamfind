@@ -6,7 +6,7 @@ covers every output or leaves the others unknown, and off is only what read off.
 
 import time
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from decimal import Decimal
 from typing import ClassVar
 
@@ -55,13 +55,10 @@ from beamfind.workers import Health, SequenceContext, TurnOffFirst, UnitState
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
 TURN_OFF_S = 30.0
+ERRORS_MAX = 25  # the most that a call takes from a supply's list
 # What to say of something that can move an output by itself, by how it read.
 MOVES = {"on": "is on", "unknown": "couldn't be read"}
-_TURNS_ON = "can turn an output on again by itself. Stop it at the panel or switch the supply off."
-TURNS_ON = {
-    "on": f"is on and {_TURNS_ON}",
-    "unknown": f"couldn't be read. If it's on, it {_TURNS_ON}",
-}
+TURNS_ON = {"on": "is on and", "unknown": "couldn't be read. If it's on, it"}
 
 
 def _lines(found: Mapping[str, OutputState], words: Mapping[str, str]) -> list[str]:
@@ -87,8 +84,8 @@ class SupplyDriver(SupplyHooks, Driver):
     _set_up: int | None = None
     # The first reply of the wrong form in this sequence, in words (``misread``).
     _odd: str | None = None
-    # Whether a stop's last reads began and never all came. If one of them can't be
-    # answered, asking again would cost every later stop its link.
+    # Whether what a stop could do without (``_look_further``) began and never all came,
+    # or got an odd answer. A write or a full status that reads it all clears this.
     _unanswered = False
 
     @classmethod
@@ -204,18 +201,17 @@ class SupplyDriver(SupplyHooks, Driver):
     ) -> list[str]:
         """Before a write, everything that can change an output by itself must be off:
         with tracking, a setting for one output also goes to another."""
+        self._odd = None
         if turning_off:
             return []
-        self._odd = None
         with ctx.optional_io([]):
-            errors = self.read_errors(ctx)
+            errors = self.collect_errors(ctx)
             moving = _lines(self.movers(ctx), MOVES)
         if self._odd is None:
             self._unanswered = False
         if moving:
             raise ToolError(
-                f"Nothing was changed. {'. '.join(moving)}, so an output could change by"
-                " itself.",
+                f"Nothing was changed, as an output could move. {'. '.join(moving)}.",
                 unit=self.unit.name,
                 next_step=f"Press {self.local_key} first if it's in remote, then turn"
                 " that off at the panel.",
@@ -223,20 +219,19 @@ class SupplyDriver(SupplyHooks, Driver):
         return [f"In the error list before this call: {text}" for text in errors]
 
     def end_write(self, ctx: SequenceContext) -> None:
-        """Read the errors within the sequence, so that a link lost here leaves no
-        reading of off beside it. Before a turn-off that waits, nothing is asked."""
-        stopping = ctx.authority.route == "safe"
-        try:
-            with nullcontext() if stopping else ctx.optional_io([]):
-                errors = self.read_errors(ctx)
-        except TurnOffFirst:
-            errors = []
-        for text in errors:
-            ctx.note(text)
+        """Read the errors, but before a turn-off that waits, or after a turn-off, ask
+        nothing: a stop ends with its outputs."""
+        if ctx.authority.route != "safe":
+            with suppress(TurnOffFirst), ctx.optional_io([]):
+                for text in [*self.collect_errors(ctx), *self._doubt()]:
+                    ctx.note(text)
         ctx.skip_error_collection()
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
-        return self.read_errors(ctx)
+        found = []
+        while len(found) < ERRORS_MAX and (error := self.read_error(ctx)) is not None:
+            found.append(error)
+        return found
 
     # What the outputs read
 
@@ -245,9 +240,8 @@ class SupplyDriver(SupplyHooks, Driver):
 
     def _doubt(self) -> list[str]:
         """What to say of values that stand, though a reply had the wrong form."""
-        if self._odd is None:
-            return []
-        return [f"{self._odd}. Values read after it may belong to another question."]
+        text = f"{self._odd}. Values read after it may belong to another question."
+        return [] if self._odd is None else [text]
 
     def _record(
         self,
@@ -255,8 +249,7 @@ class SupplyDriver(SupplyHooks, Driver):
         readings: Mapping[str, OutputState],
         voltages: Mapping[str, str] | None = None,
     ) -> None:
-        """Store fresh readings, with every other output unknown, and what to say of
-        the voltage on those that are off."""
+        """Store fresh readings, and what to say of the voltage on those that are off."""
         output_readings.store(
             ctx.unit, self.unit.limits, readings, None, time.time(), whole=True
         )
@@ -264,8 +257,7 @@ class SupplyDriver(SupplyHooks, Driver):
             ctx.unit.snapshot = {**ctx.unit.snapshot, "voltage_lines": dict(voltages)}
 
     def _withdraw(self, ctx: SequenceContext) -> None:
-        """What the outputs read no longer holds. Each is named, or an earlier off would
-        still count once the link is lost."""
+        """Take back what they read, by name, or an off would count if the link goes."""
         self._record(ctx, dict.fromkeys(self.unit.limits, "unknown"))
 
     def _read_one(self, ctx: SequenceContext, output: str) -> OutputState:
@@ -343,7 +335,9 @@ class SupplyDriver(SupplyHooks, Driver):
                 if full:
                     movers = _lines(self.movers(ctx), MOVES)
                     setup = self.connected(ctx).setup
-                errors = self.read_errors(ctx)
+                errors = self.collect_errors(ctx)
+                if full and self._odd is None:
+                    self._unanswered = False
         except TurnOffFirst:
             raise self._gave_way("status") from None
         finally:
@@ -479,77 +473,86 @@ class SupplyDriver(SupplyHooks, Driver):
 
     def _turn_off(self, ctx: SequenceContext, named: list[str]) -> SafeReport:
         """Every turn-off, bench_safe's too. The OFFs go out before anything is asked,
-        and off is only what reads off after the last of them."""
+        and the last reading of the outputs, after everything else, is the verdict."""
         everything = list(self.unit.limits)
         notes: list[str] = []
-        reads_on = not (ctx.set_aside or self._unanswered)
-        self._odd = None
         with self.write_sequence(ctx, turning_off=True):
-            self._withdraw(ctx)
-            self.send_off(ctx, named)
-            readings = self._read_outputs(ctx)
+            readings = self._send_off(ctx, named)
             if left := [output for output in named if readings[output] != "off"]:
                 # One output can hold another on.
-                self._withdraw(ctx)
-                self.send_off(ctx, everything)
-                readings = self._read_outputs(ctx)
                 others = [output for output in everything if output not in named]
                 notes.append(
                     f"{listed(left)} didn't read off after the first OFF, so every"
                     f" output got another{f', {listed(others)} too' if others else ''}."
                 )
-            if self._odd is None and not (
-                reads_on and self._read_on(ctx, readings, notes)
-            ):
+                readings = self._send_off(ctx, everything)
+            were_off = [output for output, live in readings.items() if live == "off"]
+            voltages = self._look_further(ctx, readings, notes)
+            if back := [output for output in were_off if readings[output] == "on"]:
                 notes.append(
-                    "This stop didn't read the voltage left on the outputs, nor what"
-                    " could turn one on again by itself."
+                    f"{listed(back)} came on again after its OFF, so every output got"
+                    " one more."
                 )
+                readings, voltages = self._send_off(ctx, everything), {}
         if self._odd is not None:
             # The link may be a reply behind. The worker opens it again for one more try.
-            readings = dict.fromkeys(everything, "unknown")
-            self._withdraw(ctx)
+            readings, voltages = dict.fromkeys(everything, "unknown"), {}
             notes = [f"{self._odd}, so none of its answers counts."]
             with suppress(AmbiguousIO):
                 ctx.poison(self._odd)
         elif all(live == "off" for live in readings.values()):
             ctx.unit.off_verified = True
+        self._record(ctx, readings, voltages)
         if self._in_remote() in ctx.unit.notices:
             notes.append(self._in_remote())
         return SafeReport(
             unit=self.unit.name,
             outputs=readings,
-            details={o: f"reads {live} after its OFF" for o, live in readings.items()},
+            details={o: f"reads {live} after the stop" for o, live in readings.items()},
             cannot_switch=list(self.fixed_outputs().values()),
-            notes=notes,
+            notes=[*notes, *voltages.values()],
         )
 
-    def _read_on(
-        self,
-        ctx: SequenceContext,
-        readings: Mapping[str, OutputState],
-        notes: list[str],
-    ) -> bool:
-        """What a stop could do without: the voltage left on its outputs, and what can
-        turn one on again. Returns whether it was all asked."""
-        self._unanswered = True  # until every reply has come
-        left, again = {}, {}
-        try:
-            with ctx.optional_io([]):
+    def _send_off(
+        self, ctx: SequenceContext, outputs: list[str]
+    ) -> dict[str, OutputState]:
+        self._withdraw(ctx)
+        self.send_off(ctx, outputs)
+        return self._read_outputs(ctx)
+
+    def _look_further(
+        self, ctx: SequenceContext, readings: dict[str, OutputState], notes: list[str]
+    ) -> dict[str, str]:
+        """What a stop could do without: the voltage left on the outputs, what can turn
+        one on again, one error, and then the outputs again, into ``readings``. It gives
+        way to another stop. If it cost a stop its link or got an odd answer, the next
+        ones leave it out. Returns the lines on the voltage."""
+        voltages, seen = {}, None
+        if self._odd is None and not (ctx.set_aside or self._unanswered):
+            self._unanswered = True  # until every reply has come
+            with suppress(TurnOffFirst), ctx.optional_io([]):
                 for output in [o for o, live in readings.items() if live == "off"]:
                     volts = self.read_measured(ctx, output, False).volts
                     if line := voltage_line(output, volts, None):
-                        left[output] = line
-                if self._odd is None:
-                    again = self.restarters(ctx)
-        except TurnOffFirst:
-            self._unanswered = False
-            return False
-        self._unanswered = self._odd is not None
-        self._record(ctx, readings, left)
-        notes += left.values()
-        notes += _lines(again, TURNS_ON)
-        return True
+                        voltages[output] = line
+                again = [
+                    f"{line} can turn an output on again by itself. Stop it at the panel"
+                    " or switch the supply off."
+                    for line in _lines(self.restarters(ctx), TURNS_ON)
+                ]
+                error = self.read_error(ctx)
+                for output in readings:
+                    readings[output] = self._read_one(ctx, output)
+                seen = again if error is None else [*again, error]
+            self._unanswered = self._odd is not None
+        if seen is None:
+            notes.append(
+                "This stop didn't read the voltage left on the outputs, nor what could"
+                " turn one on again by itself."
+            )
+            return {}
+        notes += seen
+        return voltages
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
         return self._turn_off(ctx, list(self.unit.limits))
@@ -569,7 +572,7 @@ class SupplyDriver(SupplyHooks, Driver):
             report = self._turn_off(ctx, named)
             if left := [o for o in named if report.outputs[o] != "off"]:
                 read = ", ".join(f"{o} reads {report.outputs[o]}" for o in left)
-                ctx.note(f"{read} after this turn-off. {self.stop_failed()}")
+                report.notes.append(f"{read} after this turn-off. {self.stop_failed()}")
             return report
 
         return await self.own_stop(

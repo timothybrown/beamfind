@@ -6,6 +6,7 @@ supply psu, with outputs CH1 (30 V, "none"), CH2 (12.005 V) and CH3 (5 V, 9 V), 
 they're rated for and allowed. The simulated ones start off, at 0 V."""
 
 import asyncio
+import itertools
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -55,6 +56,7 @@ class Adapter:
     # What turns CH1 on again after an OFF: its name, how to start and end it, and
     # whether CH1 is on right after the stop.
     restarts: tuple[tuple[str, Callable, Callable, bool], ...]
+    ends_on: Callable  # has CH1 come on by itself in a second, and then stay on
     slow: str  # a query in the middle of the movers' reads
     late: tuple[str, ...]  # what a stop asks after its outputs, but for the measurement
     not_asked: str  # what a stop says if it is the first on its connection
@@ -497,16 +499,27 @@ async def nothing_goes_out_before_a_stop(r):
         ("psu_status", {"full": True}, a.slow),
         ("psu_configure", configure, a.slow),
         ("psu_configure", configure, a.volts.format(n=2) + "?"),
+        ("psu_output_off", {}, fill(a.measure)),
+        ("psu_output_off", {}, a.errors),
     ):
         r.on("CH1")
         mark, asked = len(r.sent), r.stop_after(query)
         found = await r.call(tool, **arguments)
-        assert found.error and "turn-off went first" in found.text, found.text
+        stops = tool == "psu_output_off"
+        said = "This stop didn't read" if stops else "turn-off went first"
+        assert found.error is not stops and said in found.text, found.text
         r.tap.after = None
         stop = await asked[0]
         assert stop.data["outputs"] == dict.fromkeys(OUTPUTS, "off"), stop.text
         at = r.sent.index(query, mark)
         assert r.sent[at + 1 : at + 4] == r.all(a.off), (tool, r.sent[mark:])
+    # A stop that gives way after an odd answer doesn't leave the next one to ask again.
+    r.answer(fill(a.measure), "?!")
+    mark, asked = len(r.sent), r.stop_after(fill(a.measure))
+    await r.call("psu_output_off")
+    r.tap.after = None
+    assert (await asked[0]).data["outputs"] == dict.fromkeys(OUTPUTS, "off")
+    assert r.sent[mark:].count(fill(a.measure)) == 1
 
 
 @check
@@ -526,16 +539,29 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
             assert live["CH1"] == ("on" if stays_on else "off")
         release(r.sim)
         assert "again" not in (await r.stop()).text
+    for tool in ("psu_output_off", "bench_safe"):  # it comes on as the stop still reads
+        a.ends_on(r.sim)
+        found = await r.call(tool)
+        said = f"{found.text}{found.data}"
+        assert "CH1 came on again after its OFF" in said, said
+        report = found.data.get("units", {}).get("psu", found.data)
+        assert report["outputs"] == dict.fromkeys(OUTPUTS, "off"), said
+        assert not any(r.live().values())
 
 
 @check
 async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
     a = r.adapter
-    for lost in (a.measure, *a.late):
+    full = "psu_status", {"full": True}
+    configure = "psu_configure", {"output": "CH1", "volts": 1.0}
+    reads_all = itertools.cycle([full, configure])
+    for lost in (a.measure, *a.late, a.errors):
         lost = fill(lost)
-        assert not (await r.call("psu_status")).error
-        r.tap.drop = lambda text, lost=lost: text == lost
         for again in (False, True):
+            # Set the connection up, so that only the earlier loss is a reason not to ask.
+            r.tap.drop = None
+            assert not (await r.call("psu_status")).error
+            r.tap.drop = lambda text, lost=lost: text == lost
             r.on("CH1", "CH3")
             found = await r.stop()
             assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off"), found.text
@@ -543,7 +569,8 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
             assert "didn't read" in found.text
             assert (lost in found.sent) is (not again), lost
         r.tap.drop = None
-        # A write reads all that again, and then so does a stop.
-        assert not (await r.call("psu_configure", output="CH1", volts=1.0)).error
+        # A full status or a write reads all that again, and then so does a stop.
+        tool, arguments = next(reads_all)
+        assert not (await r.call(tool, **arguments)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])

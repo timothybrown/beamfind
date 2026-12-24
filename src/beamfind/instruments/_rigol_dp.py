@@ -22,7 +22,6 @@ from beamfind.workers import SequenceContext
 
 FINE: Final = "DP8-ACCURACY"  # finer steps, DP800 PG p. 2-8
 TRIGGER: Final = "DP8-TRIGGER"  # the trigger inputs and outputs, DP800 PG p. 2-142
-ERRORS_MAX: Final = 25  # more than the simulated list holds; the guide gives no size
 
 # The forms of the replies. *OPT? names what's fitted, with a 0 for each place that has
 # nothing, or gives a single 0 (DP800 PG p. 2-25). No other name is taken: a damaged one
@@ -88,8 +87,7 @@ class RigolDP800(SupplyDriver):
         " resort, since nobody has seen what one does there"
     )
 
-    # What *OPT? named on this connection, or None if that wasn't read. (An annotation
-    # here would count as overriding the class's own.)
+    # What *OPT? named on this connection, or None if that wasn't read.
     _options = None
     _connection = None
 
@@ -228,9 +226,9 @@ class RigolDP800(SupplyDriver):
 
     def _programs(self, ctx: SequenceContext, *names: str) -> dict[str, OutputState]:
         """Each output's timer or delayer. They answer only for the selected output
-        (DP800 PG pp. 2-16, 2-133), and somebody at the panel can select another. So the
-        selection is read after them, and they count only if it is still this one. The
-        one found at first is put back, unless it couldn't be read or a stop cut in."""
+        (DP800 PG pp. 2-16, 2-133), and somebody can select another at the panel, so they
+        count only if this one is still selected after them. The one found is put back,
+        unless it couldn't be read or a stop cut in."""
         found = {}
         with ctx.framing():
             selected = self._ask(ctx, "instrument.nselect", "[1-3]")
@@ -259,16 +257,9 @@ class RigolDP800(SupplyDriver):
             found[f"Trigger input {line}"] = state
         return found
 
-    def read_errors(self, ctx: SequenceContext) -> list[str]:
-        found = []
-        for _ in range(ERRORS_MAX):
-            reply = self._ask(ctx, "system.error", _ERROR)
-            if reply is None:
-                return [*found, "The supply's error list couldn't be read."]
-            if int(reply[1]) == 0:
-                break
-            found.append(reply[0])
-        return found
+    def read_error(self, ctx: SequenceContext) -> str | None:
+        found = self._ask(ctx, "system.error", _ERROR)
+        return None if found is None or int(found[1]) == 0 else found[0]
 
     # The panel
 
