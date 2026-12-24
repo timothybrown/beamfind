@@ -1102,7 +1102,10 @@ async def only_what_was_approved_goes_on(r):
             assert found.error and not r.sets(found.sent), (name, found.text)
             if late:
                 assert "sent no ON. CH1 isn't as you approved it" in found.text
-                assert ("CH1 reads on. Use" in found.text) is (name == "its key")
+                key = name == "its key"
+                assert ("CH1 reads on. Use" in found.text) is key, found.text
+                assert found.text.count("reads on") == key, found.text
+                assert (r.outcome_detail()["outputs"]["CH1"] == "on") is key
                 assert r.outcome() == "failed" and not r.timed()
             else:
                 assert said in found.text, found.text

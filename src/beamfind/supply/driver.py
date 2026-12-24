@@ -852,12 +852,12 @@ class SupplyDriver(SupplyHooks, Driver):
             for one in found:
                 self._set_shutoffs(ctx, one, cleared)
             for one in found:
-                now = [f"reads {self._read_one(ctx, one.output)}"]
+                live = self._read_one(ctx, one.output)
                 held = self._read_ready(ctx, one.output)
-                now += held.unlike(replace(one, trips=one.after))
-                if now != ["reads off"]:
-                    what = f"{one.output} isn't as you approved it. It {listed(now)}."
-                    raise ToolError(what)
+                now = held.unlike(replace(one, trips=one.after))
+                if live != "off" or now:  # what reads on is said below
+                    also = f" It {listed(now)}." if now else ""
+                    raise ToolError(f"{one.output} isn't as you approved it.{also}")
             stopped = change.stop_line(*TIMER_GONE)
             if not stopped:
                 self._withdraw(ctx)  # or an off would count if the link goes now
@@ -867,7 +867,6 @@ class SupplyDriver(SupplyHooks, Driver):
             stopped = self._why(error)
         if sent:
             return self._read_after(ctx, change, found, len(sent), stopped)
-        change.outcome("unknown" if cleared else "failed", {"reason": stopped})
         what = f"Beamfind sent no ON. {stopped}"
         if any(one.after != one.trips for one in found):
             what += " The supply's own shutoffs may be set by now."
@@ -875,6 +874,8 @@ class SupplyDriver(SupplyHooks, Driver):
         with suppress(TurnOffFirst):
             # Unknown since the commit, and bench_status would go on saying so.
             readings = {} if self._odd else self._read_outputs(ctx)
+        seen = {"reason": stopped, "outputs": readings}
+        change.outcome("unknown" if cleared else "failed", seen)
         for output in outputs:
             live = readings.get(output)
             if live == "on" or (cleared and live != "off"):
