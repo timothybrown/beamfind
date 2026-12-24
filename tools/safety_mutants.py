@@ -572,6 +572,7 @@ _HELD_TAKEOVER = (
 )
 
 # The generator's guards.
+_APPROVED = "src/beamfind/output/approved.py"
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
 _GEN_TIMER = "src/beamfind/service_timer.py"
@@ -635,10 +636,7 @@ _LOAD_STOP = (
     "            return report\n"
     "        finally:\n"
 )
-_LOAD_COMMIT = (
-    "                op_id = ctx.commit(\n"
-    "                    Effect.ENERGIZE, detail, {INPUT: envelope}, timer_s=args.timer_s\n"
-)
+_LOAD_COMMIT = "            change.commit(on.plan, detail, {INPUT: envelope})\n"
 _LOAD_COMMITTED = (
     "        if ctx.op_id is None:\n"
     '            raise Refused(f"{what} can be sent only after this call\'s commit")\n'
@@ -3599,8 +3597,8 @@ MUTANTS = (
             (
                 _LOAD_DRIVER,
                 _LOAD_COMMIT,
-                '                with self._energizing(ctx, "input"):\n'
-                "                    self.send_on(ctx)\n" + _LOAD_COMMIT,
+                '            with self._energizing(ctx, "input"):\n'
+                "                self.send_on(ctx)\n" + _LOAD_COMMIT,
             ),
             (_LOAD_DRIVER, _LOAD_COMMITTED, ""),
             (_OWON_OEL, _LOAD_FAMILY_COMMITTED, ""),
@@ -3684,13 +3682,7 @@ MUTANTS = (
         "LOAD_TIMER_UNRECORDED",
         "a load's turn-on journals its timer and never starts it",
         None,
-        (
-            (
-                _LOAD_DRIVER,
-                "                self.timer.begin(op_id, on.plan)\n",
-                "",
-            ),
-        ),
+        ((_APPROVED, "        self.timer.begin(self.op_id, plan)\n", ""),),
         _load_check(
             "input_on_journals_its_timer_and_settles_it_on_every_outcome", "done"
         ),
