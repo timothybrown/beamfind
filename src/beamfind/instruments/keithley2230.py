@@ -177,10 +177,7 @@ from beamfind.instruments.base import (
 from beamfind.limits import (
     NONE,
     ChannelPolicy,
-    FieldKind,
-    LimitField,
     LimitsError,
-    LimitsModel,
 )
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.supply.combine import (
@@ -201,7 +198,8 @@ from beamfind.supply.high_voltage import (
     high_voltage_text,
 )
 from beamfind.supply.limits import QUANTITIES as _QUANTITIES
-from beamfind.supply.limits import SUPPLY_FIELDS, above_rating, resolved, unlimited
+from beamfind.supply.limits import SUPPLY_LIMITS as _SHARED_LIMITS
+from beamfind.supply.limits import above_rating, resolved, unlimited
 from beamfind.supply.voltage import (
     OFF_VOLTS,
     about_the_setting,
@@ -292,19 +290,10 @@ COMBINED_OUTPUTS = frozenset(
     name for layout in LAYOUTS for name in layout.combined_outputs
 )
 
-# A channel's limits (§7.3): what every supply's have, and the supply's own voltage
-# cap, asked for only with a number for volts. The family has no current cap: the
-# field is declared, so the model's own refusal names it, but no unit's
-# ``limits_model`` takes it.
-SUPPLY_LIMITS = LimitsModel(
-    (
-        *SUPPLY_FIELDS,
-        LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),
-        LimitField("supply_amps_cap", FieldKind.CAP, needs_numeric=("amps",)),
-    ),
-    caps=frozenset({"supply_volts_cap", "supply_amps_cap"}),
-    uncapped=COMBINED_OUTPUTS,
-)
+# A channel's limits (§7.3) are every supply's, but a combined output has no cap. The
+# family has no current cap: the field is declared, so the model's own refusal names it,
+# but no unit's ``limits_model`` takes it.
+SUPPLY_LIMITS = replace(_SHARED_LIMITS, uncapped=COMBINED_OUTPUTS)
 
 
 def _supply_policy_problem(

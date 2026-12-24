@@ -7,24 +7,53 @@ they're rated for and allowed. The simulated ones start off, at 0 V."""
 
 import asyncio
 import itertools
+import json
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from types import SimpleNamespace
+
+import pytest
 
 from beamfind import app as app_module
 from beamfind import daemon, setup_tools
+from beamfind.instruments.base import ToolError, live_in
 from beamfind.instruments.loader import load_drivers
+from beamfind.journal import JournalError
 from beamfind.server import current_session
 from beamfind.supply.driver import SupplyDriver
-from beamfind.workers import Authority, Health
+from beamfind.workers import Authority, Health, Refused
 from tests.conftest import FakeClock
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
-from tests.test_server import connected, new_session, running, settle, text
+from tests.test_server import (
+    connected,
+    idle,
+    new_session,
+    running,
+    settle,
+    text,
+    wait_for,
+)
 
 OUTPUTS = ("CH1", "CH2", "CH3")
+# Limits for the checks that turn an output on: CH1 and CH2 with both of their own
+# shutoffs, and CH3 without.
+CAPS = "supply_volts_cap = true, supply_amps_cap = true"
+CAPPED = {
+    "CH1": f"volts = 5.5, amps = 1, {CAPS}",
+    "CH2": f"volts = 12.5, amps = 1, {CAPS}",
+    "CH3": 'volts = "none", amps = "none", high_voltage_v = 3',
+}
+
+
+def with_limits(bench, limits):
+    """This bench file with other limits, a table's text for each output."""
+    start, end = bench.index("CH1 = {"), bench.index("\n\n[units.psu.wiring]")
+    tables = "\n".join(f"{output} = {{ {text} }}" for output, text in limits.items())
+    return bench[:start] + tables + bench[end:]
 
 
 @dataclass(frozen=True)
@@ -53,6 +82,7 @@ class Adapter:
     # What can move an output by itself: how it's named, a function that turns it on or
     # off at the panel, and the query that reads it. The first is tracking.
     movers: dict[str, tuple[Callable, str]]
+    pair_only: tuple[str, ...]  # those of them that can't reach CH3
     spoiled: str  # a damaged answer to the first of ``connected``
     nothing_fitted: str  # the shortest that says that nothing is
     # What turns CH1 on again after an OFF: its name, how to start and end it, and
@@ -60,6 +90,17 @@ class Adapter:
     restarts: tuple[tuple[str, Callable, Callable, bool], ...]
     ends_on: Callable  # has CH1 come on by itself in a second, and then stay on
     slow: str  # a query in the middle of the movers' reads
+    set: Callable  # set an output's volts and amps at the panel
+    shutoff: Callable  # set one of its own shutoffs at the panel: on or off, and where
+    trip: Callable  # have CH1's over-voltage shutoff trip, with 5 V on it
+    on: str
+    # Each shutoff's: how setting its level begins, what switches it on, what asks if it
+    # tripped, and what clears that.
+    trips: dict[str, tuple[str, str, str, str]]
+    framing: str  # how the only sets begin that may go out before a commit
+    overload: Callable  # wire a load to CH1 that trips its over-current shutoff at 1 A
+    no_load: Callable
+    clears_only_the_label: Callable  # whether a clear leaves the output blocked
     late: tuple[str, ...]  # what a stop asks after its outputs, but for the measurement
     not_asked: str  # what a stop says if it is the first on its connection
     is_remote: Callable
@@ -107,6 +148,35 @@ class Rig:
         assert not found.error, found.text
         return found
 
+    def set_up(self):
+        """What the turn-on checks begin with: volts and amps that may go on."""
+        for output, volts, amps in (("CH1", 5, 0.5), ("CH2", 11, 0.2), ("CH3", 3, 0.5)):
+            self.adapter.set(self.sim, output, volts, amps)
+
+    async def propose(self, *outputs, timer_s=60.0):
+        """The arguments of a turn-on, as the preview gives them."""
+        found = await self.call(
+            "psu_preview_output_on", channels=[*outputs], timer_s=timer_s
+        )
+        assert found.data["arguments"], found.text
+        return found.data["arguments"]
+
+    async def turn_on(self, *outputs, timer_s=60.0):
+        given = await self.propose(*outputs, timer_s=timer_s)
+        return await self.call("psu_output_on", **given)
+
+    def sets(self, sent):
+        """What of this changes something, as the supply was told it."""
+        rest = self.adapter.framing, self.adapter.local
+        return [t for t in sent if "?" not in t and not t.startswith(rest)]
+
+    def outcome(self):
+        """How the journal has the last approved call."""
+        return self.app.journal.operations()[-1]["status"]
+
+    def outcome_detail(self):
+        return self.app.journal.operations()[-1]["outcome_detail"]
+
     async def bench(self):
         """What bench_status says of the supply."""
         [psu] = (await self.call("bench_status")).data["units"]
@@ -120,6 +190,28 @@ class Rig:
 
     def live(self):
         return {output: self.sim.channel(output).output for output in OUTPUTS}
+
+    def arm(self, seconds, *outputs):
+        """Give these a timer, as an approved turn-on that's done leaves it."""
+        book = self.driver.timer
+        op_id = f"op-{seconds}-{outputs}"
+        book.begin(op_id, book.plan(outputs, seconds))
+        book.settle(op_id, "done")
+
+    def timed(self):
+        return [o for o in OUTPUTS if self.driver.timer.pending_op(o) is not None]
+
+    async def wait(self, seconds):
+        """Let this much time pass, and what comes due with it finish. Returns what went
+        over the wire."""
+        mark, book = len(self.sent), self.driver.timer
+        self.clock.sleep(seconds)
+        book._changed()  # the timer's loop looks at the clock again
+        now = self.clock.now
+        await wait_for(
+            lambda: idle(self.app) and not (book.next_wake() or now + 1) <= now
+        )
+        return self.sent[mark:]
 
     def answer(self, query, reply):
         """Answer this query with other text, or with its own for None."""
@@ -200,6 +292,11 @@ def check(function=None, **how):
 
 async def run_conformance(adapter, *, tmp_path, monkeypatch, only):
     function, how = CHECKS[only]
+    if "limits" in how:
+        bench = with_limits(adapter.bench, how["limits"])
+        start = "unconfirmed = true\n"
+        bench = bench.replace(start, start + how.get("also", ""))
+        adapter = replace(adapter, bench=bench)
     make = getattr(adapter, how.get("make", "make_sim"))
     async with supply_rig(adapter, tmp_path, monkeypatch, make) as rig:
         await function(rig)
@@ -356,8 +453,8 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
                 switch(r.sim, True)
             else:
                 r.answer(query, "?!")
-            # CH1's volts can go to CH2 as well, and CH3 has nothing to do with it.
-            for output in ("CH1", "CH3"):
+            # CH1's volts can go to CH2 as well. That never reaches CH3.
+            for output in ("CH1",) if name in a.pair_only else ("CH1", "CH3"):
                 found = await r.call("psu_configure", channel=output, volts=1.0)
                 assert found.error and name in found.text, (name, how, found.text)
                 assert ("at the panel" in found.text) is (how == "on"), found.text
@@ -385,6 +482,7 @@ async def only_an_output_that_reads_off_is_set(r):
             r.answer(fill(a.state), "?!")
         found = await r.call("psu_configure", channel="CH1", volts=1.0, amps=1.0)
         assert found.error and "psu_output_off" in found.text, found.text
+        assert ("psu_set_live" in found.text) is (state == "on"), found.text
         assert not any(text.startswith(":SOUR") for text in found.sent)
         assert (await r.bench())["outputs"]["CH1"] == state
     # One that's on doesn't matter to another.
@@ -561,6 +659,7 @@ async def nothing_goes_out_before_a_stop(r):
         ("psu_status", {"full": True}, a.slow),
         ("psu_configure", configure, a.slow),
         ("psu_configure", configure, a.volts.format(n=2) + "?"),
+        ("psu_limits_lower", {"limits": {"CH1": {"amps": 1}}}, fill(a.volts) + "?"),
         ("psu_output_off", {}, fill(a.measure)),
         ("psu_output_off", {}, a.errors),
     ):
@@ -663,3 +762,955 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         assert not (await r.call(tool, **arguments)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])
+
+
+# The timer
+
+
+@check
+async def a_timer_turns_its_output_off_and_stays_until_it_reads_off(r):
+    a = r.adapter
+    r.on(*OUTPUTS)
+    await r.call("psu_status")
+    r.arm(60, "CH1", "CH2")
+    assert (await r.bench())["no_timer"] == ["CH3"]
+    assert await r.wait(59) == []
+    assert [*(await r.call("psu_status")).data["timers"]] == ["CH1", "CH2"]
+    psu = await r.bench()
+    assert psu["no_timer"] == psu["found_on"] == ["CH3"]
+    # Two that came on together go off together, with nothing asked but the outputs.
+    rest = *r.all(a.state), a.local
+    assert await r.wait(1) == [fill(a.off), *rest, fill(a.off, "CH2"), *rest]
+    assert r.live() == {"CH1": False, "CH2": False, "CH3": True} and not r.timed()
+
+    a.key(r.sim, "CH3")
+    r.on("CH1")
+    r.arm(60, "CH1")
+    r.tap.drop = lambda text: text == fill(a.off)
+    await r.wait(60)
+    assert r.live()["CH1"] and r.timed() == ["CH1"]
+    psu = await r.bench()
+    assert "psu CH1 was due to turn off" in str(psu["notices"]), psu
+    assert "psu CH1's timer was due" in str(
+        await daemon.idle_answer(r.app, drain=False)
+    )
+    r.tap.drop = None
+    await r.wait(10)
+    assert not r.live()["CH1"] and not r.timed()
+
+
+@check
+async def a_stop_of_the_service_turns_off_what_has_a_timer(r):
+    a = r.adapter
+    await r.call("psu_status")
+    r.on("CH1", "CH2")
+    r.arm(600, "CH1")
+    r.arm("none", "CH2")
+    stopped = await r.app.stop(30)
+    assert stopped, r.app.unfinished
+    assert r.live() == {"CH1": False, "CH2": True, "CH3": False} and not r.timed()
+    a.key(r.sim, "CH2")
+
+
+@check
+async def a_stop_ends_the_timer_of_what_reads_off_and_no_other(r):
+    a = r.adapter
+    await r.call("psu_status")
+    off = fill(a.off)
+    for lost in (0, 1, 9):  # how many of its OFFs CH1 doesn't take
+        r.on("CH1", "CH2")
+        r.arm(600, "CH1", "CH2")
+        left = [off] * lost
+        r.tap.drop = lambda text, left=left: text in left and bool(left.pop())
+        found = await r.stop(*(["CH1"] if lost else []))
+        on = [output for output, live in r.live().items() if live]
+        assert r.timed() == on == (["CH1"] if lost == 9 else []), (lost, found.text)
+        r.tap.drop = None
+        await r.stop()
+        assert not r.timed()
+    # It read off at first and then came on again, and takes no OFF after that.
+    r.on("CH1")
+    r.arm(600, "CH1")
+    a.ends_on(r.sim)
+    seen = []
+    r.tap.drop = lambda text: text == off and bool(seen.append(1) or len(seen) > 1)
+    found = await r.stop("CH1")
+    assert found.data["outputs"]["CH1"] == "on" and r.timed() == ["CH1"], found.text
+    r.tap.drop = None
+    await r.stop()
+
+
+@check
+async def a_stop_writes_to_disk_only_after_its_last_off(r):
+    """Also if it has to start again on a new connection."""
+    a, book = r.adapter, r.driver.timer
+    written, write = [], book._write
+    book._write = lambda *what: written.append(len(r.sent)) or write(*what)
+    for again in (False, True):
+        await r.call("psu_status")
+        r.on("CH1", "CH2")
+        r.arm(600, "CH1", "CH2")
+        # CH2 doesn't take its first OFF, or somebody pulls the cable and puts it back.
+        lost, pulled = [fill(a.off, "CH2")] * (not again), [fill(a.measure)] * again
+        r.tap.drop = lambda text, lost=lost: text in lost and bool(lost.pop())
+
+        def pull(text, pulled=pulled):
+            if text in pulled:
+                r.sim.gone = bool(pulled.pop())
+                r.sim.gone = False
+
+        r.tap.after = pull
+        written.clear()
+        found = await r.stop()
+        assert ("on a new connection" in found.text) is again, found.text
+        assert not r.timed() and not any(r.live().values())
+        last = max(i for i, text in enumerate(r.sent) if text.endswith(",OFF"))
+        assert found.sent.count(fill(a.off)) == 2
+        assert len(written) == 1 and written[0] > last + len(OUTPUTS), (again, written)
+
+
+# Turning on
+
+
+# Prompts as a person sees them: what each output holds, with its own shutoffs as (volts or
+# amps, level, on), what the preview is asked, and its lines. In each, CH1 and CH2 have
+# CAPPED's limits.
+PROMPTS = (
+    (  # CH1's own are off, however tight. CH2's were set at the panel, tighter than asked.
+        {
+            "CH1": (5, 0.5, ("volts", 3, False), ("amps", 3, False)),
+            "CH2": (11, 0.2, ("volts", 11.2, True), ("amps", 0.1, True)),
+        },
+        {"channels": ["CH1", "CH2"], "timer_s": 60.0},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and CH2 \
+stay on if Beamfind, the computer or USB fails.
+CH1's over-voltage shutoff goes from off to 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff goes from off to 1 A, give or take 0.51 A.
+CH2's over-voltage shutoff stays at 11.2 V, give or take 0.56 V, tighter than your limit.
+CH2's over-current shutoff stays at 0.1 A, give or take 0.51 A, tighter than your limit.
+CH1 is set to 5 V, so it may shut off at once.
+CH2 is set to 11 V, so it may shut off at once.
+If one doesn't come on, the others stay on without it.
+CH1 comes on at 5 V, limited to 0.5 A. CH2 follows at once, at 11 V, limited to 0.2 A.
+""",
+    ),
+    (  # One is right already, the other is on and looser.
+        {"CH1": (4.9, 0.5, ("volts", 5.5, True), ("amps", 3, True))},
+        {"channels": ["ch1"], "timer_s": "none"},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+No timer. CH1 can stay on for good.
+CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff goes from 3 A to 1 A, give or take 0.51 A.
+CH1 comes on at 4.9 V, limited to 0.5 A.
+""",
+    ),
+    (  # One that tripped, and the bench file's own time.
+        {"CH1": (5, 0.5, ("amps", 1, True), "tripped")},
+        {"channels": ["CH1"]},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+Beamfind tries to turn CH1 off within 3600 s of switching it on. CH1 stays on if \
+Beamfind, the computer or USB fails.
+CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff stays at 1 A, give or take 0.51 A.
+CH1 is set to 5 V, so it may shut off at once.
+CH1's over-voltage shutoff has tripped. Yes clears it. Do you know why it tripped?
+CH1 comes on at 5 V, limited to 0.5 A.
+""",
+    ),
+    (  # The bench file asks for none here, but one that's on is said all the same.
+        {"CH3": (1, 0.5, ("volts", 5.2, True), ("amps", 1, False))},
+        {"channels": ["CH3"], "timer_s": "none"},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+No timer. CH3 can stay on for good.
+CH3's over-voltage shutoff stays at 5.2 V, give or take 0.53 V, set at the supply.
+CH3 comes on at 1 V, limited to 0.5 A.
+""",
+    ),
+)
+
+
+@check(limits=CAPPED)
+async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
+    a = r.adapter
+    for held, asked, lines in PROMPTS:
+        for output, (volts, amps, *shutoffs) in held.items():
+            a.set(r.sim, output, volts, amps)
+            for one in shutoffs:
+                if one == "tripped":
+                    a.trip(r.sim)
+                else:
+                    a.shutoff(r.sim, output, one[0], level=one[1], on=one[2])
+        found = await r.call("psu_preview_output_on", **asked)
+        given = found.data["arguments"]
+        assert given["notes"] == lines.strip().split("\n")
+        # A null would only push what matters out of the prompt's view.
+        assert [*given][-1] == "notes" and "null" not in json.dumps(given), found.text
+        expect = {o: {"volts": h[0], "amps": h[1]} for o, h in held.items()}
+        assert given["expect"] == expect
+
+
+@check(limits=CAPPED)
+async def nothing_goes_on_at_its_own_shutoff(r):
+    a = r.adapter
+    for output, volts, amps, shutoff, why in (
+        ("CH1", 5.499, 0.999, None, None),
+        ("CH1", 5.5, 0.5, None, "5.499 V, a step below the over-voltage shutoff"),
+        ("CH1", 5, 1, None, "The most is 0.999 A, a step below"),
+        ("CH1", 5.6, 0.5, None, "The most is 5.499 V, a step below"),
+        ("CH1", 5, 1.1, None, "The most is 0.999 A, a step below"),
+        ("CH3", 5.2, 0.5, None, "The most is 5 V, its limit"),
+        # Set at the panel. Amps may lie above theirs, as with any fuse.
+        (
+            "CH1",
+            5,
+            0.5,
+            ("volts", 3.6),
+            "over-voltage shutoff is at 3.6 V, below its 5",
+        ),
+        ("CH1", 5, 0.5, ("volts", 5), "over-voltage shutoff is at 5 V, too close to"),
+        ("CH1", 5, 0.5, ("volts", 5.001), None),
+        ("CH1", 5, 0.5, ("amps", 0.2), None),
+        ("CH3", 5, 0.5, ("volts", 5), "press Back, select CH3, press OVP"),
+        ("CH3", 5, 0.5, ("volts", 5.1), None),
+        ("CH3", 5, 0.5, ("volts", 3, False), None),
+    ):
+        # Setting it is refused in the same words, unless it's the panel's shutoff.
+        found = await r.call("psu_configure", channel=output, volts=volts, amps=amps)
+        assert found.error is (why is not None and shutoff is None), found.text
+        assert not found.error or why in found.text, found.text
+        a.set(r.sim, output, volts, amps)
+        if shutoff:
+            quantity, level, *off = shutoff
+            a.shutoff(r.sim, output, quantity, on=not off, level=level)
+        found = await r.call("psu_preview_output_on", channels=[output])
+        if why is None:
+            given = found.data["arguments"]
+            assert given, found.text
+        else:
+            assert why in found.data["blocked"], found.text
+            assert found.data["arguments"] is None
+        # Nor does it if somebody calls it all the same.
+        expect = {output: {"volts": float(volts), "amps": float(amps)}}
+        given = given | {"channels": [output], "expect": expect}
+        found = await r.call("psu_output_on", **given)
+        assert found.error is bool(why) and (not why or why in found.text), found.text
+        assert (fill(a.on, output) in found.sent) is not why
+        await r.stop()
+        for quantity in ("volts", "amps"):
+            a.shutoff(r.sim, output, quantity, on=False)
+
+
+@check(limits=CAPPED)
+async def nothing_that_can_energize_goes_out_before_the_commit(r):
+    a, journal = r.adapter, r.app.journal
+    r.set_up()
+    a.trip(r.sim)
+    given = await r.propose("CH1")
+    committed, intent = [], journal.intent
+
+    def note(*what, **how):
+        committed.append((len(r.sent), how["values"]))
+        return intent(*what, **how)
+
+    journal.intent = note
+    mark = len(r.sent)
+    found = await r.call("psu_output_on", **given)
+    assert not found.error and r.live()["CH1"], found.text
+    [(at, values)] = committed
+    assert r.sets(r.sent[mark:at]) == []
+    assert values == {"CH1": {"volts": 5.0, "amps": 0.5}}
+    level, on, *_ = map(fill, a.trips["amps"])
+    clear = fill(a.trips["volts"][3])
+    assert r.sets(r.sent[at:]) == [f"{level}1", on, clear, fill(a.on)]
+    await r.stop()
+
+    # The commit fails: nothing at all.
+    def full(*what, **how):
+        raise JournalError("the disk is full")
+
+    given, journal.intent = await r.propose("CH1"), full
+    found = await r.call("psu_output_on", **given)
+    assert found.error and "the disk is full" in found.text and not r.sets(found.sent)
+    journal.intent = intent
+
+    # Nor does any of it from a sequence that never committed, also after one that had
+    # and lost its link halfway.
+    a.shutoff(r.sim, "CH1", "amps", on=False)
+    given = await r.propose("CH1")
+    r.lose_link_after(f"{level}1")
+    assert (await r.call("psu_output_on", **given)).error
+    r.tap.after, r.sim.gone = None, False
+    await r.stop()
+    drive, authority = r.driver, Authority(r.people[0][0].token, "test", "prompt")
+
+    def energize(ctx):
+        with drive._energizing(ctx):
+            drive.send_on(ctx, ["CH1"])
+
+    for send in (
+        energize,
+        lambda ctx: drive.send_on(ctx, ["CH1"]),
+        lambda ctx: drive.write_trip(ctx, "CH1", "volts", 5.0),
+        lambda ctx: drive.clear_trip(ctx, "CH1", "amps"),
+    ):
+        mark = len(r.sent)
+        with pytest.raises((ToolError, Refused)):
+            await r.worker.submit(
+                send, label="t", authority=authority, writes=True, deadline_s=9
+            )
+        await settle(r.app)
+        assert not r.sets(r.sent[mark:])
+
+
+@check(limits=CAPPED)
+async def only_what_was_approved_goes_on(r):
+    a, intent = r.adapter, r.app.journal.intent
+    shutoff = partial(a.shutoff, r.sim, "CH1")
+
+    def at_commit(change):
+        """Have this happen once the first look is over and nothing has been sent."""
+
+        def commit(*what, **how):
+            intent(*what, **how)
+            change()
+
+        r.app.journal.intent = commit
+
+    changes = {
+        "volts": (lambda: a.set(r.sim, "CH1", 5.2, 0.5), "CH1 at 5.2 V, 0.5 A"),
+        "amps": (lambda: a.set(r.sim, "CH1", 5, 0.4), "CH1 at 5 V, 0.4 A"),
+        "a tighter shutoff": (
+            lambda: shutoff("volts", on=True, level=5.3),
+            "stays at 5.3 V, give or take 0.53 V, tighter than your limit",
+        ),
+        "a shutoff that's gone": (
+            lambda: shutoff("amps", on=False),
+            "shutoff goes from off to 1 A",
+        ),
+        "tripped": (lambda: a.trip(r.sim), "has tripped"),
+        "its key": (lambda: a.key(r.sim, "CH1"), "CH1 reads on"),
+    }
+    for name, (change, said) in changes.items():
+        for late in (False, True):
+            await r.stop()
+            r.set_up()
+            r.sim.panel_clear_trip("CH1")
+            for output, level in (("CH1", 5.5), ("CH2", 12.5)):  # nothing to write
+                a.shutoff(r.sim, output, "volts", on=True, level=level)
+                a.shutoff(r.sim, output, "amps", on=True, level=1)
+            # What changes is the second one's, and for the amps the first one's.
+            both = ("CH1", "CH2") if name == "amps" else ("CH2", "CH1")
+            given = await r.propose(*both)
+            at_commit(change) if late else change()
+            found = await r.call("psu_output_on", **given)
+            r.app.journal.intent = intent
+            assert found.error and not r.sets(found.sent), (name, found.text)
+            if late:
+                assert "sent no ON. CH1 isn't as you approved it" in found.text
+                key = name == "its key"
+                assert ("CH1 reads on. Use" in found.text) is key, found.text
+                assert found.text.count("reads on") == key, found.text
+                assert (r.outcome_detail()["outputs"]["CH1"] == "on") is key
+                assert r.outcome() == "failed" and not r.timed()
+            else:
+                assert said in found.text, found.text
+            last = "on" if r.live()["CH1"] else "last_read_off"
+            assert (await r.bench())["outputs"]["CH1"] == last, (name, late)
+    await r.stop()
+    given = await r.propose("CH1")
+    for other in (
+        {"timer_s": 600.0},
+        {"timer_s": "none"},
+        {"notes": given["notes"][1:]},
+        {"notes": [*given["notes"][:-1], "CH1 comes on at 5 V, limited to 5 A."]},
+    ):
+        found = await r.call("psu_output_on", **given | other)
+        assert found.error and "word for word" in found.text, found.text
+        assert not r.sets(found.sent)
+    # Its time runs out before the ON, or nothing would turn it off any more.
+    for change in (lambda: r.clock.sleep(30), r.driver.timer.stopped):
+        given = await r.propose("CH1", timer_s=30.0)
+        at_commit(change)
+        found = await r.call("psu_output_on", **given)
+        r.app.journal.intent = intent
+        assert found.error and not r.sets(found.sent), found.text
+    assert "bench_restart" in found.text and "preview" not in found.text
+
+
+@check(limits=CAPPED)
+async def nothing_goes_on_while_something_can_move_an_output(r):
+    r.set_up()
+    given = await r.propose("CH1")
+    for name, (switch, query) in r.adapter.movers.items():
+        for how in ("on", "unread"):
+            if how == "on":
+                switch(r.sim, True)
+            else:
+                r.answer(query, "?!")
+            found = await r.call("psu_output_on", **given)
+            assert found.error and name in found.text, (name, how, found.text)
+            assert not r.sets(found.sent)
+            switch(r.sim, False)
+            r.answer(None, None)
+
+
+@check(limits=CAPPED)
+async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
+    a = r.adapter
+    offs, at, length = r.all(a.off), -1, 1  # the first goes through, for the length
+    while at < length:
+        await r.call("psu_status")
+        r.set_up()
+        a.trip(r.sim)
+        for output, quantity in itertools.product(("CH1", "CH2"), a.trips):
+            a.shutoff(r.sim, output, quantity, on=False)
+        given = await r.propose("CH1", "CH2")
+        mark, asked, loop = len(r.sent), [], asyncio.get_running_loop()
+
+        def ask(text, at=at, mark=mark, asked=asked, loop=loop):
+            if len(r.sent) - mark != at + 1 or asked:
+                return
+            stop = r.call("psu_output_off", who=1)
+            asked.append(asyncio.run_coroutine_threadsafe(stop, loop))
+            until = time.monotonic() + 10
+            while r.worker._turn_off_waiting() is None:
+                assert time.monotonic() < until
+                time.sleep(0.001)
+
+        if at >= 0:
+            r.tap.after = ask
+        found = await r.call("psu_output_on", **given)
+        r.tap.after = None
+        if at < 0:
+            assert not found.error and r.live()["CH1"] and r.live()["CH2"], found.text
+            length = len(found.sent)
+            await r.stop()
+        else:
+            stop = await asyncio.wrap_future(asked[0])
+            sent = r.sent[mark:]
+            assert sent[at + 1 : at + 4] == offs, (at, sent[at - 1 : at + 5])
+            assert not {fill(a.on), fill(a.on, "CH2")} & {*sent[at + 1 :]}, at
+            assert stop.data["outputs"] == dict.fromkeys(OUTPUTS, "off"), stop.text
+            went = [o for o in ("CH1", "CH2") if fill(a.on, o) in sent[: at + 1]]
+            if found.error and went:
+                assert f"{' and '.join(went)} may be on" in found.text, found.text
+                assert "so it wasn't checked to the end" in found.text, found.text
+            # Once its last reading is on its way, only the errors and the panel are left.
+            assert found.error or at >= length - 3, (at, found.text)
+        assert not r.timed() and not any(r.live().values())
+        at += 1
+
+
+@check(limits=CAPPED)
+async def an_output_is_on_only_if_it_reads_on(r):
+    a = r.adapter
+    r.set_up()
+    meanwhile = []  # what bench_status says as each command of the call goes out
+    r.tap.after = lambda text: (
+        r.sets([text]) and meanwhile.append(live_in(r.state.snapshot, "CH1"))
+    )
+    found = await r.turn_on("CH1")
+    r.tap.after = None
+    assert len(meanwhile) == 5 and {*meanwhile} == {"unknown"}
+    assert found.data["outputs"] == {"CH1": "on", "CH2": "off", "CH3": "off"}
+    assert found.data["measured"]["CH1"]["regulation"] == "CV"
+    assert not found.data["notes"] and r.outcome() == "done" and r.timed() == ["CH1"]
+    psu = await r.bench()
+    assert psu["outputs"]["CH1"] == "on" and not psu["found_on"] + psu["no_timer"]
+    await r.stop()
+    found = await r.turn_on("CH1", timer_s="none")
+    assert found.data["deadline"] is None and not r.timed(), found.text
+    psu = await r.bench()
+    assert not psu["found_on"] and psu["no_timer"] == ["CH1"]
+    await r.stop()
+
+    def answers(query, reply):
+        """Once the ON has gone out, this query gets another reply."""
+
+        def look(text):
+            if text == fill(a.on):
+                r.answer(fill(query), reply)
+
+        r.tap.after = look
+
+    def lost():
+        r.tap.drop = lambda text: text == fill(a.on)
+
+    def turned(volts, amps):
+        """Somebody sets these after the last look, right before the ON."""
+        r.tap.before = lambda text: (
+            text == fill(a.on) and a.set(r.sim, "CH1", volts, amps)
+        )
+
+    unlike = "CH1 isn't set as you approved it: it's at"
+    for arrange, live, said in (
+        (
+            lambda: turned(5.4, 0.5),
+            "on",
+            f"{unlike} 5.4 V, 0.5 A. psu_output_off turns",
+        ),
+        (lambda: turned(5, 0.6), "on", f"{unlike} 5 V, 0.6 A. psu_output_off turns"),
+        (lambda: answers(a.volts + "?", "?!"), "on", "another question"),
+        (lost, "off", "CH1 still reads off, and no shutoff says that it tripped"),
+        (lambda: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
+        (lambda: answers(a.state, "?!"), "unknown", "may be on"),
+        (lambda: answers(a.trips["volts"][2], "YES"), "on", "voltage shutoff tripped"),
+        (lambda: answers(a.trips["volts"][2], "?!"), "on", "another question"),
+    ):
+        arrange()
+        found = await r.turn_on("CH1")
+        r.tap.before = r.tap.after = r.tap.drop = None
+        r.answer(None, None)
+        assert found.data["outputs"]["CH1"] == live and said in found.text, found.text
+        held = r.sim.channel("CH1")
+        held = [float(held.volts), float(held.amps)]
+        assert found.data["set_to"]["CH1"] in (held, [None, held[1]]), found.text
+        assert r.outcome() == "unknown" and r.timed() == ["CH1"]
+        detail = r.outcome_detail()  # what was read, not that nothing was
+        assert detail["outputs"] == found.data["outputs"] and "reason" not in detail
+        assert bool(detail["tripped"]["CH1"]) is ("shutoff tripped" in said)
+        await r.stop()
+        r.set_up()
+        a.no_load(r.sim)
+        r.sim.panel_clear_trip("CH1")
+    # USB goes right after an ON with no timer. Nothing may call that idle.
+    given = await r.propose("CH1", timer_s="none")
+    r.lose_link_after(fill(a.on))
+    assert (await r.call("psu_output_on", **given)).error and r.live()["CH1"]
+    r.tap.after = None
+    assert "CH1" in r.state.maybe_on
+    assert not (await daemon.idle_answer(r.app, drain=False))["idle"]
+    r.sim.gone = False
+    await r.stop()
+    # The answer that would say so never comes.
+    await r.call("psu_status")
+    given = await r.propose("CH1")
+    r.tap.drop = lambda text: text == fill(a.state) and r.live()["CH1"]
+    found = await r.call("psu_output_on", **given)
+    r.tap.drop = None
+    assert found.error and "CH1 may be on. Use psu_output_off" in found.text
+    assert (await r.bench())["outputs"]["CH1"] == "unknown" and r.timed() == ["CH1"]
+    await r.stop()
+    assert not r.live()["CH1"]
+
+
+@check(limits=CAPPED)
+async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
+    a = r.adapter
+    r.set_up()
+    given = await r.propose("CH2", "CH1")
+    r.tap.drop = lambda text: text == fill(a.on)
+    found = await r.call("psu_output_on", **given)
+    r.tap.drop = None
+    assert found.data["notes"][0] == (
+        "CH2 is on, CH1 is not. CH2 stays on until its timer or psu_output_off."
+    )
+    assert r.outcome() == "unknown" and r.timed() == ["CH1", "CH2"]
+    # One that reads on beside its trip isn't what stays on.
+    r.tap.after = lambda text: (
+        text == fill(a.on) and r.answer(fill(a.trips["volts"][2]), "YES")
+    )
+    await r.stop()
+    found = await r.turn_on("CH2", "CH1")
+    r.tap.after = None
+    r.answer(None, None)
+    assert found.data["notes"][0] == (
+        "CH2 is on, CH1 may be. CH2 stays on until its timer or psu_output_off."
+    ), found.text
+    await r.wait(60)
+    assert not any(r.live().values()) and not r.timed()
+
+    # CH3's timer comes due between the two ONs, and stops the second.
+    await r.turn_on("CH3")
+    given = await r.propose("CH1", "CH2", timer_s=600.0)
+
+    def due(text):
+        if text == fill(a.on):
+            r.clock.sleep(60)
+            r.driver.timer._changed()
+            until = time.monotonic() + 10
+            while r.worker._turn_off_waiting() is None and time.monotonic() < until:
+                time.sleep(0.001)
+
+    r.tap.after = due
+    found = await r.call("psu_output_on", **given)
+    r.tap.after = None
+    assert found.error and "CH1 may be on. CH3's timer came due" in found.text
+    assert r.live() == {"CH1": True, "CH2": False, "CH3": False}
+    assert r.timed() == ["CH1", "CH2"]
+    await r.stop()
+
+    # Nothing goes on, but a clear went out, which might turn an output on.
+    a.trip(r.sim)
+    given = await r.propose("CH1")
+    clear = fill(a.trips["volts"][3])
+    r.tap.after = lambda text: text == clear and a.set(r.sim, "CH1", 4, 0.5)
+    found = await r.call("psu_output_on", **given)
+    r.tap.after = None
+    assert found.error and "Beamfind sent no ON" in found.text, found.text
+    assert r.outcome() == "unknown" and r.timed() == ["CH1"]
+    assert (await r.bench())["outputs"]["CH1"] == "last_read_off"
+    assert "CH1 may be on" not in found.text, found.text
+    await r.stop()
+    # And if nothing can be read any more, it may.
+    r.set_up()
+    a.trip(r.sim)
+    given = await r.propose("CH1")
+    r.tap.after = lambda text: text == clear and r.answer(fill(a.volts) + "?", "?!")
+    found = await r.call("psu_output_on", **given)
+    r.tap.after = None
+    r.answer(None, None)
+    assert found.error and "CH1 may be on. Use psu_output_off" in found.text
+    await r.stop()
+
+
+@check(limits=CAPPED)
+async def its_own_shutoffs_are_set_before_an_on_and_never_loosened(r):
+    a = r.adapter
+    volts, amps = a.trips["volts"], a.trips["amps"]
+    all_of_it = [f"{fill(volts[0])}5.5", fill(volts[1]), f"{fill(amps[0])}1"]
+    all_of_it += [fill(amps[1]), fill(a.on)]
+    r.set_up()
+    for lost in (*all_of_it[:4], None):  # each doesn't take, and then all of them do
+        given = await r.propose("CH1")
+        r.tap.drop = lambda text, lost=lost: text == lost
+        found = await r.call("psu_output_on", **given)
+        r.tap.drop = None
+        assert found.error is (lost is not None), (lost, found.text)
+        assert (fill(a.on) in found.sent) is (lost is None)
+        for quantity in ("volts", "amps"):
+            if lost is not None:
+                assert r.outcome() == "failed" and "isn't as you" in found.text
+                a.shutoff(r.sim, "CH1", quantity, on=False, level=3)
+    assert r.sets(found.sent) == all_of_it
+    # Right already, so nothing is written.
+    await r.stop()
+    assert r.sets((await r.turn_on("CH1")).sent) == [fill(a.on)]
+    await r.stop()
+    # A person's own fuse is the tighter one, though the amps are set above it.
+    a.shutoff(r.sim, "CH1", "amps", on=True, level=0.2)
+    a.shutoff(r.sim, "CH1", "volts", on=True, level=5.6)
+    found = await r.turn_on("CH1")
+    assert not found.error, found.text
+    assert r.sets(found.sent) == [*all_of_it[:2], fill(a.on)]
+    await r.stop()
+
+
+@check(limits=CAPPED)
+async def a_trip_is_cleared_only_if_the_prompt_said_so(r):
+    a = r.adapter
+    for only_the_label, trips in (
+        (False, ["volts"]),
+        (True, ["amps"]),
+        (False, ["volts", "amps"]),
+    ):
+        clears = [fill(a.trips[quantity][3]) for quantity in trips]
+        clear = clears[-1]
+        a.clears_only_the_label(r.sim, only_the_label)
+        r.set_up()
+        a.shutoff(r.sim, "CH1", "volts", on=True, level=5.5)
+        a.shutoff(r.sim, "CH1", "amps", on=True, level=1)
+        given = await r.propose("CH1")
+        a.trip(r.sim, *trips)
+        found = await r.call("psu_output_on", **given)
+        assert found.error and not r.sets(found.sent), found.text
+
+        given = await r.propose("CH1")
+        r.tap.drop = lambda text, clear=clear: text == clear
+        found = await r.call("psu_output_on", **given)
+        r.tap.drop = None
+        assert found.error and ", on, tripped" in found.text, found.text
+        assert r.sets(found.sent) == clears
+
+        found = await r.turn_on("CH1")
+        assert r.sets(found.sent) == [clear, fill(a.on)]
+        assert r.live()["CH1"] is not only_the_label
+        if only_the_label:
+            said = "An earlier trip may still block it, and switching the supply off"
+            assert said in found.text, found.text
+            assert r.timed() == ["CH1"] and r.outcome() == "unknown"
+            # The clear has taken the label, so the next try finds no trip to speak of.
+            again = await r.turn_on("CH1")
+            assert said in again.text and clear not in again.sent, again.text
+            r.sim.panel_clear_trip("CH1")
+        await r.stop()
+
+
+@check(limits=CAPPED)
+async def high_volts_need_their_own_line(r):
+    a = r.adapter
+    r.set_up()
+    a.set(r.sim, "CH3", 4, 0.5)
+    given = await r.propose("CH1", "CH3")
+    line = given.pop("high_voltage")
+    assert line == "CH3: 4 V, above your 3 V high-voltage line"
+    for other in ({}, {"high_voltage": line.replace("4", "3.5")}):
+        found = await r.call("psu_output_on", **given | other)
+        assert found.error and line in found.text and not r.sets(found.sent)
+    found = await r.call("psu_output_on", **given, high_voltage=line)
+    assert not found.error and r.live()["CH3"], found.text
+    await r.stop()
+
+
+@check(limits=CAPPED, also="timer_default_s = 10\n")
+async def what_the_preview_proposes_goes_through(r):
+    a = r.adapter
+    r.set_up()
+    a.trip(r.sim)
+    a.shutoff(r.sim, "CH2", "amps", on=True, level=0.1)
+    found = await r.call("psu_preview_output_on", channels=["ch3", "ch1", "CH2"])
+    given = found.data["arguments"]
+    assert given["timer_s"] == 30 and "null" not in json.dumps(given), found.text
+    on = await r.call("psu_output_on", **given)
+    assert not on.error and all(r.live().values()), on.text
+    ons = [fill(a.on, o) for o in ("CH3", "CH1", "CH2")]  # and nothing in between
+    assert on.sent[on.sent.index(ons[0]) :][:3] == ons
+    assert r.outcome() == "done" and len(r.timed()) == 3
+    await r.stop()
+    for names in (["CH1", "ch1"], ["CH4"], []):
+        for tool in ("preview_output_on", "output_on"):
+            more = {"channels": names}
+            more = more if tool.startswith("pre") else given | more
+            assert (await r.call(f"psu_{tool}", **more)).error
+    # With the timer's loop gone, nothing would turn an output off again. It goes while
+    # the call looks at the supply, and then before the next one.
+    fresh, once = await r.propose("CH1"), [r.driver.timer.stopped]
+    r.tap.after = lambda text: text == a.errors and once and once.pop()()
+    on = await r.call("psu_output_on", **fresh)
+    r.tap.after = None
+    assert on.error and "bench_restart" in on.text and not r.sets(on.sent), on.text
+    found = await r.call("psu_preview_output_on", channels=["CH1"])
+    assert found.data["arguments"] is None and "bench_restart" in found.data["blocked"]
+    on = await r.call("psu_output_on", **given)
+    assert on.error and not on.sent
+
+
+# Changing an output that's on
+
+
+@check(limits=CAPPED)
+async def a_live_change_stays_within_what_was_approved(r):
+    a = r.adapter
+    volts, amps = f"{fill(a.volts)} ", f"{fill(a.amps)} "
+    now = {"volts": 5.0, "amps": 0.5}
+
+    async def change(output="CH1", expect_before=now, timer_s=1200.0, **wanted):
+        return await r.call(
+            "psu_set_live",
+            channel=output,
+            expect_before=expect_before,
+            timer_s=timer_s,
+            **wanted,
+        )
+
+    r.set_up()
+    found = await change(volts=4.0)
+    assert found.error and "since CH1 reads off" in found.text, found.text
+    await r.turn_on("CH1", "CH3", timer_s=600.0)
+    track, _ = next(iter(a.movers.values()))
+    at_3 = {"expect_before": {"volts": 3.0, "amps": 0.5}}
+    for arrange, wanted, said in (
+        (None, {"volts": 5.6}, "The most is 5.499 V"),
+        (None, {"volts": 5.5}, "The most is 5.499 V"),
+        (None, {"amps": 1.0}, "The most is 0.999 A"),
+        (None, {}, "volts, amps or both"),
+        (None, {"volts": 4.0, **at_3}, "CH1 is on at 5 V, 0.5 A"),
+        (None, {"output": "CH3", "volts": 4.0, **at_3}, "above your 3 V high-voltage"),
+        (lambda: track(r.sim, True), {"volts": 4.0}, "tracking is on"),
+        (lambda: r.answer(fill(a.trips["amps"][2]), "YES"), {"volts": 4.0}, "tripped"),
+        (
+            lambda: a.shutoff(r.sim, "CH1", "volts", on=True, level=5.2),
+            {"volts": 5.2},
+            "over-voltage shutoff is at 5.2 V, too close to its 5.2 V",
+        ),
+    ):
+        if arrange:
+            arrange()
+        found = await change(**wanted)
+        assert found.error and said in found.text, (said, found.text)
+        assert not r.sets(found.sent) and r.live()["CH1"], said
+        track(r.sim, False)
+        r.answer(None, None)
+
+    # What goes down goes first, and nothing in between goes above either pair.
+    for then, order in (((4.0, 0.8), (volts, amps)), ((5.1, 0.3), (amps, volts))):
+        wanted = dict(zip(now, then, strict=True))
+        found = await change(expect_before=now, **wanted)
+        assert not found.error and r.outcome() == "done", found.text
+        assert [t[: len(volts)] for t in r.sets(found.sent)] == [*order]
+        assert found.data["set_to"] == {"CH1": [*then]}
+        assert r.app.journal.operations()[-1]["values"] == {"CH1": wanted}
+        assert found.data["measured"]["CH1"]["volts"] == then[0]
+        now.update(wanted)
+    found = await change(volts=4.0009)
+    assert found.data["set_to"]["CH1"][0] == 4 and "from 4.0009 to 4.000" in found.text
+    now["volts"] = 4.0
+    # The new timer has taken the old one's place, and then none has.
+    assert (await r.wait(600)) == [fill(a.off, "CH3"), *r.all(a.state), a.local]
+    assert r.timed() == ["CH1"]
+    assert not (await change(amps=0.3, timer_s="none")).error and not r.timed()
+
+
+@check(limits=CAPPED)
+async def a_live_change_is_done_only_if_it_reads_so(r):
+    a, intent = r.adapter, r.app.journal.intent
+    volts, now = f"{fill(a.volts)} ", {"volts": 5.0, "amps": 0.5}
+    change = partial(r.call, "psu_set_live", channel="CH1", timer_s=1200.0)
+
+    def lost():
+        r.tap.drop = lambda text: text.startswith(volts)
+
+    def after(act):
+        r.tap.after = lambda text: text.startswith(volts) and act()
+
+    def fused():
+        a.shutoff(r.sim, "CH1", "amps", on=True, level=0.1)
+        after(lambda: a.overload(r.sim))
+
+    def with_no_timer(*what, **how):  # its loop ends as the change commits
+        intent(*what, **how)
+        r.driver.timer.stopped()
+
+    for arrange, said, status in (
+        (lost, "CH1 isn't set as you approved it: it's at 5 V, 0.5 A.", "unknown"),
+        (
+            lambda: after(lambda: a.key(r.sim, "CH1")),
+            "CH1 now reads off, and no shutoff says that it tripped",
+            "unknown",
+        ),
+        (fused, "now reads off. Its over-current shutoff tripped", "unknown"),
+        (
+            lambda: setattr(r.app.journal, "intent", with_no_timer),
+            "Nothing was changed. The service timer stopped",
+            "failed",
+        ),
+    ):
+        r.set_up()
+        a.no_load(r.sim)
+        r.sim.panel_clear_trip("CH1")
+        await r.turn_on("CH1", timer_s=600.0)
+        arrange()
+        found = await change(expect_before=now, volts=4.5)
+        r.tap.after = r.tap.drop = None
+        assert said in found.text, found.text
+        assert found.error is (status == "failed") is ("bench_restart" in found.text)
+        assert r.outcome() == status and r.timed() == ["CH1"], said
+        assert r.sets(found.sent) == [f"{volts}4.5"] * (status == "unknown"), said
+        left = r.driver.timer.view("CH1")["seconds_left"]  # of the earlier one
+        assert left < 600, said
+        await r.stop()
+
+
+@check(limits=CAPPED)
+async def a_stop_goes_first_between_two_live_writes(r):
+    a = r.adapter
+    r.set_up()
+    await r.turn_on("CH1")
+    first = f"{fill(a.amps)} 0.2"
+    asked = r.stop_after(first)
+    now = {"volts": 5.0, "amps": 0.5}
+    wanted = {"expect_before": now, "timer_s": 60.0, "volts": 5.2, "amps": 0.2}
+    found = await r.call("psu_set_live", channel="CH1", **wanted)
+    r.tap.after = None
+    assert found.error and "CH1 may have changed" in found.text, found.text
+    assert r.sets(found.sent)[:2] == [first, fill(a.off)]
+    await asked[0]
+    assert not r.live()["CH1"] and not r.timed()
+
+
+# Its limits
+
+
+@check(limits=CAPPED)
+async def limits_go_down_only_past_an_output_that_fits_them(r):
+    a, path = r.adapter, r.app.bench_file.path
+    r.set_up()
+    assert not (await r.turn_on("CH1", "CH3", timer_s=600.0)).error
+    original = path.read_bytes()
+    unread = partial(r.answer, fill(a.state), "?!")
+    for output, fields, said, *arrange in (
+        ("CH3", {"volts": 2.5}, "CH3 is on at 3 V, 0.5 A"),
+        ("CH3", {"amps": 0.4}, "Turn CH3 off first"),
+        ("CH1", {"volts": 5.2}, "over-voltage shutoff at 5.5 V, on"),
+        (
+            "CH3",
+            {"amps": 2, "supply_amps_cap": True},
+            "over-current shutoff at 3.3 A, off",
+        ),
+        ("CH1", {"amps": 0.9}, "Turn CH1 off first", unread),
+        ("CH1", {"volts": 6}, "psu_limits_raise"),
+        # What the supply's own shutoff can't be set to.
+        ("CH2", {"volts": 0.0005}, "The lowest is 0.001 V"),
+    ):
+        for act in arrange:
+            act()
+        limits = {"CH2": {"amps": 0.9}} | {output: fields}  # CH2 is off, and so passes
+        found = await r.call("psu_limits_lower", limits=limits)
+        r.answer(None, None)
+        assert found.error and said in found.text, (said, found.text)
+        assert path.read_bytes() == original and not r.sets(found.sent), said
+    # One that's off doesn't matter, nor does one that's on and fits.
+    for output, fields in (("CH2", {"volts": 9}), ("CH3", {"amps": 2})):
+        found = await r.call("psu_limits_lower", limits={output: fields})
+        assert not found.error and not r.sets(found.sent), found.text
+        assert not a.is_remote(r.sim) and r.outcome() == "done"
+        now = dict(r.driver.policy(output))
+        assert fields.items() <= now.items() and found.data["after"] == {output: now}
+    assert r.live() == {"CH1": True, "CH2": False, "CH3": True}
+
+
+@check(limits=CAPPED)
+async def limits_go_up_only_by_the_prompt_and_the_line_it_shows(r):
+    a, path = r.adapter, r.app.bench_file.path
+    for name in ("output_on", "set_live", "limits_raise"):
+        spec = r.app.registry.get(f"psu_{name}")
+        assert spec.marked and not spec.armable
+    r.set_up()
+    await r.turn_on("CH1", timer_s=600.0)
+    original = path.read_bytes()
+    before = {output: dict(r.driver.policy(output)) for output in OUTPUTS}
+    up = {"volts": 12.0, "supply_amps_cap": False}
+    after = before | {
+        "CH1": before["CH1"] | up,
+        "CH3": before["CH3"] | {"high_voltage_v": "none"},
+    }
+    change = (await r.call("psu_status", after=after)).data["change"]
+    assert change == (
+        "psu CH1 volts 5.5 V → 12 V, own over-current shutoff asked for → not"
+        " asked for; CH3 high-voltage line 3 V → none"
+    )
+    given = {"before": before, "after": after, "change": change}
+    call = SimpleNamespace(
+        app=r.app, authority=Authority(r.people[0][0].token, "test", "none")
+    )
+    with pytest.raises(Refused, match="prompt"):
+        await spec.handler(call, spec.input_model(**given))
+    for other, said in (
+        ({"change": change.replace("12", "11")}, change),
+        ({"before": after}, "in force"),
+        ({"after": after | {"CH2": before["CH2"] | {"amps": 0.5}}}, "split"),
+    ):
+        found = await r.call("psu_limits_raise", **given | other)
+        assert found.error and said in found.text, (said, found.text)
+        assert path.read_bytes() == original and not r.sets(found.sent)
+    over = before | {"CH2": before["CH2"] | {"volts": 31.0}}
+    for wrong, said in ((before, "nothing to raise"), (over, "rating")):
+        found = await r.call("psu_status", after=wrong)
+        assert found.error and said in found.text, found.text
+
+    found = await r.call("psu_limits_raise", **given)
+    assert not found.error and r.outcome() == "done", found.text
+    assert found.sent == [a.identify, a.local] and r.live()["CH1"], found.sent
+    assert {output: dict(r.driver.policy(output)) for output in OUTPUTS} == after
+    # Its own shutoffs stay as they were, and it says how to change them.
+    [said] = found.data["notes"]
+    assert "stays as it is" in said and f"press {r.driver.local_key}, select" in said

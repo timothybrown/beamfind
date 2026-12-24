@@ -9,7 +9,14 @@ from beamfind.instruments._rigol_dp import RigolDP800
 from beamfind.instruments.base import ToolError
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
-from tests.supply.conformance import CHECKS, Adapter, run_conformance, supply_rig
+from tests.supply.conformance import (
+    CAPS,
+    CHECKS,
+    Adapter,
+    run_conformance,
+    supply_rig,
+    with_limits,
+)
 from tests.test_server import settle
 
 pytestmark = pytest.mark.anyio
@@ -69,6 +76,29 @@ def load(sim):
     sim.set_load("CH1", 10)
 
 
+def shutoff(sim, output, quantity, *, on, level=None):
+    which = {"volts": "OVP", "amps": "OCP"}[quantity]
+    level = None if level is None else str(level)
+    sim.panel_set_protection(output, which, on=on, level=level)
+
+
+def trip(sim, *quantities):
+    """Trip the over-voltage shutoff, or these, and leave them at 5.5 V and 1 A."""
+    sim.panel_set("CH1", volts="5", amps="0.5")
+    sim.set_load("CH1", 20)
+    for quantity in quantities or ["volts"]:
+        shutoff(
+            sim, "CH1", quantity, on=True, level={"volts": 4, "amps": 0.1}[quantity]
+        )
+    sim.panel_output_key("CH1")
+    sim.set_load("CH1", None)
+    assert len(sim.channel("CH1").tripped) == len(quantities or ["volts"])
+    for quantity in quantities or ["volts"]:
+        shutoff(
+            sim, "CH1", quantity, on=True, level={"volts": 5.5, "amps": 1}[quantity]
+        )
+
+
 def hold_line(sim):
     """A trigger input that turns CH1 on for as long as its wire is high."""
     sim.panel_set_trigger_input("D0", True, type="HIGH", response="ON")
@@ -108,6 +138,7 @@ ADAPTER = Adapter(
     cannot_switch="The trigger outputs D0 to D3",
     leave_volts=lambda sim, output, volts: sim.left_volts.update({output: volts}),
     movers=MOVERS,
+    pair_only=("CH1's tracking", "CH2's tracking", "On/off sync"),
     spoiled="0,0,0,0,0,DP8-TRIGGE",
     nothing_fitted="0",
     restarts=(
@@ -123,6 +154,31 @@ ADAPTER = Adapter(
         "CH1", "delayer", True, [(False, 1)], end="ON"
     ),
     slow=":TIMEr?",
+    set=lambda sim, output, volts, amps: sim.panel_set(
+        output, volts=str(volts), amps=str(amps)
+    ),
+    shutoff=shutoff,
+    trip=trip,
+    on=":OUTPut {ch},ON",
+    trips={
+        quantity: (
+            f":OUTPut:{name}:VALue {{ch}},",
+            f":OUTPut:{name} {{ch}},ON",
+            f":OUTPut:{name}:QUES? {{ch}}",
+            f":OUTPut:{name}:CLEAR {{ch}}",
+        )
+        for quantity, name in {"volts": "OVP", "amps": "OCP"}.items()
+    },
+    framing=":INSTrument:NSELect ",
+    overload=lambda sim: (
+        sim.panel_set_protection("CH1", "OCP", on=True, level="0.1"),
+        sim.set_load("CH1", 20),
+    ),
+    no_load=lambda sim: (
+        sim.panel_set_protection("CH1", "OCP", on=False),
+        sim.set_load("CH1", None),
+    ),
+    clears_only_the_label=lambda sim, yes: setattr(sim, "label_only_clear", yes),
     late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
     not_asked="A trigger input, if it has any, couldn't be read",
     is_remote=lambda sim: sim.remote,
@@ -189,6 +245,29 @@ async def test_a_delayer_counts_only_for_the_output_that_stayed_selected(
         assert r.sim.selected == "CH2"
 
 
+async def test_only_the_pair_waits_for_what_moves_it(tmp_path, monkeypatch):
+    """Tracking and the sync reach CH1 and CH2, and never CH3."""
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        for name in ADAPTER.pair_only:
+            r.sim.panel_set("CH3", amps="1")
+            switch, _ = MOVERS[name]
+            switch(r.sim, True)
+            for outputs in (["CH3"], ["CH1"], ["CH2"], ["CH3", "CH1"]):
+                free = outputs == ["CH3"]
+                found = await r.call("psu_configure", channel=outputs[-1], volts=1.0)
+                assert found.error is not free, (name, outputs, found.text)
+                found = await r.call("psu_preview_output_on", channels=outputs)
+                blocked = found.data["blocked"]
+                assert blocked is None if free else name in blocked, found.text
+            assert not (await r.turn_on("CH3")).error and r.live()["CH3"]
+            now = {"volts": r.sim.measured("CH3")[0], "amps": 1.0}
+            given = {"expect_before": now, "timer_s": 60.0, "volts": 2.0}
+            found = await r.call("psu_set_live", channel="CH3", **given)
+            assert not found.error, found.text
+            await r.stop()
+            switch(r.sim, False)
+
+
 @pytest.mark.parametrize("recovers_by", ["clear", "reopen", "nothing"])
 async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
     tmp_path, monkeypatch, recovers_by
@@ -251,6 +330,12 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
                 ("trigger.out.state", {"line": "D0"}, ":TRIGger:OUT? D0", "option"),
                 ("source.voltage", {"n": 1, "volts": 1.234}, None, "steps of 0.01"),
                 ("source.current", {"n": 1, "amps": 0.0015}, None, "steps of 0.001"),
+                (
+                    "output.ovp.state",
+                    {"channel": "CH1", "state": False},
+                    None,
+                    "Only psu_output_on sends :OUTPut:OVP",
+                ),
             ],
         ),
         (
@@ -274,9 +359,11 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
 async def test_what_a_model_lacks_is_never_sent(
     tmp_path, monkeypatch, model, limits, missing
 ):
-    tables = "\n".join(f"{o} = {{ volts = 5, amps = 1 }}" for o in limits.split(", "))
-    start = BENCH.index("CH1 = {")
-    bench = BENCH[:start] + tables + BENCH[BENCH.index("\n\n[units.psu.wiring]") :]
+    # No multiple of every model's steps, and what only a DP832's shutoff can go down to.
+    tables = dict.fromkeys(limits.split(", "), f"volts = 5.005, amps = 0.505, {CAPS}")
+    tables["CH2"] = f"volts = 5, amps = 0.005, {CAPS}"
+    bench = with_limits(BENCH, tables)
+    most = {"DP832": 0.504, "DP821": 0.499, "DP822": 0.49}[model]
     adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
     async with supply_rig(adapter, tmp_path, monkeypatch) as r:
         full = await r.call("psu_status", full=True)
@@ -287,6 +374,20 @@ async def test_what_a_model_lacks_is_never_sent(
         assert not full.error, full.text
         assert (":INSTrument:NSELect 3" in full.sent) is (model == "DP832")
         r.answer(None, None)
+        for amps, ok in ((most, True), (most + 0.001, False)):
+            found = await r.call("psu_configure", channel="CH1", volts=1, amps=amps)
+            assert found.error is not ok, found.text
+            assert ok or f"The most is {most} A" in found.text, found.text
+        for tool, given in (
+            ("configure", {"channel": "CH2", "amps": 0}),
+            ("preview_output_on", {"channels": ["CH2"]}),
+        ):
+            found = await r.call(f"psu_{tool}", **given)
+            low = "CH2.amps: 0.005 A is too low for the supply's own shutoff"
+            assert (low in found.text) is (model != "DP832"), found.text
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        unsaid = "goes from off to 5 V. How exact that is isn't known."
+        assert (unsaid in found.text) is (model == "DP822"), found.text
         authority = Authority(r.people[0][0].token, "test", "none")
         for entry, arguments, query, why in missing:
 
