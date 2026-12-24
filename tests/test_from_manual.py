@@ -368,9 +368,9 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
                 assert list(shown["outputs"].values()) == read
             for words, so in (
                 ("tried to clear it once", link == "fails as its time runs out"),
+                ("switch its power off", read == UNKNOWN),
             ):
                 assert (words in str(said)) is so, words
-            assert sent[-1] == ERRORS or "Channel On/Off" in str(said)  # its panel
             [unit] = edited(await b.call("bench_status"))["units"]
             assert list(unit["outputs"].values()) == read
             assert (unit["health"] == "ok") is (read == OFF_OFF)

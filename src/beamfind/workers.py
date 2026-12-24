@@ -740,8 +740,7 @@ class SequenceContext:
         set aside as after a lost reply."""
         self._out_of_step = why
         self.note(
-            f"{why}, so its answers may belong to other questions: take every output as"
-            f" unknown. {self._worker._by_hand()}"
+            f"{why}, so its answers may belong to other questions, and none of them counts"
         )
 
     def _in_step(self, form: Form, text: str, reply: bytes) -> bytes:
@@ -3997,6 +3996,8 @@ class InstrumentWorker:
         of its own; its answer sets the health. Returns what was tried. Nothing goes to
         an instrument that has to be opened again first (``_reopens``)."""
         if self._reopens:
+            if ctx.out_of_step is not None:  # and no second try put that right
+                ctx.note(f"Take every output as unknown. {self._by_hand()}")
             return self._set_aside(item, error)
         ctx._stage = "recover"
         ctx.deadline = self._clock() + RECOVER_S
