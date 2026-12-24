@@ -1675,6 +1675,52 @@ async def what_only_the_supply_check_judges(r):
     await r.stop()
 
 
+@check(limits=CAPPED)
+async def a_promised_timer_turns_its_output_off_whatever_came_before(r):
+    """Each time only a timer is left to turn CH1 or CH3 off. The clock runs past it, and
+    then past the slack that the supply check gives it."""
+    off, state = fill(r.adapter.off), fill(r.adapter.state)
+
+    async def runs_out():
+        r.undo()
+        await r.wait(61)
+        await r.wait(50)
+        assert not any(r.live().values())
+        await r.stop()
+
+    # The answer after CH1's ON is lost, so the call can't say that it's done.
+    r.set_up()
+    given = await r.propose("CH1")
+    r.tap.drop = lambda text: text == state and r.live()["CH1"]
+    assert (await r.call("psu_output_on", **given)).error
+    await runs_out()
+    # A stop's OFFs are lost, and what it reads says nothing.
+    await r.turn_on("CH1")
+    r.lose(off)
+    r.answer(state, "?!")
+    await r.call("psu_output_off")
+    await runs_out()
+    # The timer's own OFF is lost, and goes out again 10 s later.
+    await r.turn_on("CH1")
+    r.lose(off)
+    await r.wait(61)
+    r.undo()
+    await r.wait(11)
+    await runs_out()
+    # Of two that came on together one is stopped.
+    await r.turn_on("CH1", "CH3")
+    await r.stop("CH1")
+    await runs_out()
+    # A live change gives CH3 a shorter one.
+    await r.turn_on("CH3", timer_s=600.0)
+    held = {"volts": 3.0, "amps": 0.5}
+    change = {"channel": "CH3", "expect_before": held, "amps": 0.6, "timer_s": 60.0}
+    assert not (await r.call("psu_set_live", **change)).error
+    await runs_out()
+    # The service's own stop has this one, as the check ends.
+    await r.turn_on("CH1")
+
+
 # Changing an output that's on
 
 
