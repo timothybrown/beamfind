@@ -84,7 +84,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 - **An instrument's own off tool,** `supply_output_off`, `afg_output_off` or `load_input_off`, does the same for one instrument:
   - **It jumps the queue.** A turn-on, a live change, a configure, a direct setting or a limits raise asked for before it goes no further, and the approval to change that instrument's live settings ends. A call that's already running sends no further setting, and its answer says what it had sent. The stop can wait about two seconds for that, or longer if the instrument isn't answering. Reads, a limits lower, other stops and other instruments carry on.
   - **It ends no hold and no grant.** The other session, or a session with a grant, can turn the instrument on again. The result says so when that's the case. `bench_safe` ends every grant.
-  - **On an instrument set aside after a fault,** it clears the connection, checks which instrument it is and turns off every output, whichever one you named. Once each reads off, the instrument is back in use. A stop that loses a reply or its link on the way does the same.
+  - **On an instrument set aside after a fault,** it clears the connection, checks which instrument it is and turns off every output, whichever one you named. ([One that nobody has confirmed](#an-instrument-that-nobody-has-confirmed) gets a new connection first.) Once each reads off, the instrument is back in use. A stop that loses a reply or its link on the way does the same.
   - **It takes any way of naming the outputs.** An output the instrument doesn't have is noted, and the rest are turned off. If it has none of those you named, nothing is sent.
   - **If it fails,** it says to try `bench_safe`, then what to do at the panel.
 - **`supply_output_off`** reaches both members when you name `V1+V2` or `I1+I2`, in any mode.
@@ -109,6 +109,20 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 - **After a lost supply reply,** Beamfind can clear the USB connection if it verified all outputs off in the failed sequence and still had control of the panel. With outputs possibly on, it needs an accepted identity on that connection and an independent-mode reading confirmed in remote mode in that sequence, with no sign of a panel takeover. If it found CH1 and CH2 combined in series or parallel and outputs may be on, it sets the instrument aside. In series or parallel it sets the instrument aside even when every output was verified off, since the supply ignores the off check's CH2 selection there, which Beamfind counts as a possible panel takeover. `bench_safe` can still clear it and turn the outputs off. A clear left live outputs on during the bench checks. Another model or firmware might turn them off, so Beamfind reads the outputs again after an automatic clear.
 - **The intent journal and audit log** live in the state directory (`~/.local/state/beamfind/`). `intents.jsonl` records intents and outcomes for limit changes through Beamfind as well as energizing and destructive calls. `audit.jsonl` records commands sent to instruments with their sessions, replies and errors. `setup-audit.jsonl` does the same for what `bench_identify`, `bench_identify_port` and an approved add send, and `bench_log` shows both. Session tokens are never written.
 - **After a restart** the service reads the journal and the instruments, reports outputs it finds on that it didn't turn on, and reports any intent left without an outcome. Beamfind never repeats a turn-on. It restores pending timers for a [generator](generator.md#the-generator-timer) or a [load](load.md#the-loads-timer).
+
+### An instrument that nobody has confirmed
+
+Beamfind can carry a driver that was written from the manufacturer's manual alone, for an instrument that nobody on the project owns. **Its commands may do something else than the manual says.** Until somebody has confirmed the model on your firmware at their bench, stricter rules hold for it:
+
+- **It takes no call but a turn-off until you accept that,** with [`unconfirmed = true`](bench-file.md) in its entry. Setup asks you. The checks before a restart and before it's removed still read its outputs.
+- **Only commands that the driver's catalog has on a page of the manual, for that very model, are sent.** `command_search` shows the page.
+- **You approve every turn-on.** No arming grant covers it.
+- **When Beamfind connects by itself, it only asks who the instrument is and whether each output is on,** unless a turn-off is due.
+- **After a lost reply it's set aside, and only a turn-off reaches it.** That opens the connection again and asks who it is. Only if that fails, it clears the USB connection, once. Nobody has seen what a clear does on such an instrument. The worst we know of is a scope whose USB link hung until it was switched off and on. If it still doesn't answer, stop it at the panel or the power switch.
+- **If an answer makes no sense in such a turn-off, every output is reported as unknown,** since the others may be answers to other questions.
+- **A notice says so** with the first result on each connection and in `bench_status`.
+
+**A firmware update brings the question back,** even for a model that was confirmed before.
 
 ### Direct commands
 

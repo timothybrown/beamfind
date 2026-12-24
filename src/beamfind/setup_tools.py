@@ -1665,7 +1665,7 @@ def _identify_one(
     entry = asking.entry(device, found)
     problem = _cant_be_added(asking, found, entry)
     if problem is None and identity.unconfirmed:
-        notes.append(f"It's a {identity.named}. {ASK_ABOUT_MANUAL}")
+        notes.append(f"It's {identity.named}. {ASK_ABOUT_MANUAL}")
     return answer(
         outcome="identified",
         maker=identity.row.idn_maker,
@@ -2256,7 +2256,7 @@ def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
     given = driver.unit.unconfirmed
     if identity.unconfirmed and not given:
         raise ToolError(
-            f"{UNCHANGED} This is a {identity.named}.", next_step=ASK_ABOUT_MANUAL
+            f"{UNCHANGED} This is {identity.named}.", next_step=ASK_ABOUT_MANUAL
         )
     if given and not identity.unconfirmed:
         row = identity.row
@@ -2436,7 +2436,9 @@ def _ask_to_add(
     if asked.outcome != "identified":
         raise ToolError(f"{UNCHANGED} {asked.line()}")
     taken_out = [*filter(None, [asked.taken_out()])]
-    return [*taken_out, *asked.notes], [*taken_out, *unrecorded]
+    # The add itself says whether the user's answer is there (``_check_accepted``).
+    said = [note for note in asked.notes if ASK_ABOUT_MANUAL not in note]
+    return [*taken_out, *said], [*taken_out, *unrecorded]
 
 
 def _edit_in_thread(

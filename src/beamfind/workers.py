@@ -723,7 +723,7 @@ class SequenceContext:
         set aside as after a lost reply."""
         self._out_of_step = why
         self.note(
-            f"{why}, so its answers may belong to other questions and every output is"
+            f"{why}, so its answers may belong to other questions: take every output as"
             f" unknown. {self._worker._by_hand()}"
         )
 
@@ -3020,7 +3020,8 @@ class InstrumentWorker:
         except BaseException as e:  # noqa: BLE001 - handed to the caller
             return None, e, ran
         finally:
-            ctx._end_stop()
+            if ran:
+                ctx._end_stop()
 
     def _instrument_refusal(self, error: InstrumentRefused) -> Refused:
         """A line the instrument refused (``?>`` or ``!>``) that the sequence didn't
@@ -3983,7 +3984,8 @@ class InstrumentWorker:
     def _set_aside(self, item: _Item, error: AmbiguousIO) -> str:
         """After a lost reply on an instrument that nobody has confirmed: close the link
         with nothing more sent, and forget what was read. Only a stop opens it again. One
-        without outputs has no stop, so its next call does. Returns what was done."""
+        without outputs has no stop, so it's absent and its next call does. Returns what
+        was done."""
         self._close()
         state = self.state
         state.snapshot = None
@@ -3992,7 +3994,7 @@ class InstrumentWorker:
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
         state.read_outputs(dict.fromkeys(self.unit.limits, "unknown"))
         stops = self._output_bearing or self._recovery is not None
-        health = Health.QUARANTINED if stops else Health.WEDGED
+        health = Health.QUARANTINED if stops else Health.ABSENT
         self._set_health(health, f"{_describe(error)} during {item.label}")
         return (
             "closed the transport with nothing more sent, since nobody has confirmed this"

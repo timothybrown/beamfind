@@ -22,6 +22,8 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
   and do what it says. Then scan again.
 - `can_open: null`: unknown. Check the cable and scan again.
 - A `support_request`, or a model not in `supported`: see the last section.
+- A model in a `from_manual` list: say now that its commands come from the manual, that
+  nobody here has tried one, and that step 5 asks whether they accept that.
 
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 
@@ -48,6 +50,10 @@ unused ones too, and whatever else its section below asks. Put the user's words 
 `wiring`. `wiring_date` is the day they checked it: today, if they just did. Suggest the
 limits that section asks for, within what the ratings, wiring and load can safely take.
 Offer `suggested_name`.
+
+**If `add_also_needs` lists `unconfirmed`,** nobody has confirmed the commands on this
+model and firmware. Say what its note says, and ask whether they accept that. Only on a
+clear yes, give it as true. Never give it for them.
 
 **6. Add it.** Before the last add, offer a restart with it. It applies every waiting
 edit and briefly disconnects every session: say so, and give a load's panel warning. On
@@ -98,7 +104,10 @@ prompt. Their names start with the instrument's.
   DMM4020 or 8808A, some 10 A changes can open or close a circuit, and changing mA
   ranges can break it briefly.
 
-**11. Finish with a fresh start.** Before the first real work, have the user type
+**11. Pass on a bench sheet that an add's notes offer.** Do it once. On a no, don't ask
+again.
+
+**12. Finish with a fresh start.** Before the first real work, have the user type
 `/clear`, or start a new session, in every session that was open. Only then does Claude
 get Beamfind's notes on the new instruments. Reconnect brings just their tools.
 
@@ -235,9 +244,9 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
   `afg_limits_raise`, without a restart. Finish any pending one first. Before a raise,
   check the wiring again. A generator's new `load` is a raise, and CH1 must read off.
   Tighten and loosen in separate calls.
-- **Wiring, `wiring_date`, `current_jack`, `timer_default_s`, line settings and
-  `fixture_revision`** change through `bench_file_edit`. Give only what changes: old in
-  `before`, new in `after`. If a meter is silent, first check its power, cable and menu.
+- **Wiring, `wiring_date`, `current_jack`, `timer_default_s`, line settings,
+  `unconfirmed` and `fixture_revision`** change through `bench_file_edit`. Give only
+  what changes: old in `before`, new in `after`. A missing `unconfirmed` is false. If a meter is silent, first check its power, cable and menu.
 - **To remove one,** keep it connected and on, and verify that each switchable output is
   off. Unknown isn't off. Copy all its settings into `before`, and leave out `after`. To
   change a USB serial number, cable or driver, remove it, then add it again.
