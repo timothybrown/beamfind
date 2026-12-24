@@ -42,6 +42,9 @@ class Adapter:
     errors: str
     local: str
     key: Callable  # press an output's own key
+    # What can move an output by itself: how it's named, a function that turns it on or
+    # off at the panel, and the query that reads it.
+    movers: dict[str, tuple[Callable, str]]
     is_remote: Callable
 
 
@@ -248,6 +251,86 @@ async def the_panel_is_given_back_last(r):
         assert not found.error, found.text
         assert found.sent[-1] == a.local and found.sent.count(a.local) == 1
         assert not a.is_remote(r.sim), name
+
+
+# Writing
+
+
+@check
+async def a_write_waits_until_nothing_can_move_an_output(r):
+    a = r.adapter
+    for name, (switch, query) in a.movers.items():
+        for how in ("on", "unread"):
+            if how == "on":
+                switch(r.sim, True)
+            else:
+                r.answer(query, "?!")
+            found = await r.call("psu_configure", output="CH3", volts=1.0)
+            assert found.error and name in found.text, (name, how, found.text)
+            assert not any(text.startswith(":SOUR") for text in found.sent)
+            switch(r.sim, False)
+            r.answer(None, None)
+    found = await r.call("psu_configure", output="CH3", volts=1.0)
+    assert not found.error, found.text
+
+
+@check
+async def only_an_output_that_reads_off_is_set(r):
+    a = r.adapter
+    r.on("CH1")
+    for state in ("on", "unknown"):
+        if state == "unknown":
+            r.answer(fill(a.state), "?!")
+        found = await r.call("psu_configure", output="CH1", volts=1.0, amps=1.0)
+        assert found.error and "psu_output_off" in found.text, found.text
+        assert not any(text.startswith(":SOUR") for text in found.sent)
+        assert (await r.bench())["outputs"]["CH1"] == state
+    # One that's on doesn't matter to another.
+    found = await r.call("psu_configure", output="CH2", volts=1.0, amps=1.0)
+    assert not found.error, found.text
+    assert found.data | {"notes": 0} == {
+        "output": "CH2",
+        "volts": 1.0,
+        "amps": 1.0,
+        "notes": 0,
+    }
+
+
+@check
+async def no_value_gets_past_a_limit(r):
+    a = r.adapter
+    for output, asked, sent in (
+        ("CH1", 30.0, "30"),  # "none" is the rating, though 32 V can be set
+        ("CH1", 30.0004, None),
+        ("CH1", 31.0, None),
+        ("CH2", 12.005, "12.005"),
+        ("CH2", 12.0059, None),  # rounded down it would pass
+        ("CH3", 1.2349, "1.234"),
+        ("CH3", -1.0, None),
+    ):
+        volts = f"{fill(a.volts, output)} "
+        found = await r.call("psu_configure", output=output, volts=asked)
+        assert found.error is (sent is None), (asked, found.text)
+        assert [t for t in found.sent if t.startswith(":SOUR") and "?" not in t] == (
+            [] if sent is None else [volts + sent]
+        )
+        if sent is not None:
+            assert found.data["volts"] == float(sent)
+            assert ("from 1.2349 to 1.234" in found.text) == (asked == 1.2349)
+
+
+@check
+async def a_setting_that_did_not_take_is_an_error(r):
+    a = r.adapter
+    for what, quantity, value in ((a.volts, "volts", 1.5), (a.amps, "amps", 1.2)):
+        r.tap.drop = lambda text, what=what: text.startswith(fill(what) + " ")
+        found = await r.call("psu_configure", output="CH1", volts=value, amps=value)
+        assert found.error and f"CH1's {quantity} read back" in found.text, found.text
+        r.tap.drop = None
+        r.answer(fill(what) + "?", "?!")
+        found = await r.call("psu_configure", output="CH1", **{quantity: 1.0})
+        assert found.error and "couldn't be read back" in found.text, found.text
+        r.answer(None, None)
 
 
 # Turning off

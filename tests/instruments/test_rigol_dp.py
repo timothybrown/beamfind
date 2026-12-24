@@ -27,6 +27,37 @@ CH3 = { volts = 5, amps = 3 }
 CH1 = "nothing"
 """
 
+
+def track(sim, on, output="CH1"):
+    sim.panel_set_pair(track_together=False)
+    sim.panel_set_track(output, on)
+
+
+def program(sim, on, *, output, which):
+    steps = {"timer": [("1", "1", 60)], "delayer": [(False, 60)]}[which]
+    sim.panel_set_program(output, which, on, steps if on else ())
+
+
+MOVERS = {
+    "CH1's tracking": (track, ":OUTPut:TRACk? CH1"),
+    "CH2's tracking": (partial(track, output="CH2"), ":OUTPut:TRACk? CH2"),
+    "On/off sync": (
+        lambda sim, on: sim.panel_set_pair(sync=on),
+        ":SYSTem:ONOFFSync?",
+    ),
+    **{
+        f"{output}'s {which}": (partial(program, output=output, which=which), query)
+        for output in ("CH1", "CH2", "CH3")
+        for which, query in (("timer", ":TIMEr?"), ("delayer", ":DELAY?"))
+    },
+    **{
+        f"Trigger input {line}": (
+            partial(lambda line, sim, on: sim.panel_set_trigger_input(line, on), line),
+            f":TRIGger:IN? {line}",
+        )
+        for line in ("D0", "D1", "D2", "D3")
+    },
+}
 ADAPTER = Adapter(
     family=RigolDP800,
     make_sim=partial(SimRigolDP800, "DP832A"),
@@ -44,6 +75,7 @@ ADAPTER = Adapter(
     errors=":SYSTem:ERRor?",
     local=":SYSTem:LOCal",
     key=SimRigolDP800.panel_output_key,
+    movers=MOVERS,
     is_remote=lambda sim: sim.remote,
 )
 

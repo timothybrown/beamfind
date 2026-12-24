@@ -7,6 +7,7 @@ covers every output or leaves the others unknown, and off is only what read off.
 import time
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
+from decimal import Decimal
 from typing import ClassVar
 
 from beamfind.arming import LevelRange
@@ -24,6 +25,7 @@ from beamfind.instruments.base import (
     check_kept,
     equipment_class,
     inherits,
+    live_in,
     own_methods,
     tool,
     tool_effects,
@@ -39,7 +41,14 @@ from beamfind.supply.limits import (
     resolved,
     unlimited,
 )
-from beamfind.supply.types import OutputStatus, StatusArgs, SupplyStatus
+from beamfind.supply.types import (
+    ConfigureArgs,
+    ConfigureResult,
+    OutputStatus,
+    Quantity,
+    StatusArgs,
+    SupplyStatus,
+)
 from beamfind.supply.voltage import voltage_line
 from beamfind.words import listed
 from beamfind.workers import Health, SequenceContext, TurnOffFirst, UnitState
@@ -199,7 +208,23 @@ class SupplyDriver(SupplyHooks, Driver):
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
     ) -> list[str]:
-        return [] if turning_off else self.read_errors(ctx)
+        """Before a write, everything that can change an output by itself must be off:
+        with tracking, a setting for one output also goes to another."""
+        if turning_off:
+            return []
+        with ctx.optional_io([]):
+            errors = self.read_errors(ctx)
+            moving = self.movers(ctx)
+        if moving:
+            unit = self.unit.name
+            raise ToolError(
+                f"Nothing was changed. {'. '.join(moving)}, so an output of {unit} could"
+                " change by itself.",
+                unit=unit,
+                next_step=f"Press {self.local_key} first if it's in remote, then turn"
+                " that off at the panel.",
+            )
+        return [f"In the error list before this call: {text}" for text in errors]
 
     def end_write(self, ctx: SequenceContext) -> None:
         """Read the errors within the sequence, so that a link lost here leaves no
@@ -361,6 +386,101 @@ class SupplyDriver(SupplyHooks, Driver):
             unit=unit,
             next_step=f"Once it has finished, call {unit}_status.",
         )
+
+    @tool(name="configure", title="Set a supply output", effect=Effect.CONFIGURE)
+    async def configure(
+        self, call: CallContext, args: ConfigureArgs
+    ) -> ConfigureResult:
+        """Set the volts, the amps or both of an output that's off, and read them back.
+        A value between two of the supply's steps goes down to the lower one. This is
+        refused while anything set at the panel, such as tracking or a timer, can change
+        an output by itself, and it never turns an output on."""
+        unit = self.unit.name
+        wanted = {
+            q: v for q in ("volts", "amps") if (v := getattr(args, q)) is not None
+        }
+        if args.output not in self.unit.limits or not wanted:
+            raise ToolError(
+                f"Give an output of {unit}, {listed(self.unit.limits, 'or')}, and volts,"
+                " amps or both.",
+                unit=unit,
+            )
+        return await call.app.workers[unit].submit(
+            lambda ctx: self._configure(ctx, args.output, wanted),
+            label=f"{unit}_configure",
+            authority=call.authority,
+            writes=True,
+            deadline_s=READ_S,
+        )
+
+    def _configure(
+        self, ctx: SequenceContext, output: str, wanted: Mapping[Quantity, float]
+    ) -> ConfigureResult:
+        notes: list[str] = []
+        targets = {q: self._target(output, q, v, notes) for q, v in wanted.items()}
+        with ctx.report_writes_on_error():
+            try:
+                with self.write_sequence(ctx) as found, ctx.optional_io([]):
+                    self._require_off(ctx, output)
+                    ctx.check_cancelled()
+                    for quantity, (value, _) in targets.items():
+                        self.write_setpoint(ctx, output, quantity, float(value))
+                    volts, amps = self.read_setpoints(ctx, output)
+            except TurnOffFirst:
+                raise self._gave_way("change") from None
+        held = {"volts": volts, "amps": amps}
+        for quantity, (value, step) in targets.items():
+            got = held[quantity]
+            if got is None or abs(Decimal(str(got)) - value) >= step / 2:
+                now = (
+                    "couldn't be read back" if got is None else f"read back as {got:g}"
+                )
+                raise ToolError(
+                    f"{output}'s {quantity} {now} after {value} was sent.",
+                    unit=self.unit.name,
+                    next_step=f"Check {self.unit.name}_status before you use {output}.",
+                )
+        return ConfigureResult(
+            output=output, volts=volts, amps=amps, notes=[*found, *notes]
+        )
+
+    def _target(
+        self, output: str, quantity: Quantity, value: float, notes: list[str]
+    ) -> tuple[Decimal, Decimal]:
+        """What to send for ``value`` and its step. The limit holds for both, so that
+        rounding never brings a value under it."""
+        limit, step = (
+            self.ceilings(output),
+            getattr(self.rated(output), f"{quantity}_step"),
+        )
+        asked, most = Decimal(str(value)), Decimal(str(getattr(limit, quantity)))
+        target = asked // step * step
+        if max(asked, target) > most:
+            raise ToolError(
+                f"Nothing was sent: {asked} {quantity} is above {output}'s limit of"
+                f" {most} {quantity}.",
+                unit=self.unit.name,
+                next_step=f"Choose at most {most}.",
+            )
+        if target != asked:
+            notes.append(
+                f"{output}'s {quantity} went down from {asked} to {target}, since they go"
+                f" in steps of {step}."
+            )
+        return target, step
+
+    def _require_off(self, ctx: SequenceContext, output: str) -> None:
+        live = self.read_output(ctx, output)
+        if live != live_in(ctx.unit.snapshot, output):
+            # Somebody has used the panel, so what the others read is out of date too.
+            self._record(ctx, {output: live})
+        if live != "off":
+            raise ToolError(
+                f"Nothing was changed: {output} reads {live}, and only an output that"
+                " reads off can be set.",
+                unit=self.unit.name,
+                next_step=f"Turn it off with {self.unit.name}_output_off first.",
+            )
 
     # Turning off. Nothing refuses it.
 
