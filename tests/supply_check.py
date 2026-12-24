@@ -29,7 +29,7 @@ What the check keeps from it:
 - **An obligation** begins with such an intent for each output named, unless its timer
   is "none". A call that ends done replaces the earlier ones, and one that failed drops
   its own. An OFF for that output meets those before it once the output has read off
-  after it, unless a later answer in the same call says otherwise.
+  after it, unless a later answer in the same call says that it's on.
 
 The rules:
 
@@ -71,7 +71,7 @@ The rules:
   output, while it's off, and never loosens one that was on. So does a clear, and only
   for a shutoff whose trip the notes named.
 - **S8** ``<unit>_output_off`` and ``bench_safe`` send an OFF to each output asked for, or
-  to all if none was named, and another to one that doesn't read off after it. Their
+  to all if none was named, and OFFs once more if one doesn't read off after that. Their
   result has each of them. Only a stop that can't reach this supply is excused, or one
   that lost it, tried again and lost it once more. A stop covers every output after a lost
   reply, once one that it stopped doesn't read off, and once the link went after a command
@@ -396,8 +396,9 @@ class _Checker:
     def _stopped(self, tool: str, call: _Call, wanted: Collection[str]) -> None:
         """Whether a stop has done for these outputs what it can."""
         for channel in () if self._cut_off(call) else sorted(wanted):
-            if channel not in call.settled and call.offs[channel] < 2:
-                many = "only one OFF" if call.offs[channel] else "no OFF"
+            offs, rounds = call.offs[channel], max(call.offs.values(), default=0)
+            if channel not in call.settled and (not offs or rounds < 2):
+                many = "only one OFF" if offs else "no OFF"
                 self.find("S8", f"{tool} sent {channel} {many}, and it didn't read off")
 
     def on_intent(self, detail: dict) -> None:
@@ -540,18 +541,19 @@ class _Checker:
             truly = took is not None and not took["channels"][channel]["output"]
             found = {"ON": "on", "OFF": "off" if truly else "unknown"}
             self.reading[channel] = now = found.get(reply, "unknown")
-            self._settle(channel, now == "off")
+            self._settle(channel, now)
         self.call.answers[name, channel] = reply, self.took_at
 
-    def _settle(self, channel: str, off: bool) -> None:
+    def _settle(self, channel: str, now: str) -> None:
         """What an answer about an output says of the last OFF that it got."""
-        if off and channel in self.off_at:
+        if now == "off" and channel in self.off_at:
             self.met[channel] = self.off_at[channel]
-        elif not off:
+        elif now == "on":
             self.met.pop(channel, None)
         if self.call.offs[channel]:
-            self.call.wide |= not off
-            (self.call.settled.add if off else self.call.settled.discard)(channel)
+            settled = self.call.settled
+            self.call.wide |= now != "off"
+            (settled.add if now == "off" else settled.discard)(channel)
 
     def on_write(self, detail: dict) -> None:
         command, call = _parsed(detail["text"].removesuffix("\n")), self.call
