@@ -215,19 +215,63 @@ def a_reply_behind(b):
 
 
 # How the link is by the time of the stop: how often the stop asks who it is, how many
-# clears it sends, and what CH1 and CH2 then read.
+# clears it sends, whether it goes on from there, and what CH1 and CH2 then read.
+UNKNOWN = ["unknown", "unknown"]
 LINKS = {
-    "answers again": (1, 0, ["off", "off"]),
-    "keeps CH2 on": (1, 0, ["off", "on"]),
-    "needs a clear": (2, 1, ["off", "off"]),
-    "is dead": (2, 1, ["unknown", "unknown"]),
-    "is a reply behind": (1, 0, ["unknown", "unknown"]),
-    "garbles one": (1, 0, ["unknown", "unknown"]),
-    "fails in the stop": (2, 1, ["off", "off"]),
-    "fails as its time runs out": (1, 0, ["unknown", "unknown"]),
+    "answers again": (1, 0, True, ["off", "off"]),
+    "keeps CH2 on": (1, 0, True, ["off", "on"]),
+    "needs a clear": (2, 1, True, ["off", "off"]),
+    "is dead": (2, 1, False, UNKNOWN),
+    "is a reply behind": (1, 0, True, UNKNOWN),
+    "garbles CH1": (1, 0, True, UNKNOWN),
+    "fails in the stop": (2, 1, True, ["off", "off"]),
+    "fails as its time runs out": (1, 0, False, UNKNOWN),
 }
 # A model that somebody has confirmed keeps this way back.
 STOPS = {"acme_output_off": Acme, "bench_safe": Confirmed, "timer": Acme}
+
+
+async def loses_a_reply(b, link, frame):
+    """The link loses a reply, before the stop or in it, and then is as ``link`` says.
+    Returns what the stop sends, where ``frame`` is that on a healthy one."""
+    asks, _, goes_on, _ = LINKS[link]
+    lost = "OUTPut1?" if link.startswith("fails") else "SOURce1:PHASe?"
+    if link == "needs a clear":  # as it's asked who it is
+        lost = "*IDN?"
+        b.sim.gone = True
+        await b.call("acme_status")
+        b.sim.gone = False
+    fails_once(b, lost)
+    b.sim.clear_helps = link != "is dead"
+    sent = ["*IDN?"] * asks + (frame if goes_on else [])
+    if link.startswith("fails"):
+        sent = [*frame[: frame.index(lost) + 1], *sent]
+    else:
+        # Nothing goes after the reply that was lost, for the next call either.
+        for _ in range(2):
+            assert (await b.call("acme_status")).is_error
+            assert b.tap.received[-1] == lost and b.sim.cleared == 0
+    if asks == 1:
+        b.tap.before = lambda m: b.sim.in_step() if m == "*IDN?" else None
+    if link == "garbles CH1":
+        b.tap.rewrite = {"OUTPut1?": lambda reply: b"5\n"}.get
+    if link in ("garbles CH1", "keeps CH2 on"):
+        b.tap.drop = lambda m: m == "OUTPut2 OFF"
+    elif link == "is a reply behind":
+        a_reply_behind(b)
+    elif link == "fails as its time runs out":  # 0.5 s of the 30 s are left
+        b.tap.before = lambda m: b.clock.sleep(27.5) if m == OFF[0] else None
+        b.tap.drop = lambda m: m in ("OUTPut1?", "*IDN?")
+    return sent
+
+
+async def timers_try(b, after):
+    """What goes out as that many seconds pass and a timer is due."""
+    mark = len(b.tap.received)
+    b.clock.sleep(after)
+    await wait_for(lambda: len(b.tap.received) > mark)
+    await settle(b.app)
+    return b.tap.received[mark:]
 
 
 @pytest.mark.parametrize("stop", STOPS)
@@ -235,63 +279,46 @@ STOPS = {"acme_output_off": Acme, "bench_safe": Confirmed, "timer": Acme}
 async def test_after_a_lost_reply_only_a_stop_opens_it_again(
     tmp_path, monkeypatch, link, stop
 ):
-    asks, cleared, read = LINKS[link]
-    frame = [*OFF, *OUTPUTS, ERRORS]
-    if stop == "timer":  # one output after the other
-        frame = [OFF[0], *OUTPUTS, ERRORS, OFF[1], *OUTPUTS, ERRORS]
+    _, cleared, goes_on, read = LINKS[link]
     async with acme_bench(tmp_path, monkeypatch, cls=STOPS[stop]) as b:
-        b.sim.clear_helps = link != "is dead"
         b.sim.output_on = b.sim.second_on = True
-        start_timer(b.driver.timer, "earlier", 600, channels=("CH1", "CH2"))
+        timer = b.driver.timer
+        start_timer(timer, "earlier", 600)
+        start_timer(timer, "later", 605, channels=("CH2",))
         recovered = []
         monkeypatch.setattr(b.driver, "recover", lambda ctx, e: recovered.append(e))
-        lost = "OUTPut1?" if link.startswith("fails") else "SOURce1:PHASe?"
-        if link == "needs a clear":  # as it's asked who it is
-            lost = "*IDN?"
-            b.sim.gone = True
-            await b.call("acme_status")
-            b.sim.gone = False
-        fails_once(b, lost)
-        goes_on = link not in ("is dead", "fails as its time runs out")
-        sent = ["*IDN?"] * asks + (frame if goes_on else [])
-        if link.startswith("fails"):
-            sent = [*frame[: frame.index(lost) + 1], *sent]
-        else:
-            # Nothing goes after the reply that was lost, for the next call either.
-            for _ in range(2):
-                assert (await b.call("acme_status")).is_error
-                assert b.tap.received[-1] == lost and b.sim.cleared == 0
-        if asks == 1:
-            b.tap.before = lambda m: b.sim.in_step() if m == "*IDN?" else None
-        if link == "is a reply behind":
-            a_reply_behind(b)
-        elif link == "keeps CH2 on":
-            b.tap.drop = lambda m: m == "OUTPut2 OFF"
-        elif link == "garbles one":
-            b.tap.rewrite = {"OUTPut1?": lambda reply: b"what?\n"}.get
-        elif link == "fails as its time runs out":  # 0.5 s of the 30 s are left
-            b.tap.before = lambda m: b.clock.sleep(27.5) if m == OFF[0] else None
-            b.tap.drop = lambda m: m in ("OUTPut1?", "*IDN?")
-            if stop == "timer":  # it tries again, its time anew
-                sent, cleared = [*sent, "*IDN?", "*IDN?"], 1
-        mark = len(b.tap.received)
         if stop == "timer":
-            b.clock.sleep(601)
-            await wait_for(lambda: len(b.tap.received) >= mark + len(sent))
-            await settle(b.app)
+            sent = await loses_a_reply(b, link, [OFF[0], *OUTPUTS, ERRORS])
+            if link == "fails as its time runs out":  # it tries again, its time anew
+                sent, cleared = [*sent, "*IDN?", "*IDN?"], 1
+            assert (await timers_try(b, 601)) == sent
         else:
-            said = str(await b.call(stop))
-            assert "unknown" not in read or "Channel On/Off" in said  # its panel
+            sent = await loses_a_reply(b, link, [*OFF, *OUTPUTS, ERRORS])
+            mark = len(b.tap.received)
+            said = await b.call(stop)
+            assert b.tap.received[mark:] == sent
             tried = link == "fails as its time runs out"
-            assert ("tried to clear it once" in said) is tried
-        assert b.tap.received[mark:] == sent
+            assert ("tried to clear it once" in str(said)) is tried
+            assert goes_on or "Channel On/Off" in str(said)  # its panel
+            if goes_on:  # what the stop itself says of each output
+                shown = edited(said)
+                shown = shown["units"]["acme"] if stop == "bench_safe" else shown
+                assert list(shown["outputs"].values()) == read
+            [unit] = edited(await b.call("bench_status"))["units"]
+            assert list(unit["outputs"].values()) == read
+            assert (unit["health"] == "ok") is (read == ["off", "off"])
         assert b.sim.cleared == cleared and not recovered
-        [unit] = edited(await b.call("bench_status"))["units"]
-        assert list(unit["outputs"].values()) == read
-        assert (unit["health"] == "ok") is (read == ["off", "off"])
-        assert (b.driver.timer.view("CH1") is None) is (read[0] == "off")
-        if link == "is a reply behind":  # the second output is still on
-            assert b.driver.timer.view("CH2") is not None and b.sim.second_on
+        # No reading on such a link ends a timer. Once the link has proved itself, the
+        # next one ends its own channel's.
+        assert timer.view("CH1") and timer.view("CH2")
+        b.sim.clear_helps, b.tap.before = True, None
+        if link != "keeps CH2 on":
+            b.tap.drop = b.tap.rewrite = None
+        for after in (606, 11, 11):
+            if timer.view("CH1"):
+                await timers_try(b, after)
+        assert timer.view("CH1") is None
+        assert (timer.view("CH2") is None) is not b.sim.second_on
 
 
 async def test_setup_asks_the_user_and_the_add_needs_their_answer(

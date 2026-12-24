@@ -576,6 +576,7 @@ class App:
                 edit_notices=worker._edit_notices,
                 on_change=wakeup.set,
             )
+            book.in_doubt = partial(getattr, worker, "link_remade")
             self._timer_books[name] = book
             problems = await anyio.to_thread.run_sync(book.restore_from, self.journal)
             for problem in problems:

@@ -118,7 +118,7 @@ Beamfind can carry a driver that was written from the manufacturer's manual alon
 - **Only commands that the driver's catalog has on a page of the manual, for that very model, are sent.** `command_search` shows the page.
 - **You approve every turn-on.** No arming grant covers it.
 - **When Beamfind connects by itself, it only asks who the instrument is and whether each output is on,** unless a turn-off is due.
-- **After a lost reply it's set aside, and only a turn-off reaches it.** That opens the connection again and asks who it is. Only if that fails, it clears the USB connection, once. Nobody has seen what a clear does on such an instrument. The worst we know of is a scope whose USB link hung until it was switched off and on. If it still doesn't answer, stop it at the panel or the power switch.
+- **After a lost reply it's set aside, and only a turn-off reaches it.** That opens the connection again and asks who it is. Only if that fails, it clears the USB connection, once. Nobody has seen what a clear does on such an instrument. The worst we know of is a scope whose USB link hung until it was switched off and on. If it still doesn't answer, stop it at the panel or the power switch. A pending timer stays pending after such a turn-off, and turns its output off once more. All this stays the same once the model and firmware are confirmed.
 - **If an answer makes no sense in such a turn-off, every output is reported as unknown,** since the others may be answers to other questions.
 - **A notice says so** with the first result on each connection and in `bench_status`.
 

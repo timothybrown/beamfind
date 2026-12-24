@@ -1254,7 +1254,7 @@ def _safe_sequence(driver: Any) -> Callable[[SequenceContext], SafeReport]:
             report = driver.emergency_off(ctx)
         else:
             report = driver.make_safe(ctx)
-        ctx.if_link_fails(lambda: stopped_answering(report, ctx.unit))
+        ctx.if_link_fails(lambda: stopped_answering(report, ctx))
         return report
 
     return turn_off

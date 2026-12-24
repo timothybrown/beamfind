@@ -272,20 +272,22 @@ def live_in(snapshot: dict | None, name: str) -> OutputState:
     return live if live in ("on", "off") else "unknown"
 
 
-def stopped_answering(report: SafeReport, unit: UnitState) -> None:
+def stopped_answering(report: SafeReport, ctx: SequenceContext) -> None:
     """The instrument stopped answering after its outputs were read: report each one
     that read off as unknown, unless recovery went well and read it again. One that
-    read on stays on. Once any has changed, the details of every output that wasn't
+    read on stays on, unless its reply may have been another question's
+    (``ctx.out_of_step``). Once any has changed, the details of every output that wasn't
     read again say that its reading is from before."""
+    unit, doubt = ctx.unit, ctx.out_of_step
     # After a failed recovery the snapshot can still be the one from before.
     now = unit.snapshot if unit.health is Health.OK else None
-    lost = "read off, then stopped answering before the check finished"
+    lost = doubt or "read off, then stopped answering before the check finished"
     changed = []
     old = {}
     for name, state in report.outputs.items():
         live = live_in(now, name)
         reading = report.details.get(name, state)
-        if state == "off" and live != "off":
+        if (state == "off" and live != "off") or (state == "on" and doubt):
             changed.append(name)
             report.outputs[name] = live
             old[name] = f"{live}: {lost}. The reading was: {reading}"
@@ -296,7 +298,8 @@ def stopped_answering(report: SafeReport, unit: UnitState) -> None:
         # A line about the voltage left on an output that's off no longer holds.
         off = tuple(f"{name} is off" for name in changed)
         report.notes = [note for note in report.notes if not note.startswith(off)]
-        report.notes.append(f"{listed(changed)} {lost}")
+        if not doubt:  # which has a note of its own
+            report.notes.append(f"{listed(changed)} {lost}")
 
 
 @dataclass(frozen=True)
@@ -1196,7 +1199,7 @@ class Driver:
 
             def link_failed() -> None:
                 before = dict(report.outputs)
-                stopped_answering(report, ctx.unit)
+                stopped_answering(report, ctx)
                 if report.outputs != before:
                     report.notes.append(self.stop_failed())
 

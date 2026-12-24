@@ -681,10 +681,10 @@ class SequenceContext:
         # Whether bench_safe has escalated to the emergency route after ambiguous I/O
         # (ruling R76, D3).
         self._escalated = False
-        # On an instrument that nobody has confirmed: whether the worker opened the
-        # connection again for a stop after a fault, or gave up on it; whether this stop
-        # has sent its one clear; and why no reply counts any more (``_lose_step``).
-        self._link_remade = False
+        # On an instrument that only a stop opens again (``_reopens``): whether it was set
+        # aside as this stop began, whether the stop has tried its one clear, and why no
+        # reply counts any more (``_lose_step``).
+        self._set_aside = False
         self._cleared = False
         self._out_of_step: str | None = None
         self._recovering = False
@@ -716,7 +716,12 @@ class SequenceContext:
         went on: it covers every output then. Either the driver clears the link and
         identifies it (``identity_delegated``), or the worker has done all that on a new
         connection (``InstrumentWorker._reopens``)."""
-        return self._identity_delegated or self._link_remade
+        return self._identity_delegated or self._set_aside
+
+    @property
+    def out_of_step(self) -> str | None:
+        """Why nothing that this stop read counts, if a reply showed that."""
+        return self._out_of_step
 
     def _lose_step(self, why: str) -> None:
         """What a stop reads may answer other questions than it asks. The rest of the stop
@@ -754,8 +759,9 @@ class SequenceContext:
         transport = self.transport
         if transport is None or transport.poisoned:
             return
-        if self._link_remade and self._out_of_step is None:
+        if self._worker.link_remade and self._out_of_step is None:
             outputs = (self.unit.snapshot or {}).get("channels") or {}
+            self._worker._link_proved = bool(outputs)
             if any(o.get("live") not in ("on", "off") for o in outputs.values()):
                 self._lose_step(
                     f"{self.unit.name}'s answer about an output made no sense"
@@ -2049,6 +2055,11 @@ class InstrumentWorker:
         self._output_bearing = driver.output_bearing
         # Whether the driver has every transport to it barred from a clear.
         self._barred = getattr(driver, "no_class_requests", None) is not None
+        # Whether the running stop opened the link again after a fault, or gave up on it.
+        # What it reads is shown, but ends no timer (``TimerBook.in_doubt``). Once one such
+        # stop has read every output, the link has proved itself for the next.
+        self.link_remade = False
+        self._link_proved = False
         # Why every call but bench_safe's is refused (``refuse_calls``), if it is.
         self._refusal: str | None = None
 
@@ -2866,7 +2877,7 @@ class InstrumentWorker:
             self.state.busy = item.label
             self.state.busy_since = ctx._started_wall
             health_at_start = self.state.health
-        self.state.off_verified = False
+        self.state.off_verified = self.link_remade = False
         admitted = ran = False
         result: Any = None
         error: BaseException | None = None
@@ -3132,7 +3143,8 @@ class InstrumentWorker:
             item.authority.route != "safe"
             or not item.allow_unhealthy
             or ctx._escalated
-            or ctx.set_aside
+            or ctx._identity_delegated
+            or self.link_remade
             or isinstance(error, Cancelled)
             or ctx._gone is not None
         ):
@@ -3166,6 +3178,7 @@ class InstrumentWorker:
         leaves it quarantined, or absent if it is lost meanwhile (``_lost``)."""
         ctx._escalated = True
         ctx._out_of_step = None
+        self._link_proved = False
         clear = getattr(self._transport, "clear_text", None) or "a link clear"
         if self._reopens:
             clear = "a new connection"
@@ -3287,14 +3300,15 @@ class InstrumentWorker:
                     self._recheck_due = False
                 self._on_connect_done = False
         delegated = safe and health in (Health.QUARANTINED, Health.WEDGED)
-        afresh = safe and self._output_bearing and self._reopens
-        afresh = afresh and (delegated or not self._identified)
-        if afresh:
+        afresh = False
+        if safe and self._output_bearing and self._reopens:
             # One way for every stop, a due timer's too: a new connection, on which the
             # worker asks who it is. The stop then runs as on a healthy one, so no driver
             # clears it.
-            ctx._link_remade = delegated
-            delegated = False
+            ctx._set_aside, delegated = delegated, False
+            afresh = not self._identified or (ctx._set_aside and not self._link_proved)
+        if afresh:
+            self.link_remade = ctx._set_aside
             self._close()
         if delegated:
             # Turning off comes first: emergency_off clears the device and identifies
@@ -3330,8 +3344,8 @@ class InstrumentWorker:
                 # attempt), and from whatever an item racing start-up left. Start-up
                 # itself stays INITIALIZING until it ends. A quarantined unit never
                 # gets here: its items are refused, or are bench_safe's (delegated).
-                # After a fault, only outputs that read off end that (_link_remade).
-                keeps = ctx._link_remade or (
+                # After a fault, only outputs that read off end that (link_remade).
+                keeps = self.link_remade or (
                     item.startup and health is Health.INITIALIZING
                 )
                 if health is not Health.OK and not keeps:
@@ -3394,7 +3408,7 @@ class InstrumentWorker:
             ctx._ambiguous = None  # the lost answer is dealt with
         from beamfind.instruments.base import ToolError
 
-        ctx._link_remade = True  # no further try
+        self.link_remade = True  # no further try
         name = self.unit.name
         raise ToolError(
             f"Beamfind opened {name}'s connection again{tried}, and it still didn't say"
@@ -3778,7 +3792,7 @@ class InstrumentWorker:
         transport, self._transport = self._transport, None
         self._unidentify()
         self._reidentify_after = None
-        self._on_connect_done = False
+        self._on_connect_done = self._link_proved = False
         self.state.connected = False
         with self._lock:
             self.state.connection_notes = []
