@@ -586,7 +586,7 @@ class SupplyDriver(SupplyHooks, Driver):
     def _check_most(self, output: str, quantity: Quantity, value: float) -> None:
         """Refuse more than an output may be set to: its limit, or a step of the setting
         below where the bench file asks for its own shutoff."""
-        (name, unit, _), policy = SHUTOFFS[quantity], self.policy(output)
+        (name, unit), policy = SHUTOFFS[quantity], self.policy(output)
         if problem := self._cap_problem(output, quantity, policy):
             way = f"Raise {quantity} for {output} with {self.unit.name}_limits_raise."
             raise ToolError(f"{problem}.", unit=self.unit.name, next_step=way)
@@ -1193,27 +1193,6 @@ class SupplyDriver(SupplyHooks, Driver):
             outlives_stops=True,
         )
 
-    def _kept_shutoffs(
-        self, ctx: SequenceContext, before: Policies, after: Policies
-    ) -> list[str]:
-        """What to say of each shutoff that a raise leaves below the new limit, or on
-        though the bench file no longer asks for it."""
-        found = []
-        for output, new in after.items():
-            trips = {} if new == before[output] else self.read_trips(ctx, output)
-            limit, old = self.resolve(output, new), before[output]
-            for quantity, (level, on, _) in trips.items():
-                (name, symbol, key), cap = SHUTOFFS[quantity], f"supply_{quantity}_cap"
-                if on != "on" or level is None:
-                    continue
-                if level < getattr(limit, quantity) or old[cap] and not new[cap]:
-                    found.append(
-                        f"{output}'s {name} stays at {shown(level)} {symbol} until"
-                        " somebody changes it at the supply: press"
-                        f" {self.local_key}, select {output}, press {key}."
-                    )
-        return found
-
     def _raise(
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> SupplyLimitsResult | FailedRaise:
@@ -1231,12 +1210,11 @@ class SupplyDriver(SupplyHooks, Driver):
                 f"Copy the change line exactly from {unit}_status. Expected"
                 f" {pending.change}"
             )
-        identity, kept = ctx.unit.identity, []
+        identity = ctx.unit.identity
 
         def recheck() -> str | None:
             with self._reading(ctx, "limits change"):
                 same = self.identify(ctx) == identity
-                kept.extend(self._kept_shutoffs(ctx, before, after))
             if same and before == {o: self.policy(o) for o in before}:
                 return None
             return (
@@ -1244,18 +1222,26 @@ class SupplyDriver(SupplyHooks, Driver):
                 f" {unit}_status with the proposed limits again."
             )
 
-        cleared = [
+        notes = [
             f"This raise cleared the notice '{line}'. Beamfind recorded the new limits"
             " as its own."
             for line in app.hand_raised.get(unit, ())
         ]
+        touched = [
+            t[o] for o in after if before[o] != after[o] for t in (before, after)
+        ]
+        if any(new["supply_volts_cap"] or new["supply_amps_cap"] for new in touched):
+            notes.append(
+                "A shutoff that's already on at the supply stays as it is. To raise one"
+                f" there: press {self.local_key}, select the output, press OVP or OCP."
+            )
         yield_to_turn_off(ctx)
         op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
         try:
             result = self._publish(ctx, call, pending, op_id, ctx.set_outcome, None)
         except ToolError as e:
             return FailedRaise(e)
-        result.notes = [*kept, *cleared]
+        result.notes = notes
         return result
 
     @tool(

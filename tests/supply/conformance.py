@@ -1675,14 +1675,8 @@ async def limits_go_up_only_by_the_prompt_and_the_line_it_shows(r):
 
     found = await r.call("psu_limits_raise", **given)
     assert not found.error and r.outcome() == "done", found.text
-    assert not r.sets(found.sent) and not a.is_remote(r.sim) and r.live()["CH1"]
+    assert found.sent == [a.identify, a.local] and r.live()["CH1"], found.sent
     assert {output: dict(r.driver.policy(output)) for output in OUTPUTS} == after
     # Its own shutoffs stay as they were, and it says how to change them.
-    for name, level, key in (
-        ("over-voltage", "5.5 V", "OVP"),
-        ("over-current", "1 A", "OCP"),
-    ):
-        assert (
-            f"CH1's {name} shutoff stays at {level} until somebody changes it at the"
-            f" supply: press {r.driver.local_key}, select CH1, press {key}."
-        ) in found.data["notes"], found.text
+    [said] = found.data["notes"]
+    assert "stays as it is" in said and f"press {r.driver.local_key}, select" in said

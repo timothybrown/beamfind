@@ -16,10 +16,10 @@ from beamfind.supply.limits import Rated
 from beamfind.supply.types import Quantity, Trip
 from beamfind.words import listed
 
-# Each shutoff's name, its unit and its key at the panel.
+# Each shutoff's name and its unit.
 SHUTOFFS: Final = {
-    "volts": ("over-voltage shutoff", "V", "OVP"),
-    "amps": ("over-current shutoff", "A", "OCP"),
+    "volts": ("over-voltage shutoff", "V"),
+    "amps": ("over-current shutoff", "A"),
 }
 
 
@@ -90,7 +90,7 @@ def tolerance(rated: Rated, quantity: Quantity, level: float) -> Decimal | None:
 
 
 def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated, maker: str) -> str:
-    name, unit, _ = SHUTOFFS[quantity]
+    name, unit = SHUTOFFS[quantity]
     now, then = one.trips[quantity], one.after[quantity]
     level = f"{shown(then.level)} {unit}"
     if now[:2] != then[:2]:
