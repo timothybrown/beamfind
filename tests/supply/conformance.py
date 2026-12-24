@@ -248,6 +248,25 @@ class Rig:
         kernel._data_for(self.tap).stale = False
         self.app._turn_off_at_stop = lambda *_: asyncio.sleep(0)
 
+    def before_on(self, act, *what):
+        """Do this once CH1's ON is sent, after the last look, and before it arrives."""
+        on = fill(self.adapter.on)
+        self.tap.before = lambda text: text == on and act(*what)
+
+    def after_on(self, act, *what):
+        """Do this once the supply has taken CH1's ON."""
+        on = fill(self.adapter.on)
+        self.tap.after = lambda text: text == on and act(*what)
+
+    def lose(self, message):
+        """The supply never gets this message."""
+        self.tap.drop = lambda text: text == message
+
+    def undo(self):
+        """Nothing more happens on the way, and the supply answers for itself."""
+        self.tap.before = self.tap.after = self.tap.drop = None
+        self.answer(None, None)
+
     def lose_link_after(self, message):
         """Pull the cable as soon as this has gone out."""
 
@@ -1295,15 +1314,14 @@ async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
 
 
 @check(limits=CAPPED)
-async def an_output_is_on_only_if_it_reads_on(r):
-    a = r.adapter
+async def a_turn_on_that_worked_says_what_it_read(r):
     r.set_up()
     meanwhile = []  # what bench_status says as each command of the call goes out
     r.tap.after = lambda text: (
         r.sets([text]) and meanwhile.append(live_in(r.state.snapshot, "CH1"))
     )
     found = await r.turn_on("CH1")
-    r.tap.after = None
+    r.undo()
     assert len(meanwhile) == 5 and {*meanwhile} == {"unknown"}
     assert found.data["outputs"] == {"CH1": "on", "CH2": "off", "CH3": "off"}
     assert found.data["measured"]["CH1"]["regulation"] == "CV"
@@ -1317,56 +1335,70 @@ async def an_output_is_on_only_if_it_reads_on(r):
     assert not psu["found_on"] and psu["no_timer"] == ["CH1"]
     await r.stop()
 
-    def answers(query, reply):
-        """Once the ON has gone out, this query gets another reply."""
 
-        def look(text):
-            if text == fill(a.on):
-                r.answer(fill(query), reply)
-
-        r.tap.after = look
-
-    def lost():
-        r.tap.drop = lambda text: text == fill(a.on)
-
-    def turned(volts, amps):
-        """Somebody sets these after the last look, right before the ON."""
-        r.tap.before = lambda text: (
-            text == fill(a.on) and a.set(r.sim, "CH1", volts, amps)
-        )
-
-    def shut(quantity, on, level):
-        r.tap.before = lambda text: (
-            text == fill(a.on) and a.shutoff(r.sim, "CH1", quantity, on=on, level=level)
-        )
-
-    unlike, way = "CH1 isn't as you approved it. It", "psu_output_off turns it off."
-    for arrange, live, said in (
-        (lambda: turned(5.4, 0.5), "on", f"{unlike} is set at 5.4 V, 0.5 A. {way}"),
-        (lambda: turned(5, 0.6), "on", f"{unlike} is set at 5 V, 0.6 A. {way}"),
-        (
-            lambda: shut("volts", True, 20),
-            "on",
-            f"{unlike} has its over-voltage shutoff at 20 V, on. {way}",
+# Ways for a turn-on of CH1 to end other than as approved: what happens, how CH1 reads
+# after it, and what's said.
+UNLIKE, WAY = "CH1 isn't as you approved it. It", "psu_output_off turns it off."
+NOT_AS_APPROVED = (
+    (
+        lambda r, a: r.before_on(a.set, r.sim, "CH1", 5.4, 0.5),
+        "on",
+        f"{UNLIKE} is set at 5.4 V, 0.5 A. {WAY}",
+    ),
+    (
+        lambda r, a: r.before_on(a.set, r.sim, "CH1", 5, 0.6),
+        "on",
+        f"{UNLIKE} is set at 5 V, 0.6 A. {WAY}",
+    ),
+    (
+        lambda r, a: r.before_on(
+            partial(a.shutoff, on=True, level=20), r.sim, "CH1", "volts"
         ),
-        (
-            lambda: shut("amps", False, 1),
-            "on",
-            f"{unlike} has its over-current shutoff at 1 A, off. {way}",
+        "on",
+        f"{UNLIKE} has its over-voltage shutoff at 20 V, on. {WAY}",
+    ),
+    (
+        lambda r, a: r.before_on(
+            partial(a.shutoff, on=False, level=1), r.sim, "CH1", "amps"
         ),
-        (lambda: answers(a.volts + "?", "?!"), "on", "another question"),
-        (lost, "off", "CH1 still reads off, and no shutoff says that it tripped"),
-        (lambda: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
-        (lambda: answers(a.state, "?!"), "unknown", "may be on"),
-        (lambda: answers(a.trips["volts"][2], "YES"), "on", "voltage shutoff tripped"),
-        (lambda: answers(a.trips["volts"][2], "?!"), "on", "another question"),
-    ):
-        arrange()
+        "on",
+        f"{UNLIKE} has its over-current shutoff at 1 A, off. {WAY}",
+    ),
+    (
+        lambda r, a: r.after_on(r.answer, fill(a.volts) + "?", "?!"),
+        "on",
+        "another question",
+    ),
+    (
+        lambda r, a: r.lose(fill(a.on)),
+        "off",
+        "CH1 still reads off, and no shutoff says that it tripped",
+    ),
+    (lambda r, a: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
+    (lambda r, a: r.after_on(r.answer, fill(a.state), "?!"), "unknown", "may be on"),
+    (
+        lambda r, a: r.after_on(r.answer, fill(a.trips["volts"][2]), "YES"),
+        "on",
+        "voltage shutoff tripped",
+    ),
+    (
+        lambda r, a: r.after_on(r.answer, fill(a.trips["volts"][2]), "?!"),
+        "on",
+        "another question",
+    ),
+)
+
+
+@check(limits=CAPPED)
+async def an_output_is_on_only_if_it_reads_on(r):
+    a = r.adapter
+    for arrange, live, said in NOT_AS_APPROVED:
+        r.set_up()
+        arrange(r, a)
         found = await r.turn_on("CH1")
-        r.tap.before = r.tap.after = r.tap.drop = None
-        r.answer(None, None)
+        r.undo()
         assert found.data["outputs"]["CH1"] == live and said in found.text, found.text
-        assert (unlike in found.text) is said.startswith(unlike), found.text
+        assert (UNLIKE in found.text) is said.startswith(UNLIKE), found.text
         held = r.sim.channel("CH1")
         held = [float(held.volts), float(held.amps)]
         assert found.data["set_to"]["CH1"] in (held, [None, held[1]]), found.text
@@ -1375,14 +1407,19 @@ async def an_output_is_on_only_if_it_reads_on(r):
         assert detail["outputs"] == found.data["outputs"] and "reason" not in detail
         assert bool(detail["tripped"]["CH1"]) is ("shutoff tripped" in said)
         await r.stop()
-        r.set_up()
         a.no_load(r.sim)
         r.sim.panel_clear_trip("CH1")
+
+
+@check(limits=CAPPED)
+async def one_that_was_sent_an_on_may_be_on_until_it_is_read(r):
+    a = r.adapter
+    r.set_up()
     # USB goes right after an ON with no timer. Nothing may call that idle.
     given = await r.propose("CH1", timer_s="none")
     r.lose_link_after(fill(a.on))
     assert (await r.call("psu_output_on", **given)).error and r.live()["CH1"]
-    r.tap.after = None
+    r.undo()
     assert "CH1" in r.state.maybe_on
     assert not (await daemon.idle_answer(r.app, drain=False))["idle"]
     r.sim.gone = False
@@ -1392,7 +1429,7 @@ async def an_output_is_on_only_if_it_reads_on(r):
     given = await r.propose("CH1")
     r.tap.drop = lambda text: text == fill(a.state) and r.live()["CH1"]
     found = await r.call("psu_output_on", **given)
-    r.tap.drop = None
+    r.undo()
     assert found.error and "CH1 may be on. Use psu_output_off" in found.text
     assert (await r.bench())["outputs"]["CH1"] == "unknown" and r.timed() == ["CH1"]
     await r.stop()
