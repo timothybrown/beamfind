@@ -51,6 +51,7 @@ from beamfind.service_timer import (
     OffMark,
     TimerBook,
     TimerHooks,
+    TimerStopped,
     _clock_text,
 )
 from beamfind.supply.approval import (
@@ -636,14 +637,15 @@ class SupplyDriver(SupplyHooks, Driver):
         return found
 
     def _timer_problem(self) -> str | None:
-        """Why no output may be turned on: nothing would turn it off at its deadline."""
+        """Why no output may be turned on or changed live: nothing would turn it off at
+        its deadline."""
         if self.timer is not None and not self.timer.is_stopped():
             return None
         unit = self.unit.name
         return (
-            f"{unit}'s service timer has stopped, so no output can be turned on until the"
-            f" service restarts. Turn off what's on with {unit}_output_off or bench_safe,"
-            " then use bench_restart."
+            f"{unit}'s service timer has stopped, so no output can be turned on or changed"
+            f" live until the service restarts. Turn off what's on with {unit}_output_off"
+            " or bench_safe, then use bench_restart."
         )
 
     def _read_ready(
@@ -816,12 +818,17 @@ class SupplyDriver(SupplyHooks, Driver):
         """The frame of a call that the user approved for these outputs."""
         change = ApprovedChange(ctx, self.timer)
         try:
+            if self._timer_problem():
+                ctx.skip_error_collection()
+                raise TimerStopped
             with change, self._changing(ctx, outputs) as errors:
                 for text in errors:
                     ctx.note(text)
                 yield change
         except TurnOffFirst:
             raise self._gave_way(what) from None
+        except TimerStopped:
+            raise ToolError(self._timer_problem(), unit=self.unit.name) from None
         except TransportError as error:
             if change.op_id is not None:
                 way = f"{self.unit.name}_output_off"
@@ -879,7 +886,7 @@ class SupplyDriver(SupplyHooks, Driver):
             readings = {} if self._odd else self._read_outputs(ctx)
             if on := [output for output in outputs if readings.get(output) == "on"]:
                 what += f" {listed(on)} reads on. Turn it off with {unit}_output_off."
-        way = f"{unit}_preview_output_on proposes a new call."
+        way = self._timer_problem() or f"{unit}_preview_output_on proposes a new call."
         return FailedRaise(ToolError(what, unit=unit, next_step=way))
 
     def _why(self, error: Exception) -> str:
@@ -985,8 +992,6 @@ class SupplyDriver(SupplyHooks, Driver):
         tries to turn the outputs off at the deadline, or when the service stops. Check
         the notes: they say first if only some of them came on."""
         outputs = self._named(args.channels)
-        if problem := self._timer_problem():
-            raise ToolError(problem, unit=self.unit.name)
         return await self._submit(
             call, "output_on", lambda ctx: self._output_on(ctx, args, outputs)
         )
@@ -1047,7 +1052,7 @@ class SupplyDriver(SupplyHooks, Driver):
                 change.outcome("failed", {"reason": stopped})
             if stopped:
                 what = f"{output} may have changed" if sent else "Nothing was changed"
-                way = f"Check {unit}_status."
+                way = self._timer_problem() or f"Check {unit}_status."
                 error = ToolError(f"{what}. {stopped}", unit=unit, next_step=way)
                 return FailedRaise(error)
             result = self._read_after(ctx, change, [after])
@@ -1069,9 +1074,8 @@ class SupplyDriver(SupplyHooks, Driver):
         an output on, and never changes the supply's own shutoffs."""
         [output] = self._named([args.channel])
         wanted = args.model_dump(include={"volts", "amps"}, exclude_none=True)
-        problem = None if wanted else "Give volts, amps or both."
-        if problem := problem or self._timer_problem():
-            raise ToolError(problem, unit=self.unit.name)
+        if not wanted:
+            raise ToolError("Give volts, amps or both.", unit=self.unit.name)
         return await self._submit(
             call, "set_live", lambda ctx: self._set_live(ctx, args, output, wanted)
         )

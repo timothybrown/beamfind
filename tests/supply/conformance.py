@@ -1126,6 +1126,7 @@ async def only_what_was_approved_goes_on(r):
         found = await r.call("psu_output_on", **given)
         r.app.journal.intent = intent
         assert found.error and not r.sets(found.sent), found.text
+    assert "bench_restart" in found.text and "preview" not in found.text
 
 
 @check(limits=CAPPED)
@@ -1408,8 +1409,13 @@ async def what_the_preview_proposes_goes_through(r):
             more = {"channels": names}
             more = more if tool.startswith("pre") else given | more
             assert (await r.call(f"psu_{tool}", **more)).error
-    # With the timer's loop gone, nothing would turn an output off again.
-    r.driver.timer.stopped()
+    # With the timer's loop gone, nothing would turn an output off again. It goes while
+    # the call looks at the supply, and then before the next one.
+    fresh, once = await r.propose("CH1"), [r.driver.timer.stopped]
+    r.tap.after = lambda text: text == a.errors and once and once.pop()()
+    on = await r.call("psu_output_on", **fresh)
+    r.tap.after = None
+    assert on.error and "bench_restart" in on.text and not r.sets(on.sent), on.text
     found = await r.call("psu_preview_output_on", channels=["CH1"])
     assert found.data["arguments"] is None and "bench_restart" in found.data["blocked"]
     on = await r.call("psu_output_on", **given)
@@ -1524,7 +1530,7 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
         found = await change(expect_before=now, volts=4.5)
         r.tap.after = r.tap.drop = None
         assert said in found.text, found.text
-        assert found.error is (status == "failed")
+        assert found.error is (status == "failed") is ("bench_restart" in found.text)
         assert r.outcome() == status and r.timed() == ["CH1"], said
         assert r.sets(found.sent) == [f"{volts}4.5"] * (status == "unknown"), said
         left = r.driver.timer.view("CH1")["seconds_left"]  # of the earlier one
