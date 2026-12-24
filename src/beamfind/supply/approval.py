@@ -69,32 +69,18 @@ class Ready:
                 found.append(f"has its {name} at {reads(quantity, trip)}")
         return found
 
-    def check_shutoffs(self, rated: Rated, keys: str) -> None:
-        """Refuse volts that aren't a step below the over-voltage shutoff, or either
-        value if it isn't a step below what the bench file asks a shutoff for. An
-        over-current shutoff set at the panel may lie below the amps, as a fuse does
-        (DP800 UG p. 2-3). ``keys`` is what to press at the panel first."""
-        for quantity, cap in self.caps.items():
-            name, unit, key = SHUTOFFS[quantity]
-            value = getattr(self, quantity)
-            step = getattr(rated, f"{quantity}_step")
-            if cap is not None and exact(value) + step > exact(cap):
-                most = max((exact(cap) - step) // step * step, Decimal(0))
-                raise ToolError(
-                    f"{self.output}'s {shown(value)} {unit} isn't a step below"
-                    f" {shown(cap)} {unit}, where your bench file wants its {name}.",
-                    next_step=f"Set at most {shown(float(most))} {unit}.",
-                )
-            now = self.trips[quantity]
-            if quantity == "amps" or now.on != "on":
-                continue
-            if exact(value) + step > exact(now.level):
-                how = "below" if now.level < value else "too close to"
-                raise ToolError(
-                    f"{self.output}'s {name} is at {shown(now.level)} {unit}, {how} its"
-                    f" {shown(value)} {unit}.",
-                    next_step=f"Press {keys}, then {key}, and raise it or switch it off.",
-                )
+    def check_panel(self, step: Decimal, back: str) -> None:
+        """Refuse volts that aren't a step below an over-voltage shutoff that's on. An
+        over-current one may lie below the amps, as a fuse does (DP800 UG p. 2-3)."""
+        now = self.trips.get("volts")
+        if now and now.on == "on" and exact(self.volts) + step > exact(now.level):
+            how = "below" if now.level < self.volts else "too close to"
+            raise ToolError(
+                f"{self.output}'s over-voltage shutoff is at {shown(now.level)} V, {how}"
+                f" its {shown(self.volts)} V.",
+                next_step=f"Set lower volts, or press {back}, select {self.output}, press"
+                " OVP and raise its level.",
+            )
 
 
 def tolerance(rated: Rated, quantity: Quantity, level: float) -> Decimal | None:

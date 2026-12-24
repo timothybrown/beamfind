@@ -72,7 +72,6 @@ from beamfind.supply.high_voltage import (
 from beamfind.supply.hooks import SupplyHooks
 from beamfind.supply.limits import (
     LIMITS_WORDS,
-    QUANTITIES,
     SUPPLY_LIMITS,
     SupplyModelRow,
     above_rating,
@@ -214,16 +213,25 @@ class SupplyDriver(SupplyHooks, Driver):
             return None
         if channel not in self.row.channels:
             return f"{channel}: a {self.row.idn_model} has no {channel}"
-        if problem := above_rating(channel, policy, self.rated(channel)):
-            return problem
-        for quantity, unit in QUANTITIES:
-            if self._cap(channel, quantity, policy) == 0:
-                step = self.rated(channel).shutoffs[quantity].step
-                return (
-                    f"{channel}.supply_{quantity}_cap: the supply's own shutoff can't go"
-                    f" below {step} {unit}"
-                )
-        return None
+        found = [above_rating(channel, policy, self.rated(channel))]
+        found += [self._cap_problem(channel, quantity, policy) for quantity in SHUTOFFS]
+        return next(filter(None, found), None)
+
+    def _cap_problem(
+        self, output: str, quantity: Quantity, policy: ChannelPolicy
+    ) -> str | None:
+        """Why the supply's own shutoff can't be where ``policy`` asks for it: below its
+        lowest level, or so low that no setting fits a step below it."""
+        cap, rated = self._cap(output, quantity, policy), self.rated(output)
+        step, unit = getattr(rated, f"{quantity}_step"), SHUTOFFS[quantity][1]
+        least = max(rated.shutoffs[quantity].step, step)
+        if cap is None or cap >= least:
+            return None
+        return (
+            f"{output}.{quantity}: {shown(policy[quantity])} {unit} is too low for the"
+            f" supply's own shutoff, which supply_{quantity}_cap asks for. The lowest is"
+            f" {least} {unit}"
+        )
 
     def _cap(
         self, output: str, quantity: Quantity, policy: ChannelPolicy
@@ -565,16 +573,8 @@ class SupplyDriver(SupplyHooks, Driver):
     ) -> Decimal:
         """What to send for ``value``: down to the step, but only once it has passed the
         limit itself, so that rounding never brings one under it."""
-        step = getattr(self.rated(output), f"{quantity}_step")
-        most = Decimal(str(getattr(self.ceilings(output), quantity)))
-        asked = Decimal(str(value))
-        if asked > most:
-            raise ToolError(
-                f"Nothing was sent: {asked} {quantity} is above {output}'s limit of"
-                f" {most} {quantity}.",
-                unit=self.unit.name,
-                next_step=f"Choose at most {most}.",
-            )
+        self._check_most(output, quantity, value)
+        step, asked = getattr(self.rated(output), f"{quantity}_step"), exact(value)
         target = asked // step * step
         if target != asked:
             notes.append(
@@ -582,6 +582,25 @@ class SupplyDriver(SupplyHooks, Driver):
                 f" in steps of {step}."
             )
         return target
+
+    def _check_most(self, output: str, quantity: Quantity, value: float) -> None:
+        """Refuse more than an output may be set to: its limit, or a step of the setting
+        below where the bench file asks for its own shutoff."""
+        (name, unit, _), policy = SHUTOFFS[quantity], self.policy(output)
+        if problem := self._cap_problem(output, quantity, policy):
+            way = f"Raise {quantity} for {output} with {self.unit.name}_limits_raise."
+            raise ToolError(f"{problem}.", unit=self.unit.name, next_step=way)
+        step = getattr(self.rated(output), f"{quantity}_step")
+        most, why = exact(getattr(self.ceilings(output), quantity)), "its limit"
+        if (cap := self._cap(output, quantity, policy)) is not None:
+            most, why = exact(cap) - step, f"a step below the {name} you asked for"
+        if exact(value) > most:
+            raise ToolError(
+                f"{shown(value)} {unit} is too much for {output}. The most is"
+                f" {shown(float(most))} {unit}, {why}.",
+                unit=self.unit.name,
+                next_step=f"Set at most {shown(float(most))} {unit}.",
+            )
 
     def _read_now(self, ctx: SequenceContext, output: str) -> OutputState:
         live = self._read_one(ctx, output)
@@ -658,18 +677,15 @@ class SupplyDriver(SupplyHooks, Driver):
                 unit=unit,
                 next_step=way if live == "on" else f"Use {unit}_output_off first.",
             )
-        one, limit = self._read_ready(ctx, output), self.ceilings(output)
-        for quantity, symbol in QUANTITIES:
-            value, most = getattr(one, quantity), getattr(limit, quantity)
-            if value > most:
-                raise ToolError(
-                    f"{output} is set to {shown(value)} {symbol}, above its limit of"
-                    f" {shown(most)} {symbol}.",
-                    unit=unit,
-                    next_step=f"Set at most {shown(most)} {symbol}.",
-                )
-        one.check_shutoffs(self.rated(output), self.local_key)
+        one = self._read_ready(ctx, output)
+        self._check_settings(one)
         return one
+
+    def _check_settings(self, one: Ready) -> None:
+        """Refuse what an output may not go on at, or be changed to while it's on."""
+        self._check_most(one.output, "volts", one.volts)
+        self._check_most(one.output, "amps", one.amps)
+        one.check_panel(self.rated(one.output).volts_step, self.local_key)
 
     def _approval(
         self, ctx: SequenceContext, found: Sequence[Ready], timer_s: float | str
@@ -1009,7 +1025,7 @@ class SupplyDriver(SupplyHooks, Driver):
             before = self._read_live(ctx, output, args.expect_before)
             targets = {q: self._target(output, q, v, notes) for q, v in wanted.items()}
             after = replace(before, **{q: float(v) for q, v in targets.items()})
-            after.check_shutoffs(self.rated(output), self.local_key)
+            self._check_settings(after)
             line = self._approval(ctx, [after], args.timer_s)["high_voltage"]
             if problem := high_voltage_refusal(line, args.high_voltage, armed=False):
                 raise ToolError(f"Nothing was changed. {problem}", unit=unit)
@@ -1186,8 +1202,8 @@ class SupplyDriver(SupplyHooks, Driver):
                 if level < getattr(limit, quantity) or old[cap] and not new[cap]:
                     found.append(
                         f"{output}'s {name} stays at {shown(level)} {symbol} until"
-                        " somebody changes it at the supply. Press"
-                        f" {self.local_key}, then {key}."
+                        " somebody changes it at the supply: press"
+                        f" {self.local_key}, select {output}, press {key}."
                     )
         return found
 

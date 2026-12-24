@@ -960,10 +960,11 @@ async def nothing_goes_on_at_its_own_shutoff(r):
     a = r.adapter
     for output, volts, amps, shutoff, why in (
         ("CH1", 5.499, 0.999, None, None),
-        ("CH1", 5.5, 0.5, None, "isn't a step below 5.5 V"),
-        ("CH1", 5, 1, None, "isn't a step below 1 A"),
-        ("CH1", 5.6, 0.5, None, "above its limit of 5.5 V"),
-        ("CH1", 5, 1.1, None, "above its limit of 1 A"),
+        ("CH1", 5.5, 0.5, None, "5.499 V, a step below the over-voltage shutoff"),
+        ("CH1", 5, 1, None, "The most is 0.999 A, a step below"),
+        ("CH1", 5.6, 0.5, None, "The most is 5.499 V, a step below"),
+        ("CH1", 5, 1.1, None, "The most is 0.999 A, a step below"),
+        ("CH3", 5.2, 0.5, None, "The most is 5 V, its limit"),
         # Set at the panel. Amps may lie above theirs, as with any fuse.
         (
             "CH1",
@@ -975,10 +976,14 @@ async def nothing_goes_on_at_its_own_shutoff(r):
         ("CH1", 5, 0.5, ("volts", 5), "over-voltage shutoff is at 5 V, too close to"),
         ("CH1", 5, 0.5, ("volts", 5.001), None),
         ("CH1", 5, 0.5, ("amps", 0.2), None),
-        ("CH3", 5, 0.5, ("volts", 5), "Press Back, then OVP, and raise it"),
+        ("CH3", 5, 0.5, ("volts", 5), "press Back, select CH3, press OVP"),
         ("CH3", 5, 0.5, ("volts", 5.1), None),
         ("CH3", 5, 0.5, ("volts", 3, False), None),
     ):
+        # Setting it is refused in the same words, unless it's the panel's shutoff.
+        found = await r.call("psu_configure", channel=output, volts=volts, amps=amps)
+        assert found.error is (why is not None and shutoff is None), found.text
+        assert not found.error or why in found.text, found.text
         a.set(r.sim, output, volts, amps)
         if shutoff:
             quantity, level, *off = shutoff
@@ -1436,9 +1441,9 @@ async def a_live_change_stays_within_what_was_approved(r):
     track, _ = next(iter(a.movers.values()))
     at_3 = {"expect_before": {"volts": 3.0, "amps": 0.5}}
     for arrange, wanted, said in (
-        (None, {"volts": 5.6}, "above CH1's limit of 5.5"),
-        (None, {"volts": 5.5}, "isn't a step below 5.5 V"),
-        (None, {"amps": 1.0}, "isn't a step below 1 A"),
+        (None, {"volts": 5.6}, "The most is 5.499 V"),
+        (None, {"volts": 5.5}, "The most is 5.499 V"),
+        (None, {"amps": 1.0}, "The most is 0.999 A"),
         (None, {}, "volts, amps or both"),
         (None, {"volts": 4.0, **at_3}, "CH1 is on at 5 V, 0.5 A"),
         (None, {"output": "CH3", "volts": 4.0, **at_3}, "above your 3 V high-voltage"),
@@ -1566,7 +1571,7 @@ async def limits_go_down_only_past_an_output_that_fits_them(r):
         ("CH1", {"amps": 0.9}, "Turn CH1 off first", unread),
         ("CH1", {"volts": 6}, "psu_limits_raise"),
         # What the supply's own shutoff can't be set to.
-        ("CH2", {"volts": 0.0005}, "can't go below 0.001 V"),
+        ("CH2", {"volts": 0.0005}, "The lowest is 0.001 V"),
     ):
         for act in arrange:
             act()
@@ -1634,5 +1639,5 @@ async def limits_go_up_only_by_the_prompt_and_the_line_it_shows(r):
     ):
         assert (
             f"CH1's {name} shutoff stays at {level} until somebody changes it at the"
-            f" supply. Press {r.driver.local_key}, then {key}."
+            f" supply: press {r.driver.local_key}, select CH1, press {key}."
         ) in found.data["notes"], found.text

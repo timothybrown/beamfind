@@ -351,8 +351,11 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
 async def test_what_a_model_lacks_is_never_sent(
     tmp_path, monkeypatch, model, limits, missing
 ):
-    tables = dict.fromkeys(limits.split(", "), f"volts = 5, amps = 1, {CAPS}")
+    # No multiple of every model's steps, and what only a DP832's shutoff can go down to.
+    tables = dict.fromkeys(limits.split(", "), f"volts = 5.005, amps = 0.505, {CAPS}")
+    tables["CH2"] = f"volts = 5, amps = 0.005, {CAPS}"
     bench = with_limits(BENCH, tables)
+    most = {"DP832": 0.504, "DP821": 0.499, "DP822": 0.49}[model]
     adapter = replace(ADAPTER, bench=bench, make_sim=partial(SimRigolDP800, model))
     async with supply_rig(adapter, tmp_path, monkeypatch) as r:
         full = await r.call("psu_status", full=True)
@@ -363,7 +366,17 @@ async def test_what_a_model_lacks_is_never_sent(
         assert not full.error, full.text
         assert (":INSTrument:NSELect 3" in full.sent) is (model == "DP832")
         r.answer(None, None)
-        r.sim.panel_set("CH1", volts="1", amps="0.5")
+        for amps, ok in ((most, True), (most + 0.001, False)):
+            found = await r.call("psu_configure", channel="CH1", volts=1, amps=amps)
+            assert found.error is not ok, found.text
+            assert ok or f"The most is {most} A" in found.text, found.text
+        for tool, given in (
+            ("configure", {"channel": "CH2", "amps": 0}),
+            ("preview_output_on", {"channels": ["CH2"]}),
+        ):
+            found = await r.call(f"psu_{tool}", **given)
+            low = "CH2.amps: 0.005 A is too low for the supply's own shutoff"
+            assert (low in found.text) is (model != "DP832"), found.text
         found = await r.call("psu_preview_output_on", channels=["CH1"])
         unsaid = "goes from off to 5 V. Rigol gives no figure for how exact it is."
         assert (unsaid in found.text) is (model == "DP822"), found.text
