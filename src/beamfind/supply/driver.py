@@ -944,7 +944,6 @@ class SupplyDriver(SupplyHooks, Driver):
         notes = turned_on_notes(
             {output: readings[output] for output in outputs},
             tripped,
-            [o.output for o in found if any(t.tripped for t in o.trips.values())],
             stopped,
             f"{unit}_output_off",
             timed=wall is not None,

@@ -167,7 +167,6 @@ def turn_on_notes(
 def turned_on_notes(
     readings: Mapping[str, OutputState],
     tripped: Mapping[str, Sequence[str]],
-    cleared: Sequence[str],
     stopped: str,
     way_off: str,
     *,
@@ -175,8 +174,8 @@ def turned_on_notes(
     was_on: bool,
 ) -> list[str]:
     """What to say after the ONs of these outputs, those that came on first if they
-    aren't all. ``cleared`` had a trip cleared before, ``stopped`` is why not every ON
-    went out, and ``way_off`` the tool. Or, if it ``was_on``, after a live change."""
+    aren't all. ``stopped`` is why not every ON went out, and ``way_off`` the tool. Or,
+    if it ``was_on``, after a live change."""
     notes = []
     on = [o for o, live in readings.items() if live == "on" and not tripped[o]]
     if on and len(on) < len(readings):
@@ -197,15 +196,11 @@ def turned_on_notes(
         elif tripped[output]:
             still = off if live == "off" else f"{output} reads on all the same"
             notes.append(f"{still}. Its {listed(tripped[output])} tripped.")
-        elif live == "off" and output in cleared:
+        elif live == "off" and not stopped:
             # A clear may take only the label away (DP800 PG pp. 2-55, 2-86).
             notes.append(
-                f"{off}. The shutoff that tripped may still block it. Switching the supply"
-                " off and on may clear that."
-            )
-        elif live == "off" and not stopped:
-            notes.append(
-                f"{off}, and no shutoff says that it tripped. The supply's display may say"
-                " why."
+                f"{off}, and no shutoff says that it tripped. An earlier trip may still"
+                " block it, and switching the supply off and on may clear that. Its"
+                " display may say more."
             )
     return notes

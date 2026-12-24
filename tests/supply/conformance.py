@@ -1423,9 +1423,12 @@ async def a_trip_is_cleared_only_if_the_prompt_said_so(r):
         assert r.sets(found.sent) == [clear, fill(a.on)]
         assert r.live()["CH1"] is not only_the_label
         if only_the_label:
-            said = "CH1 still reads off. The shutoff that tripped may still block it."
+            said = "An earlier trip may still block it, and switching the supply off"
             assert said in found.text, found.text
             assert r.timed() == ["CH1"] and r.outcome() == "unknown"
+            # The clear has taken the label, so the next try finds no trip to speak of.
+            again = await r.turn_on("CH1")
+            assert said in again.text and clear not in again.sent, again.text
             r.sim.panel_clear_trip("CH1")
         await r.stop()
 
