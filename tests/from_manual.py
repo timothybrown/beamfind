@@ -222,3 +222,7 @@ async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True):
             client=client,
             call=call,
         )
+        # Leave no timer to the service's stop.
+        tap.drop = tap.before = tap.rewrite = None
+        sim.gone, sim.clear_helps = False, True
+        await call("bench_safe")

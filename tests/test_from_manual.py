@@ -8,7 +8,7 @@ from beamfind.daemon import idle_answer
 from beamfind.workers import Authority, Refused
 from tests.from_manual import PAGE, Confirmed, acme_bench
 from tests.generator.test_timer import turn_on as start_timer
-from tests.test_server import text, wait_for
+from tests.test_server import settle, text, wait_for
 from tests.test_setup_tools import edit, edited, table
 
 pytestmark = pytest.mark.anyio
@@ -187,3 +187,91 @@ async def test_beamfind_by_itself_only_asks_who_it_is_and_reads_its_outputs(
         assert b.tap.received[3:] == OUTPUTS
         edited(await b.call("acme_status"))
         assert b.tap.received[5] == "SYSTem:KLOCk?"  # the generator's set-up
+
+
+def fails_once(b, command):
+    """Drop the first ``command``, whose reply is then lost."""
+    lost = []
+    b.tap.drop = lambda m: m == command and not lost and not lost.append(m)
+
+
+def a_reply_behind(b):
+    """The link answers each question with the answer to the one before it. The first
+    was a ``*IDN?``. The second output stays on."""
+    pending = [b"ACME,AFG9999,1234567,SCPI:99.0 FV:3.0\n"]
+
+    def shift(reply):
+        pending.append(reply)
+        return pending.pop(0)
+
+    b.tap.rewrite = lambda m: shift if "?" in m else None
+    b.tap.drop = lambda m: m == "OUTPut2 OFF"
+
+
+# How the link is by the time of the stop: how often the stop asks who it is, how many
+# clears it sends, and what CH1 and CH2 then read.
+LINKS = {
+    "answers again": (1, 0, ["off", "off"]),
+    "keeps CH2 on": (1, 0, ["off", "on"]),
+    "needs a clear": (2, 1, ["off", "off"]),
+    "is dead": (2, 1, ["unknown", "unknown"]),
+    "is a reply behind": (1, 0, ["unknown", "unknown"]),
+    "garbles one": (1, 0, ["unknown", "unknown"]),
+    "fails in the stop": (2, 1, ["off", "off"]),
+}
+
+
+@pytest.mark.parametrize("stop", ["acme_output_off", "bench_safe", "timer"])
+@pytest.mark.parametrize("link", LINKS)
+async def test_after_a_lost_reply_only_a_stop_opens_it_again(
+    tmp_path, monkeypatch, link, stop
+):
+    asks, cleared, read = LINKS[link]
+    frame = [*OFF, *OUTPUTS, ERRORS]
+    if stop == "timer":  # one output after the other
+        frame = [OFF[0], *OUTPUTS, ERRORS, OFF[1], *OUTPUTS, ERRORS]
+    async with acme_bench(tmp_path, monkeypatch) as b:
+        b.sim.clear_helps = link != "is dead"
+        b.sim.output_on = b.sim.second_on = True
+        start_timer(b.driver.timer, "earlier", 600, channels=("CH1", "CH2"))
+        recovered = []
+        monkeypatch.setattr(b.driver, "recover", lambda ctx, e: recovered.append(e))
+        lost = "OUTPut1?" if link == "fails in the stop" else "SOURce1:PHASe?"
+        if link == "needs a clear":  # as it's asked who it is
+            lost = "*IDN?"
+            b.sim.gone = True
+            await b.call("acme_status")
+            b.sim.gone = False
+        fails_once(b, lost)
+        sent = ["*IDN?"] * asks + ([] if link == "is dead" else frame)
+        if link == "fails in the stop":
+            sent = [*frame[: frame.index(lost) + 1], *sent]
+        else:
+            # Nothing goes after the reply that was lost, for the next call either.
+            for _ in range(2):
+                assert (await b.call("acme_status")).is_error
+                assert b.tap.received[-1] == lost and b.sim.cleared == 0
+        if asks == 1:
+            b.tap.before = lambda m: b.sim.in_step() if m == "*IDN?" else None
+        if link == "is a reply behind":
+            a_reply_behind(b)
+        elif link == "keeps CH2 on":
+            b.tap.drop = lambda m: m == "OUTPut2 OFF"
+        elif link == "garbles one":
+            b.tap.rewrite = {"OUTPut1?": lambda reply: b"what?\n"}.get
+        mark = len(b.tap.received)
+        if stop == "timer":
+            b.clock.sleep(601)
+            await wait_for(lambda: len(b.tap.received) >= mark + len(sent))
+            await settle(b.app)
+        else:
+            said = str(await b.call(stop))
+            assert "unknown" not in read or "Channel On/Off" in said  # its panel
+        assert b.tap.received[mark:] == sent
+        assert b.sim.cleared == cleared and not recovered
+        [unit] = edited(await b.call("bench_status"))["units"]
+        assert list(unit["outputs"].values()) == read
+        assert (unit["health"] == "ok") is (read == ["off", "off"])
+        assert (b.driver.timer.view("CH1") is None) is (read[0] == "off")
+        if link == "is a reply behind":  # the second output is still on
+            assert b.driver.timer.view("CH2") is not None and b.sim.second_on

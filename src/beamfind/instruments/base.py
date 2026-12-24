@@ -1152,8 +1152,9 @@ class Driver:
         caller leaves. It ends no lease and no grant.
 
         ``stop`` runs on the worker with the outputs named, or None for all of them.
-        On an instrument set aside after a fault (``ctx.identity_delegated``) that is
-        always None, and it must clear the link and check the identity first."""
+        On an instrument set aside after a fault (``ctx.set_aside``) that is always
+        None. If ``ctx.identity_delegated`` is true then, it must clear the link and
+        check the identity first."""
         unit = self.unit.name
         by_name = {name.casefold(): name for name in known}
         asked = [name.strip() for name in names or ()]
@@ -1171,7 +1172,7 @@ class Driver:
         connection = 0  # as this stop was asked for; 0 for none yet
 
         def sequence(ctx: SequenceContext) -> SafeReport:
-            whole = ctx.identity_delegated or again or not named
+            whole = ctx.set_aside or again or not named
             report = stop(ctx, None if whole else named)
             if again:
                 ctx.note(
@@ -1179,7 +1180,7 @@ class Driver:
                     f" connection and covered every output{only}. Every grant for it has"
                     " ended"
                 )
-            if ctx.identity_delegated:
+            if ctx.set_aside:
                 ctx.note(
                     f"{unit} was set aside after a fault, so this stop covered every"
                     f" output{only}. Every grant for it has ended"

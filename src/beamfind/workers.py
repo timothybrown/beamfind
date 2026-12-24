@@ -671,6 +671,12 @@ class SequenceContext:
         # Whether bench_safe has escalated to the emergency route after ambiguous I/O
         # (ruling R76, D3).
         self._escalated = False
+        # On an instrument that nobody has confirmed: whether the worker opened the
+        # connection again for a stop after a fault, or gave up on it; whether this stop
+        # has sent its one clear; and why no reply counts any more (``_lose_step``).
+        self._link_remade = False
+        self._cleared = False
+        self._out_of_step: str | None = None
         self._recovering = False
         # What the sequence asked for should the link fail after it (if_link_fails).
         self._link_failed: Callable[[], None] | None = None
@@ -693,6 +699,60 @@ class SequenceContext:
         before any write (ledger ruling R1). Otherwise a bench_safe item runs the
         driver's ``make_safe``, the worker having identified the unit."""
         return self._identity_delegated
+
+    @property
+    def set_aside(self) -> bool:
+        """Whether the instrument was set aside after a fault as this stop began, or as it
+        went on: it covers every output then. Either the driver clears the link and
+        identifies it (``identity_delegated``), or the worker has done all that on a new
+        connection, since nobody has confirmed its commands."""
+        return self._identity_delegated or self._link_remade
+
+    def _lose_step(self, why: str) -> None:
+        """What a stop reads may answer other questions than it asks. The rest of the stop
+        still goes out, but no reply counts any more, and once it ends the instrument is
+        set aside as after a lost reply."""
+        self._out_of_step = why
+        self.note(
+            f"{why}, so its answers may belong to other questions and every output is"
+            f" unknown. {self._worker._by_hand()}"
+        )
+
+    def _in_step(self, form: Form, text: str, reply: bytes) -> bytes:
+        """``reply``, unless it's from an instrument that nobody has confirmed and answers
+        ``*IDN?`` where that wasn't the question. Then the link is a reply behind, and it
+        passed its identity check with the answer to an earlier ``*IDN?``. A stop goes on
+        and gets nothing that reads as an output's state. Any other call ends here."""
+        worker = self._worker
+        if not worker.unconfirmed or self._identity_form(form):
+            return reply
+        identity = (worker._identity_reply or "").encode("latin-1")
+        if self._out_of_step is None:
+            if reply != identity:
+                return reply
+            why = f"{self.unit.name} answered {text} with its answer to *IDN?"
+            if self.authority.route != "safe":
+                self.poison(f"{why}, so the link is a reply behind")
+            self._lose_step(why)
+        return identity
+
+    def _end_stop(self) -> None:
+        """As a sequence ends: set the link aside if a stop found it out of step. After a
+        fault, an output that the stop couldn't read shows that too, since its reply may
+        have been another question's, and then so was the next output's."""
+        transport = self.transport
+        if transport is None or transport.poisoned:
+            return
+        if self._link_remade and self._out_of_step is None:
+            outputs = (self.unit.snapshot or {}).get("channels") or {}
+            if any(o.get("live") not in ("on", "off") for o in outputs.values()):
+                self._lose_step(
+                    f"{self.unit.name}'s answer about an output made no sense"
+                )
+        if self._out_of_step is not None:
+            transport.poison(self._out_of_step)
+            sent = self._last_sent or ""
+            self._note_fault(AmbiguousIO("read", sent, self._out_of_step))
 
     def remaining_s(self) -> float:
         return self.deadline - self._worker._clock()
@@ -1748,7 +1808,7 @@ class SequenceContext:
         self._count_write(kind, text)
         self._in_flight = None
         self._audit(text, reply, [])
-        return reply
+        return self._in_step(form, text, reply)
 
     def _count_write(
         self,
@@ -1915,6 +1975,7 @@ class InstrumentWorker:
         self._identity_losses = 0
         # The last identity accepted on any connection (``unconfirmed``).
         self._last_identity: Identity | None = None
+        self._identity_reply: str | None = None  # and its *IDN? reply
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -2949,6 +3010,8 @@ class InstrumentWorker:
             return item.fn(ctx), None, ran
         except BaseException as e:  # noqa: BLE001 - handed to the caller
             return None, e, ran
+        finally:
+            ctx._end_stop()
 
     def _instrument_refusal(self, error: InstrumentRefused) -> Refused:
         """A line the instrument refused (``?>`` or ``!>``) that the sequence didn't
@@ -3051,7 +3114,7 @@ class InstrumentWorker:
             item.authority.route != "safe"
             or not item.allow_unhealthy
             or ctx._escalated
-            or ctx._identity_delegated
+            or ctx.set_aside
             or isinstance(error, Cancelled)
             or ctx._gone is not None
         ):
@@ -3084,7 +3147,10 @@ class InstrumentWorker:
         on a quarantined unit, and so does a recover that says OK. Anything less
         leaves it quarantined, or absent if it is lost meanwhile (``_lost``)."""
         ctx._escalated = True
+        ctx._out_of_step = None
         clear = getattr(self._transport, "clear_text", None) or "a link clear"
+        if self.unconfirmed:
+            clear = "a new connection"
         message = (
             f"{item.label} met ambiguous I/O on its healthy route ({_describe(error)}),"
             f" so it escalated once to its emergency route with {clear},"
@@ -3201,6 +3267,15 @@ class InstrumentWorker:
                     self._recheck_due = False
                 self._on_connect_done = False
         delegated = safe and health in (Health.QUARANTINED, Health.WEDGED)
+        afresh = safe and self._output_bearing and self.unconfirmed
+        afresh = afresh and (delegated or not self._identified)
+        if afresh:
+            # One way for every stop, a due timer's too, on an instrument that nobody has
+            # confirmed: a new connection, on which the worker asks who it is. The stop
+            # then runs as on a healthy one, so no driver clears it.
+            ctx._link_remade = delegated
+            delegated = False
+            self._close()
         if delegated:
             # Turning off comes first: emergency_off clears the device and identifies
             # it before any write (ledger ruling R1); on_connect waits for a later
@@ -3226,16 +3301,19 @@ class InstrumentWorker:
         if not delegated:
             if not self._identified:
                 ctx._stage = "identify"
-                with ctx._as_worker():
-                    identity = self._driver.identify(ctx)
-                self._confirm_identity(identity)
+                if afresh:
+                    self._identify_for_stop(ctx)
+                else:
+                    self._identify(ctx)
                 # Identified: OK, from ABSENT, from WEDGED (this call's reopen
                 # attempt), and from whatever an item racing start-up left. Start-up
                 # itself stays INITIALIZING until it ends. A quarantined unit never
                 # gets here: its items are refused, or are bench_safe's (delegated).
-                if health is not Health.OK and not (
+                # After a fault, only outputs that read off end that (_link_remade).
+                keeps = ctx._link_remade or (
                     item.startup and health is Health.INITIALIZING
-                ):
+                )
+                if health is not Health.OK and not keeps:
                     self._set_health(
                         Health.OK,
                         f"identified on connection {self.state.generation}"
@@ -3253,6 +3331,56 @@ class InstrumentWorker:
                 self._connect(item, ctx)
         ctx.deadline = self._clock() + item.deadline_s
         ctx._window = None
+
+    def _identify(self, ctx: SequenceContext) -> None:
+        with ctx._as_worker():
+            identity = self._driver.identify(ctx)
+        self._confirm_identity(identity)
+
+    def _identify_for_stop(self, ctx: SequenceContext) -> None:
+        """On a new connection to an instrument that nobody has confirmed, ask who it is.
+        Without the right answer, clear the link once, the last resort, and ask once
+        more. If that fails too, the way to stop it is its panel or its power switch."""
+        while True:
+            try:
+                return self._identify(ctx)
+            except Exception as error:
+                if (
+                    isinstance(error, Cancelled)
+                    or ctx._gone
+                    or _find(error, DeviceGone)
+                ):
+                    raise
+                failed = error
+            clear = getattr(self._transport, "clear_for_stop", None)
+            if clear is None or ctx._cleared:
+                break
+            ctx._cleared = True
+            try:
+                clear(ctx.deadline)
+            except Exception as error:  # noqa: BLE001 - reported below
+                failed = error
+                ctx._note_fault(error)
+                ctx._audit("USBTMC clear", None, [_describe(error)])
+                break
+            ctx._audit("USBTMC clear", None, [])
+            ctx._ambiguous = None  # the lost answer is dealt with
+        from beamfind.instruments.base import ToolError
+
+        ctx._link_remade = True  # no further try
+        name = self.unit.name
+        cleared = " and cleared it once" if ctx._cleared else ""
+        raise ToolError(
+            f"Beamfind opened {name}'s connection again{cleared}, and it still didn't say"
+            f" who it is ({failed}). Its outputs are unknown.",
+            unit=name,
+            next_step=self._by_hand(),
+        ) from failed
+
+    def _by_hand(self) -> str:
+        """How to stop an instrument that Beamfind can't."""
+        way = "Stop it at its panel, or switch its power off."
+        return f"{way} {self._driver.panel_stop()}".rstrip()
 
     def _check_accepted(self, item: _Item) -> None:
         """Refuse a call to an identified instrument whose commands come from its manual
@@ -3542,6 +3670,7 @@ class InstrumentWorker:
         with self._lock:
             self.state.ever_identified = True
         self.state.identity = self._last_identity = identity
+        self._identity_reply = reply
         if ctx._stage != "identify":
             self._identified = True
             self._accepted(identity)
@@ -3770,7 +3899,11 @@ class InstrumentWorker:
 
     def _recover(self, item: _Item, ctx: SequenceContext, error: AmbiguousIO) -> str:
         """Run the driver's recover, the only I/O after ambiguous I/O, with a deadline
-        of its own; its answer sets the health. Returns what was tried."""
+        of its own; its answer sets the health. Returns what was tried. Nobody has seen
+        what a recovery does to an instrument on its manual's commands, so nothing goes
+        to that one (``_set_aside``)."""
+        if self.unconfirmed:
+            return self._set_aside(item, error)
         ctx._stage = "recover"
         ctx.deadline = self._clock() + RECOVER_S
         ctx._window = None
@@ -3830,6 +3963,25 @@ class InstrumentWorker:
         else:
             self._set_health(health, reason)
         return tried
+
+    def _set_aside(self, item: _Item, error: AmbiguousIO) -> str:
+        """After a lost reply on an instrument that nobody has confirmed: close the link
+        with nothing more sent, and forget what was read. Only a stop opens it again. One
+        without outputs has no stop, so its next call does. Returns what was done."""
+        self._close()
+        state = self.state
+        state.snapshot = None
+        state.snapshot_at = None
+        state.off_verified = False
+        state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
+        state.read_outputs(dict.fromkeys(self.unit.limits, "unknown"))
+        stops = self._output_bearing or self._recovery is not None
+        health = Health.QUARANTINED if stops else Health.WEDGED
+        self._set_health(health, f"{_describe(error)} during {item.label}")
+        return (
+            "closed the transport with nothing more sent, since nobody has confirmed this"
+            " instrument's commands"
+        )
 
     def _unreachable(self, reason: str) -> None:
         """The unit couldn't be opened or identified: ABSENT, unless it is quarantined

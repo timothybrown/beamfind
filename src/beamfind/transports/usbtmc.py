@@ -320,8 +320,8 @@ class UsbtmcTransport(Transport):
         """From now on, send no class control request, for ``why``: clear and
         read_stb raise ClassRequestRefused before they reach the port, and receive
         reads each reply at once, never polling the status byte (``stb_mode``
-        becomes NONE). It can't be undone. ``on_foreign`` is told of a port that
-        ``open`` refuses."""
+        becomes NONE). It can't be undone, and only ``clear_for_stop`` goes past it.
+        ``on_foreign`` is told of a port that ``open`` refuses."""
         if not why:
             raise ValueError("say why class requests are barred: it can't be undone")
         self._on_foreign = on_foreign
@@ -421,6 +421,16 @@ class UsbtmcTransport(Transport):
 
     def clear(self, deadline: float) -> None:
         self._refuse_class_request("clear")
+        self._clear(deadline)
+
+    def clear_for_stop(self, deadline: float) -> None:
+        """The one clear that goes past the bar: a stop's last resort on an instrument
+        that nobody has confirmed, which didn't say who it is on a new connection. The
+        worker sends it (``InstrumentWorker._identify_for_stop``), and only to an
+        instrument with outputs, so never to a scope."""
+        self._clear(deadline)
+
+    def _clear(self, deadline: float) -> None:
         port = self._require_open()
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed before the clear; nothing was sent")
