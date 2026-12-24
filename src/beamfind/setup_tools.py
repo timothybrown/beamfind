@@ -339,14 +339,15 @@ class ScannedSerialPort:
 # entry without the line is refused with, after naming the model and firmware.
 ASK_ABOUT_MANUAL = (
     "Ask the user whether they accept that. Only if they do, give `unconfirmed = true`"
-    " in after. Every turn-on will ask them, and no grant covers it."
+    " in after. Every turn-on will ask them, and no grant covers it. The line stays, and"
+    " covers a later firmware that nobody has confirmed too."
 )
 # The one offer of a bench test, with the add, so that nothing has to remember it.
 BENCH_TEST_OFFER = (
-    "Nobody has confirmed this model yet. Offer the user its bench sheet, once: about 10"
-    " minutes for the short version, and they approve every turn-on. A report is what"
-    " gets this model confirmed for everybody. If they say no, don't ask again. The"
-    " sheets are in bench-sheets/README.md."
+    "Nobody has confirmed this model and firmware yet. Offer the user its bench sheet,"
+    " once: about 10 minutes for the short version, and they approve every turn-on. A"
+    " report is what gets them confirmed for everybody. If they say no, don't ask again."
+    " The sheets are in bench-sheets/README.md."
 )
 
 
@@ -1957,9 +1958,10 @@ class UnitFields(ToolInput):
     unconfirmed: StrictBool | None = Field(
         None,
         description=(
-            "True only if the user accepts that this model's commands come from its"
-            " manual and nobody has confirmed them. Leave it out unless Beamfind asks"
-            " for it. An entry without it holds false."
+            "True only if the user accepts that the commands come from the manual and"
+            " nobody has confirmed them on this model and firmware. It stays, and covers"
+            " a later firmware that nobody has confirmed. Leave it out unless Beamfind"
+            " asks for it. An entry without it holds false, and false takes it out."
         ),
     )
     fixture_revision: StrictInt | None = None

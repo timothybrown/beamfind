@@ -306,7 +306,7 @@ class Form(_Model):
     # For a model whose commands come from its manual (``ModelRow.from_manual``): per
     # profile, the page each command is on. A query is named by its exact text, and a
     # set by what comes before its arguments, with each infix filled (``OUTPut1``, for
-    # on and off alike). It counts only until a bench report confirms the model, and
+    # on and off alike). It counts only until a bench report confirms the firmware, and
     # beside either kind of bench record (``Catalog.unverified``).
     manual_by_profile: dict[str, dict[str, Citation]] = Field(
         default_factory=dict, exclude_if=lambda pages: not pages
@@ -690,7 +690,7 @@ class Catalog(_Model):
                 return (
                     f"{form.wire if text is None else text} has no manual page or bench"
                     f" record for the {profile} profile in {self.model}'s catalog, and"
-                    " nobody has confirmed this model on a bench"
+                    " nobody has confirmed this model and firmware on a bench"
                 )
         if not self.queries_require_verification:
             return None

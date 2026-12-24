@@ -237,8 +237,9 @@ FROM_MANUAL = (
 )
 # Why no arming grant covers an instrument that nobody has confirmed.
 NO_GRANT = (
-    "{}'s commands come from its manual and nobody has confirmed them, so no arming grant"
-    " covers it. Call its tools directly, and the user approves each turn-on"
+    "{}'s commands come from its manual and nobody has confirmed them on this model and"
+    " firmware, so no arming grant covers it. Call its tools directly, and the user"
+    " approves each turn-on"
 )
 # Builder's number: how often an idle worker asks whether a unit it left in remote is
 # still held.

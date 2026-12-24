@@ -112,9 +112,9 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 ### An instrument that nobody has confirmed
 
-Beamfind can carry a driver that was written from the manufacturer's manual alone, for an instrument that nobody on the project owns. **Its commands may do something else than the manual says.** Until somebody has confirmed the model on your firmware at their bench, stricter rules hold for it:
+Beamfind can carry a driver that was written from the manufacturer's manual alone, for an instrument that nobody on the project owns. **Its commands may do something else than the manual says.** Until somebody has confirmed that model and firmware at their bench, stricter rules hold for it:
 
-- **It takes no call but a turn-off until you accept that,** with [`unconfirmed = true`](bench-file.md) in its entry. Setup asks you. The checks before a restart and before it's removed still read its outputs.
+- **It takes no call but a turn-off until you accept that,** with [`unconfirmed = true`](bench-file.md) in its entry. Setup asks you. The line stays there, and covers a later firmware too, as long as nobody has confirmed that one. The checks before a restart and before it's removed still read its outputs.
 - **Only commands that the driver's catalog has on a page of the manual, for that very model, are sent.** `command_search` shows the page.
 - **You approve every turn-on.** No arming grant covers it.
 - **When Beamfind connects by itself, it only asks who the instrument is and whether each output is on,** unless a turn-off is due.

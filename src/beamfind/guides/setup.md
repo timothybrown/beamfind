@@ -52,8 +52,9 @@ limits that section asks for, within what the ratings, wiring and load can safel
 Offer `suggested_name`.
 
 **If `add_also_needs` lists `unconfirmed`,** nobody has confirmed the commands on this
-model and firmware. Say what its note says, and ask whether they accept that. Only on a
-clear yes, give it as true. Never give it for them.
+model and firmware. Say what its note says, and ask whether they accept that, for a later
+firmware too as long as nobody has confirmed it. Only on a clear yes, give it as true.
+Never give it for them.
 
 **6. Add it.** Before the last add, offer a restart with it. It applies every waiting
 edit and briefly disconnects every session: say so, and give a load's panel warning. On
