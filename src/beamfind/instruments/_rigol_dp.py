@@ -210,14 +210,14 @@ class RigolDP800(SupplyDriver):
     # What can change an output by itself
 
     def movers(self, ctx: SequenceContext) -> dict[str, OutputState]:
-        found = {}
+        """Tracking last, as late as can be before a write that it would copy."""
+        found = self._programs(ctx, "timer", "delayer") | self._trigger_inputs(ctx)
+        if self.row.pair:
+            found["On/off sync"] = self._switch(ctx, "system.sync")
         for output in self.row.pair:
             state = self._switch(ctx, "output.track", {"channel": output})
             found[f"{output}'s tracking"] = state
-        if self.row.pair:
-            found["On/off sync"] = self._switch(ctx, "system.sync")
-        found |= self._programs(ctx, "timer", "delayer")
-        return found | self._trigger_inputs(ctx)
+        return found
 
     def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """A delayer runs on after an OFF, and an input can wait for a level that is

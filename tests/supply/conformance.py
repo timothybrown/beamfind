@@ -49,7 +49,7 @@ class Adapter:
     key: Callable  # press an output's own key
     leave_volts: Callable  # what stays on an output's terminals while it's off
     # What can move an output by itself: how it's named, a function that turns it on or
-    # off at the panel, and the query that reads it.
+    # off at the panel, and the query that reads it. The first is tracking.
     movers: dict[str, tuple[Callable, str]]
     spoiled: str  # a damaged answer to the first of ``connected``
     # What turns CH1 on again after an OFF: its name, how to start and end it, and
@@ -314,6 +314,14 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
     assert repr(a.spoiled) in str(status.data["setup"])
     r.answer(None, None)
     await r.call("psu_status", full=True)
+
+    # Tracking is read last, since somebody can switch it on while the rest is read.
+    track, _ = next(iter(a.movers.values()))
+    r.tap.after = lambda text: text == a.late[-1] and track(r.sim, True)
+    found = await r.call("psu_configure", output="CH1", volts=1.0)
+    assert found.error and next(iter(a.movers)) in found.text, found.text
+    r.tap.after = None
+    track(r.sim, False)
 
     for name, (switch, query) in a.movers.items():
         for how in ("on", "unread"):
