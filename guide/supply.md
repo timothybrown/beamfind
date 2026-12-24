@@ -57,7 +57,7 @@ This table lists the 31 tools you have with the supply alone. The example bench 
 
 ## Turning an output on
 
-**The master switch turns on every enabled channel,** not only the one you ask for. So first ask Claude to check `supply_status`: the channels are independent, the master is off and every other channel is disabled. For a first try, leave everything disconnected.
+**The master switch turns on every enabled channel,** not only the one you ask for. So first ask Claude to check `supply_status`: which channels are enabled, and at what voltage. A turn-on enables and disables nothing itself, so it lights what you set up, as the **Output** key does. For a first try, leave everything disconnected. This example has only CH1 enabled.
 
 Then ask: "Set CH1 to 5 V, limited to 0.2 A, and turn it on for ten minutes." These settings fit the [example supply limits](bench-file.md), even once CH1 is [tightened](bench-file.md#changing-limits-through-beamfind) to 5 V and 0.2 A. Claude makes these calls:
 
@@ -70,12 +70,13 @@ supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 5.0, "amps": 0.2}}, 
 
 With the [allow rules](install.md#6-choose-which-unmarked-tools-to-allow) installed, the first three calls run without a prompt. Check the preview before proceeding. Here `blocked` is empty, `will_go_live` lists only CH1 and `expect` shows 5 V and 0.2 A. The last call uses those readings and a 600 s timer for this job.
 
-Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps, CH1's enable and its armed timer. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
+Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps and CH1's armed timer. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
 
 **When you've finished,** have Claude turn every output off with `supply_output_off()` and verify that each reads off, then call `bench_release(instruments=["supply"])`. The result also says if [voltage is left](safety.md#turning-off-is-never-blocked) on an output that's off.
 
-- **Every enabled channel goes live together.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
-- **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
+- **Every enabled channel goes live together.** If CH2 were enabled too, the preview would list it in `will_go_live` with its setpoints, and `supply_output_on` would refuse a call that doesn't name it, so the prompt shows you everything that will light. Claude tells you about the others, and disables one or changes it only if you ask.
+- **A disabled channel stays off.** The preview and the result name it. `supply_configure` enables it with every output off. Stopping a channel by name, as in `supply_output_off(channels=["CH2"])`, disables it. Stopping them all doesn't.
+- **Output-on works only with the master off.** To bring a channel in later without turning anything off, have it on at 0 V from the start and raise it with `supply_set_live`, which asks you. Each channel keeps its own timer, and the result says if another ends sooner. A channel at 0 V is still on, so it can take current from a battery, a charged capacitor or another supply connected to it: use this only with nothing on it that holds a voltage.
 - **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change.
   - **Setting the timer.** On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. Beamfind adds `timer_s` to the time it can verify the channel has been live, rounds down to a whole second and reads the timer back armed before writing new values.
   - **How long the channel has been live.** For a channel Beamfind turned on and has held in remote since, it counts from the first confirmation. If only the settled reading confirmed the output on, the timer may fire sooner than `due_by` by up to the time between the master command and that reading. The notes give that gap. For a channel first seen live, the timer may fire sooner by however long it had already been counting. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`.
@@ -114,7 +115,7 @@ At the default line the text is `CH1 (V1+V2, series): 35 V, above your 30 V high
 
 ## Under an arming grant
 
-With the master off and the other channels disabled, try 3.3 V and 0.2 A on CH1 for ten minutes. The grant allows up to 5 V and 0.2 A, which also fits CH1's limits once they're [tightened](bench-file.md#changing-limits-through-beamfind) to those values.
+A grant must cover every enabled channel, those at 0 V too, or the turn-on is refused. With the master off and only CH1 enabled, try 3.3 V and 0.2 A on CH1 for ten minutes. The grant allows up to 5 V and 0.2 A, which also fits CH1's limits once they're [tightened](bench-file.md#changing-limits-through-beamfind) to those values.
 
 ```text
 bench_reserve(instruments=["supply"], minutes=15, purpose="3.3 V on CH1", label="load sweep")
