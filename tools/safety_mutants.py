@@ -3740,7 +3740,7 @@ MUTANTS = (
         (
             (
                 "src/beamfind/instruments/_rigol_dp.py",
-                '            found += _said(f"{output}\'s tracking", state)\n',
+                '            found[f"{output}\'s tracking"] = state\n',
                 "",
             ),
         ),
