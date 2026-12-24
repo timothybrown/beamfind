@@ -277,6 +277,6 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
 
 Point the user to
 [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml).
-Give them the scan's `support_request` to check and send, or help them write the USB IDs
-and names, with no serial number, not even in an `*IDN?` reply. Never share the full
-scan.
+Give them the scan's `support_request` to fill in, check and send, or help them write the
+USB IDs and names, with no serial number, not even in an `*IDN?` reply. Never share the
+full scan.

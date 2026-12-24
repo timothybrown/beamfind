@@ -799,6 +799,8 @@ class Driver:
       status-byte read, and why. Every transport to it, setup's too, is then barred from
       them before it opens, and must be a plain ``UsbtmcTransport``. None, the default,
       bars nothing. A scope's class declares it.
+    - ``unlisted_ids``: what setup adds about a USBTMC device with this ``vid`` and a
+      product ID that no driver lists, for a family whose maker doesn't publish them.
 
     How a quarantine ends:
 
@@ -857,6 +859,7 @@ class Driver:
     wiring_keys: ClassVar[frozenset[str] | None] = None
     identity_sequence: ClassVar[IdentitySequence | None] = None
     no_class_requests: ClassVar[str | None] = None
+    unlisted_ids: ClassVar[str | None] = None
     simulator: ClassVar[
         Callable[
             [UnitConfig, Path | None, str | None, str | None],
@@ -2205,6 +2208,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "no_class_requests": (
         "None or non-empty text: why the instrument gets no USBTMC class request",
+        lambda v: v is None or _words(v),
+    ),
+    "unlisted_ids": (
+        "None or non-empty text: what may be behind a product ID nobody lists",
         lambda v: v is None or _words(v),
     ),
     "wiring_keys": (

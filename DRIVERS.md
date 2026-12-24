@@ -453,6 +453,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
+  If the maker doesn't publish the IDs of the family's other models, say so in `unlisted_ids`: setup adds it
+  about a device with your `vid` that no driver lists.
 - Set `name_seen` only for a name reported by a real instrument. Start `bench_checked` at `frozenset()`
   until you have evidence for that model.
 - Set `from_manual=True` for a model whose commands you could only take from its manual. See

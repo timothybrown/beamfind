@@ -566,6 +566,28 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
     assert [len(sim.received) for sim in sims] == [0, 1, 0, 0, 0, 0]
 
 
+async def test_a_tektronix_whose_usb_id_no_driver_has_may_be_an_afg3000(tmp_path, bus):
+    """An AFG may give no name over USB, so only the user can say what it is."""
+    unknown = says()
+    bus.plug(0, "2-1", unknown, vid="0699", pid="034b", product="", serial="A1")
+    bus.plug(1, "2-2", unknown, **RIGOL)
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        result = await client.call_tool("bench_scan")
+        [afg, rigol] = edited(result)["devices"]
+        [asked] = await identify(client, "2-1")
+    for said in (afg["note"], text(result), asked["reason"]):
+        assert "no driver for it (USB IDs 0699:034b)" in said
+        assert "may be one of Tektronix's AFG3000 generators" in said
+        assert "add the model from the front panel" in said
+    assert "AFG3000" not in rigol["note"]
+    for device in (afg, rigol):
+        blank = "Maker and model on its front panel: (please fill in)"
+        assert blank in device["support_request"].splitlines()
+    assert not unknown.received
+
+
 async def test_status_names_what_isnt_set_up_and_never_waits(
     tmp_path, bus, monkeypatch
 ):

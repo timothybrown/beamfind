@@ -529,6 +529,7 @@ def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
 
     names = public(node.manufacturer, node.product) or "none"
     lines = [
+        "Maker and model on its front panel: (please fill in)",
         f"USB vendor and product IDs: {node.vid}:{node.pid}",
         f"Manufacturer and product names reported over USB: {names}",
         "How does it connect? USB test and measurement standard (USBTMC)",
@@ -1571,10 +1572,16 @@ def _may_be_asked(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
     _not_held(app, device)
     drivers = _loaded_for(app, device)
     if not drivers:
-        raise NothingSent(
+        perhaps = {
+            cls.unlisted_ids: None  # once each, in the drivers' order
+            for cls in app.driver_classes.values()
+            if cls.unlisted_ids and cls.vid and cls.vid.lower() == device.vid.lower()
+        }
+        why = (
             f"Beamfind has no driver for it (USB IDs {device.vid}:{device.pid}), so it is"
             " never sent anything."
         )
+        raise NothingSent(" ".join([why, *perhaps]))
     return drivers
 
 

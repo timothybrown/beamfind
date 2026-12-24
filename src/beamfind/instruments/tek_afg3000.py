@@ -150,6 +150,12 @@ class TekAFG3000(TekAFGFamily):
         " resort, since nobody has seen what one does there"
     )
 
+    unlisted_ids = (
+        "It may be one of Tektronix's AFG3000 generators. Tektronix doesn't publish"
+        " their USB IDs, and Beamfind knows only the AFG3021B's. bench_scan's"
+        " support_request has this one: please add the model from the front panel."
+    )
+
     @staticmethod
     def simulator(
         unit: UnitConfig,
