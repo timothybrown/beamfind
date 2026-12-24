@@ -318,6 +318,27 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
         r.clock.sleep(3)
         await stops_tell_the_truth()
 
+    # And if the service ends before that reply comes, the next one may read it.
+    for killed in (False, True):
+        async with supply_rig(ADAPTER, tmp_path, monkeypatch, after=r) as r:
+            await r.stop()
+            await r.call("psu_status")
+            r.on("CH2")
+            r.sim.reply_delay_s = 3.0
+            await r.call("psu_status")
+            r.sim.reply_delay_s = 0.2
+            r.clock.sleep(3)
+            if killed:
+                r.kill()
+        async with supply_rig(ADAPTER, tmp_path, monkeypatch, after=r) as r:
+            for tool in ("bench_status", "psu_status", "psu_status"):
+                await r.call(tool)
+                assert (await r.bench())["outputs"]["CH2"] in ("on", "unknown")
+            r.sim.recovers_by = "clear"
+            await r.stop()
+            assert not any(r.live().values())
+            r.sim.recovers_by = recovers_by
+
 
 @pytest.mark.parametrize(
     "model,limits,missing",

@@ -25,6 +25,7 @@ from beamfind.instruments.base import ToolError, live_in
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import JournalError
 from beamfind.server import current_session
+from beamfind.sim import kernel
 from beamfind.supply.driver import SupplyDriver
 from beamfind.workers import Authority, Health, Refused
 from tests.conftest import FakeClock
@@ -240,6 +241,12 @@ class Rig:
         changed = None if reply is None else lambda _: reply.encode("ascii") + b"\n"
         self.tap.rewrite = lambda text: changed if text == query else None
 
+    def kill(self):
+        """Let the service end as if it was killed: it sends nothing more, and whatever
+        reply it waited for is still there to be read."""
+        kernel._data_for(self.tap).stale = False
+        self.app._turn_off_at_stop = lambda *_: asyncio.sleep(0)
+
     def lose_link_after(self, message):
         """Pull the cable as soon as this has gone out."""
 
@@ -268,17 +275,21 @@ class Rig:
 
 
 @asynccontextmanager
-async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
+async def supply_rig(adapter, tmp_path, monkeypatch, make=None, after=None, **how):
     """The service with one simulated supply. The driver is handed to it, since the
     loader doesn't offer one whose name starts with an underscore. The supply check
-    judges what the test did as it ends."""
+    judges what the test did as it ends. ``after`` is the rig of a service that has
+    stopped: this one is started on the same supply."""
     drivers = load_drivers(None) | {adapter.family.model: adapter.family}
     for module in (app_module, setup_tools):
         monkeypatch.setattr(module, "load_drivers", lambda drivers_dir: drivers)
-    clock = FakeClock()
-    sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
-    tap = DeviceTap(sim)
-    log = SupplyLog(sim, "psu", serial=sim.serial, wall=clock.wall)
+    if after is None:
+        clock = FakeClock()
+        sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
+        tap = DeviceTap(sim)
+        log = SupplyLog(sim, "psu", serial=sim.serial, wall=clock.wall)
+    else:
+        clock, sim, tap, log = after.clock, after.sim, after.tap, after.log
     app = daemon.build_app(
         write_bench(tmp_path, adapter.bench),
         drivers_dir=tmp_path / "drivers",
