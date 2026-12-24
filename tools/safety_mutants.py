@@ -479,8 +479,10 @@ _GUARDS = "tests/scope/test_safety_guards.py"
 _SCOPE_TESTS = "tests/scope/test_driver_layer.py"
 _SCOPE_FAMILY = "tests/instruments/test_tek_mso2000_hooks.py"
 _SCOPE_WRAP = (
-    "        if isinstance(driver, ScopeDriver):\n"
-    "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
+    "        if driver.no_class_requests is not None:\n"
+    "            opener = _without_class_requests(\n"
+    "                opener, name, self._fail_closed, driver.no_class_requests\n"
+    "            )\n"
 )
 _ONLY_USBTMC = "        if type(transport) is not UsbtmcTransport:\n"
 _BAR = "        transport.bar_class_requests(why, refused)\n"
@@ -537,6 +539,14 @@ _BEGIN_SAFE = "    app.begin_safe()\n"
 _REVOKE_ALL = '        app.arming.revoke_all("bench_safe")\n'
 _OUTPUT_ON_NEVER_SENT = (
     'assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]'
+)
+
+# An instrument on commands from its manual, until somebody has confirmed them.
+_FROM_MANUAL = "tests/test_from_manual.py"
+_MAY_GO = "        if self._may_go(item):\n            return\n"
+_NO_GRANT = (
+    "            if worker is not None and worker.unconfirmed:\n"
+    "                raise Refused(NO_GRANT.format(unit))\n"
 )
 
 # The meter's guards.
@@ -659,7 +669,10 @@ _LOAD_COMPARE_LEVELS = (
     "            wanted, level = getattr(approved, quantity), found[quantity]\n"
 )
 _NO_AMPS = ("in QUANTITIES:", 'in ("volts", "watts"):')
-_LOAD_READ_OFF = '        if live == "off":\n            ctx.unit.turned_on_by = {}\n'
+_LOAD_READ_OFF = (
+    '        if live == "off":\n'
+    "            self._notice(ctx, self._unconfirmed(), None)\n"
+)
 _LOAD_IDENTIFY = '        self._framing = None\n        self._record(ctx, "unknown")\n'
 _LOAD_CABLE_IDS = (
     "        if (\n"
@@ -3695,6 +3708,34 @@ MUTANTS = (
             "input_on_journals_its_timer_and_settles_it_on_every_outcome", "done"
         ),
         "assert standing == [ops[name] for name in pending]",
+    ),
+    Mutant(
+        "FROM_MANUAL_UNACCEPTED",
+        "a call goes to an instrument whose commands come from its manual, and that"
+        " nobody has confirmed, without the user having accepted that",
+        None,
+        (
+            (
+                "src/beamfind/workers.py",
+                _MAY_GO,
+                "        if True:\n            return\n",
+            ),
+        ),
+        (
+            (
+                f"{_FROM_MANUAL}::test_without_the_line_every_call_but_a_turn_off_is"
+                "_refused[power cycle]"
+            ),
+        ),
+        'assert b.tap.received[mark:] == ["*IDN?"], text(found)',
+    ),
+    Mutant(
+        "FROM_MANUAL_GRANT",
+        "an arming grant covers a turn-on of an instrument that nobody has confirmed",
+        None,
+        ((_APP, _NO_GRANT, ""),),
+        (f"{_FROM_MANUAL}::test_no_grant_covers_it_whenever_it_was_given",),
+        'assert armed.is_error and "no arming grant covers it" in text(armed)',
     ),
 )
 

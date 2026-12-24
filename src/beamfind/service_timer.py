@@ -56,7 +56,9 @@ operation a verified Beamfind off ended, so an instrument swapped out and back
 keeps its own. It is written after the verified read,
 never before the OFF, with no lock held that a turn-off needs. A write that fails
 leaves the timer ended in memory. A restart can restore it and prompt another
-stop request.
+stop request. It also keeps, for each serial and channel, what a verified off
+covered of a journal that couldn't all be read (each damaged line, by its place
+and length), so that one gives its notice until then and not at every start.
 
 **After a restart** ``restore`` replays the journal's operations in order, per
 instrument serial and channel, by the same rules, then ends every obligation at
@@ -252,6 +254,8 @@ class TimerPlan:
 # The end record in memory: for each instrument serial and channel, the newest
 # operation whose obligation a verified Beamfind off ended.
 type Ended = dict[tuple[str, str], str]
+# What a verified Beamfind off covered of a damaged journal, by serial and channel.
+type Covered = dict[tuple[str, str], set[str]]
 
 
 @dataclass(frozen=True)
@@ -295,9 +299,9 @@ class _Channel:
     # turn-off raised): it goes first in the next, so one channel that keeps
     # failing never keeps another from its OFF.
     passed_over: bool = False
-    # Why the journal couldn't be read at start, while no verified off has
-    # followed; None otherwise.
-    unreadable: str | None = None
+    # What couldn't be read of the journal at start, while no verified off has
+    # followed: the lines and operations, or why none of it could be.
+    unreadable: tuple[str, ...] = ()
 
 
 def _apply(
@@ -343,6 +347,12 @@ def _plan_from_detail(found: object) -> TimerPlan:
     return TimerPlan(serial, channels, timer_s, None, wall)
 
 
+def _serial_in(found: object) -> str | None:
+    """The serial that a timer detail names, even one that can't be read whole."""
+    serial = found.get("serial") if isinstance(found, Mapping) else None
+    return serial if isinstance(serial, str) and serial else None
+
+
 def replay(
     operations: Sequence[Mapping[str, Any]],
     ended: Mapping[tuple[str, str], str | Iterable[str]],
@@ -365,7 +375,7 @@ def replay(
     # timer there: one a verified off could have ended. A failed commit, or one
     # of "none", armed none.
     places: dict[tuple[str, str], dict[str, int]] = {}
-    problems: list[str] = []
+    problems: list[tuple[str | None, str]] = []
     questionable: list[str] = []
     for seq, operation in enumerate(operations):
         detail = operation.get("detail")
@@ -373,12 +383,14 @@ def replay(
             continue
         op_id = operation.get("op_id")
         if not isinstance(op_id, str):
-            problems.append(f"an operation with a timer has no op ID ({op_id!r})")
+            why = f"an operation with a timer has no op ID ({op_id!r})"
+            problems.append((_serial_in(detail[TIMER_DETAIL]), why))
             continue
         try:
             plan = _plan_from_detail(detail[TIMER_DETAIL])
         except (ValueError, OverflowError, TypeError) as e:
-            problems.append(f"operation {op_id}: {e}")
+            why = f"operation {op_id}: {e}"
+            problems.append((_serial_in(detail[TIMER_DETAIL]), why))
             continue
         status = str(operation.get("status"))
         for channel in plan.channels:
@@ -420,13 +432,14 @@ def replay(
 
 class Replayed(NamedTuple):
     """What ``replay`` found: the obligations standing, by serial and channel;
-    each timer detail that couldn't be read (``unreadable``: the channels get the
-    standing notice); and each end-record line that names an operation that
+    each timer detail that couldn't be read, with the serial it names, or None
+    (``unreadable``: that instrument's channels get the standing notice, or every
+    instrument's); and each end-record line that names an operation that
     isn't a timer of its serial and channel (``questionable``: it ended
     nothing, which errs toward one extra OFF)."""
 
     standing: dict[tuple[str, str], list[Obligation]]
-    unreadable: list[str]
+    unreadable: list[tuple[str | None, str]]
     questionable: list[str]
 
 
@@ -511,7 +524,12 @@ class TimerBook:
     be called from any thread, and must not block.
 
     ``on_update`` refreshes the cached timer flags after the worker changes
-    obligations, outside the lock and before any end record goes to disk."""
+    obligations, outside the lock and before any end record goes to disk.
+
+    ``in_doubt``, which the App sets, says whether the running stop is on a link that
+    was opened again after a fault (``InstrumentWorker.link_remade``). Whatever it reads
+    then ends no timer: its replies may still belong to other questions, which can show
+    after the reading. The next stop, on a link that has proved itself, ends it."""
 
     def __init__(
         self,
@@ -550,10 +568,12 @@ class TimerBook:
         # Committed and not yet settled: op ID -> (plan, seq).
         self._commits: dict[str, tuple[TimerPlan, int]] = {}
         self._ended: Ended = {}
+        self._covered: Covered = {}
         self._dirty = False  # the end record in memory hasn't been written yet
         self._version = 0
         self._stopped = False
         self._connections = 0  # the newest generation announced (``on_generation``)
+        self.in_doubt: Callable[[], bool] = lambda: False
 
     # Commits
 
@@ -684,7 +704,7 @@ class TimerBook:
                     f"Use {self.off_tool} or bench_safe and check that"
                     f" {name} reads off."
                 )
-                if channel.unreadable is not None:
+                if channel.unreadable:
                     lines.append(
                         f"{self.unit} {name} may have a timer pending (the journal"
                         f" couldn't be read at start). {off}"
@@ -751,11 +771,12 @@ class TimerBook:
         lines = []
         with self._lock:
             for name, channel in sorted(self._channels.items()):
-                if channel.unreadable is not None:
+                if channel.unreadable:
                     lines.append(
                         f"{NOTICE_PREFIX} {self.unit} {name} may have a timer"
                         f" Beamfind can't see (the journal couldn't be read at"
-                        f" start: {channel.unreadable}). Use {self.off_tool} or"
+                        f" start: {'; '.join(channel.unreadable)}). Use"
+                        f" {self.off_tool} or"
                         " bench_safe. Only a confirmed stop clears the timer."
                     )
                 found = self._earliest(channel.obligations)
@@ -788,9 +809,10 @@ class TimerBook:
     def verified_off(self, channel: str, mark: OffMark | None) -> bool:
         """``channel`` read off after the OFF ``mark`` was taken for: every
         obligation recorded before the mark ends, and the end record names the
-        newest of them. A read of off with no OFF (``mark`` None) ends nothing.
-        True if an obligation ended; then call ``write_end_record``."""
-        ended = self._verified_off(channel, mark)
+        newest of them. A read of off with no OFF (``mark`` None) ends nothing, nor
+        does one that is ``in_doubt``. True if an obligation ended. Call
+        ``write_end_record`` after it."""
+        ended = not self.in_doubt() and self._verified_off(channel, mark)
         self._updated()
         self.publish()
         return ended
@@ -804,7 +826,13 @@ class TimerBook:
             found = self._channels.get(channel)
             if found is None:
                 return False
-            found.unreadable = None
+            if found.unreadable:
+                self._covered.setdefault((self.serial, channel), set()).update(
+                    found.unreadable
+                )
+                found.unreadable = ()
+                self._dirty = True
+                self._version += 1
             if mark.seq is None:
                 return False
             ended = [o for o in found.obligations if o.seq <= mark.seq]
@@ -830,6 +858,10 @@ class TimerBook:
                 "ended": [
                     {"serial": serial, "channel": name, "op_id": op_id}
                     for (serial, name), op_id in sorted(self._ended.items())
+                ],
+                "covered": [
+                    {"serial": serial, "channel": name, "lines": sorted(lines)}
+                    for (serial, name), lines in sorted(self._covered.items())
                 ],
             }
         try:
@@ -909,17 +941,20 @@ class TimerBook:
         self.publish()
         self._changed()
 
-    def on_generation(self, generation: int) -> None:
+    def on_generation(self, generation: int, *, by_timer: bool = False) -> None:
         """The worker opened connection ``generation`` to the unit (the App's
         ``on_generation``, which every open announces, whatever route opened
-        it): a due turn-off is tried again at once. One no newer than the last
-        announced changes nothing."""
+        it): a due turn-off is tried again at once. One that the timer's own item
+        opened (``by_timer``) says nothing new of the instrument, so the channels that
+        item isn't for keep their pause. One no newer than the last announced changes
+        nothing."""
         with self._lock:
             if generation <= self._connections:
                 return
             self._connections = generation
             for channel in self._channels.values():
-                channel.retry = None
+                if channel.in_flight or not by_timer:
+                    channel.retry = None
         self._changed()
 
     def wait_s(self) -> float:
@@ -964,7 +999,8 @@ class TimerBook:
         """At start-up, before the service serves: ``restore`` from ``journal``,
         with what its reader skipped. A journal that can't be read, or whose
         intents file had lines the reader skipped, gives every channel the
-        standing notice; every readable obligation still stands."""
+        standing notice, unless a verified off has covered those lines since; every
+        readable obligation still stands."""
         try:
             operations = journal.operations()
         except Exception as e:  # noqa: BLE001 - JournalError, OSError: unreadable
@@ -982,9 +1018,10 @@ class TimerBook:
         """Replay ``operations`` (``Journal.operations()``) and the end records
         for this unit's serial (``restore_from`` gives it the journal's). None
         means the journal couldn't be read (``why``), and ``skipped`` names lines
-        its reader skipped: either way every channel gets a standing notice,
-        published at once. Returns what couldn't be read. Reads the disk, so it
-        runs where start-up does its file I/O."""
+        its reader skipped. Either way every channel gets a standing notice,
+        published at once, but for the lines that a verified off of that channel has
+        covered since. Returns what couldn't be read, less what every channel has
+        covered. Reads the disk, so it runs where start-up does its file I/O."""
         problems = self._restore(operations, why, list(skipped))
         self.publish()
         self._changed()
@@ -998,6 +1035,7 @@ class TimerBook:
     ) -> list[str]:
         problems: list[str] = []
         ended: Ended = {}
+        covered: Covered = {}
         named: dict[tuple[str, str], set[str]] = {}
         try:
             paths = sorted(self.path.parent.glob(END_RECORDS))
@@ -1005,26 +1043,32 @@ class TimerBook:
             paths = [self.path]
             problems.append(f"the end records couldn't be listed ({_describe(e)})")
         for path in paths:
-            entries, problem = self._read_end_record(path)
+            entries, lines, problem = self._read_end_record(path)
             if problem is not None:
                 problems.append(problem)
             if path.name == self.path.name:
-                ended = entries
+                ended, covered = entries, lines
             for key, op_id in entries.items():
                 named.setdefault(key, set()).add(op_id)
         if operations is None:
             reason = why or "the journal couldn't be read"
             with self._lock:
-                self._ended = ended
+                self._ended, self._covered = ended, covered
                 for channel in self._channels.values():
-                    channel.unreadable = reason
+                    channel.unreadable = (reason,)
             return problems
-        keyed, bad, questionable = replay(
+        keyed, unread, questionable = replay(
             operations, named, clock_now=self.clock(), wall_now=self.wall()
         )
+        bad = [why for serial, why in unread if serial in (None, self.serial)]
+        for serial, text in unread:
+            if serial not in (None, self.serial):
+                log.warning(
+                    "%s: not its timer (serial %s): %s", self.unit, serial, text
+                )
         problems.extend(questionable)
         with self._lock:
-            self._ended = ended
+            self._ended, self._covered = ended, covered
             self._seq = max(self._seq, len(operations))
             for (serial, name), obligations in keyed.items():
                 if serial != self.serial or not obligations:
@@ -1039,35 +1083,49 @@ class TimerBook:
                     )
                     continue
                 self._channels[name].obligations = list(obligations)
-            problems.extend(bad)
-            if bad or skipped:
-                # The journal's own diagnostics report skipped lines: they are in
-                # the notice, not repeated in what this returns.
-                reason = "; ".join(skipped + bad)
-                for channel in self._channels.values():
-                    channel.unreadable = reason
+            # The journal's own diagnostics report skipped lines: they are in the
+            # notice, not repeated in what this returns.
+            for name, channel in self._channels.items():
+                done = covered.get((self.serial, name), ())
+                channel.unreadable = tuple(
+                    line for line in skipped + bad if line not in done
+                )
+            left = {why for c in self._channels.values() for why in c.unreadable}
+            problems.extend(why for why in bad if why in left)
         return problems
 
     @staticmethod
-    def _read_end_record(path: Path) -> tuple[Ended, str | None]:
-        """An end record's entries; a missing file has none, and one that can't be
-        read is taken as empty, which errs toward one extra OFF."""
+    def _read_end_record(path: Path) -> tuple[Ended, Covered, str | None]:
+        """An end record's entries, and the lines it covers; a missing file has none,
+        and one that can't be read is taken as empty, which errs toward one extra
+        OFF. An older version's has no covered lines."""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}, None
+            return {}, {}, None
         except (OSError, ValueError, RecursionError) as e:
-            return {}, f"{path.name} couldn't be read ({_describe(e)})"
+            return {}, {}, f"{path.name} couldn't be read ({_describe(e)})"
         found = data.get("ended") if isinstance(data, dict) else None
         if not isinstance(found, list):
-            return {}, f"{path.name} isn't an end record"
+            return {}, {}, f"{path.name} isn't an end record"
         entries: Ended = {}
         for entry in found:
             if isinstance(entry, dict) and all(
                 isinstance(entry.get(k), str) for k in ("serial", "channel", "op_id")
             ):
                 entries[entry["serial"], entry["channel"]] = entry["op_id"]
-        return entries, None
+        covered: Covered = {}
+        lines = data.get("covered")
+        for entry in lines if isinstance(lines, list) else ():
+            if (
+                isinstance(entry, dict)
+                and all(isinstance(entry.get(k), str) for k in ("serial", "channel"))
+                and isinstance(entry.get("lines"), list)
+            ):
+                covered[entry["serial"], entry["channel"]] = {
+                    line for line in entry["lines"] if isinstance(line, str)
+                }
+        return entries, covered, None
 
     @staticmethod
     def _retry_at(channel: _Channel, earliest: Obligation) -> float:
@@ -1229,6 +1287,9 @@ class TimerItem:
                 reading = got if got in ("off", "on") else "unknown"
                 if reading == "off" and not marks:
                     reading, detail = "unknown", "it read off, but no OFF was sent"
+                if reading == "off" and book.in_doubt():
+                    reading = "unknown"
+                    detail = "it read off, but on a link opened again after a fault"
                 if reading == "off":
                     book.verified_off(claim.channel, marks[-1])
                 else:

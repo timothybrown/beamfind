@@ -14,9 +14,9 @@ The transport reads each reply until EOM, polls the status byte for MAV first wh
 the instrument supports it, and treats any I/O that fails partway as ambiguous.
 
 For an instrument a class control request could hang (the scope: a clear sent while
-the MSO2024B was busy hung its USB link until a power cycle), the App bars the
-transport its worker uses (``bar_class_requests``), so no clear or status-byte read
-reaches it. Barred, a transport opens only a kernel port this package knows, the real
+the MSO2024B was busy hung its USB link until a power cycle), its driver declares
+``no_class_requests``, and the App bars the transport its worker uses
+(``bar_class_requests``), so no clear or status-byte read reaches it. Barred, a transport opens only a kernel port this package knows, the real
 node's or the simulator's, since only their paths to the device it can bar.
 """
 
@@ -320,8 +320,8 @@ class UsbtmcTransport(Transport):
         """From now on, send no class control request, for ``why``: clear and
         read_stb raise ClassRequestRefused before they reach the port, and receive
         reads each reply at once, never polling the status byte (``stb_mode``
-        becomes NONE). It can't be undone. ``on_foreign`` is told of a port that
-        ``open`` refuses."""
+        becomes NONE). It can't be undone, and only ``clear_for_stop`` goes past it.
+        ``on_foreign`` is told of a port that ``open`` refuses."""
         if not why:
             raise ValueError("say why class requests are barred: it can't be undone")
         self._on_foreign = on_foreign
@@ -421,6 +421,16 @@ class UsbtmcTransport(Transport):
 
     def clear(self, deadline: float) -> None:
         self._refuse_class_request("clear")
+        self._clear(deadline)
+
+    def clear_for_stop(self, deadline: float) -> None:
+        """The one clear that goes past the bar: a stop's last resort on an instrument
+        that nobody has confirmed, which didn't say who it is on a new connection. The
+        worker sends it (``InstrumentWorker._identify_for_stop``), and only to an
+        instrument with outputs, so never to a scope."""
+        self._clear(deadline)
+
+    def _clear(self, deadline: float) -> None:
         port = self._require_open()
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed before the clear; nothing was sent")
@@ -514,10 +524,11 @@ def _without_class_requests(
     opener: Callable[[], Transport],
     unit: str,
     fail_closed: Callable[[str, ForeignTransport], None],
+    reason: str,
 ) -> Callable[[], Transport]:
     """``opener``, its every transport barred from USBTMC class control requests
-    before it opens (``bar_class_requests``): a scope unit's, its driver's own
-    ``open_transport``'s included (Global Constraints).
+    before it opens (``bar_class_requests``), its driver's own ``open_transport``'s
+    included, for a unit whose driver declares ``no_class_requests``, the ``reason``.
 
     Only a UsbtmcTransport itself, never a subclass, can be barred: any other could
     send one from its own open or receive, so it is refused unopened. That refusal,
@@ -525,10 +536,7 @@ def _without_class_requests(
     ``fail_closed`` is told, and from then on every open fails before ``opener`` is
     asked. This bounds the framework's paths to the device; driver code is trusted: a
     family that opened the node itself could send what it liked."""
-    why = (
-        f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
-        " while the MSO2024B was busy hung its USB link until a power cycle)"
-    )
+    why = f"{unit}: {reason}"
     refusals: list[ForeignTransport] = []  # the one, once there is one
 
     def refused(error: ForeignTransport) -> None:

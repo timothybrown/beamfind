@@ -6,7 +6,6 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
-from functools import partial
 from pathlib import Path
 from typing import ClassVar, NoReturn
 
@@ -102,6 +101,7 @@ from beamfind.limit_changes import (
     yield_to_turn_off,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
+from beamfind.output import readings as output_readings
 from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.words import listed
@@ -769,46 +769,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         *,
         whole: bool = False,
     ) -> None:
-        """Store fresh output readings as the unit's snapshot. With ``whole``,
-        every channel not in ``readings`` becomes unknown; otherwise it keeps
-        its last reading on this connection. The snapshot and ``turned_on_by``
-        are replaced, never changed, so a reader on another thread never sees
-        one change."""
-        old = ctx.unit.snapshot if isinstance(ctx.unit.snapshot, dict) else {}
-        kept = {} if whole else dict(old.get("channels") or {})
-        channels = {}
-        owners = dict(ctx.unit.turned_on_by)
-        for ch in self.unit.limits:
-            live = readings.get(ch, kept.get(ch, {}).get("live", "unknown"))
-            pending = self.timer.pending_op(ch) if self.timer else None
-            channels[ch] = {
-                "live": live,
-                "timer_on": pending is not None if self.timer else None,
-            }
-            if live == "off":
-                owners.pop(ch, None)
-            elif live == "on" and pending is not None:
-                # A reconnect drops ownership, but the timer follows the instrument.
-                owners[ch] = pending
+        """Store fresh output readings as ``output_readings.store`` does."""
         observed = self.timer.wall() if self.timer else time.time()
-        ctx.unit.snapshot = {"observed_at": observed, "channels": channels}
-        ctx.unit.snapshot_at = observed
-        ctx.unit.read_outputs(readings)
-        ctx.unit.turned_on_by = owners
+        timed = output_readings.store(
+            ctx.unit, self.unit.limits, readings, self.timer, observed, whole=whole
+        )
+        # A reconnect drops ownership, but the timer follows the instrument.
+        ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, **timed}
+        channels = ctx.unit.snapshot["channels"]
         if readings and all(c["live"] == "off" for c in channels.values()):
             self._withdraw_panel_notice(ctx)
-
-    def refresh_timers(self, state: UnitState) -> None:
-        """A commit or verified OFF can change a timer after the last reading.
-        Keep that reading and its time, including an unknown after a fault."""
-        snapshot = state.snapshot
-        if self.timer is None or snapshot is None:
-            return
-        channels = {
-            ch: {**entry, "timer_on": self.timer.pending_op(ch) is not None}
-            for ch, entry in snapshot["channels"].items()
-        }
-        state.snapshot = {**snapshot, "channels": channels}
 
     def _read_outputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """Read every output afresh. Whatever happens, store what was read and
@@ -907,12 +877,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return ctx.unit.snapshot
 
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
-        readings = self._read_outputs(ctx)
-        return [
-            f"{ch} reads {live}" + ("" if live == "on" else " (not read off)")
-            for ch, live in readings.items()
-            if live != "off"
-        ]
+        return output_readings.not_off(self._read_outputs(ctx))
 
     def idle_read(self) -> Callable[[SequenceContext], dict | None]:
         return self._idle_snapshot
@@ -930,26 +895,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Each output unless it is off, with the way out. Without ``trust_off``
         (``idle_read``) an off counts as unknown."""
         unit = self.unit.name
-        snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
-        channels = snapshot.get("channels") or {}
-        absent = state.unreachable  # then the idle check goes by maybe_on
-        reasons = [] if absent else super().busy_reasons(state)
+        reasons = [] if state.unreachable else super().busy_reasons(state)
         way = f"{unit}_status reads it again"
         if not trust_off:
             way += " (after bench_reclaim, if its panel was taken back)"
-        for ch in () if absent else self.unit.limits:
-            entry = channels.get(ch)
-            live = entry.get("live") if isinstance(entry, dict) else None
-            if live == "on":
-                found = "last read on"
-            elif live != "off":
-                found = "last read unknown"
-            elif not trust_off:
+        busy = output_readings.not_idle(state, self.unit.limits, trust_off=trust_off)
+        for ch, live in busy.items():
+            found = f"last read {live}"
+            if live == "off":
                 found = (
                     "unknown, since it could have been turned on after the last read"
                 )
-            else:
-                continue
             if state.health is Health.QUARANTINED:
                 stop = "the generator is set aside after a fault, and"
                 stop += (
@@ -1170,7 +1126,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> TimerBook:
         """The generator's book, kept as ``timer``: for the instrument's serial
         and every channel, refreshing ``state``'s timer flags whenever the
-        obligations change (``refresh_timers``)."""
+        obligations change."""
         self.timer = TimerBook(
             unit,
             self.unit.instrument_serial,
@@ -1180,7 +1136,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             wall=wall,
             edit_notices=edit_notices,
             on_change=on_change,
-            on_update=partial(self.refresh_timers, state),
+            on_update=lambda: output_readings.refresh_timers(state, self.timer),
         )
         return self.timer
 
