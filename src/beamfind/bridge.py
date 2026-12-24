@@ -83,7 +83,9 @@ happen and reached for the wiring mustn't have it come on then:
 6. If an ``initialize`` succeeded, it is sent again as
    ``beamfind-bridge-replay-<n>``; every other line from the service is dropped
    until its response, which must be a result naming the same protocol version
-   (else exit 1) and is dropped too. Then ``notifications/initialized``.
+   (else exit 1) and is dropped too. Then ``notifications/initialized``, and if that
+   result says ``tools.listChanged``, one ``notifications/tools/list_changed`` to the
+   client: the tools may have changed, and nothing else would tell it.
    If a ``server/discover`` succeeded instead, that is sent again the same way. Any
    answer to it will do, an error too: it shows that the service is there, and each
    request on that era names its own version. With neither on record, forwarding
@@ -151,6 +153,7 @@ STILL_OFF = " bench_safe and the off tools are still passed on."
 OFF_NOT_SENT = f"{GONE}, so this turn-off was NOT sent: stop it at the panel"
 INTERNAL_ERROR = -32603
 INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+TOOLS_CHANGED = b'{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n'
 
 # Builder's numbers (Global Constraints): how long an outage may last, covering a
 # 60 s drain, systemd's 90 s stop timeout and a restart; the reconnect backoff; the
@@ -440,6 +443,7 @@ class _Bridge:
         self._openings: dict[tuple[str, int | str], dict] = {}
         self._replay: dict | None = None
         self._replay_version: object = None
+        self._lists_change = False  # whether the last replay's answer said listChanged
         self._discover: dict | None = None
         self._initialized: bytes | None = None
         self._replays = 0
@@ -539,6 +543,8 @@ class _Bridge:
         if not self._write(self._initialized or INITIALIZED):
             self._drop()
             return _RETRY
+        if self._lists_change:
+            self._emit(TOOLS_CHANGED)
         return None
 
     def _await_replay(self, replay_id: str, deadline: float) -> object:
@@ -577,6 +583,7 @@ class _Bridge:
                     f" ({_show(version)}, not {_show(self._replay_version)}); exiting"
                 )
                 return self._leave(1)
+            self._lists_change = _says_lists_change(answer)
             return None
 
     def _idle(self, until: float) -> int | None:
@@ -995,6 +1002,13 @@ def _is_response(message: object) -> bool:
         and "method" not in message
         and ("result" in message or "error" in message)
     )
+
+
+def _says_lists_change(answer: dict) -> bool:
+    """Whether an initialize's result says ``tools.listChanged``."""
+    capabilities = answer.get("capabilities")
+    tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
+    return isinstance(tools, dict) and tools.get("listChanged") is True
 
 
 def _restarted(request: _Request, handshake: bool) -> bytes:

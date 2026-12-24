@@ -109,7 +109,7 @@ from pydantic_core import from_json
 from beamfind import leases
 from beamfind.app import App, SessionInfo
 from beamfind.bench_tools import LABEL_MAX
-from beamfind.server import current_session
+from beamfind.server import current_session, initialization_options
 
 log = logging.getLogger(__name__)
 
@@ -653,7 +653,7 @@ class _Service:
                     await self.server.run(
                         read_recv,
                         write_send,
-                        self.server.create_initialization_options(),
+                        initialization_options(self.server),
                     )
                 finally:
                     framing.stop_reading()
