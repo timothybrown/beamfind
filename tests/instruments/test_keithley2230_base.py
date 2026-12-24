@@ -242,6 +242,15 @@ class Rig:
             label="bench_safe",
         )
 
+    async def stop_once(self):
+        """A turn-off of the whole supply with no second try, as when no time is left
+        for one: a reply it loses goes to the driver's own recovery."""
+        return await self.run(
+            lambda ctx: self.driver._turn_off(ctx, None),
+            priority=Priority.SAFE,
+            label="supply_output_off",
+        )
+
     def sent_since(self, mark: int) -> list[str]:
         return self.sim.received[mark:]
 
@@ -578,9 +587,10 @@ def test_tool_inputs_are_checked(unit_config):
         with pytest.raises(ValidationError):
             configure.model_validate(bad)
     assert configure.model_validate({"channels": {"CH2": {"enabled": False}}})
-    for bad in ({"channels": []}, {"channels": ["CH1", "CH1"]}, {"channels": ["CH4"]}):
-        with pytest.raises(ValidationError):
-            output_off.model_validate(bad)
+    # A turn-off's names are never refused for their shape.
+    for names in ([], ["CH1", "CH1"], ["ch4"]):
+        assert output_off.model_validate({"channels": names}).channels == names
+    assert output_off.model_validate({"channels": "CH2"}).channels == ["CH2"]
     assert output_off.model_validate({}).channels is None
     assert output_off.model_validate({"channels": ["CH2"]}).channels == ["CH2"]
 
@@ -960,21 +970,6 @@ async def test_a_first_contact_turn_off_skips_the_cap_setup(
         (managed, "VOLTAGE:LIMIT:STATE ON"),
     ]
     assert rig.sim.channels[managed].volts == 3.6
-
-
-@layouts
-async def test_a_turn_off_that_fails_names_bench_safe(make_rig, unit_config, layout):
-    # A unit's turn-off that fails all the same says that bench_safe still turns
-    # the outputs off.
-    rig = make_rig(**rig_options(unit_config, layout))
-    await rig.initialize()
-    panel_on(rig.sim, "CH1")
-    rig.sim.ignore_next("OUTPUT OFF")
-    rig.sim.ignore_next("OUTPUT?")
-    with pytest.raises(Exception) as failed:
-        await rig.call("output_off")
-    said = str(failed.value) + "\n".join(getattr(failed.value, "__notes__", []))
-    assert "bench_safe" in said, said
 
 
 def menu_at_the_first_cls(rig, monkeypatch) -> list[bool]:
@@ -2307,8 +2302,8 @@ async def test_output_off_skips_a_channel_the_model_lacks(make_rig, unit_config)
     assert report.outputs == {"CH1": "off", "CH2": "on"} | PAIR_UNKNOWN
     assert set(report.details) == {"CH1", "CH2", "V1+V2", "I1+I2"}
     skipped = (
-        f"CH3 isn't a channel of this model ({LACKS_CH3}), so there was nothing to"
-        " turn off there"
+        "CH3 isn't an output of supply, which has only CH1, CH2, V1+V2 and I1+I2, so"
+        " there was nothing to turn off there"
     )
     assert [n for n in report.notes if "CH3" in n] == [skipped]
     assert not [m for m in sent if "CH3" in m]
@@ -2318,23 +2313,6 @@ async def test_output_off_skips_a_channel_the_model_lacks(make_rig, unit_config)
     assert rig.sim.channels["CH1"].enabled is False
     assert rig.sim.channels["CH2"].enabled is True
     assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2", "V1+V2", "I1+I2"}
-
-
-async def test_output_off_naming_only_missing_channels_sends_nothing(
-    make_rig, unit_config
-):
-    # Design §8: a list naming no channel the model has sends nothing, and the
-    # refusal says that bench_safe turns every output off.
-    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
-    await rig.initialize()
-    panel_on(rig.sim, "CH1")
-    mark = len(rig.sim.received)
-    with pytest.raises(ToolError) as refused:
-        await rig.call("output_off", {"channels": ["CH3"]})
-    assert LACKS_CH3 in refused.value.what
-    assert "bench_safe turns every output off" in refused.value.next_step
-    assert rig.sent_since(mark) == []
-    assert rig.sim.master is True and rig.sim.channels["CH1"].enabled is True
 
 
 async def test_the_wire_refuses_ch3_on_a_2220(make_rig, unit_config):
@@ -2616,7 +2594,7 @@ async def test_no_query_outside_the_local_list_in_local_mode(make_rig, monkeypat
     await rig.call("output_off", {})
     lose_the_restore_reply(rig, monkeypatch)
     with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {})
+        await rig.stop_once()
     assert rig.sim.clears == 1  # recovered
     panel_on(rig.sim, "CH1")
     rig.sim.garble_next(
@@ -3243,13 +3221,11 @@ async def test_named_paired_stop_lost_readback(make_rig):
     panel_on(rig.sim, "CH1", "CH2", "CH3")
     rig.sim.panel_combine("PARALLEL")
     rig.sim.ignore_next("MEASURE:VOLTAGE? ALL")
-    with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {"channels": ["CH2"]})
-    assert not rig.sim.live()
-    assert rig.sim.received[-1] == "MEASURE:VOLTAGE? ALL"
-    assert rig.state.health is Health.QUARANTINED and not rig.sim.clear_log
-    assert not rig.state.off_verified
-    assert all(c["live"] == "unknown" for c in rig.state.snapshot["channels"].values())
+    report = await rig.call("output_off", {"channels": ["CH2"]})
+    # The second try clears the link, checks who it is and stops the whole supply.
+    assert not rig.sim.live() and set(report.outputs.values()) == {"off"}
+    assert [live for _, live in rig.sim.clear_log] == [frozenset()]
+    assert rig.state.health is Health.OK
 
 
 async def test_named_paired_stop_ignored_by_the_supply(make_rig):
@@ -3486,15 +3462,15 @@ async def test_lost_mode_ends_stop_io(make_rig, unit_config, layout):
     panel_on(rig.sim, *layout.channels)
     rig.sim.panel_combine("SERIES")
     rig.sim.ignore_next("INSTRUMENT:COMBINE?")
-    with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {"channels": ["CH2"]})
-    assert rig.sim.received[-1] == "INSTRUMENT:COMBINE?"
-    assert rig.sim.live() == set(layout.channels)
-    assert rig.state.health is Health.QUARANTINED and not rig.sim.clear_log
-    report = await bench_safe_item(rig)
-    assert not rig.sim.live() and report.outputs == dict.fromkeys(
-        (*layout.channels, *PAIR_UNKNOWN), "off"
-    )
+    report = await rig.call("output_off", {"channels": ["CH2"]})
+    # Nothing was off yet, so it clears the link with every output on, then checks who
+    # it is before OUTPUT OFF.
+    [(_, live)] = rig.sim.clear_log
+    assert live == set(layout.channels) and not rig.sim.live()
+    sent = rig.sim.received
+    assert "*IDN?" in sent[sent.index("INSTRUMENT:COMBINE?") : sent.index("OUTPUT OFF")]
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
+    assert rig.state.health is Health.OK
 
 
 @layouts
@@ -3561,22 +3537,21 @@ async def test_output_off_open_load_channel(make_rig):
 
 
 async def test_output_off_runs_at_safe_priority(make_rig):
-    # Design 9.3: turning off jumps the queue.
+    # Design 9.3: turning off jumps the queue, here past an earlier read.
     rig = make_rig()
     await rig.initialize()
     panel_on(rig.sim, "CH1")
     release = rig.hold_next("OUTPUT?")
     status = asyncio.create_task(rig.call("status"))
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT?"])
-    configure = asyncio.create_task(
-        rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
-    )
+    mark = len(rig.sim.received)
+    later = asyncio.create_task(rig.call("status"))
     off = asyncio.create_task(rig.call("output_off", {}))
     await wait_until(lambda: rig.state.queued == 2)
     release.set()
-    await asyncio.gather(status, configure, off)
-    sent = rig.sim.received
-    assert sent.index("OUTPUT OFF") < sent.index("VOLTAGE 2")
+    assert (await later).channels["CH1"].live == "off"
+    await asyncio.gather(status, off)
+    assert "OUTPUT OFF" in rig.sent_since(mark)
 
 
 async def test_make_safe_turns_the_master_off(make_rig):
@@ -4261,7 +4236,8 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
 
     monkeypatch.setattr(rig.sim, "handle", handle)
     mark = len(rig.sim.received)
-    # The worker reports the lost error read separately from the completed call.
+    # The worker reports the lost error read separately from the completed call. What
+    # a stop read off isn't off any more.
     if tool == "bench_safe":
         unknown = dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "unknown")
         assert (await bench_safe_item(rig)).outputs == unknown
@@ -4270,7 +4246,7 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
         if tool == "status":
             assert result.combine == "NONE"
         else:
-            assert result.outputs["CH1"] == "off"
+            assert result.outputs["CH1"] == "unknown"
     assert changed_mode and rig.sim.combine == "SERIES"
     assert "CH1" in rig.sim.live()
     assert rig.sim.clear_log == []
@@ -4306,7 +4282,7 @@ async def test_recover_evidence_ends_before_system_local_is_sent(
     monkeypatch.setattr(SimKernelPort, "write", write_then_fail)
     mark = len(rig.sim.received)
     with pytest.raises(AmbiguousIO):
-        await rig.call(call, {})
+        await (rig.stop_once() if call == "output_off" else rig.call(call))
     assert failed and rig.sim.combine == "SERIES"
     assert "CH1" in rig.sim.live()
     assert rig.sim.clear_log == []
@@ -4630,7 +4606,7 @@ async def test_recover_quarantines_in_combined_mode_without_off_proof(make_rig):
     rig.sim.panel_combine("SERIES")
     rig.sim.ignore_next("OUTPUT?")  # wedges output_off's check before OUTPUT? is read
     with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {})
+        await rig.stop_once()
     assert rig.state.health is Health.QUARANTINED
     assert rig.sim.clears == 0
     notice = next(n for n in rig.state.notices if "stopped answering" in n)
@@ -4698,7 +4674,7 @@ async def test_recover_clears_when_off_was_verified(make_rig, monkeypatch):
     lose_the_restore_reply(rig, monkeypatch)
     mark = len(rig.sim.received)
     with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {})
+        await rig.stop_once()
     assert (
         "SYSTEM:LOCAL"
         not in rig.sent_since(mark)[: rig.sent_since(mark).index("*IDN?")]
@@ -4796,7 +4772,7 @@ async def test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear(
     )
     mark = len(rig.sim.received)
     with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {})
+        await rig.stop_once()
     assert rig.sim.clear_log == []
     sent = rig.sent_since(mark)
     assert lost and sent[-1] == lost[0] and "SYSTEM:LOCAL" not in sent
@@ -4815,7 +4791,7 @@ async def test_recover_failure_is_wedged(make_rig, monkeypatch):
 
     lose_the_restore_reply(rig, monkeypatch, then=lose_the_identity)
     with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {})
+        await rig.stop_once()
     assert rig.sim.clears == 1
     assert rig.state.health is Health.WEDGED
     # The next call reopens it once (Task 12); the sim is still wedged on the
@@ -4834,7 +4810,7 @@ async def test_recover_finding_the_master_on_is_wedged(make_rig, monkeypatch):
     rig.sim.panel_enable("CH1", True)
     lose_the_restore_reply(rig, monkeypatch, then=rig.sim.panel_press_output)
     with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {})
+        await rig.stop_once()
     assert rig.sim.clears == 1
     assert rig.state.health is Health.WEDGED
     assert rig.busy() == [

@@ -7,20 +7,20 @@ serving every connection in both protocol eras.
   2. validates the arguments with the tool's input model (absent means ``{}``); a
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
      session's earlier grant, ruling R41);
-  3. is refused while the service drains, except for bench_safe, a turn-off
-     naming a combined output and a load's own turn-off, and an instrument's own
+  3. is refused while the service drains, except for bench_safe and an instrument's
+     own turn-off (``Driver.own_stop``), and an instrument's own
      tool is refused if its driver
      couldn't attach its services, or if, a scope, its opener gave a transport
      the guard refused (``App.unattached``). Each admitted call counts in
      ``app.calls`` from that same step on the event loop until it is answered, so
      the daemon's idle check sees it before it reaches a worker (Task 22);
-  4. records every unit's bench_safe epoch, before any wait, so a bench_safe that
-     begins after the call arrived refuses it at its commit;
-  5. checks the lease on every unit it writes, except for those same stops, to
+  4. records every unit's count of stops, before any wait, so a stop accepted after
+     the call arrived makes it stale (``InstrumentWorker.submit``);
+  5. checks the lease on every unit it writes, except for an instrument's turn-off, to
      fail fast (the worker claims the lease at dequeue, Task 11);
   6. runs the tool with an ``Authority``: the prompt route for a marked tool, whose
-     every call the user approved in Claude Code's prompt, the safe route for
-     a combined stop or a load's while the service drains, and no route
+     every call the user approved in Claude Code's prompt, the safe route for an
+     instrument's own turn-off, and no route
      otherwise, which never energizes. It carries the epochs to the worker;
   7. returns the result as structured content with a one-line summary, then any
      images the result carries.
@@ -119,8 +119,6 @@ RESTARTING = "Beamfind is restarting; call again in a few seconds"
 INTERNAL_ERROR = "internal error (see the service log)"
 # Tools that run while draining for every valid set of arguments (ruling R36).
 RUNS_WHILE_DRAINING = frozenset({"bench_safe"})
-# What a lease's refusal of a unit's own output-off tool adds (final review F28).
-PAST_ANY_LEASE = "bench_safe requests a stop on every switchable output, past any lease. Check each reading and cannot_switch."
 
 # Failures whose text is the user's to read (Design 13), shown with their notes. A
 # lease method's ValueError reaches here as Refused (App.lease_call, App.admit).
@@ -306,6 +304,7 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
         spec = app.registry.get(name)
         if spec is None:
             return _error(f"unknown tool: {name}")
+        attempt.stop = _is_turn_off(spec, app)
         try:
             args = spec.input_model.model_validate(arguments or {})
         except ValidationError as e:
@@ -313,20 +312,10 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
             session = current_session.get(None)
             if spec.on_invalid is not None and isinstance(session, SessionInfo):
                 refused += f"\n{spec.on_invalid(session)}"
+            elif attempt.stop:
+                refused += f"\n{app.drivers[spec.unit].stop_failed()}"
             return _error(refused)
-        # Only an instrument's own validated turn-off may use the unit's safe route,
-        # and only where its driver says so: a supply's that names a combined output,
-        # and a load's while the service drains.
-        driver = None if spec.unit is None else app.drivers[spec.unit]
-        safe_stop = (
-            driver is not None
-            and name == f"{spec.unit}_{driver.turn_off_suffix}"
-            and spec.effect is Effect.CONFIGURE
-            and driver.stops_on_safe_route(args, draining=app.draining)
-        )
-        if app.draining and name not in RUNS_WHILE_DRAINING and not safe_stop:
-            if _is_turn_off(spec):
-                return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
+        if app.draining and name not in RUNS_WHILE_DRAINING and not attempt.stop:
             return _error(RESTARTING)
         unattached = app.unattached(spec.unit)
         if unattached is not None:  # a failed attach, or a refused transport
@@ -335,7 +324,7 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
         # daemon's idle check (which sets draining) sees every call let through.
         app.calls[name] += 1
         try:
-            return await _admitted(ctx, name, spec, args, attempt, safe_stop)
+            return await _admitted(ctx, name, spec, args, attempt)
         finally:
             app.calls[name] -= 1
             if app.calls[name] <= 0:
@@ -347,7 +336,6 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
         spec: ToolSpec,
         args: BaseModel,
         attempt: _Attempt,
-        safe_stop: bool,
     ) -> CallToolResult:
         """A call let past the draining check: steps 4 to 7."""
         session = current_session.get(None)
@@ -356,8 +344,8 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
             return _error(INTERNAL_ERROR)
         assert app.leases is not None, "the App hasn't started"
         units = list(spec.targets(args))
-        # Every unit's bench_safe epoch as the call arrives, before any wait: a
-        # bench_safe that begins later refuses it at its commit, however long it
+        # Every unit's count of stops as the call arrives, before any wait: a
+        # stop accepted later makes the call stale, however long it
         # takes to reach a worker (Global Constraints: the commit gate). Every unit,
         # not only the targets, so no unit a handler submits to is missed. And when it
         # arrived, for the worker's limit on how long an approved call may wait.
@@ -366,17 +354,12 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
         received = {
             unit: worker.state.safe_epoch for unit, worker in app.workers.items()
         }
-        if safe_stop:
+        if attempt.stop:
             route = "safe"
         else:
             route = "prompt" if spec.marked else "none"
-            try:
-                for unit in units:
-                    await app.lease_call(app.leases.check_write, unit, session.token)
-            except LeaseHeld as e:
-                if _is_turn_off(spec):
-                    e.add_note(PAST_ANY_LEASE)  # a turn-off refused: name what works
-                raise
+            for unit in units:
+                await app.lease_call(app.leases.check_write, unit, session.token)
         authority = Authority(
             session.token,
             session.label,
@@ -419,18 +402,22 @@ def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
 @dataclass
 class _Attempt:
     """How far a call got: whether its tool's handler started, the units it writes
-    (its targets, as the tool gave them) and whether the tool isn't PASSIVE."""
+    (its targets, as the tool gave them), whether the tool isn't PASSIVE, and whether
+    it is an instrument's own turn-off."""
 
     started: bool = False
     units: list[str] | None = None
     writes: bool = False
+    stop: bool = False
 
 
-def _is_turn_off(spec: ToolSpec) -> bool:
-    """Whether the tool is an instrument's own turn-off."""
-    return spec.unit is not None and spec.name in (
-        f"{spec.unit}_output_off",
-        f"{spec.unit}_input_off",
+def _is_turn_off(spec: ToolSpec, app: App) -> bool:
+    """Whether the tool is an instrument's own turn-off, which always takes the safe
+    route."""
+    return (
+        spec.unit is not None
+        and spec.name == f"{spec.unit}_{app.drivers[spec.unit].turn_off_suffix}"
+        and spec.effect is Effect.CONFIGURE
     )
 
 
@@ -439,7 +426,8 @@ def _internal(attempt: _Attempt, app: App) -> str:
     started and isn't read-only (or names units it writes), what it may have changed
     and what to check (ruling R44). Fixed words, and only the names of units the
     bench file has, each once: never the error's text or the arguments'. A unit's
-    status tool is named only if the registry has it."""
+    status tool is named only if the registry has it. A turn-off that failed also
+    names bench_safe and the panel."""
     targets = attempt.units or []
     if not attempt.started or not (targets or attempt.writes):
         return INTERNAL_ERROR
@@ -466,7 +454,8 @@ def _internal(attempt: _Attempt, app: App) -> str:
             f"it may have changed {listed(units)} before failing: check {checks}"
             " before going on"
         )
-    return f"{INTERNAL_ERROR}\n{changed}"
+    way = f"\n{TURN_OFF_FALLBACK}. If not, stop at the panel." if attempt.stop else ""
+    return f"{INTERNAL_ERROR}\n{changed}{way}"
 
 
 def _error(text: str) -> CallToolResult:

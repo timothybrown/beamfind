@@ -38,7 +38,7 @@ from beamfind.instruments.base import (
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.discovery import DeviceNode, open_usbtmc
 from beamfind.transports.serial import LineSettings
-from beamfind.transports.tek_afg import ResyncFailed, TekAFGTransport
+from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Refused, SequenceContext
 
@@ -564,9 +564,6 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
 
     def output_entry(self, entry_id: str) -> str | None:
         return "CH1" if entry_id == "output.state" else None
-
-    def cannot_clear(self, error: BaseException) -> bool:
-        return isinstance(error, ResyncFailed)
 
     def output_state(self, reply: str) -> OutputState:
         # Programmer p. 2-34. On the bench 0 meant off, also in DC.

@@ -46,25 +46,18 @@ async def test_input_off_sends_inp_0_while_the_service_drains(load):
 
 
 @pytest.mark.anyio
-async def test_a_refused_input_off_points_to_bench_safe(load):
+async def test_input_off_goes_past_a_lease_and_a_fault(load):
     ADAPTER.on_off(load.sim)
-    # At any other time the turn-off is an ordinary call: a lease refuses it.
     await load.reserve(load.other)
-    load.mark()
-    refused = await load.tool("load_input_off")
-    assert refused.is_error and "bench_safe" in text(refused)
-    assert load.sent == []
+    result = await load.tool("load_input_off")
+    assert not result.is_error and not load.sim.input_on, text(result)
 
-    # So does a load set aside after a fault, whoever holds it.
+    # It recovers a load set aside after a fault, whoever holds it.
+    ADAPTER.on_off(load.sim)
     await load.quarantine()
-    load.mark()
-    refused = await load.tool("load_input_off", load.other)
-    assert refused.is_error and "bench_safe" in text(refused)
-    assert ADAPTER.panel_stop in text(refused)
-    assert load.sent == [] and load.state.health is Health.QUARANTINED
-
-    safe = await load.tool("bench_safe")
-    assert safe.structured_content["all_off"] and not load.sim.input_on
+    result = await load.tool("load_input_off", load.other)
+    assert not result.is_error and not load.sim.input_on, text(result)
+    assert load.state.health is Health.OK
 
 
 @pytest.mark.anyio

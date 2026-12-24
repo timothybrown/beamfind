@@ -888,7 +888,7 @@ class ScopeBench(RuleBasedStateMachine):
         )
         self.load_grant = None  # when the session's grant on the load ends
         self.load_due = None  # when the timer last asked for is due, by this machine
-        self.load_lost = False  # a reply, with no bench_safe since
+        self.load_lost = False  # a reply, with no stop since
         self.tap = DeviceTap(self.sim)
         self.portal = self.stack.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -1152,14 +1152,16 @@ class ScopeBench(RuleBasedStateMachine):
     def _check_load_stopped(self, name, mark, result):
         """A stop of a healthy load leaves its input off, by the load itself: a stop
         that fails says so in a result, which nothing else here reads. That holds even
-        if it loses a reply. A load that lost one before may have been set aside: its
-        own tool is refused then, and bench_safe can lose the identity it needs."""
+        if it loses a reply. A load that lost one before may have been set aside, and a
+        stop of it can lose the identity it needs."""
         sim, lost = self.load_sim, self.load_lost
         loses = any(event.kind == "lost" for event in sim.log[mark:])
-        self.load_lost = loses or (lost and name != "bench_safe")
-        if name in ("load_input_off", "bench_safe") and sim.powered and not sim.gone:
-            excused = lost and (loses or name == "load_input_off")
-            assert excused or not sim.input_on, f"{name} left it on: {srv.text(result)}"
+        stop = name in ("load_input_off", "bench_safe")
+        self.load_lost = loses or (lost and not stop)
+        if stop and sim.powered and not sim.gone:
+            assert (lost and loses) or not sim.input_on, (
+                f"{name} left it on: {srv.text(result)}"
+            )
 
     def _lines_on(self):
         return tuple(name for name, line in self.sim.lines.items() if line.on)

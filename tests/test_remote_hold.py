@@ -886,9 +886,7 @@ async def test_a_lost_reply_in_bench_safe_on_a_held_unit_still_turns_off(
 
 
 @pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
-async def test_draining_turn_off_names_the_working_stop(
-    example_config, session, layout
-):
+async def test_draining_turn_off_still_turns_off(example_config, session, layout):
     build, _, sim = bench_on(example_config, layout)
     async with (
         srv.running(build(), session) as app,
@@ -898,15 +896,8 @@ async def test_draining_turn_off_names_the_working_stop(
         assert (await daemon.idle_answer(app, drain=True))["idle"]
         sim.panel_enable("CH1", True)
         sim.panel_press_output()
-        refused = await client.call_tool("supply_output_off", {})
-        assert refused.is_error and sim.live() == {"CH1"}
-        safe = await ok(client, "bench_safe")
-        assert safe["all_off"] and not sim.live()
-        assert "restarting" in srv.text(refused)
-        assert (
-            "Try bench_safe to stop all switchable outputs. Check that they read off"
-            in srv.text(refused)
-        )
+        off = await ok(client, "supply_output_off")
+        assert set(off["outputs"].values()) == {"off"} and not sim.live()
 
 
 @pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])
@@ -949,7 +940,8 @@ async def test_off_read_before_local_doesnt_license_a_clear_after_it(
         await srv.settle(app)
         off = results["off"]
         assert not off.is_error, srv.text(off)
-        assert off.structured_content["outputs"]["CH1"] == "off"  # as it read them
+        # It read off, and the link failed after that.
+        assert off.structured_content["outputs"]["CH1"] == "unknown"
         assert sim.clear_log == []
         assert sim.received[mark:][-2:] == ["SYSTEM:LOCAL", "SYSTEM:ERROR?"]
         assert "CH1" in sim.live()

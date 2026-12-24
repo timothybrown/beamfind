@@ -10,7 +10,6 @@ from pydantic import (
     PrivateAttr,
     StrictBool,
     StrictInt,
-    field_validator,
     model_validator,
 )
 
@@ -24,7 +23,7 @@ from beamfind.generator.levels import (
     contains,
 )
 from beamfind.generator.timer import MAX_TIMER_S, MIN_TIMER_S
-from beamfind.instruments.base import OutputState, ToolInput, ToolResult
+from beamfind.instruments.base import OutputState, ToolInput, ToolResult, TurnOffArgs
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Source = Literal["internal", "external"]
@@ -160,18 +159,11 @@ class ArbSaveResult(ToolResult):
     op_id: str
 
 
-class OutputOffArgs(ToolInput):
-    """A turn-off is never refused for its shape: one name may come bare."""
-
+class OutputOffArgs(TurnOffArgs):
     channels: list[str] | None = Field(
         None,
         description="Omit channel names to request a stop on all switchable outputs",
     )
-
-    @field_validator("channels", mode="before")
-    @classmethod
-    def _one_name(cls, value: object) -> object:
-        return [value] if isinstance(value, str) else value
 
 
 @dataclass(frozen=True)

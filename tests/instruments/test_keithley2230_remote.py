@@ -691,7 +691,7 @@ async def test_an_off_reading_before_a_sign_of_local_mode_licenses_no_clear(
     rig.sim.lose_next = "SYSTEM:ERROR?"
     mark = len(rig.sim.received)
     with pytest.raises(AmbiguousIO):
-        await rig.call("output_off", {})
+        await rig.stop_once()
     assert rig.sim.clear_log == []
     sent = rig.sent_since(mark)
     assert sent[-3:] == ["INSTRUMENT:SELECT CH2", "INSTRUMENT:SELECT?", "SYSTEM:ERROR?"]

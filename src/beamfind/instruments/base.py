@@ -39,6 +39,7 @@ declares its tools with ``@tool``.
 import base64
 import dataclasses
 import inspect
+import logging
 import math
 import re
 import time
@@ -52,8 +53,10 @@ from pathlib import Path
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+import anyio
+import anyio.to_thread
 from mcp_types import ImageContent
-from pydantic import BaseModel, ConfigDict, PrivateAttr
+from pydantic import BaseModel, ConfigDict, PrivateAttr, field_validator
 
 from beamfind.arming import LevelRange
 from beamfind.bridge import is_turn_off
@@ -71,18 +74,27 @@ from beamfind.config import (
     UnitConfig,
 )
 from beamfind.effects import MARKED_EFFECTS, Effect
+from beamfind.journal import public_id
 from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
 from beamfind.sim.kernel import SimDevice
 from beamfind.sim.serial_port import SimLineDevice
-from beamfind.transports.base import AmbiguousIO, ContractViolation, Transport
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    DeviceGone,
+    Transport,
+)
 from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
 from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
+from beamfind.words import described, listed
 from beamfind.workers import (
     IDN_ENTRY,
+    TURN_OFF_FALLBACK,
     UNTESTED,
     Authority,
     Health,
+    Priority,
     SequenceContext,
     UnitState,
 )
@@ -90,6 +102,8 @@ from beamfind.workers import (
 if TYPE_CHECKING:
     from beamfind.app import App, SessionInfo
     from beamfind.service_timer import TimerHooks
+
+log = logging.getLogger(__name__)
 
 # The repository's, or a release's, catalogs/ folder (Design 14), found from this
 # file's own location, never from the working directory. Releases are installed
@@ -184,6 +198,18 @@ class ToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class TurnOffArgs(ToolInput):
+    """The outputs a turn-off names. It is never refused for their shape: one name may
+    come bare, and ``Driver.own_stop`` reads the rest."""
+
+    channels: list[str] | None = None
+
+    @field_validator("channels", mode="before")
+    @classmethod
+    def _one_name(cls, value: object) -> object:
+        return [value] if isinstance(value, str) else value
+
+
 class ToolResult(BaseModel):
     """What a tool returns: every tool's output model subclasses it. The worker adds
     its notes, such as the instrument's errors, to ``notes``.
@@ -235,6 +261,41 @@ class SafeReport(ToolResult):
     details: dict[str, str] = {}
     cannot_switch: list[str] = []
     errors: list[str] = []
+
+
+def live_in(snapshot: dict | None, name: str) -> OutputState:
+    """An output's state in a driver's snapshot: unknown unless that says on or off."""
+    channels = snapshot.get("channels") if snapshot is not None else None
+    entry = channels.get(name) if isinstance(channels, dict) else None
+    live = entry.get("live") if isinstance(entry, dict) else None
+    return live if live in ("on", "off") else "unknown"
+
+
+def stopped_answering(report: SafeReport, unit: UnitState) -> None:
+    """The instrument stopped answering after its outputs were read: report each one
+    that read off as unknown, unless recovery went well and read it again. One that
+    read on stays on. Once any has changed, the details of every output that wasn't
+    read again say that its reading is from before."""
+    # After a failed recovery the snapshot can still be the one from before.
+    now = unit.snapshot if unit.health is Health.OK else None
+    lost = "read off, then stopped answering before the check finished"
+    changed = []
+    old = {}
+    for name, state in report.outputs.items():
+        live = live_in(now, name)
+        reading = report.details.get(name, state)
+        if state == "off" and live != "off":
+            changed.append(name)
+            report.outputs[name] = live
+            old[name] = f"{live}: {lost}. The reading was: {reading}"
+        elif live == "unknown":
+            old[name] = f"{state}, read before it stopped answering: {reading}"
+    if changed:
+        report.details.update(old)
+        # A line about the voltage left on an output that's off no longer holds.
+        off = tuple(f"{name} is off" for name in changed)
+        report.notes = [note for note in report.notes if not note.startswith(off)]
+        report.notes.append(f"{listed(changed)} {lost}")
 
 
 @dataclass(frozen=True)
@@ -556,7 +617,6 @@ class _Declaration:
     # None: armable if it energizes (``_spec``); False: an ENERGIZE tool that
     # opts out. Nothing else passes ``check_driver``.
     armable: bool | None = None
-    on_invalid: Callable[[Driver, SessionInfo], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -577,7 +637,6 @@ def tool[F: Callable[..., Awaitable[Any]]](
     always_load: bool = False,
     read_only: bool | None = None,
     armable: bool | None = None,
-    on_invalid: Callable[[Driver, SessionInfo], str] | None = None,
 ) -> Callable[[F], F]:
     """Declare a driver method as a tool:
     ``async def x(self, call: CallContext, args: In) -> Out``.
@@ -599,10 +658,6 @@ def tool[F: Callable[..., Awaitable[Any]]](
     None, an ENERGIZE tool is armable and no other is; the one override is
     ``armable=False`` on an ENERGIZE tool (one that raises limits: the user approves
     each call in Claude Code's prompt). ``check_driver`` refuses any other.
-
-    ``on_invalid`` adds guidance to an argument refusal, as for ``ToolSpec``. It
-    is called with the unit's driver and the caller's session, so its sentence
-    can use the unit's own settings.
 
     Only what the declaration alone shows is checked here. ``check_driver`` checks
     the rest, by making the tool's ``ToolSpec``.
@@ -642,7 +697,7 @@ def tool[F: Callable[..., Awaitable[Any]]](
         ):
             raise TypeError(f"{where}: a tool method takes (self, call, args)")
         declaration = _Declaration(
-            name, title, effect, always_load, fn, read_only, armable, on_invalid
+            name, title, effect, always_load, fn, read_only, armable
         )
         setattr(fn, _MARK, declaration)
         return fn
@@ -1042,11 +1097,158 @@ class Driver:
         couldn't reach it. Empty where the driver has no words for it (the base)."""
         return ""
 
-    def stops_on_safe_route(self, args: BaseModel, *, draining: bool) -> bool:
-        """Whether a call of the instrument's own turn-off with these arguments takes
-        bench_safe's route: past another session's lease, and while the service drains
-        (``draining``). The base never does."""
-        return False
+    def stop_failed(self) -> str:
+        """What every stop of this instrument that failed says: bench_safe, then what
+        to do at the panel, then the outputs that nothing turns off."""
+        panel = self.panel_stop() or "stop at the panel."
+        after = f"{TURN_OFF_FALLBACK}. If it can't confirm off: {panel}"
+        return " ".join([after, *self.fixed_outputs().values()])
+
+    async def own_stop(
+        self,
+        call: CallContext,
+        names: list[str] | None,
+        known: Iterable[str],
+        stop: Callable[[SequenceContext, list[str] | None], SafeReport],
+        *,
+        deadline_s: float,
+    ) -> SafeReport:
+        """The instrument's own turn-off (``turn_off_suffix``), on bench_safe's route:
+        past any lease, while the service drains and after a fault.
+
+        ``names`` are the outputs it was asked to stop, in any letter case; none means
+        all of the ``known`` ones. It is accepted once it names one of those, and the
+        names the instrument lacks are only noted. Until then nothing is sent and
+        nothing changes. An accepted stop makes every earlier call that writes here
+        stale (``InstrumentWorker.submit``), ending the covers too, and goes on if its
+        caller leaves. It ends no lease and no grant.
+
+        ``stop`` runs on the worker with the outputs named, or None for all of them.
+        On an instrument set aside after a fault (``ctx.identity_delegated``) that is
+        always None, and it must clear the link and check the identity first."""
+        unit = self.unit.name
+        by_name = {name.casefold(): name for name in known}
+        asked = [name.strip() for name in names or ()]
+        named = [by_name[n.casefold()] for n in asked if n.casefold() in by_name]
+        named = list(dict.fromkeys(named))
+        lacking = list(dict.fromkeys(n for n in asked if n.casefold() not in by_name))
+        missing = [
+            f"{name} isn't an output of {unit}, which has only"
+            f" {listed(by_name.values())}, so there was nothing to turn off there"
+            for name in lacking
+        ]
+
+        only = f", not only {listed(named)}" if named else ""
+        again = False
+
+        def sequence(ctx: SequenceContext) -> SafeReport:
+            whole = ctx.identity_delegated or again or not named
+            report = stop(ctx, None if whole else named)
+            if again:
+                ctx.note(
+                    f"the link to {unit} was lost during this stop, which started again"
+                    f" on a new connection and covered every output{only}"
+                )
+            if ctx.identity_delegated:
+                ctx.note(
+                    f"{unit} was set aside after a fault, so this stop covered every"
+                    f" output{only}. Every grant for it has ended"
+                )
+
+            def link_failed() -> None:
+                before = dict(report.outputs)
+                stopped_answering(report, ctx.unit)
+                if report.outputs != before:
+                    report.notes.append(self.stop_failed())
+
+            ctx.if_link_fails(link_failed)
+            return report
+
+        async def submit() -> SafeReport:
+            return await call.app.workers[unit].submit(
+                sequence,
+                label=f"{unit}_{self.turn_off_suffix}",
+                authority=dataclasses.replace(call.authority, route="safe"),
+                writes=True,
+                deadline_s=deadline_s,
+                priority=Priority.SAFE,
+                allow_unhealthy=True,
+                overtakes=not again,
+            )
+
+        try:
+            if lacking and not named:
+                raise ToolError(
+                    f"Nothing was sent: {unit} has no output {listed(lacking)}. It has"
+                    f" only {listed(by_name.values())}.",
+                    unit=unit,
+                    next_step="name one of those, or leave channels out to stop them all",
+                )
+            with anyio.CancelScope(shield=True):
+                try:
+                    report = await submit()
+                except DeviceGone:
+                    # One that restarts, or whose cable goes back in, takes a new
+                    # connection. Turning off twice is safe. The first try may have
+                    # been stopping every output by then, so this one does.
+                    again = True
+                    report = await submit()
+        except Exception as error:
+            raised: Exception = error
+            if isinstance(error, OSError):  # one that the server wouldn't show
+                raised = ToolError(
+                    f"{unit}'s link failed during the turn-off ({described(error)})",
+                    unit=unit,
+                )
+                for note in getattr(error, "__notes__", ()):
+                    raised.add_note(note)
+            for line in (*(missing if named else ()), self.stop_failed()):
+                raised.add_note(line)
+            if raised is error:
+                raise
+            raise raised from error
+        report.notes.extend(missing)
+        try:
+            ways = await self._ways_back_on(call)
+        except Exception:  # the stop's own report stands
+            log.exception("%s: couldn't tell who may turn it on again", unit)
+        else:
+            if ways:
+                report.notes.append(
+                    f"{unit} can be turned on again: {listed(ways)}."
+                    " bench_safe ends every grant."
+                )
+        return report
+
+    async def _ways_back_on(self, call: CallContext) -> list[str]:
+        """What an own stop leaves standing: another session's hold on the instrument,
+        and every grant that covers it. It waits only briefly for the leases, whose
+        lock can wait on the disk."""
+        unit = self.unit.name
+        leases = getattr(call.app, "leases", None)
+        arming = getattr(call.app, "arming", None)
+        session = call.authority.session
+        me = None if session is None else public_id(session)
+        held: list[dict] | None = []
+        if leases is not None:
+            held = None
+            with anyio.move_on_after(1.0):
+                held = await anyio.to_thread.run_sync(
+                    leases.snapshot, abandon_on_cancel=True
+                )
+        ways = [
+            f"{lease['label']} ({lease['holder_id']}) holds it"
+            for lease in held or ()
+            if lease["unit"] == unit and lease["holder_id"] != me
+        ]
+        if held is None:
+            ways.append("another session may hold it, which couldn't be checked")
+        for grant in [] if arming is None else arming.snapshot():
+            if unit in grant["envelope"]:
+                own = grant["session_id"] == me
+                whose = f"{grant['label']} ({grant['session_id']})"
+                ways.append(f"{'this session' if own else whose} has a grant for it")
+        return ways
 
     def _no_limits(self) -> str:
         return f"the {self.model} driver's instruments have no limits"
@@ -1441,15 +1643,31 @@ def check_driver(cls: type) -> None:
         raise TypeError(f"{cls!r} isn't a Driver subclass")
     _check_framework(cls)
     _check_layers(cls)
-    for found in _tools(cls):
+    found_tools = _tools(cls)
+    for found in found_tools:
         try:
             _spec(found, "instrument", None)
         except (TypeError, ValueError) as e:
             raise TypeError(f"{found.where}: {e}") from e
-    if cls.output_bearing and cls.turn_off_suffix not in tool_effects(cls):
+    stops = [
+        found.declaration
+        for found in found_tools
+        if found.declaration.name == cls.turn_off_suffix
+        and found.declaration.effect is Effect.CONFIGURE
+    ]
+    if any(
+        "own_stop" not in inspect.unwrap(stop.fn).__code__.co_names for stop in stops
+    ):
         raise TypeError(
-            f"{cls.__qualname__} is output-bearing, so it must have the turn-off its"
-            f" turn_off_suffix names, a tool {cls.turn_off_suffix!r}"
+            f"{cls.__qualname__}'s turn-off, {cls.turn_off_suffix!r}, must call"
+            " self.own_stop itself: without it an earlier turn-on could still run"
+            " after the stop"
+        )
+    if cls.output_bearing and not stops:
+        raise TypeError(
+            f"{cls.__qualname__} is output-bearing, so it must declare its own"
+            f" turn-off, a CONFIGURE tool named {cls.turn_off_suffix!r}"
+            " (turn_off_suffix): it never asks, and nothing refuses it"
         )
 
 
@@ -1462,8 +1680,8 @@ def _check_framework(cls: type[Driver]) -> None:
         cls,
         Driver,
         _FRAMEWORK,
-        "which drivers don't: tools are declared with @tool, and writes are framed by"
-        " begin_write and end_write",
+        "which drivers don't: tools are declared with @tool, writes are framed by"
+        " begin_write and end_write, and a turn-off tool runs own_stop",
     )
     if missing := sorted(getattr(cls, "__abstractmethods__", ())):
         raise TypeError(f"{name} must implement {', '.join(missing)}")
@@ -1705,7 +1923,7 @@ def _check_layers(cls: type[Driver]) -> None:
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
 # declarations, and every write sequence is framed the one way.
-_FRAMEWORK = ("tool_specs", "write_sequence")
+_FRAMEWORK = ("own_stop", "tool_specs", "write_sequence")
 
 
 # What check_driver wants of each class attribute.
@@ -2180,7 +2398,6 @@ def _spec(found: _Tool, unit_name: str, driver: Driver | None) -> ToolSpec:
     armable = declared.armable
     if armable is None:
         armable = declared.effect is Effect.ENERGIZE
-    on_invalid = declared.on_invalid
     return ToolSpec(
         name=name,
         title=declared.title,
@@ -2194,7 +2411,6 @@ def _spec(found: _Tool, unit_name: str, driver: Driver | None) -> ToolSpec:
         unit=unit_name,
         targets=_writes_nothing if passive else _writes(unit_name),
         armable=armable,
-        on_invalid=partial(on_invalid, driver) if callable(on_invalid) else on_invalid,
     )
 
 

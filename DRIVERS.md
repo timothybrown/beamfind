@@ -252,7 +252,7 @@ that transport in simulation too. The AFG panel stays local during USB control.
 | Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
 | Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. |
 | Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries. The class also calls `read_output` before a restart. If that interrupts your family's panel, say so in its guide page, as [the load's](guide/load.md#the-loads-panel) does. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
-| Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `cannot_clear` recognizes failed recovery and `panel_stop` gives the physical stop action. |
+| Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `panel_stop` gives the physical stop action. |
 | Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
 | Direct commands | Implement `check_parsed`, `check_wire`, `live_predicates` and `check_limits`. Require all switchable outputs to read off before a direct setting. Enforce restrictions on argument values at the send point too. |
 
@@ -589,14 +589,25 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 - Output-bearing drivers must also implement both write hooks, `snapshot`, `busy_reasons` and
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.
-- Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
-  uses it to name the tool in a refusal. The driver must have that tool, or it's refused. The name
-  must be `off` or end in `_off`: the bridge knows a turn-off by that, and passes it on however late,
-  while any other call that has waited 15 seconds for the service is never sent. So a tool that needs
-  approval can't have such a name. The server recognizes `output_off` and `input_off` alone as an
-  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`. The driver's
-  `stops_on_safe_route` says which of its calls go past a lease or a restart, as `bench_safe` does.
-- Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it
+- Give the driver its own turn-off: a CONFIGURE tool named by `turn_off_suffix`, which is `output_off`
+  unless you set it. A load's is `input_off`. `check_driver` refuses a driver with outputs that has
+  none, or a marked one. The server and setup know the tool by that name. It must be `off` or end in
+  `_off`: the bridge knows a turn-off by that, and passes it on however late, while any other call
+  that has waited 15 seconds for the service is never sent. So a tool that needs approval can't have
+  such a name.
+- Run it with `own_stop`, which nothing refuses: it goes past leases, a restart and a fault, makes
+  earlier calls on the instrument stale and finishes if its caller leaves. Pass it the names asked
+  for, the outputs the instrument has and a function that turns off the ones it is given, or all of
+  them for `None`. When `ctx.identity_delegated` is true, that function must clear the link and check
+  the identity before it sends anything, as `emergency_off` does. If an output doesn't read off, note
+  `stop_failed()`.
+- Wrap a sequence that only takes energy away, such as putting back the enables of a refused turn-on,
+  in `ctx.taking_energy_away(...)`, naming the catalog entries of the switches it turns off. The
+  worker refuses the other writes of a call once a stop has overtaken it.
+- For a driver written before own stops: `@tool` takes no `on_invalid` any more, and
+  `stops_on_safe_route` isn't read. `own_stop` does what both were for.
+- Implement `panel_stop()` to return the stop action at the panel. Every failed stop shows it, and
+  `bench_safe` does when it
   can't reach the instrument.
 
 Meters have `output_bearing=False`. They have no output-off tool and `bench_safe` skips them.

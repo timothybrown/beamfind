@@ -52,7 +52,7 @@ COVER_REASONS: Final = CoverReasons(
     missing="this session has no approval in force to change {name}",
     other_session="the approval to change {name} belongs to another session",
     reconnected="{name} reconnected since the turn-on was approved",
-    bench_safe="bench_safe ran since the turn-on was approved",
+    stopped="a stop ran since the turn-on was approved",
     deadline="the timer's deadline has passed",
     grant_ended="the grant behind the turn-on has ended",
 )

@@ -548,7 +548,7 @@ async def a_readback_that_differs_stops_before_inp_1(
 @cases(
     bench_safe={
         "happens": lambda r: r.worker.begin_safe(),
-        "says": "send the turn-on. bench_safe ran.",
+        "says": "A turn-off was waiting. No settings were sent.",
     },
     timer_loop={
         "happens": lambda r: r.driver.timer.stopped(),
@@ -802,23 +802,23 @@ async def a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out(
 
 
 @cases(
-    absent={"identity": b"", "way": "load_input_off", "health": Health.ABSENT},
-    set_aside={"identity": None, "way": "bench_safe", "health": Health.QUARANTINED},
+    absent={"identity": b"", "health": Health.ABSENT},
+    set_aside={"identity": None, "health": Health.QUARANTINED},
 )
 async def a_turn_on_the_load_never_confirms_is_unknown_and_names_a_way_that_works(
-    r, identity, way, health
+    r, identity, health
 ):
     a = r.adapter
     call = await r.arguments()
     lost = {a.input: [b"", None], a.identify: [identity, None]}
     r.tap.after[a.on] = lambda sim: r.tap.answers.update(lost)
     failed = await r.tool("load_input_on", **call)
-    assert failed.is_error and f"next step: turn it off with {way}" in text(failed)
+    assert failed.is_error and "turn it off with load_input_off" in text(failed)
     assert "INPUT may be on. The link failed during turn-on" in text(failed)
     assert r.state.health is health and r.sim.input_on
     assert r.sent.count(a.on) == 1 and a.off not in r.sent
     assert r.driver.timer.pending_op("INPUT") is not None
-    stopped = await r.tool(way)
+    stopped = await r.tool("load_input_off")
     assert not stopped.is_error and not r.sim.input_on, text(stopped)
 
 

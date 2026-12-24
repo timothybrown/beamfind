@@ -22,14 +22,14 @@ import time
 import pytest
 import test_keithley2230_base as base
 from pydantic import ValidationError
-from test_keithley2230_base import SAFE, TOKEN, _no_progress, panel_on, wait_until
+from test_keithley2230_base import TOKEN, _no_progress, panel_on, wait_until
 
 from beamfind.effects import Effect
 from beamfind.instruments import keithley2230 as k2230
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded
-from beamfind.workers import Authority, Health, Priority, Refused, SequenceContext
+from beamfind.workers import Authority, Health, Refused, SequenceContext
 
 pytestmark = pytest.mark.anyio
 
@@ -890,41 +890,41 @@ async def test_a_stop_after_the_master_was_turned_on_puts_back_the_enables(make_
     assert ops(rig) == []
 
 
-async def test_bench_safe_refuses_a_stale_output_on_and_its_enables_go_back(make_rig):
-    # Ruling R38 (review probe H): an output_on queued before a bench_safe runs its
-    # preparation after it, and is refused only at its commit; the enables it made
-    # are put back, so a later press of the panel's Output key lights nothing.
+@pytest.mark.parametrize("stopped", ["enabling", "committed"])
+async def test_a_stop_refuses_a_stale_output_on_and_its_enables_go_back(
+    make_rig, monkeypatch, stopped
+):
+    # Ruling R38 (review probe H): a stop overtakes an output_on that is enabling its
+    # channel, or that has committed and not yet sent OUTPUT ON. It sends nothing more
+    # but the put-back, which the stop doesn't refuse, so a later press of the panel's
+    # Output key lights nothing.
     rig = await ready(make_rig)
-    release = rig.hold_next("OUTPUT?")  # keeps the worker busy with a status call
-    status = asyncio.create_task(call(rig, "status"))
-    await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT?"])
-    on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
-    await wait_until(lambda: rig.state.queued == 1)
-    rig.worker.begin_safe()
-    safe = asyncio.create_task(
-        rig.run(
-            rig.driver.make_safe,
-            authority=SAFE,
-            priority=Priority.SAFE,
-            label="bench_safe",
-        )
-    )
-    await wait_until(lambda: rig.state.queued == 2)
-    release.set()
-    await status
-    report = await safe
-    assert report.outputs == {"CH1": "off", "CH2": "off", "CH3": "off"} | {
-        "V1+V2": "off",
-        "I1+I2": "off",
-    }
-    with pytest.raises(Refused, match="bench_safe ran after this call was made"):
+    commit = rig.worker._commit
+
+    def commit_then_a_stop(*args):
+        op_id = commit(*args)
+        rig.worker.begin_safe()
+        return op_id
+
+    if stopped == "committed":
+        monkeypatch.setattr(rig.worker, "_commit", commit_then_a_stop)
+        on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
+    else:
+        release = rig.hold_next("OUTPUT:ENABLE 1")
+        on = asyncio.create_task(call(rig, "output_on", on_args(CH1_5V)))
+        await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
+        rig.worker.begin_safe()
+        release.set()
+    with pytest.raises(Refused, match="a stop ran after this call was made"):
         await on
     assert put_back(rig, "CH1")
     assert enables(rig) == ALL_DISABLED
     rig.sim.panel_press_output()
     assert rig.sim.live() == set()
     assert "OUTPUT ON" not in rig.sim.received
-    assert ops(rig) == []
+    assert [op["status"] for op in ops(rig)] == (
+        ["unknown"] if stopped == "committed" else []
+    )
 
 
 async def test_a_put_back_that_fails_names_the_channel_left_enabled(make_rig):

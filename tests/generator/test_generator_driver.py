@@ -41,7 +41,7 @@ class ExampleFamily(GeneratorDriver):
     setting_order = setting_matches = _no_io
     panel_locked = release_panel = power_on = _no_io
     enter_write = leave_write = external_inputs = _no_io
-    send_on = send_off = output_entry = output_state = cannot_clear = _no_io
+    send_on = send_off = output_entry = output_state = _no_io
 
     def fixed_outputs(self):
         return {}
@@ -135,7 +135,7 @@ async def test_tools_and_effects_are_declared_once(unit_config):
     stop = tools["output_off"]
     with pytest.raises(ToolError, match="other") as refused:
         await stop.handler(None, stop.input_model(channels=["other"]))
-    assert "bench_safe" in refused.value.next_step
+    assert "bench_safe" in refused.value.__notes__[-1]
 
 
 def test_limits_model_parses_high_low_and_load(unit_config):
@@ -307,6 +307,7 @@ class TurnOnContext:
     def __init__(self, events):
         self.events = events
         self.op_id = None
+        self.safe_epoch = 0
         self.commits = []
         self.outcome = None
         self.notes = []
