@@ -348,14 +348,6 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
     r.answer(None, None)
     await r.call("psu_status", full=True)
 
-    # Tracking is read last, since somebody can switch it on while the rest is read.
-    track, _ = next(iter(a.movers.values()))
-    r.tap.after = lambda text: text == a.late[-1] and track(r.sim, True)
-    found = await r.call("psu_configure", channel="CH1", volts=1.0)
-    assert found.error and next(iter(a.movers)) in found.text, found.text
-    r.tap.after = None
-    track(r.sim, False)
-
     for name, (switch, query) in a.movers.items():
         for how in ("on", "unread"):
             if how == "on":
@@ -372,6 +364,14 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
             r.answer(None, None)
     found = await r.call("psu_configure", channel="CH3", volts=1.0)
     assert not found.error, found.text
+
+    # Tracking is read last, since somebody can switch it on while the rest is read.
+    track, _ = next(iter(a.movers.values()))
+    r.tap.after = lambda text: text == a.late[-1] and track(r.sim, True)
+    found = await r.call("psu_configure", channel="CH1", volts=1.0)
+    assert found.error and next(iter(a.movers)) in found.text, found.text
+    r.tap.after = None
+    track(r.sim, False)
 
 
 @check
