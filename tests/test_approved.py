@@ -19,13 +19,14 @@ class Call:
 
     def __init__(self):
         self.commits = []
+        self.outcome = "done"  # the worker's, for a call that says nothing
 
     def commit(self, effect, detail, values, *, timer_s):
-        self.commits.append(detail)
+        self.commits.append((detail, values))
         return "op-1"
 
     def set_outcome(self, status, detail):
-        pass
+        self.outcome = status
 
 
 @pytest.fixture
@@ -81,5 +82,7 @@ def test_an_output_that_goes_live_unnamed_is_never_left_out_of_the_commit(book):
     with ApprovedChange(call, book) as change:
         change.commit(plan, {"channels": ["CH1"]}, VALUES)
         assert [book.pending_op(name) for name in BOTH] == ["op-1", "op-1"]
-    [detail] = call.commits
-    assert detail["service_timer"]["channels"] == BOTH
+    [(detail, values)] = call.commits
+    assert detail["service_timer"]["channels"] == BOTH and values == VALUES
+    # It gave no outcome: neither the timer nor the journal takes it for done.
+    assert call.outcome == "unknown"

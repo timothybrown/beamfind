@@ -387,8 +387,9 @@ The generator and load classes use five shared modules. Use them for a new class
   that the change makes live, which can be more than the call named. Its `commit` takes that plan, the
   rest of the intent and the final values of each of those outputs, and starts the timer. Ask
   `stop_line` right before each ON or live write, and don't send it if there's an answer. Give
-  `outcome` the result, and keep a `cover` for each output that reads on. The timer settles as the
-  change closes, whatever happened, with what the journal gets.
+  `outcome` the result, and keep a `cover` for each output whose live changes the call approved and
+  that reads on with nothing against it, such as a tripped shutoff. The timer settles as the change
+  closes, whatever happened, with what the journal gets.
 - **`src/beamfind/service_timer.py`** turns an output off at a deadline, retries until it reads off
   and restores pending timers after a restart. Return `TimerHooks` from `service_timer()`, with
   `new_book` and `turn_off`. `turn_off` is the timer's own turn-off. Send each OFF alone inside

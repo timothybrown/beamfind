@@ -37,6 +37,8 @@ class ApprovedChange:
             Effect.ENERGIZE, {**detail, **plan.detail()}, values, timer_s=plan.timer_s
         )
         self.timer.begin(self.op_id, plan)
+        # Until the caller says more: the worker takes a call that returns for done.
+        self.outcome("unknown", {"reason": "the call gave no outcome"})
 
     def stop_line(self, passed: str, stopped: str, wait_s: float = 0.0) -> str:
         """Asked right before each ON or live write: ``passed`` if the deadline is no more
