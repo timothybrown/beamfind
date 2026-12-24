@@ -1170,8 +1170,9 @@ class Driver:
 
         ``stop`` runs on the worker with the outputs named, or None for all of them.
         On an instrument set aside after a fault (``ctx.set_aside``), and once the link
-        was lost on the way (``ctx.link_lost``), that is always None. If ``ctx.identity_delegated`` is true then, it must clear the link and
-        check the identity first."""
+        was lost on the way (``ctx.link_lost``), that is always None. If
+        ``ctx.identity_delegated`` is true then, it must clear the link and check the
+        identity first."""
         unit = self.unit.name
         by_name = {name.casefold(): name for name in known}
         asked = [name.strip() for name in names or ()]
@@ -1192,7 +1193,7 @@ class Driver:
             restarted = again or ctx.link_lost
             whole = ctx.set_aside or restarted or not named
             report = stop(ctx, None if whole else named)
-            if restarted:
+            if restarted and not ctx.set_aside:
                 ctx.note(
                     f"the link to {unit} was down, so this stop started again on a new"
                     f" connection and covered every output{only}. Every grant for it has"
@@ -1215,8 +1216,8 @@ class Driver:
                 ]
                 if named and on:
                     ctx.note(
-                        f"{listed(on)} {'is' if len(on) == 1 else 'are'} still on: this"
-                        f" stop was only for {listed(named)}"
+                        f"{listed(on)} {'is' if len(on) == 1 else 'are'} still on: you"
+                        f" named only {listed(named)}"
                     )
 
             def link_failed() -> None:
