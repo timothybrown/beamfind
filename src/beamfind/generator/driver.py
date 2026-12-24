@@ -2259,15 +2259,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Read the channel on, set the display basis back, check ``before``, the
         notes and the new envelope, choose an order, commit, record the new
         timer, then write each setting and read it back. Never sends ON."""
-        book = self._book()
+        approved = ApprovedChange(ctx, self._book())
         row = self._configured_row(self.unit)
         unit = self.unit.name
-        op_id: str | None = None
-        status = "unknown"
-        settled = False
         sent: list[str] = []
         try:
-            with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+            with (
+                approved,
+                ctx.report_writes_on_error(),
+                self.write_sequence(ctx) as found,
+            ):
                 before = self._channel(ctx, channel)
                 self._require_on(channel, before.output)
                 current = self._live_start(ctx, channel, before)
@@ -2317,22 +2318,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     "load": {channel: load},
                     "timer_s": args.timer_s,
                     "serial": identity.serial,
-                    **plan.detail(),
                 }
-                op_id = ctx.commit(
-                    Effect.ENERGIZE,
-                    detail,
-                    {channel: LevelRange(high=envelope.high, low=envelope.low)},
-                    timer_s=args.timer_s,
-                )
-                book.begin(op_id, plan)
+                values = {channel: LevelRange(high=envelope.high, low=envelope.low)}
+                approved.commit(plan, detail, values)
 
-                def stop() -> str | None:
-                    if book.expired(plan):
-                        return "the change's timer deadline has passed"
-                    if book.is_stopped():
-                        return "the service timer has stopped"
-                    return None
+                def stop() -> str:
+                    return approved.stop_line(
+                        "the change's timer deadline has passed",
+                        "the service timer has stopped",
+                    )
 
                 try:
                     after, _ = self._live_writes(
@@ -2343,8 +2337,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         raise
                     # Nothing of the change went out: it changed nothing, and any
                     # cover stands as it was.
-                    status = "failed"
-                    ctx.set_outcome("failed", {"reason": str(error)})
+                    approved.outcome("failed", {"reason": str(error)})
                     return FailedRaise(error)
                 if not after.within(row, envelope):
                     # The hull can include a starting peak outside the new
@@ -2354,24 +2347,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         f" {self._show(channel, envelope)} after sending {', '.join(sent)}."
                         " The result is uncertain."
                     )
-                    ctx.set_outcome("unknown", {"reason": reason, "sent": sent})
+                    approved.outcome("unknown", {"reason": reason, "sent": sent})
                     return FailedRaise(
                         ToolError(reason, unit=unit, next_step=f"Check {unit}_status.")
                     )
-                status = "done"
-                ctx.set_outcome("done", {"sent": sent})
-                self._covers()[channel] = Cover(
-                    channel=channel,
-                    session=ctx.authority.session,
-                    op_id=op_id,
-                    generation=ctx.unit.generation,
-                    safe_epoch=ctx.safe_epoch,
-                    deadline=plan.deadline,
-                    envelope=envelope,
-                    grant_id=ctx.authority.grant_id
-                    if ctx.authority.route == "arming"
-                    else None,
-                )
+                approved.outcome("done", {"sent": sent})
+                self._covers()[channel] = approved.cover(channel, envelope)
+                op_id = approved.op_id
                 ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, channel: op_id}
                 result = SetLiveResult(
                     op_id=op_id,
@@ -2384,29 +2366,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     after=after,
                     notes=list(found),
                 )
-            # The timer this change replaces stands until the change settles.
-            # Settle it now, so the result shows the timer as it stands after:
-            # the new deadline, or none, not the earlier one it replaced.
-            book.settle(op_id, status)
-            settled = True
+            # The timer this change replaces stood until the change settled, just now.
+            # So the result shows the timer as it stands after: the new deadline, or
+            # none, not the earlier one it replaced.
+            timer = self.timer.view(channel)
             return result.model_copy(
-                update={
-                    "after": result.after.model_copy(
-                        update={"timer": book.view(channel)}
-                    )
-                }
+                update={"after": result.after.model_copy(update={"timer": timer})}
             )
         except BaseException:
-            if op_id is not None:
-                status = "failed" if ctx.unsent else "unknown"
-                if sent:
-                    # What was sent isn't established: no unmarked live
-                    # authority until a read does.
-                    self._end_covers([channel])
+            if sent:
+                # What was sent isn't established: no unmarked live
+                # authority until a read does.
+                self._end_covers([channel])
             raise
-        finally:
-            if op_id is not None and not settled:
-                book.settle(op_id, status)
 
     @tool(
         name="set_live",
