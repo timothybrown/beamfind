@@ -1503,6 +1503,8 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         # Never again after a fault, which may have left a reply unread.
         ("identity_sequence", IdentitySequence(again_after=(AmbiguousIO,))),
         ("identity_sequence", IdentitySequence(error_list="system.error")),
+        ("menu_speeds", {"psu": (9600, 4800, 9600)}),
+        ("menu_speeds", {"psu": (9600, 1234)}),
     ],
 )
 def test_class_attributes_are_checked(attribute, value):
@@ -2220,11 +2222,16 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
     # A sequence for setup says what the driver sends, and setup opens the link alike.
     ctrl_c = IdentitySequence(opening="<clear byte 0x03>")
     opener = classmethod(lambda cls, node, settings, check: None)
+    unclear = {
+        "line_framing": LineFraming(clear_byte=None),
+        "menu_speeds": {"bad": (9600, 4800)},
+    }
     for cls, sequence, others, wanted in (
         (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
         (SerialMeter, ctrl_c, {}, "override open_transport and transport_to together$"),
         (Psu, IdentitySequence(), {"transport_to": opener}, "open_transport and trans"),
         (Psu, IdentitySequence(), {"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
+        (SerialMeter, IdentitySequence(), unclear, "menu_speeds only with"),
     ):
         attributes = {"model": "bad", "identity_sequence": sequence, **others}
         with pytest.raises(TypeError, match=wanted):

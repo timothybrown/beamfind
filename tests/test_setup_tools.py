@@ -7,6 +7,7 @@ import grp
 import io
 import os
 import threading
+import time
 from contextlib import asynccontextmanager
 from functools import partial
 
@@ -105,6 +106,19 @@ async def edit(client, unit, *, before=None, after=None, reason=REASON, **more):
     if after is not None:
         arguments["after"] = after
     return await client.call_tool("bench_file_edit", arguments)
+
+
+def cancel_from_inside(scope) -> None:
+    """Cancel the call that this is a thread of, and wait until the thread can see it."""
+    anyio.from_thread.run_sync(scope.cancel)
+    until = time.monotonic() + WAIT_S
+    try:
+        while time.monotonic() < until:
+            anyio.from_thread.check_cancelled()
+            time.sleep(0.01)
+    except asyncio.CancelledError:
+        return
+    raise AssertionError("the cancellation never reached the call")
 
 
 def edited(result) -> dict:

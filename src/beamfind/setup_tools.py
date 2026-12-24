@@ -19,7 +19,8 @@
   on one serial port, through the same ``_ask``. The user approves the cable, the driver,
   every line setting, what is sent and what opening the port does, and a call that
   differs in any of them opens nothing (``_OnPort``). Each call asks afresh, whatever is
-  on record, since the instrument at a cable's far end can be changed unseen.
+  on record, since the instrument at a cable's far end can be changed unseen. With
+  ``other_speeds``, one approval covers several baud rates, on one opening of the port.
 - **bench_file_read** (PASSIVE) shows the unit tables Beamfind last loaded or wrote.
 - **bench_file_edit** (ENERGIZE, marked: the user approves each call in Claude
   Code's prompt, and an arming grant never covers it) adds, changes or removes one
@@ -67,6 +68,7 @@
   the result's first words say that it's saved, and an error would invite it again.
 """
 
+import asyncio
 import grp
 import json
 import logging
@@ -77,11 +79,12 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
-from functools import partial
+from functools import cached_property, partial
 from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
+import anyio.from_thread
 import anyio.to_thread
 from pydantic import (
     AfterValidator,
@@ -112,6 +115,7 @@ from beamfind.benchfile import (
     unit_tables,
 )
 from beamfind.config import (
+    BAUD_RATES,
     LINE_FIELDS,
     OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
@@ -136,6 +140,7 @@ from beamfind.first_contact import (
     FirstContact,
     NoFullAnswer,
     NothingSent,
+    Speeds,
     asks_alike,
     first_contact,
     known_from,
@@ -176,7 +181,7 @@ from beamfind.transports.discovery import (
     serial_on,
     usbtmc_on,
 )
-from beamfind.transports.serial import LineSettings
+from beamfind.transports.serial import OPEN_CLEAR_S, LineSettings
 from beamfind.workers import Authority, Cancelled
 
 if TYPE_CHECKING:
@@ -340,6 +345,13 @@ class SupportedModels(BaseModel):
     )
     note: str | None = Field(
         None, description="Copy it into note in bench_identify_port"
+    )
+    speeds: list[int] | None = Field(
+        None,
+        description="The baud rates in its menu, the factory's first",
+    )
+    sends_with_other_speeds: str | None = Field(
+        None, description="What sends is in bench_identify_port with other_speeds"
     )
 
 
@@ -557,9 +569,14 @@ def _supported(app: App) -> list[SupportedModels]:
                 models = named.setdefault(_driver_name(cls, row.idn_model), [])
                 models.append(f"{row.idn_maker} {row.idn_model}")
         by = "serial cable" if cls.transport_kind == "serial" else "USB"
-        words = _port_words(cls) or {}
         rows += [
-            SupportedModels(driver=name, connects_by=by, models=models, **words)
+            SupportedModels(
+                driver=name,
+                connects_by=by,
+                models=models,
+                speeds=cls.menu_speeds.get(name),
+                **(_port_words(cls, name) or {}),
+            )
             for name, models in named.items()
         ]
     return rows
@@ -598,10 +615,16 @@ SERIAL_PORT_NOTE = (
     " emulating a Fluke 45."
 )
 NO_CABLE_SERIAL = "This cable reports no USB serial number."
+# When to give the list, and its words with it.
+GIVE_SPEEDS = (
+    "If the port isn't a /dev/ttyACM one, that row has speeds and the user doesn't know"
+    " which one is set, give the first as baud, the rest as other_speeds, and"
+    " sends_with_other_speeds as sends."
+)
 ASK_THE_PORT = (
     "Once the user says what's on it, bench_identify_port can ask it who it is. Copy"
     " `node` into `port`, `cable` as it is, and `sends` and `note` from the row in"
-    " `supported` that lists its model."
+    f" `supported` that lists its model. {GIVE_SPEEDS}"
 )
 
 
@@ -884,6 +907,11 @@ class IdentifyArgs(ToolInput):
         return devices
 
 
+_FROM_THE_MENU = (
+    "As in the instrument's own menu, or the factory's if the user doesn't know it"
+)
+
+
 # The arguments' order is the prompt's. A long prompt opens at its end, so what matters
 # most comes last (tried in an 80 by 24 terminal).
 class IdentifyPortArgs(ToolInput):
@@ -892,16 +920,23 @@ class IdentifyPortArgs(ToolInput):
         " row that lists the instrument's model in bench_scan's supported list"
     )
     sends: StrictStr = Field(
-        description="All that is sent, in Beamfind's words: copy sends from the same row"
+        description="All that is sent, in Beamfind's words: copy sends from the same row,"
+        " or sends_with_other_speeds if you give other_speeds"
     )
     cable: CableToAsk = Field(
         description="Copy cable from the port's row in bench_scan's serial_ports"
     )
-    flow_control: FlowControl = Field(description="As in the instrument's own menu")
-    stop_bits: StopBits = Field(description="As in the instrument's own menu")
-    parity: Parity = Field(description="As in the instrument's own menu")
-    data_bits: DataBits = Field(description="As in the instrument's own menu")
-    baud: Baud = Field(description="As in the instrument's own menu. Never guess it")
+    flow_control: FlowControl = Field(description=_FROM_THE_MENU)
+    stop_bits: StopBits = Field(description=_FROM_THE_MENU)
+    parity: Parity = Field(description=_FROM_THE_MENU)
+    data_bits: DataBits = Field(description=_FROM_THE_MENU)
+    other_speeds: list[Baud] = Field(
+        default_factory=list,
+        max_length=len(BAUD_RATES),
+        description="The baud rates to try after baud, in order, from speeds in the"
+        " same row, for a user who doesn't know which is set",
+    )
+    baud: Baud = Field(description=f"{_FROM_THE_MENU}. Tried first")
     driver: StrictStr = Field(
         description="The driver for what the user says is on the cable, such as dmm4020"
     )
@@ -1045,6 +1080,7 @@ class _OnUsb:
     answer: ClassVar = AskedDevice
     line: ClassVar[None] = None  # no line settings: its answer on record stands for it
     settings: ClassVar[None] = None
+    speeds: ClassVar[None] = None
     reports_no_serial: ClassVar = "it reports no USB serial number"
     another: ClassVar = "another instrument"
     if_silent: ClassVar = IF_SILENT
@@ -1095,9 +1131,20 @@ class _OnPort:
         serial = cable.usb_serial or ""
         return UsbDevice(cable.usb_path, cable.vid, cable.pid, serial, cable.devnum)
 
+    @cached_property
+    def speeds(self) -> Speeds | None:
+        """Those to try, in order, or None for a call that gives one."""
+        args = self.args
+        return Speeds((args.baud, *args.other_speeds)) if args.other_speeds else None
+
     @property
     def line(self) -> dict[str, str | int]:
-        return {name: getattr(self.args, name) for name in LINE_FIELDS}
+        """As the call gives it, and once one of several speeds has answered, at that
+        one."""
+        line = {name: getattr(self.args, name) for name in LINE_FIELDS}
+        if self.speeds is not None and self.speeds.answered is not None:
+            line["baud"] = self.speeds.answered
+        return line
 
     @property
     def fields(self) -> dict[str, Any]:
@@ -1108,6 +1155,7 @@ class _OnPort:
     @property
     def if_silent(self) -> str:
         cls = self.app.driver_classes[self.args.driver]
+        untried = self.speeds is None and self.args.driver in cls.menu_speeds
         another = 4800 if self.args.baud == 9600 else 9600
         if cls.line_problem({**self.fields, "baud": another}) is None:
             differs = "If one differs, call bench_identify_port again with the menu's."
@@ -1121,7 +1169,8 @@ class _OnPort:
             "Ask the user whether it's switched on, whether it's on this cable, and what"
             f" its menu gives for the baud rate and the other line settings. {differs}"
             " If nothing differs, have the user close its menu, since an open one can keep"
-            " it from answering, and ask it again. Never try a list of speeds: each call needs the user's approval."
+            " it from answering, and ask it again."
+            + (" Try several speeds only through other_speeds." if untried else "")
         )
 
     @property
@@ -1167,18 +1216,21 @@ class _OnPort:
                 f"The {args.driver} driver reaches its instrument by USB, not through a"
                 " serial port. Ask it with bench_identify."
             )
-        words = _port_words(cls)
+        words = _port_words(cls, args.driver)
         if words is None:
             raise NothingSent(
                 f"{not_alike([cls])} bench_file_edit adds it without that check."
             )
         problem = flow_problem(cls, args.flow_control) or cls.line_problem(self.fields)
+        if problem is None and self.speeds is not None:
+            problem = _speeds_problem(cls, args, self.speeds.approved)
         if problem is not None:
             raise NothingSent(f"{problem[:1].upper()}{problem[1:].rstrip('.')}.")
-        if (args.sends, args.note) != (words["sends"], words["note"]):
+        kind = "sends" if self.speeds is None else "sends_with_other_speeds"
+        if (args.sends, args.note) != (words[kind], words["note"]):
             raise NothingSent(
                 "sends and note must be Beamfind's own words, which tell the user what"
-                f" they approve. For {args.driver}, sends is {words['sends']!r} and note"
+                f" they approve. For {args.driver}, sends is {words[kind]!r} and note"
                 f" is {words['note']!r}."
             )
         return (cls,)
@@ -1219,21 +1271,45 @@ def _cable_is_free(app: App, cable: UsbDevice) -> None:
         )
 
 
-def _port_words(cls: type[Driver]) -> dict[str, str] | None:
-    """``sends`` and ``note`` in a prompt to open a serial port through ``cls``, made from
-    what it declares, or None if setup can't ask through it."""
+def _speeds_problem(
+    cls: type[Driver], args: IdentifyPortArgs, approved: tuple[int, ...]
+) -> str | None:
+    """Why these speeds can't be tried on one approval, or None."""
+    listed = cls.menu_speeds.get(args.driver)
+    if listed is None:
+        return f"the {args.driver} driver has no list of speeds: leave out other_speeds"
+    if others := [str(speed) for speed in approved if speed not in listed]:
+        return (
+            f"the menu for {args.driver} has {', '.join(map(str, listed))}, not"
+            f" {', '.join(others)}"
+        )
+    if len(set(approved)) != len(approved):
+        return "give each speed once, and leave baud's own out of other_speeds"
+    if Path(args.port).name.startswith("ttyACM"):
+        return (
+            f"{args.port} is a USB port that ignores the speed, so one try says it all:"
+            " leave out other_speeds"
+        )
+    return None
+
+
+def _port_words(cls: type[Driver], driver: str) -> dict[str, str] | None:
+    """``sends`` and ``note`` in a prompt to open a serial port through ``cls`` by its name
+    ``driver``, made from what it declares, or None if setup can't ask through it.
+    One whose menu has several speeds has a ``sends_with_other_speeds`` too."""
     sequence, framing = declared_sequence(cls), cls.line_framing
     if sequence is None or framing is None:
         return None
-    sends = "*IDN? once"
+    asks = "*IDN? once"
     if sequence.again_after:
-        sends += ", and once more only if another message garbles the reply"
+        asks += ", and once more only if another message garbles the reply"
+    if sequence.error_list is not None:
+        asks += ". Then it reads the instrument's error list, which empties it"
+    sends = f"{asks}. Nothing else."
     if (byte := framing.clear_byte) is not None:
         name = "Ctrl-C" if byte == b"\x03" else f"The byte 0x{byte.hex()}"
         answered = "If that's answered, " if framing.prompts else "Then "
         sends = f"{name}. {answered}{sends}"
-    if sequence.error_list is not None:
-        sends += ". Then it reads the instrument's error list, which empties it"
     if framing.lower_dtr_rts:
         note = (
             "Beamfind lowers DTR and RTS on this port. They may pulse as it opens, which"
@@ -1241,7 +1317,16 @@ def _port_words(cls: type[Driver]) -> dict[str, str] | None:
         )
     else:
         note = "Opening this port raises DTR and RTS, which resets some boards."
-    return {"sends": f"{sends}. Nothing else.", "note": note}
+    words = {"sends": sends, "note": note}
+    if listed := cls.menu_speeds.get(driver):  # which needs a clear byte (check_driver)
+        words["sends_with_other_speeds"] = (
+            f"{name} once at each speed, in this order: baud, then other_speeds. A"
+            f" {cls.instrument_label} set to another speed gets it as noise. No speed is"
+            f" tried after the first that's answered, which gets {asks}. Nothing else. It"
+            f" can take about {OPEN_CLEAR_S:g} s for each speed, and 2 s for *IDN?."
+            f" {listed[0]} 8N1 is the factory setting, not read from the menu."
+        )
+    return words
 
 
 def _ask(
@@ -1265,13 +1350,17 @@ def _ask(
     usb_path, devnum = asking.named.usb_path, asking.named.devnum
     afresh = asking.line is not None
 
-    def not_stopping() -> None:
+    def still_wanted() -> None:
+        try:
+            anyio.from_thread.check_cancelled()
+        except asyncio.CancelledError:  # so that what's on record is settled as ever
+            raise NothingSent("The call was cancelled.") from None
         if app.draining:
             raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
 
     asking.may_be_asked(asking.find()[0])
     with app.device_locks.held(usb_path, devnum):
-        not_stopping()
+        still_wanted()
         device, node = asking.find()
         drivers = asking.may_be_asked(device)
         if not afresh and (before := _said_before(app, device, drivers)) is not None:
@@ -1291,7 +1380,7 @@ def _ask(
             raise NothingSent(_BEFORE[before.outcome])
 
         def still_the_one() -> None:
-            not_stopping()
+            still_wanted()
             if asking.find() != (device, node):
                 raise DeviceGone(f"{node.path} is no longer the device at {usb_path}")
             asking.may_be_asked(device)  # an edit may have added it meanwhile
@@ -1313,7 +1402,13 @@ def _ask(
                 notes.append(f"Setup's log couldn't record {text}: {e}")
 
         try:
-            found = first_contact(drivers, open_transport, audit=audit)
+            found = first_contact(
+                drivers,
+                open_transport,
+                audit=audit,
+                speeds=asking.speeds,
+                before_next=still_the_one,
+            )
         except NothingSent:
             keep(None if afresh else before)
             raise
@@ -1324,6 +1419,9 @@ def _ask(
             said = {"maker": e.maker, "model": e.model, "firmware": e.firmware}
             keep(record.entry(device, "not_usable", **said))
             raise
+        finally:
+            if asking.speeds is not None:
+                notes.extend(asking.speeds.notes)
         found_as = {
             "driver": found.driver.model,
             "reply": found.reply,
@@ -1509,7 +1607,7 @@ def _identify_one(
             notes=notes,
         )
     except NoFullAnswer as e:
-        reason = f"{e.what} {asking.if_silent}"
+        reason = f"{e.what} {e.next_step or asking.if_silent}"
         if e.errors is not None:
             notes.append(
                 "It stopped partway through its error list, so one more error may have"
@@ -1522,7 +1620,8 @@ def _identify_one(
             notes=notes,
         )
     except NothingSent as e:
-        return answer(outcome="not_asked", reason=e.what, notes=notes)
+        reason = " ".join(filter(None, (e.what, e.next_step)))
+        return answer(outcome="not_asked", reason=reason, notes=notes)
     identity, driver = found.identity, found.driver
     # One that Beamfind can't use has a note of its own (``_cant_be_added``).
     untested = driver.untested(identity) if identity.row.supported else None
@@ -3063,17 +3162,20 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " what's on a cable, and opening a port or sending to it can reset or"
                 " disturb a board, so first ask the user what's on the cable, and whether"
                 " any other program uses the port. Take the line settings from the"
-                " instrument's own menu and never guess them. Copy port (its node) and"
+                " instrument's own menu. For any that the user doesn't know, offer the"
+                " factory's and say that's what it is. Copy port (its node) and"
                 " cable from serial_ports in bench_scan, and sends and note from the row"
-                " in supported that lists the instrument's model. Give the arguments in the order listed, so"
-                " that what matters most is nearest the choices in the prompt. A port that"
+                f" in supported that lists the instrument's model. {GIVE_SPEEDS}"
+                " One approval then covers them all."
+                " Give the arguments in the order listed, so that what matters most is"
+                " nearest the choices in the prompt. A port that"
                 " the bench file or a connection has is refused, and so is any call whose"
                 " cable has changed or whose sends or note differ. The result gives the"
                 " model, serial number and firmware, a suggested name, and what to add it"
                 " with and still ask the user for. bench_file_edit needs this answer"
                 " before it adds a serial instrument or moves it to another port, with the"
-                " same cable, driver and line settings. If there's no answer, ask the user"
-                " for the baud rate again: another call needs another approval."
+                " same cable, driver and line settings. If there's no answer, do what"
+                " reason says: another call needs another approval."
             ),
             input_model=IdentifyPortArgs,
             output_model=IdentifyPortResult,

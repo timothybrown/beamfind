@@ -1,6 +1,6 @@
 [project]
 name = "beamfind"
-version = "0.2.0"
+version = "0.3.0"
 description = "An MCP server that lets Claude Code drive USB bench instruments, with a human approval for anything that energizes"
 readme = "README.md"
 license = "Apache-2.0"
