@@ -685,8 +685,8 @@ class Fluke45Family(MeterDriver):
             # The body's error read found bit 7: the meter powered up local, and
             # nothing goes before *IDN? again (the next sequence reads it all).
             return
-        if self._changed is ctx:
-            self.snapshot(ctx)  # read back what this sequence wrote, unless it was
+        if self._changed is ctx and self._last_read is None:
+            self.snapshot(ctx)  # read back what this sequence wrote, once
         if frame is None or frame[0] is not ctx or frame[1] == "read":
             return
         if entered is not ctx and ctx.unit.remote != "held":
@@ -1308,7 +1308,7 @@ class Fluke45Family(MeterDriver):
         self.settle(ctx)
         self._take_remote(ctx)
         self._changed = ctx
-        self._read_in = None
+        self._read_in = self._last_read = None
 
     def _take_remote(self, ctx: SequenceContext) -> None:
         """REMS for a change, unless the meter is held in remote already (it is
@@ -1347,13 +1347,19 @@ class Fluke45Family(MeterDriver):
     def _remember(self, ctx: SequenceContext, fresh: MeterConfiguration) -> None:
         """A read becomes the remembered configuration, except that a field read as
         unknown keeps its last known value (``_merged``): a change made on it
-        while it couldn't be read is still a difference once it reads again. The
+        while it couldn't be read is still a difference once it reads again. Not
+        after a write of Beamfind's, which may have changed that field itself. The
         read as it came is kept for this sequence's snapshot, unknowns and all.
-        A read-back still owed stays owed while any of it came back unknown."""
-        self.remembered = _merged(self.remembered, fresh)
+        A read-back still owed stays owed while any of what every state answers
+        came back unknown."""
         self._last_read = fresh
-        if self._read_in is not None or not _incomplete(fresh):
-            self._read_in = ctx
+        if self._changed is not None and self._read_in is None:
+            if _incomplete(fresh):
+                return
+            self.remembered = fresh
+        else:
+            self.remembered = _merged(self.remembered, fresh)
+        self._read_in = ctx
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """A reading query isn't sent until the stream is stopped (``check_wire``)."""
@@ -2788,6 +2794,7 @@ def _not_in_effect(
     later = 0  # the modifier bits a later step set
     for step in reversed(steps):
         off = []
+        unread = [query for query in step.reads if answers[query] is None]
         for query, want in step.reads.items():
             answer = answers[query]
             shown = f"{query} read {'unknown' if answer is None else answer}"
@@ -2799,7 +2806,10 @@ def _not_in_effect(
             elif answer != want:
                 off.append(f"{shown}, not {want}")
         if off:
-            found.append(f"{step.text} isn't in effect: {' and '.join(off)}")
+            what = (
+                "couldn't be verified" if len(unread) == len(off) else "isn't in effect"
+            )
+            found.append(f"{step.text} {what}: {' and '.join(off)}")
     if read != expected:
         found.append(
             f"after {steps[-1].text}, the displays read primary"

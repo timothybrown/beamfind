@@ -1073,7 +1073,47 @@ async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
         assert any("bit 4" in n for n in result.notes), result.notes
 
 
-async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
+async def test_an_answer_missing_from_a_read_back_is_nobodys_change(tmp_path):
+    # Held; RANGE1? gives nothing usable in the read-back of RANGE 3. The 3 that the
+    # next change reads is Beamfind's own, not the user's.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("RANGE 2")
+        queries = rig.sim._queries
+        range_, format_ = queries["RANGE1?"], queries["FORMAT?"]
+        replies = iter(["2", "?"])
+        queries["RANGE1?"] = lambda t: next(replies, None) or range_(t)
+        await rig.set("RANGE 3")
+        assert next(replies, None) is None
+        await rig.set("TRIGGER 2")
+        assert rig.worker.takeovers() == 0
+
+        # FORMAT? is refused in the read-back of RATE F, and then the user takes the
+        # panel and turns the function. Nothing reads on and takes that for known.
+        def refused(t):
+            queries["FORMAT?"] = format_
+            rig.after_reply("modifier.dbref", at_the_panel)
+            raise sim_module._execution_error()
+
+        def at_the_panel(_):
+            if rig.sim.state.function != "OHMS":
+                PANEL.take_back(rig.sim)
+                rig.sim.turn("function", "OHMS")
+
+        def rated(args, t, rate=rig.sim._settings["RATE"]):
+            queries["FORMAT?"] = refused
+            return rate(args, t)
+
+        rig.sim._settings["RATE"] = rated
+        await rig.set("RATE F")
+        assert rig.sim.state.function == "OHMS"
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 1")
+        assert rig.worker.takeovers() == 1
+
+
+@pytest.mark.parametrize("goes_on", [False, True])
+async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path, goes_on):
     # Held; a change the meter refuses (!>): the baseline stands, read back after
     # it, so a panel change after it is a takeover and the next change sends no
     # setter.
@@ -1089,8 +1129,9 @@ async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
         with pytest.raises(ToolError):
             await rig.set("RATE M")
         rig.sim._settings["RATE"] = rate  # the panel's own key works
-        await rig.set("TRIGGER 1")  # nothing is owed: the next change goes
-        assert rig.worker.takeovers() == 0
+        if goes_on:
+            await rig.set("TRIGGER 1")  # nothing is owed: the next change goes
+            assert rig.worker.takeovers() == 0
         PANEL.take_back(rig.sim)
         PANEL.change(rig.sim)
         count = len(rig.lines)
@@ -2636,14 +2677,14 @@ def recalled(rig) -> None:
             {"hold": True},
             unreadable("MOD?"),
             ["HOLD"],
-            "HOLD isn't in effect: MOD? read unknown",
+            "HOLD couldn't be verified: MOD? read unknown",
         ),
         (
             "current_path",
             {"rate": "F", "current_path": "changes rate"},
             unreadable("RATE?"),
             ["RATE F"],
-            "RATE F isn't in effect: RATE? read unknown, not F",
+            "RATE F couldn't be verified: RATE? read unknown, not F",
         ),
         # Not the last step of a marked call: the next one doesn't go.
         (
