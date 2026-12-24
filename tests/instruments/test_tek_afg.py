@@ -11,9 +11,10 @@ from pydantic import ValidationError
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse, render
 from beamfind.config import ConfigError
-from beamfind.generator.timer import TimerBook, run_due
+from beamfind.generator.live import TimerBook
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.service_timer import run_due
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.base import TransportError

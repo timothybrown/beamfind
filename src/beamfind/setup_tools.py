@@ -183,7 +183,7 @@ from beamfind.transports.discovery import (
     usbtmc_on,
 )
 from beamfind.transports.serial import OPEN_CLEAR_S, LineSettings
-from beamfind.workers import Authority, Cancelled
+from beamfind.workers import TURN_OFF_UNTESTED, Authority, Cancelled
 
 if TYPE_CHECKING:
     from beamfind.app import App
@@ -336,18 +336,19 @@ class ScannedSerialPort:
 
 
 # What bench_identify says of an instrument that nobody has confirmed, and what a new
-# entry without the line is refused with, after naming the model and firmware.
+# entry without the line is refused with, after naming the model and firmware
+# (``_ask_about_manual``).
 ASK_ABOUT_MANUAL = (
     "Ask the user whether they accept that. Only if they do, give `unconfirmed = true`"
-    " in after. Every turn-on will ask them, and no grant covers it. The line stays, and"
-    " covers a later firmware that nobody has confirmed too."
+    " in after. The line stays, and covers a later firmware that nobody has confirmed"
+    " too."
 )
 # The one offer of a bench test, with the add, so that nothing has to remember it.
 BENCH_TEST_OFFER = (
     "Nobody has confirmed this model and firmware yet. Offer the user its bench sheet,"
-    " once: about 10 minutes for the short version, and they approve every turn-on. A"
-    " report is what gets them confirmed for everybody. If they say no, don't ask again."
-    " The sheets are in bench-sheets/README.md."
+    " once: about 10 minutes for the short version{}. A report is what gets them"
+    " confirmed for everybody. If they say no, don't ask again. The sheets are in"
+    " bench-sheets/README.md."
 )
 
 
@@ -1667,7 +1668,7 @@ def _identify_one(
     entry = asking.entry(device, found)
     problem = _cant_be_added(asking, found, entry)
     if problem is None and identity.unconfirmed:
-        notes.append(f"It's {identity.named}. {ASK_ABOUT_MANUAL}")
+        notes.append(f"It's {identity.named}. {_ask_about_manual(driver)}")
     return answer(
         outcome="identified",
         maker=identity.row.idn_maker,
@@ -2252,6 +2253,14 @@ UNCHANGED = "The bench file is unchanged."
 UNCHECKED = "Beamfind didn't check this entry against the instrument."
 
 
+def _ask_about_manual(driver: type[Driver]) -> str:
+    """``ASK_ABOUT_MANUAL``, with what matters most about one with outputs."""
+    if not driver.output_bearing:
+        return ASK_ABOUT_MANUAL
+    each = "Every turn-on will ask them, and no grant covers it."
+    return f"{TURN_OFF_UNTESTED} {ASK_ABOUT_MANUAL} {each}"
+
+
 def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
     """Refuse a new entry that leaves out ``unconfirmed = true`` where its instrument
     needs it, or gives it where it doesn't: there it would answer a question that hasn't
@@ -2259,7 +2268,8 @@ def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
     given = driver.unit.unconfirmed
     if identity.unconfirmed and not given:
         raise ToolError(
-            f"{UNCHANGED} This is {identity.named}.", next_step=ASK_ABOUT_MANUAL
+            f"{UNCHANGED} This is {identity.named}.",
+            next_step=_ask_about_manual(type(driver)),
         )
     if given and not identity.unconfirmed:
         row = identity.row
@@ -2268,7 +2278,8 @@ def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
             f" {identity.firmware} doesn't need `unconfirmed`.",
             next_step="leave it out of after",
         )
-    return [BENCH_TEST_OFFER] if given else []
+    each = ", and they approve every turn-on" if driver.output_bearing else ""
+    return [BENCH_TEST_OFFER.format(each)] if given else []
 
 
 def _check_against_instrument(

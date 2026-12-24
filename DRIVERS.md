@@ -375,24 +375,30 @@ Keep tests of literal replies, the transport and the model rows in the family's 
 
 ### Share what the output classes share
 
-The generator and load classes use four shared modules. Use them for a new class with outputs.
+The generator and load classes use five shared modules. Use them for a new class with outputs.
 
 - **`src/beamfind/output/readings.py`** keeps what each output last read, on the instrument's
   `UnitState`. Pass `store` the fresh readings after every read, with `whole=True` if one that isn't
   among them is no longer known, and always on the first read after someone may have used the panel:
   a reading that's kept gets the new time. `not_off` and `not_idle` answer the checks before a removal and a
   restart. The class adds its own words, and says who turned an output on.
+- **`src/beamfind/output/approved.py`** frames a turn-on, or a live change that asks first. Open
+  `ApprovedChange` around the write sequence, make every check, then plan the timer on every output
+  that the call turns on or changes while it's on, which can be more than it named. Its `commit`
+  takes that plan, the rest of the intent and the final values of each of those outputs, and starts
+  the timer. Ask `stop_line` right before each ON or live write, and don't send it if there's an
+  answer. Give `outcome` the result: `failed` only if nothing went live, since it drops the timer of
+  every output in the plan, and `unknown` if some did. Keep a `cover` for each output whose live
+  changes the call approved and that reads on with nothing against it, such as a tripped shutoff.
+  The timer settles as the change closes, whatever happened, with what the journal gets.
 - **`src/beamfind/service_timer.py`** turns an output off at a deadline, retries until it reads off
   and restores pending timers after a restart. Return `TimerHooks` from `service_timer()`, with
-  `new_book` and `turn_off`. Plan the timer before the commit, put `plan.detail()` in the intent,
-  call `begin` right after the commit and `settle` with the outcome whatever happens. Just before
-  the turn-on, check `expired(plan)` and `is_stopped()`, and don't send it if either is true.
-  `turn_off` is the timer's own turn-off. Send each OFF alone inside `with sending():`, then return
-  the reading that follows. An off reading without that mark counts as unknown. When `emergency` is
-  true, clear the link and identify the instrument first. Every other turn-off takes
-  `before_off(channel)` just before OFF. After a reading of off it calls `verified_off` with that
-  mark, then `write_end_record`. Add `clean_stop` if the output mustn't outlast the service. It runs
-  on the worker as the service stops, tries to turn off every channel with a timer pending and
+  `new_book` and `turn_off`. `turn_off` is the timer's own turn-off. Send each OFF alone inside
+  `with sending():`, then return the reading that follows. An off reading without that mark counts as
+  unknown. When `emergency` is true, clear the link and identify the instrument first. Every other
+  turn-off takes `before_off(channel)` just before OFF. After a reading of off it calls `verified_off`
+  with that mark, then `write_end_record`. Add `clean_stop` if the output mustn't outlast the service.
+  It runs on the worker as the service stops, tries to turn off every channel with a timer pending and
   returns whether there was one. The load has one. The generator doesn't, so its output stays on
   unless its timer comes due first.
 - **`src/beamfind/cover.py`** holds a session's approval for live changes. The class defines the
@@ -444,6 +450,8 @@ row holds it to stricter rules until an instrument's firmware is in the row's `b
 says what they are for the person at the bench. It's a fact about a model, so a family can have
 confirmed models beside it. For the driver they mean this:
 
+- **Give the new model a catalog of its own.** A form in a shared one has a `verified_on_bench` record of
+  the other model, and can't take the `verified_by_profile` record that confirming this one needs.
 - **Cite the manual for every command, sets included,** in the form's `manual_by_profile`: for the row's
   `profile`, each text and its page, such as `{"dp800": {"OUTPut:STATe? CH1": "DP800 PG p. 2-63"}}`. Name
   a query by its exact text, and a set by what comes before its arguments, with each infix filled:
@@ -464,6 +472,9 @@ confirmed models beside it. For the driver they mean this:
 - **On such a connection every reply has to make sense,** or the stop reports each output as unknown: an
   output reads on or off, and `SYSTem:ERRor?` answers a number, a comma or space, then the message.
   Beamfind doesn't look at an error query of another name. No reading there ends a timer.
+- **An output that never reads on or off leaves no way back after a lost reply.** Every stop then reports
+  each output as unknown, a pending timer tries for good, and only `beamfind restart --force` helps. So a
+  bench sheet reads each output on and off first.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 

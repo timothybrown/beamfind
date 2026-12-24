@@ -126,7 +126,7 @@ from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.words import listed
 from beamfind.workers import (
-    NEXT_STEPS,
+    APPROVED_WAIT_S,
     NO_GRANT,
     Authority,
     Cancelled,
@@ -1316,7 +1316,8 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
     elif isinstance(error, ToolError) and error.next_step:
         details["next step"] = error.next_step
     else:
-        details["next step"] = NEXT_STEPS[app.workers[name].state.health]
+        worker = app.workers[name]
+        details["next step"] = worker.next_step(worker.state.health)
     if error is not None:
         shown = set(fault.lines()) if isinstance(fault, TransportFault) else set()
         notes = [str(n) for n in getattr(error, "__notes__", ()) if str(n) not in shown]
@@ -1717,6 +1718,15 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
                 f" {ENDED}"
             )
             raise _notes_first(refused, _connection_notes(app, generations))
+    if call.authority.waited() >= APPROVED_WAIT_S:
+        # As the worker refuses an approved call: an armed call could follow at once.
+        refused = Refused(
+            f"bench_arm waited over {APPROVED_WAIT_S:g} s while identifying"
+            f" {listed(sorted(generations))}, so it granted nothing. This session's"
+            " grant from before the call, if it had one, has ended."
+            " If it's still wanted, call it again: it asks the user by itself"
+        )
+        raise _notes_first(refused, _connection_notes(app, generations))
     # The notes pending for each unit's connection's first result (the 2220/2230
     # design, §11): an identify item's result is only a generation, so the worker
     # leaves them pending, and this call's result or refusal carries them. Each is

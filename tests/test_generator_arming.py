@@ -13,7 +13,7 @@ from test_server import new_session, running, settle, sim_on, text, wait_for
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
-from beamfind.generator.timer import TimerBook
+from beamfind.generator.live import TimerBook
 from beamfind.sim.tek_afg import SimTekAFG
 
 pytestmark = pytest.mark.anyio
