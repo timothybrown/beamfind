@@ -1247,14 +1247,25 @@ async def an_output_is_on_only_if_it_reads_on(r):
             text == fill(a.on) and a.set(r.sim, "CH1", volts, amps)
         )
 
-    unlike = "CH1 isn't set as you approved it: it's at"
+    def shut(quantity, on, level):
+        r.tap.before = lambda text: (
+            text == fill(a.on) and a.shutoff(r.sim, "CH1", quantity, on=on, level=level)
+        )
+
+    unlike, way = "CH1 isn't as you approved it. It", "psu_output_off turns it off."
     for arrange, live, said in (
+        (lambda: turned(5.4, 0.5), "on", f"{unlike} is set at 5.4 V, 0.5 A. {way}"),
+        (lambda: turned(5, 0.6), "on", f"{unlike} is set at 5 V, 0.6 A. {way}"),
         (
-            lambda: turned(5.4, 0.5),
+            lambda: shut("volts", True, 20),
             "on",
-            f"{unlike} 5.4 V, 0.5 A. psu_output_off turns",
+            f"{unlike} has its over-voltage shutoff at 20 V, on. {way}",
         ),
-        (lambda: turned(5, 0.6), "on", f"{unlike} 5 V, 0.6 A. psu_output_off turns"),
+        (
+            lambda: shut("amps", False, 1),
+            "on",
+            f"{unlike} has its over-current shutoff at 1 A, off. {way}",
+        ),
         (lambda: answers(a.volts + "?", "?!"), "on", "another question"),
         (lost, "off", "CH1 still reads off, and no shutoff says that it tripped"),
         (lambda: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
@@ -1267,6 +1278,7 @@ async def an_output_is_on_only_if_it_reads_on(r):
         r.tap.before = r.tap.after = r.tap.drop = None
         r.answer(None, None)
         assert found.data["outputs"]["CH1"] == live and said in found.text, found.text
+        assert (unlike in found.text) is said.startswith(unlike), found.text
         held = r.sim.channel("CH1")
         held = [float(held.volts), float(held.amps)]
         assert found.data["set_to"]["CH1"] in (held, [None, held[1]]), found.text
@@ -1537,7 +1549,9 @@ async def a_live_change_stays_within_what_was_approved(r):
         track(r.sim, False)
         r.answer(None, None)
 
-    # What goes down goes first, and nothing in between goes above either pair.
+    # What goes down goes first, and nothing in between goes above either pair. A shutoff
+    # that somebody switched off before doesn't matter to a change.
+    a.shutoff(r.sim, "CH1", "amps", on=False)
     for then, order in (((4.0, 0.8), (volts, amps)), ((5.1, 0.3), (amps, volts))):
         wanted = dict(zip(now, then, strict=True))
         found = await change(expect_before=now, **wanted)
@@ -1577,7 +1591,12 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
         r.driver.timer.stopped()
 
     for arrange, said, status in (
-        (lost, "CH1 isn't set as you approved it: it's at 5 V, 0.5 A.", "unknown"),
+        (lost, "CH1 isn't as you approved it. It is set at 5 V, 0.5 A.", "unknown"),
+        (
+            lambda: after(lambda: a.shutoff(r.sim, "CH1", "amps", on=False, level=1)),
+            "It has its over-current shutoff at 1 A, off. psu_output_off turns it off.",
+            "unknown",
+        ),
         (
             lambda: after(lambda: a.key(r.sim, "CH1")),
             "CH1 now reads off, and no shutoff says that it tripped",
