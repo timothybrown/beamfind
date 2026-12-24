@@ -110,8 +110,9 @@ class Story:
         self.see("end")
 
     def reported(self, tool):
-        """A result, or bench_status, that says the input is off."""
-        off = {"outputs": {"INPUT": "off"}}
+        """A result that says the input is off, or bench_status that it last read off."""
+        said = "last_read_off" if tool == "bench_status" else "off"
+        off = {"outputs": {"INPUT": said}}
         data = {"units": [{"name": "load"} | off]} if tool == "bench_status" else off
         self.log.answered(SESSION, tool, data)
 
