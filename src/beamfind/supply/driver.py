@@ -1335,11 +1335,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """What a stop could do without: the voltage left on the outputs, what can turn
         one on again, one error, and then the outputs again, into ``readings``. It gives
         way to another stop. If it cost a stop its link or got an odd answer, the next
-        ones leave it out, and so does a stop that has lost any answer of its own. Returns
-        the lines on the voltage."""
+        ones leave it out. Returns the lines on the voltage."""
         voltages, seen = {}, None
-        lost = ctx.set_aside or ctx.link_cleared
-        if self._odd is None and not (lost or self._unanswered):
+        if self._odd is None and not (ctx.set_aside or self._unanswered):
             self._unanswered = True  # until every reply has come
             with suppress(TurnOffFirst), ctx.optional_io([]):
                 for output in [o for o, live in readings.items() if live == "off"]:
