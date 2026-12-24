@@ -3898,6 +3898,8 @@ class InstrumentWorker:
         """What the user can do about the unit in ``health``."""
         if health is Health.QUARANTINED and self._recovery is not None:
             return self._recovery.next_step
+        if health is Health.ABSENT and self._driver.absent_next_step is not None:
+            return self._driver.absent_next_step
         return NEXT_STEPS[health]
 
     def _notice(self, text: str, *, once: bool = False) -> None:

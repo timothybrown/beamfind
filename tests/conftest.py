@@ -483,6 +483,7 @@ class FakeDriver:
     quarantine_exit = "safe"
     reauthorize_on_quarantine = False
     quarantine_next_step: str | None = None
+    absent_next_step: str | None = None
     models = (
         ModelRow(
             "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})

@@ -332,6 +332,10 @@ class Fluke45Family(MeterDriver):
         " cycle, check the settings again."
     )
     checked_text = "a DMM4020 on firmware 2.5 D2.0"
+    absent_next_step = (
+        "if a panel menu is open on the meter, close it. Else check that it's switched"
+        " on and its USB-serial cable is in. The next call opens it again"
+    )
     untested_sentence = (
         "Check the first readings carefully. Resistance, continuity and diode tests"
         " pass current through the circuit. Current measurement can open or close it."
