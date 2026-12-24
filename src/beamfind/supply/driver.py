@@ -392,13 +392,16 @@ class SupplyDriver(SupplyHooks, Driver):
         an output by itself, and it never turns an output on."""
         unit = self.unit.name
         wanted = args.model_dump(include={"volts", "amps"}, exclude_none=True)
-        if args.output not in self.unit.limits or not wanted:
+        channel = {o.casefold(): o for o in self.unit.limits}.get(
+            args.channel.casefold()
+        )
+        if channel is None or not wanted:
             raise ToolError(
                 f"Give {listed(self.unit.limits, 'or')}, and volts, amps or both.",
                 unit=unit,
             )
         return await call.app.workers[unit].submit(
-            lambda ctx: self._configure(ctx, args.output, wanted),
+            lambda ctx: self._configure(ctx, channel, wanted),
             label=f"{unit}_configure",
             authority=call.authority,
             writes=True,
@@ -431,7 +434,7 @@ class SupplyDriver(SupplyHooks, Driver):
                     next_step=f"Check {self.unit.name}_status before you use {output}.",
                 )
         return ConfigureResult(
-            output=output, volts=volts, amps=amps, notes=[*found, *notes]
+            channel=output, volts=volts, amps=amps, notes=[*found, *notes]
         )
 
     def _target(

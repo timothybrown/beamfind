@@ -64,7 +64,7 @@ class SupplyStatus(ToolResult):
 
 
 class ConfigureArgs(ToolInput):
-    output: str = Field(description="The output to set, such as CH1. It must be off")
+    channel: str = Field(description="The output to set, such as CH1. It must be off")
     volts: Number | None = None
     amps: Number | None = None
 
@@ -72,6 +72,6 @@ class ConfigureArgs(ToolInput):
 class ConfigureResult(ToolResult):
     """Both settings as the supply holds them now."""
 
-    output: str
+    channel: str
     volts: float | None
     amps: float | None

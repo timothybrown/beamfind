@@ -294,7 +294,7 @@ async def the_panel_is_given_back_last(r):
         ("psu_output_off", {}),
         ("bench_safe", {}),
     )
-    write = "psu_configure", {"output": "CH1", "volts": 1.0}
+    write = "psu_configure", {"channel": "CH1", "volts": 1.0}
     for name, arguments in (*calls, write, *calls):
         found = await r.call(name, **arguments)
         assert not found.error, found.text
@@ -311,14 +311,14 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
     a = r.adapter
     # What's fitted isn't known, so nor is what could move an output.
     r.answer(a.connected[0], a.spoiled)
-    found = await r.call("psu_configure", output="CH3", volts=1.0)
+    found = await r.call("psu_configure", channel="CH3", volts=1.0)
     assert found.error and a.not_asked in found.text, found.text
     assert "psu_status with full" in found.text and "at the panel" not in found.text
     status = await r.call("psu_status", full=True)
     assert repr(a.spoiled) in str(status.data["setup"])
     r.answer(a.connected[0], a.nothing_fitted)
     await r.call("psu_status", full=True)
-    found = await r.call("psu_configure", output="CH3", volts=1.0)
+    found = await r.call("psu_configure", channel="CH3", volts=1.0)
     assert not found.error, found.text
     r.answer(None, None)
     await r.call("psu_status", full=True)
@@ -326,7 +326,7 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
     # Tracking is read last, since somebody can switch it on while the rest is read.
     track, _ = next(iter(a.movers.values()))
     r.tap.after = lambda text: text == a.late[-1] and track(r.sim, True)
-    found = await r.call("psu_configure", output="CH1", volts=1.0)
+    found = await r.call("psu_configure", channel="CH1", volts=1.0)
     assert found.error and next(iter(a.movers)) in found.text, found.text
     r.tap.after = None
     track(r.sim, False)
@@ -339,13 +339,13 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
                 r.answer(query, "?!")
             # CH1's volts can go to CH2 as well, and CH3 has nothing to do with it.
             for output in ("CH1", "CH3"):
-                found = await r.call("psu_configure", output=output, volts=1.0)
+                found = await r.call("psu_configure", channel=output, volts=1.0)
                 assert found.error and name in found.text, (name, how, found.text)
                 assert ("at the panel" in found.text) is (how == "on"), found.text
                 assert not any(text.startswith(":SOUR") for text in found.sent)
             switch(r.sim, False)
             r.answer(None, None)
-    found = await r.call("psu_configure", output="CH3", volts=1.0)
+    found = await r.call("psu_configure", channel="CH3", volts=1.0)
     assert not found.error, found.text
 
 
@@ -356,15 +356,15 @@ async def only_an_output_that_reads_off_is_set(r):
     for state in ("on", "unknown"):
         if state == "unknown":
             r.answer(fill(a.state), "?!")
-        found = await r.call("psu_configure", output="CH1", volts=1.0, amps=1.0)
+        found = await r.call("psu_configure", channel="CH1", volts=1.0, amps=1.0)
         assert found.error and "psu_output_off" in found.text, found.text
         assert not any(text.startswith(":SOUR") for text in found.sent)
         assert (await r.bench())["outputs"]["CH1"] == state
     # One that's on doesn't matter to another.
-    found = await r.call("psu_configure", output="CH2", volts=1.0, amps=1.0)
+    found = await r.call("psu_configure", channel="ch2", volts=1.0, amps=1.0)
     assert not found.error, found.text
     assert found.data | {"notes": 0} == {
-        "output": "CH2",
+        "channel": "CH2",
         "volts": 1.0,
         "amps": 1.0,
         "notes": 0,
@@ -388,7 +388,7 @@ async def no_value_gets_past_a_limit(r):
         ("CH1", "amps", 2.5, None),  # within its rating
     ):
         command = fill({"volts": a.volts, "amps": a.amps}[quantity], output)
-        found = await r.call("psu_configure", output=output, **{quantity: asked})
+        found = await r.call("psu_configure", channel=output, **{quantity: asked})
         assert found.error is (sent is None), (asked, found.text)
         assert "internal error" not in found.text, asked
         assert [t for t in found.sent if t.startswith(":SOUR") and "?" not in t] == (
@@ -404,14 +404,14 @@ async def a_setting_that_did_not_take_is_an_error(r):
     a = r.adapter
     for what, quantity, value in ((a.volts, "volts", 1.5), (a.amps, "amps", 1.2)):
         r.tap.drop = lambda text, what=what: text.startswith(fill(what) + " ")
-        found = await r.call("psu_configure", output="CH1", volts=value, amps=value)
+        found = await r.call("psu_configure", channel="CH1", volts=value, amps=value)
         assert found.error and f"CH1's {quantity} read back" in found.text, found.text
         r.tap.drop = None
         r.answer(fill(what) + "?", "1.0004")  # less than half a step off
-        found = await r.call("psu_configure", output="CH1", **{quantity: 1.0})
+        found = await r.call("psu_configure", channel="CH1", **{quantity: 1.0})
         assert found.error and "read back as 1.0004" in found.text, found.text
         r.answer(fill(what) + "?", "?!")
-        found = await r.call("psu_configure", output="CH1", **{quantity: 1.0})
+        found = await r.call("psu_configure", channel="CH1", **{quantity: 1.0})
         assert found.error and "nothing that can be read" in found.text, found.text
         r.answer(None, None)
 
@@ -525,7 +525,7 @@ async def nothing_goes_out_before_a_stop(r):
     for switch, _ in a.movers.values():
         switch(r.sim, False)
 
-    configure = {"output": "CH2", "volts": 1.0}
+    configure = {"channel": "CH2", "volts": 1.0}
     for tool, arguments, query in (
         ("psu_status", {}, a.volts.format(n=2) + "?"),
         ("psu_status", {"full": True}, a.slow),
@@ -598,7 +598,7 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
 async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
     a = r.adapter
     full = "psu_status", {"full": True}
-    configure = "psu_configure", {"output": "CH1", "volts": 1.0}
+    configure = "psu_configure", {"channel": "CH1", "volts": 1.0}
     reads_all = itertools.cycle([full, configure])
     for lost in (a.measure, *a.late, a.errors):
         lost = fill(lost)
