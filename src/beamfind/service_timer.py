@@ -1008,9 +1008,10 @@ class TimerBook:
         """Replay ``operations`` (``Journal.operations()``) and the end records
         for this unit's serial (``restore_from`` gives it the journal's). None
         means the journal couldn't be read (``why``), and ``skipped`` names lines
-        its reader skipped: either way every channel that no verified off has
-        covered them for gets a standing notice, published at once. Returns what couldn't be read. Reads the disk, so it
-        runs where start-up does its file I/O."""
+        its reader skipped. Either way every channel gets a standing notice,
+        published at once, but for the lines that a verified off of that channel has
+        covered since. Returns what couldn't be read, less what every channel has
+        covered. Reads the disk, so it runs where start-up does its file I/O."""
         problems = self._restore(operations, why, list(skipped))
         self.publish()
         self._changed()
@@ -1050,6 +1051,11 @@ class TimerBook:
             operations, named, clock_now=self.clock(), wall_now=self.wall()
         )
         bad = [why for serial, why in unread if serial in (None, self.serial)]
+        for serial, text in unread:
+            if serial not in (None, self.serial):
+                log.warning(
+                    "%s: not its timer (serial %s): %s", self.unit, serial, text
+                )
         problems.extend(questionable)
         with self._lock:
             self._ended, self._covered = ended, covered
@@ -1067,7 +1073,6 @@ class TimerBook:
                     )
                     continue
                 self._channels[name].obligations = list(obligations)
-            problems.extend(bad)
             # The journal's own diagnostics report skipped lines: they are in the
             # notice, not repeated in what this returns.
             for name, channel in self._channels.items():
@@ -1075,6 +1080,8 @@ class TimerBook:
                 channel.unreadable = tuple(
                     line for line in skipped + bad if line not in done
                 )
+            left = {why for c in self._channels.values() for why in c.unreadable}
+            problems.extend(why for why in bad if why in left)
         return problems
 
     @staticmethod

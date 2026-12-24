@@ -1020,6 +1020,15 @@ def test_history_that_cant_all_be_read_keeps_the_timers_it_shows(tmp_path):
     # It concerns only the instrument whose serial it gives.
     other = make_book(tmp_path, clock, serial="7654321", unit="load")
     assert other.restore(broken.operations()) == [] and other.notices() == []
+    # One that gives none may be anybody's.
+    journal_intent(broken, "D", detail | {TIMER_DETAIL: {}})
+    [problem] = other.restore(broken.operations())
+    assert "operation D" in problem and problem in other.notices()[0]
+    # Once a confirmed stop has covered it, no start names it again.
+    other.verified_off("CH1", other.before_off("CH1"))
+    assert other.write_end_record() is None
+    other = make_book(tmp_path, clock, serial="7654321", unit="load")
+    assert other.restore(broken.operations()) == [] and other.notices() == []
     problem = "; ".join(problems)
     assert standing(book) == ["A"] and book.obligations("CH9") == []
     assert book.notices() == [
@@ -1034,9 +1043,9 @@ def test_history_that_cant_all_be_read_keeps_the_timers_it_shows(tmp_path):
 def test_a_damaged_line_that_a_confirmed_stop_covered_stays_covered(tmp_path):
     clock, journal = FakeClock(), Journal(tmp_path)
 
-    def started():
+    def started(serial=SERIAL):
         """The service starts again: what the notices name for each channel."""
-        book = make_book(tmp_path, clock, channels=("CH1", "CH2"))
+        book = make_book(tmp_path, clock, serial=serial, channels=("CH1", "CH2"))
         assert book.restore_from(Journal(tmp_path)) == []
         return book, [line.split(" may have")[0][-3:] for line in book.notices()]
 
@@ -1053,6 +1062,8 @@ def test_a_damaged_line_that_a_confirmed_stop_covered_stays_covered(tmp_path):
     assert book.write_end_record() is None
     _, named = started()
     assert named == ["CH2"]
+    _, named = started("7654321")  # another instrument in its place
+    assert named == ["CH1", "CH2"]
     # A line damaged since then may hide a timer of any channel's.
     damage()
     book, named = started()
