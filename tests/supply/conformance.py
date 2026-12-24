@@ -241,6 +241,12 @@ async def connecting_reads_no_more_than_it_needs(r):
     assert answer["idle"], answer
     await settle(r.app)
     assert r.sent[mark:] == [*outputs, a.local]
+    # Without such a reading an off isn't trusted, since a key may have been pressed.
+    busy = r.driver.busy_reasons(r.state, trust_off=False)
+    assert [b.split(", but")[0] for b in busy] == [
+        f"psu {o} last read off" for o in OUTPUTS
+    ]
+    assert "above CH3's rating, 5 V, so 5 V holds" in str(second.data["notices"])
 
 
 # Reading

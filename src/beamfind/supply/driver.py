@@ -162,12 +162,14 @@ class SupplyDriver(SupplyHooks, Driver):
         return ChannelLimit(volts=volts, amps=amps)
 
     def limit_notices(self) -> list[str]:
-        return [
-            line
-            for output in (self.unit.limits if self.row else ())
-            for says in (unlimited, above_rating)
-            if (line := says(output, self.policy(output), self.rated(output)))
-        ]
+        found = []
+        for output in self.unit.limits if self.row else ():
+            policy, rated = self.policy(output), self.rated(output)
+            if line := unlimited(output, policy, rated):
+                found.append(line)
+            if line := above_rating(output, policy, rated):  # it ends with the rating
+                found.append(f"{line}, so {line.rpartition(', ')[2]} holds")
+        return found
 
     # The connection and the panel
 
@@ -311,7 +313,7 @@ class SupplyDriver(SupplyHooks, Driver):
         for output, live in busy.items():
             found = f"last read {live}"
             if live == "off":
-                found = "unknown, since its key may have been pressed after that"
+                found += ", but its key may have been pressed since"
             reasons.append(f"{unit} {output} {found}: {way}")
         return reasons
 
