@@ -476,8 +476,7 @@ async def test_no_stimulus_triggered_with_note(bench, waiting, stimulus):
         if stimulus:
             assert ", after psu_output_on at" in notes and "the last" not in notes
             return
-        assert NO_STIMULUS in notes and "not yet admitted" in notes
-        assert "the start of this fetch" in notes
+        assert NO_STIMULUS in notes and "from the arm to this fetch" in notes
 
 
 ON, OFF = "psu_output_on", "psu_output_off"

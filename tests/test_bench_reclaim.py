@@ -24,7 +24,7 @@ from beamfind.daemon import permissions
 from beamfind.instruments.base import CallContext
 from beamfind.journal import JournalError
 from beamfind.server import build_server
-from beamfind.workers import TAKEN_BACK, Refused
+from beamfind.workers import TAKEN_BACK, Authority, Refused
 from tests.output_audit import check_safe
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
@@ -900,8 +900,9 @@ async def test_a_cancel_just_after_the_grant_returns_it(bench, session, takeover
             return made
 
         app.arming.grant = grant_then_cancel
+        authority = Authority(session.token, session.label, "prompt")
         call = CallContext(
-            session=session, app=app, authority=None, report_progress=None
+            session=session, app=app, authority=authority, report_progress=None
         )
         args = ArmArgs.model_validate(ARM)
         result = None
