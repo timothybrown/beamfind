@@ -229,6 +229,7 @@ class SimKernelPort(KernelPort):
             requested(size)
         end = self.clock() + self.timeout_ms / 1000
         self._wait_while_coming(end)
+        self._check()  # it can be unplugged, or power-cycled, during a wait
         transfer = self.device.next_transfer(size)
         if transfer is not None:
             data, eom = transfer
@@ -247,6 +248,7 @@ class SimKernelPort(KernelPort):
             raise TimeoutError(errno.ETIMEDOUT, "the reply didn't come in time")
         self._data.stale = False
         self._sleep_until(end)
+        self._check()
         self.device.on_unanswered_read()
         raise TimeoutError(errno.ETIMEDOUT, "no reply")
 

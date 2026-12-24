@@ -3,7 +3,9 @@
 # the bench has settled it. A line break reads as a space. The pages are those of the
 # DP800 Programming Guide, PGH03109-1110, as it prints them (DP800 PG). What the guide
 # doesn't say is marked as a guess. It's the one that's harder for a driver, except
-# where the entry says otherwise.
+# where the entry says otherwise. Two guesses have a setting that plays another supply,
+# and a driver's tests run each way: recovers_by (Clears) and label_only_clear (What
+# that clears).
 
 Identity: *IDN? gives the maker, the model, the serial number and the digital board's
 version, with commas between (DP800 PG p. 2-24). Guess: the maker reads RIGOL
@@ -298,5 +300,6 @@ After any power-up: guess: the error queue is empty and the supply is in local. 
 answers at once, which is the easier guess. Not yet settled on the bench.
 
 Replug: guess: the supply keeps every setting, and its outputs stay on. A wedge and
-unread replies are gone. The timer, delayer and trigger inputs run on meanwhile. Not yet
-settled on the bench.
+unread replies are gone. The timer, delayer and trigger inputs run on meanwhile. A read
+that was waiting when the cable or the power went fails, and leaves nothing behind. Not
+yet settled on the bench.

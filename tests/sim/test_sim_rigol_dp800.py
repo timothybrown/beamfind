@@ -196,6 +196,8 @@ def test_a_trip_blocks_an_on_until_it_is_cleared(which, source, level, over):
     assert supply.ask(tripped) == "NO"
     supply.send(f":SOUR1:VOLT {over}")
     assert supply.on() == ["CH3"] and supply.ask(tripped) == "YES"
+    other = "OCP" if which == "OVP" else "OVP"
+    assert supply.ask(f":OUTP:{other}:QUES? CH1") == "NO"
     assert supply.changes("output")[-1] == ("supply", "CH1", False)
     # Neither an ON, a key nor turning the protection off gets past it.
     assert supply.ask(f"{protection}? CH1") == "ON"
@@ -314,6 +316,8 @@ def test_a_delayer_and_a_timer_go_on_by_themselves(end, ends_on):
     assert sim.measured("CH2")[0] == (0 if last == "OFF" else 9)
     supply.send(":SOUR2:VOLT 3", ":OUTP CH2,ON")
     assert sim.measured("CH2")[0] == 3
+    supply.send(":OUTP:OVP:VAL CH2,4", ":OUTP:OVP CH2,ON", ":TIME ON")
+    assert supply.ask(":OUTP:OVP:QUES? CH2") == "YES"  # tripped by the timer's volts
 
 
 @pytest.mark.parametrize(
@@ -399,6 +403,8 @@ def test_a_query_it_does_not_know_costs_the_link(text):
     assert supply.on() == ["CH1"]  # a clear leaves the output on, and the errors
     first, second = supply.ask(":SYST:ERR?"), supply.ask(":SYST:ERR?")
     assert first in (UNKNOWN, BAD_VALUE) and second.startswith("-420")
+    errors = [e.detail for e in supply.sim.log if e.kind == "error"]
+    assert errors[-1] == "-420"
     assert supply.ask(":SYST:ERR?") == NO_ERROR
 
     # An unread reply comes first, even through a new descriptor.
@@ -428,6 +434,8 @@ def test_a_query_it_does_not_know_costs_the_link(text):
 
     supply.sim.recovers_by = "reopen"
     supply.write(":OUTP? CH1")
+    with pytest.raises(TimeoutError):
+        supply.read()
     supply.reopen()
     assert supply.ask(":OUTP? CH2") == "OFF"
     supply.write(text)
@@ -446,7 +454,8 @@ def test_a_replug_keeps_everything_and_a_power_cycle_what_the_setting_says(last)
     sim.panel_set_program("CH2", "delayer", True, [(False, 5), (True, 60)], cycles=None)
     sim.panel_set_power_on(last=last)
     old = supply.port
-    supply.write(":OUTP? CH1")
+    with pytest.raises(TimeoutError):
+        supply.ask(":FOO?")  # which wedges the link
     sim.gone = True
     clock.sleep(6)
     sim.gone = False
@@ -456,9 +465,13 @@ def test_a_replug_keeps_everything_and_a_power_cycle_what_the_setting_says(last)
     assert supply.on() == ["CH2", "CH3"] and supply.ask(":SOUR2:VOLT?") == "2.00"
     assert supply.ask(":SYST:POWE?") == ("LAST" if last else "DEFAULT")
 
-    sim.power_cycle()
+    # The power goes while a read waits, for a reply or for nothing.
+    waits = []
+    supply.port.sleep = lambda seconds: (waits.append(seconds), sim.power_cycle())
+    supply.write(":FOO?" if last else ":OUTP? CH1")
     with pytest.raises(DeviceGone):
-        supply.write(":OUTP CH1,OFF")
+        supply.read()
+    assert len(waits) == 1  # it fails at once
     supply.reopen()
     assert supply.on() == []
     assert supply.changes("output")[-2:] == [
