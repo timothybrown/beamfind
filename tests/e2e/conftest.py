@@ -329,11 +329,12 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
 
 
 def bridged_client(
-    socket_path: Path, mode: str, errlog: TextIO | None = None
+    socket_path: Path, mode: str, errlog: TextIO | None = None, **options
 ) -> Client:
     """The SDK's Client over the real bridge on real stdio: ``Client(server=
     StdioServerParameters(...), mode=mode)``, whose transport is ``stdio_client``;
-    it is given here with ``errlog``, the bridge's stderr (default: this process's)."""
+    it is given here with ``errlog``, the bridge's stderr (default: this process's).
+    ``options`` are the Client's own."""
     params = StdioServerParameters(
         command=sys.executable,
         args=[
@@ -346,7 +347,8 @@ def bridged_client(
             str(RECONNECT_LIMIT_S),
         ],
     )
-    return Client(stdio_client(params, errlog=errlog or sys.stderr), mode=mode)
+    transport = stdio_client(params, errlog=errlog or sys.stderr)
+    return Client(transport, mode=mode, **options)
 
 
 def bridge_pids(socket_path: Path) -> list[int]:
@@ -375,12 +377,12 @@ class Bridges:
         self._logs: list[TextIO] = []
         self.log_paths: list[Path] = []
 
-    def client(self, mode: str) -> Client:
+    def client(self, mode: str, **options) -> Client:
         path = self._dir / f"bridge{len(self.log_paths)}.err"
         log = path.open("w")
         self._logs.append(log)
         self.log_paths.append(path)
-        return bridged_client(self.socket_path, mode, errlog=log)
+        return bridged_client(self.socket_path, mode, errlog=log, **options)
 
     def stderr(self, number: int) -> str:
         return self.log_paths[number].read_text(errors="replace")

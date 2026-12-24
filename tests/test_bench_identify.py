@@ -42,6 +42,7 @@ from tests.test_server import (
 from tests.test_setup_tools import (
     SUPPLY2,
     bench_edits,
+    cancel_from_inside,
     edit,
     edited,
     served,
@@ -296,6 +297,7 @@ REASONS = {
         ("not allowed", "2-1"),
         ("added", "2-1"),
         ("frozen", "2-1"),
+        ("cancelled", "2-1"),
     ],
 )
 async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
@@ -319,6 +321,8 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
             return None
         if when == "frozen":
             return app._freeze(OSError("the folder didn't sync"))
+        if when == "cancelled":
+            return cancel_from_inside(scope)
         bus.remove(0, "2-1")
         bus.plug(0, port, other, serial="A2", devnum=6)
 
@@ -330,9 +334,11 @@ async def test_a_device_in_its_place_gets_nothing(when, port, tmp_path, bus):
         else:
             bus.as_it_opens = meanwhile
         named = {"devices": [{"usb_path": "2-1", "devnum": 5}]}
-        result = edited(await client.call_tool("bench_identify", named))
-        assert result["devices"][0]["outcome"] == "not_asked"
-        assert REASONS[when] in result["devices"][0]["reason"]
+        with anyio.CancelScope() as scope:
+            result = edited(await client.call_tool("bench_identify", named))
+            assert result["devices"][0]["outcome"] == "not_asked"
+            assert REASONS[when] in result["devices"][0]["reason"]
+        await wait_for(lambda: not app.calls["bench_identify"])
         assert ours.received == other.received == []
         [answer] = await identify(client, port)
         if when in ("added", "frozen"):

@@ -34,6 +34,12 @@ serving every connection in both protocol eras.
   the user must not take "internal error" to mean nothing happened. The units named
   are only those the bench file has, each once, from the tool's targets (never the
   arguments' text); each unit's status tool is named only if the registry has it.
+- **When the tools may have changed.** They change only at a restart, so nothing is
+  ever published. With ``tool_list_notice`` (the daemon's switch) the server says that
+  it can: on 2026-07-28 it serves ``subscriptions/listen``, whose request stays open
+  until its connection ends, and Claude Code then listens again and lists the tools.
+  In the handshake era ``initialization_options`` says ``tools.listChanged``, and the
+  bridge sends the notice once it has reconnected.
 - **The session** comes from ``current_session``, which the connection layer sets
   for each connection (Task 21). Its token is never shown.
 - **The instructions** (``instructions_for``) are the instrument-neutral
@@ -61,7 +67,9 @@ from importlib.resources import files
 
 from mcp import MCPError
 from mcp.server.context import ServerRequestContext
-from mcp.server.lowlevel import Server
+from mcp.server.lowlevel import NotificationOptions, Server
+from mcp.server.models import InitializationOptions
+from mcp.server.subscriptions import InMemorySubscriptionBus, ListenHandler
 from mcp_types import (
     INVALID_PARAMS,
     CallToolRequestParams,
@@ -242,7 +250,16 @@ def check_instructions(units: Mapping[str, type[Driver]]) -> list[str]:
 current_session: ContextVar[SessionInfo] = ContextVar("current_session")
 
 
-def build_server(app: App) -> Server:
+def initialization_options(server: Server) -> InitializationOptions:
+    """What the server tells a client of the handshake era: that its tool list can
+    change, if it serves ``subscriptions/listen`` to the others."""
+    tells = server.get_request_handler("subscriptions/listen") is not None
+    return server.create_initialization_options(
+        NotificationOptions(tools_changed=tells)
+    )
+
+
+def build_server(app: App, *, tool_list_notice: bool = False) -> Server:
     """The MCP server over ``app``. See the module docstring."""
 
     async def list_prompts(
@@ -375,6 +392,10 @@ def build_server(app: App) -> Server:
         on_get_prompt=get_prompt,
         on_list_tools=list_tools,
         on_call_tool=call_tool,
+        # Never its close(): that ends a stream with a result, not the connection.
+        on_subscriptions_listen=(
+            ListenHandler(InMemorySubscriptionBus()) if tool_list_notice else None
+        ),
     )
 
 

@@ -63,6 +63,7 @@ from beamfind.bridge import is_turn_off
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
+    BAUD_RATES,
     IDN_FIELD,
     OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
@@ -744,6 +745,11 @@ class Driver:
       ``bench_scan`` hints at the family for a cable with their USB IDs.
     - ``line_framing``: a serial family's part of the line settings, which
       ``line_settings_for`` joins to the unit's; None for a USBTMC driver;
+    - ``menu_speeds``: for each of the driver's names, the baud rates in the menu of
+      the instruments it's for, in the order setup tries them on one approval
+      (``other_speeds``). The factory's comes first, and is set at 8N1. Setup sends the
+      clear byte at each, so the framing needs one, and prompts, and the transport is a
+      ``SerialTransport``. Left out, setup asks at one speed only.
     - ``wiring_keys``: the keys every unit's wiring table must have, exactly; None
       for any keys.
     - ``identity_sequence``: what the family sends to learn who an instrument is
@@ -799,6 +805,7 @@ class Driver:
     allow_usb_port: ClassVar[bool] = False
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
+    menu_speeds: ClassVar[Mapping[str, tuple[int, ...]]] = {}
     wiring_keys: ClassVar[frozenset[str] | None] = None
     identity_sequence: ClassVar[IdentitySequence | None] = None
     simulator: ClassVar[
@@ -1778,6 +1785,8 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
         sent = None if byte is None else _clear_name(byte)
         if sequence.opening != sent:
             problems.append(f"declare opening={sent!r}, what its line_framing sends")
+        if cls.menu_speeds and (byte is None or not cls.line_framing.prompts):
+            problems.append("give menu_speeds only with a clear_byte and prompts")
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")
     if len(_first_defined(cls, "open_transport", "transport_to")) == 1:
@@ -2060,6 +2069,19 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "line_framing": (
         "None or a LineFraming",
         lambda v: v is None or isinstance(v, LineFraming),
+    ),
+    "menu_speeds": (
+        "a mapping from a driver's name to a tuple of different baud rates",
+        lambda v: (
+            isinstance(v, Mapping)
+            and all(
+                isinstance(speeds, tuple)
+                and speeds
+                and set(speeds) <= set(BAUD_RATES)
+                and len(set(speeds)) == len(speeds)
+                for speeds in v.values()
+            )
+        ),
     ),
     "identity_sequence": (
         (

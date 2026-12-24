@@ -36,8 +36,10 @@ import anyio
 import pytest
 import test_server as srv
 from conftest import LIMITS_2220, WIRING_2220
+from hello_fixture import bye_line, hello_line
 from mcp import Client
 from test_bench_tools import quarantine
+from test_connection import new_token, ok, raw, request
 from test_server import RESTARTING, settle, sim_on, text, wait_for
 
 from beamfind import __version__, daemon
@@ -1150,6 +1152,60 @@ async def test_a_call_in_flight_at_the_stop_gets_its_reply(
         await served.done.wait()
     assert served.code == 0
     assert not results["status"].is_error, text(results["status"])
+
+
+async def test_an_open_listen_request_holds_nothing_up(
+    bench_app, short_socket_path, monkeypatch
+):
+    """A listen request never ends by itself. With one open the bench is still idle,
+    a goodbye ends its connection and leaves no grant, bench_safe runs in the drain,
+    and the stop doesn't wait."""
+    monkeypatch.setenv(daemon.TOOL_LIST_NOTICE_ENV, "1")
+    app, era = bench_app, "2026-07-28"
+    kinds = {"notifications": {"toolsListChanged": True}}
+    draining, stop = anyio.Event(), app.stop
+
+    async def held_stop(drain_s: float) -> bool:
+        app.draining = True
+        await draining.wait()
+        return await stop(drain_s)
+
+    @asynccontextmanager
+    async def listening(token: str):
+        first = hello_line(token, "bridge")
+        async with raw(short_socket_path, first=first, initialize=False) as r:
+            await r.send(request("listen", "subscriptions/listen", kinds, era))
+            acknowledged = json.loads(await r.line())
+            assert acknowledged["method"].endswith("/acknowledged"), acknowledged
+            yield r
+
+    async def ended(r) -> None:
+        with anyio.fail_after(daemon.REPLY_S / 2):  # a call in flight gets REPLY_S
+            while await r.line() is not None:
+                pass
+
+    async with serving(app, short_socket_path) as served:
+        await settle(app)
+        token = new_token()
+        async with listening(token) as r:
+            assert await control(short_socket_path, "idle") == {"idle": True}
+            await ok(r.call("bench_arm", ARM, era))
+            assert app.arming.active(token) is not None
+            await r.send(bye_line(token))
+            await ended(r)
+            assert app.arming.active(token) is None
+        async with listening(new_token()) as r:
+            monkeypatch.setattr(app, "stop", held_stop)
+            served.stop.set()
+            await wait_for(lambda: app.draining)
+            try:
+                stopped = await ok(r.call("bench_safe", era=era))
+                assert stopped["structuredContent"]["all_off"] is True
+            finally:
+                draining.set()
+            await ended(r)
+        await served.done.wait()
+    assert served.code == 0
 
 
 async def test_an_item_that_couldnt_be_checked_isnt_called_journaled(

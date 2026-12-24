@@ -20,9 +20,12 @@ from pathlib import Path
 import anyio
 import pytest
 from mcp import Client, MCPError
-from mcp_types import CallToolResult
+from mcp.client.subscriptions import SubscriptionLost
+from mcp_types import CallToolResult, ToolListChangedNotification
 
 from beamfind.bridge import RESTARTED_CALL
+from beamfind.daemon import TOOL_LIST_NOTICE_ENV
+from beamfind.registry import REQUIRES_USER_INTERACTION
 from tests.conftest import LIMITS_2220, WIRING_2220
 
 from .conftest import (
@@ -430,12 +433,13 @@ def _spawn_activated(
 def activated(
     tmp_path, short_socket_path
 ) -> Iterator[Callable[..., Awaitable[Daemon]]]:
-    """``await activated(state_dir, sim_dir, keep_bench=False)`` starts ``python -m
-    beamfind.daemon --simulate --sim-state <sim_dir> --config <bench file>`` as
-    systemd's socket does: one listening socket at ``short_socket_path``, which this
-    fixture holds open for the whole test as systemd does, passed at fd 3 to each
-    daemon. ``keep_bench`` starts on the bench file as the last daemon left it. It
-    returns once the daemon answers. Every daemon still running at the end is
+    """``await activated(state_dir, sim_dir, keep_bench=False, notice=False)`` starts
+    ``python -m beamfind.daemon --simulate --sim-state <sim_dir> --config <bench
+    file>`` as systemd's socket does: one listening socket at ``short_socket_path``,
+    which this fixture holds open for the whole test as systemd does, passed at fd 3 to
+    each daemon. ``keep_bench`` starts on the bench file as the last daemon left it, and
+    ``notice`` with ``BEAMFIND_TOOL_LIST_NOTICE=1``. It returns once the daemon answers.
+    Every daemon still running at the end is
     stopped and reaped; one that needed SIGKILL or didn't exit 0 fails the test."""
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     listener.bind(str(short_socket_path))
@@ -445,7 +449,9 @@ def activated(
     home.mkdir(exist_ok=True)
     folder = tmp_path / "config"
 
-    async def start(state_dir, sim_dir, *, keep_bench: bool = False) -> Daemon:
+    async def start(
+        state_dir, sim_dir, *, keep_bench: bool = False, notice: bool = False
+    ) -> Daemon:
         config = folder / "bench.toml"
         if not keep_bench:
             config = write_bench(folder, state_dir)
@@ -455,6 +461,8 @@ def activated(
             if not key.startswith(("LISTEN_", "BEAMFIND_"))
         }
         environment["HOME"] = str(home)
+        if notice:
+            environment[TOOL_LIST_NOTICE_ENV] = "1"
         fd = listener.fileno()
         command = [
             "/bin/sh",
@@ -557,3 +565,57 @@ async def test_an_edit_restarts_by_itself_with_another_session_connected(
             after = await status(other)
             assert [unit["name"] for unit in after["units"]] == ["supply", "supply2"]
         assert AGAIN in bridges.stderr(1)
+
+
+@pytest.mark.parametrize("notice", [True, False])
+@pytest.mark.parametrize("mode", MODES)
+async def test_an_open_session_hears_once_that_the_tools_may_have_changed(
+    mode, notice, activated, tmp_path, bridges: Bridges
+):
+    """After an edit's restart, another session gets one reason to list the tools
+    again, and the list has supply2's. In the handshake era that is one notice; on
+    2026-07-28 its listen request ends, and it listens again. Without the switch
+    there is none, and nothing says listChanged."""
+    state, sim_dir = tmp_path / "state", tmp_path / "sim"
+    notices = []
+
+    async def heard(message) -> None:
+        if isinstance(message, ToolListChangedNotification):
+            notices.append(message)
+
+    with anyio.fail_after(TEST_S):
+        first = await activated(state, sim_dir, notice=notice)
+        async with (
+            bridges.client(mode) as client,
+            bridges.client(mode, message_handler=heard) as other,
+        ):
+            says = other.server_capabilities
+            modern = mode == "auto"
+            assert bool(says.tools.list_changed) is notice
+            assert bool(says.prompts.list_changed) is (notice and modern)
+            await settled(other, read, "the supply read after start-up")
+            assert notices == []
+
+            async def edit_and_restart() -> None:
+                edit = ADD_SUPPLY2 | {"restart": True}
+                assert (await ok(client, "bench_file_edit", edit))["restarting"]
+                assert await first.exited() == 0, first.stderr()
+                await activated(state, sim_dir, keep_bench=True, notice=notice)
+
+            if notice and modern:
+                async with other.listen(tools_list_changed=True) as listening:
+                    await edit_and_restart()
+                    with pytest.raises(SubscriptionLost):
+                        await anext(listening)
+                async with other.listen(tools_list_changed=True):
+                    await status(other)
+            else:
+                if modern:
+                    with pytest.raises(MCPError, match="Method not found"):
+                        async with other.listen(tools_list_changed=True):
+                            pass
+                await edit_and_restart()
+                await status(other)
+            assert len(notices) == (1 if notice and not modern else 0)
+            tools = {tool.name: tool for tool in (await other.list_tools()).tools}
+            assert tools["supply2_output_on"].meta[REQUIRES_USER_INTERACTION] is True

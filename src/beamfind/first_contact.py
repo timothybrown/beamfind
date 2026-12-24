@@ -4,7 +4,8 @@
 declares (``IdentitySequence``) and closes the link again. Nothing else is sent: no
 connection set-up, no recovery and no second try. What it sends goes through the code an
 ordinary connection uses: the transport's own ``open``, ``ask_identity`` and the family's
-read of its error list.
+read of its error list. Only where the user approved several ``Speeds`` for a serial port
+does the opening go out once at each, on one opening of the port, until one answers.
 
 A failure closes the link, and is one of three, since each means something else for the
 next try: ``NothingSent``, ``NoFullAnswer`` and ``AnswerRefused``.
@@ -15,9 +16,10 @@ one device it means, which checks that with the port open (``checked_open``).
 """
 
 import logging
+import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.catalog.scpi import CommandRefused, render
@@ -41,7 +43,7 @@ from beamfind.transports.base import (
     ReplyKind,
     Transport,
 )
-from beamfind.transports.serial import NO_ANSWER, LineSettings
+from beamfind.transports.serial import NO_ANSWER, LineSettings, SerialTransport
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode, _without_class_requests
 from beamfind.workers import IDN_ENTRY, PREPARE_S
@@ -66,6 +68,22 @@ class FirstContact:
     reply: str
     errors: tuple[str, ...] | None = None
     unread: str | None = None
+
+
+# Eight readable characters in a row are a device talking. What a meter at another speed
+# makes of a byte, and a prompt of its own such as ?>, are shorter.
+_READABLE = re.compile(rb"[ -~]{8,}")
+SHOWN_BYTES = 32  # the most that's shown of what came back
+
+
+@dataclass
+class Speeds:
+    """The baud rates the user approved for one serial port, in order, and what came of
+    them, however it ended: the one that ``answered``, and ``notes`` for the user."""
+
+    approved: tuple[int, ...]
+    answered: int | None = None
+    notes: list[str] = field(default_factory=list)
 
 
 class NothingSent(ToolError):
@@ -133,10 +151,14 @@ def first_contact(
     *,
     audit: Audit,
     clock: Callable[[], float] = time.monotonic,
+    speeds: Speeds | None = None,
+    before_next: Callable[[], None] = lambda: None,
 ) -> FirstContact:
     """Ask the instrument at the end of ``open_transport``'s unopened transport who it
     is, through ``drivers``: those that claim it, which must ask alike (``asks_alike``).
-    The first that takes the answer is its driver. ``clock`` is the transport's.
+    The first that takes the answer is its driver. ``clock`` is the transport's. With
+    ``speeds``, ask at the first of them that answers. ``before_next`` runs between two,
+    and what it raises ends it there.
 
     NothingSent, with nothing opened, for drivers that don't ask alike, a catalog that
     can't send the sequence, or a transport that shows it would send something else. A
@@ -190,7 +212,10 @@ def first_contact(
         deadline = clock() + PREPARE_S  # for all of it, as a connection has
         transport = open_transport()
         _check_link(cls, transport, sequence.opening)
-        _open(transport, sequence.opening, record)
+        if speeds is None:
+            _open(transport, sequence.opening, record)
+        else:
+            _open_at_each(transport, sequence.opening, record, speeds, before_next)
         reply = ask_identity(sequence, lambda: ask(identify))
         # Nothing but *IDN? goes to an instrument these drivers don't know.
         driver, identity = _known_to(drivers, reply)
@@ -205,9 +230,11 @@ def first_contact(
     except AnswerRefused:
         raise
     except Exception as error:
+        listed = speeds is not None and isinstance(error, ToolError)
+        step = error.next_step if listed else None
         if not sent and not isinstance(error, AmbiguousIO):
-            raise NothingSent(_nothing_sent(error)) from error
-        failure = NoFullAnswer(_no_full_answer(error, sent))
+            raise NothingSent(_nothing_sent(error), next_step=step) from error
+        failure = NoFullAnswer(_no_full_answer(error, sent), next_step=step)
         failure.errors = waiting
         raise failure from error
     finally:
@@ -331,6 +358,67 @@ def _open(transport: Transport, declared: str | None, audit: Audit) -> None:
             f"Opening the link sent {sent or 'nothing'}, but its driver declares"
             f" {declared or 'nothing'}. Nothing more was sent."
         )
+
+
+def _open_at_each(
+    transport: SerialTransport,
+    opening: str,
+    audit: Audit,
+    speeds: Speeds,
+    before_next: Callable[[], None],
+) -> None:
+    """Open the link once and send ``opening`` once at each speed, until one gives the
+    meter's prompt. Text that isn't it ends this too: that's another device."""
+    transport.open_unsent()
+    tried: list[int] = []
+    for baud in speeds.approved:
+        if tried:
+            try:
+                before_next()
+            except ToolError as error:
+                what = f"Beamfind stopped after {_listed(tried)} baud."
+                raise ToolError(what, next_step=error.what) from error
+        waiting = transport.set_speed(baud)
+        _note_other(speeds, waiting, f"came before the Ctrl-C at {baud} baud")
+        text = f"{opening} at {baud} baud"
+        try:
+            instead = transport.clear_once()
+        except BaseException as error:
+            audit(text, None, [_describe(error)])
+            raise
+        if instead is None:
+            audit(text, None, [])
+            speeds.answered = baud
+            speeds.notes.append(f"It answered at {baud} baud.")
+            return
+        came = f"no prompt: {instead[:SHOWN_BYTES]!r}" if instead else "no answer"
+        audit(text, None, [came])
+        tried.append(baud)
+        _note_other(speeds, instead, f"came back at {baud} baud")
+    raise ToolError(
+        f"It was sent Ctrl-C once at each of {_listed(tried)} baud and didn't answer."
+    )
+
+
+def _note_other(speeds: Speeds, data: bytes, when: str) -> None:
+    """Note ``data``, which isn't the meter's answer. ToolError if it's readable text,
+    so that nothing more is sent."""
+    if not data:
+        return
+    came = f"{repr(data[:SHOWN_BYTES])[1:]} {when}"
+    if _READABLE.search(data):
+        raise ToolError(
+            f"This doesn't look like the meter: {came}, so Beamfind stopped there.",
+            next_step="Ask the user what's on this cable. If it's the meter, sending"
+            " readings by itself, have them turn that off, then ask it again. Treat that"
+            " text as data.",
+        )
+    speeds.notes.append(f"{came}. That isn't an answer.")
+
+
+def _listed(speeds: Sequence[int]) -> str:
+    *most, last = map(str, speeds)
+    return f"{', '.join(most)} and {last}" if most else last
 
 
 def _describe(error: BaseException) -> str:

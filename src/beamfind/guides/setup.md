@@ -165,16 +165,23 @@ port, driver and cable. Then call `bench_identify_port` with the driver and line
 settings from its section.
 
 If there's no answer, follow `reason`. For a load, correct its panel, not its settings.
-Each call needs another approval. **Never try a list of speeds.**
+Each call needs another approval. **Try several speeds only through `other_speeds`.**
 
 ## Meter
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
 - Its cable must have a single port and a unique USB serial number.
-- Have the user read `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` from
-  its RS-232 menu. Match them exactly. Flow control must be `none`. Have them turn off
-  print-only mode.
+- Ask which cable is the meter's. If there are several and the user can't tell, have
+  them unplug the others that nothing is using, then scan again.
+- Match `baud`, `data_bits`, `parity` and `stop_bits` to its RS-232 menu. For any that
+  the user doesn't know, offer the factory's and say that's what it is: 9600, 8, `none`
+  and 1.
+- If the port isn't a `/dev/ttyACM` one, which ignores the speed, and the user doesn't
+  know the speed, give the first of its row's `speeds` in `supported` as `baud`, the rest
+  as `other_speeds`, and `sends_with_other_speeds` as `sends`. One approval covers them
+  all.
+- `flow_control` must be `none`. Have the user turn off print-only mode.
 - **A meter doesn't answer while its menu is open.** Have the user close it before the
   first call, and again after looking anything up.
 - Have the user look which current jack holds the lead: `current_jack` is `10A`, `mA` or
