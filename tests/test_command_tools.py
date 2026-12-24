@@ -1153,6 +1153,8 @@ async def test_parse_errors_are_clear_tool_errors(app):
         ("VOLT 1e1", "isn't a plain decimal number"),
         ("VOLT 61", "above the maximum"),
         ("APPL CH1,5", "takes 3 arguments"),
+        # Only the server sends it, so what does its job is named here too.
+        ("OUTP ALL,OFF", "not 2. No direct command sends it anyway: use supply_output"),
         ("VOLT 5\r\nOUTP ON", "printable ASCII"),
         ("", "empty"),
         ("INST:COMB?", "not catalogued yet"),  # the short form that once wedged it

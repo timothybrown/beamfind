@@ -290,8 +290,13 @@ def _rendered(parsed: ParsedCommand) -> str | None:
 def _refused_text(e: CommandRefused, unit: str) -> str:
     """A parser's or render's refusal as the unit's tools show it: the catalog's own
     reason with the unit's name (``for_unit``), anything else as it is, since it may
-    echo what was typed (Task 13b's fix round 3)."""
-    return for_unit(e.reason, unit) if e.catalog else e.reason
+    echo what was typed (Task 13b's fix round 3). With the arguments of an internal
+    form refused, that form's reason follows, so that whoever types ``OUTP OFF``
+    reads how to turn an output off."""
+    reason = for_unit(e.reason, unit) if e.catalog else e.reason
+    if e.internal is None:
+        return reason
+    return f"{reason}. No direct command sends it anyway: {for_unit(e.internal, unit)}"
 
 
 def _prepared(
