@@ -2779,7 +2779,7 @@ async def test_bench_status_fields(app, session):
             ),
         )
         mark = len(sim.received)
-        result = await c.call_tool("bench_status")
+        result = await c.call_tool("bench_status", {"details": True})
         assert sim.received[mark:] == []  # cached state only
         safe = await c.call_tool("bench_safe")
         check_stop(sim, safe, "bench_safe")
@@ -2818,13 +2818,18 @@ async def test_bench_status_fields(app, session):
     assert status["journal_diagnostics"] == []
 
 
-async def test_bench_status_keeps_only_the_last_ten_operations(app, session):
+async def test_bench_status_shows_the_newest_operations(app, session):
+    """By default the newest three, any of the last ten that may have gone wrong, and
+    the session's own newest, however old: a caller that lost its answer looks here
+    for what its call did."""
     journal = app.journal
+    ended = {1: "failed", 3: "failed", 5: "unknown"}
+    other = new_session()
     for n in range(12):
         op_id = journal.new_op_id()
         journal.intent(
             op_id,
-            session=session.token,
+            session=(session if n == 0 else other).token,
             label=f"op {n}",
             unit="supply",
             generation=1,
@@ -2835,11 +2840,16 @@ async def test_bench_status_keeps_only_the_last_ten_operations(app, session):
             values={"CH1": {"volts": 1.0, "amps": 0.1}},
             detail={},
         )
-        journal.outcome(op_id, "done", {})
+        journal.outcome(op_id, ended.get(n, "done"), {})
     async with Client(server=build_server(app), mode="legacy") as c:
-        status = await c.call_tool("bench_status")
-    labels = [op["label"] for op in status.structured_content["recent_operations"]]
-    assert labels == [f"op {n}" for n in range(2, 12)]
+        for arguments, shown in (
+            ({}, [0, 3, 5, 9, 10, 11]),
+            ({"details": True}, range(2, 12)),
+        ):
+            status = await c.call_tool("bench_status", arguments)
+            operations = status.structured_content["recent_operations"]
+            assert [op["label"] for op in operations] == [f"op {n}" for n in shown]
+            assert ("last_approvals" in status.structured_content) is bool(arguments)
 
 
 async def test_last_approvals_keys_an_unrecorded_tool_apart(app, session):
@@ -2870,7 +2880,7 @@ async def test_last_approvals_keys_an_unrecorded_tool_apart(app, session):
             **({} if tool is None else {"tool": tool}),
         )
     async with Client(server=build_server(app), mode="legacy") as c:
-        status = await c.call_tool("bench_status")
+        status = await c.call_tool("bench_status", {"details": True})
     approvals = status.structured_content["last_approvals"]
     assert {tool: op["op_id"] for tool, op in approvals.items()} == {
         "tool not recorded": ids["old"],
