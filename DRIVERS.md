@@ -375,9 +375,12 @@ Keep tests of literal replies, the transport and the model rows in the family's 
 
 ### Share what the output classes share
 
-The generator and load classes use three shared modules. Use them for a new class whose outputs
-need a timer, live changes or limits.
+The generator and load classes use four shared modules. Use them for a new class with outputs.
 
+- **`src/beamfind/output/readings.py`** keeps what each output last read, on the instrument's
+  `UnitState`. Pass `store` the fresh readings after every read, with `whole=True` if one that isn't
+  among them is no longer known. `not_off` and `not_idle` answer the checks before a removal and a
+  restart. The class adds its own words, and says who turned an output on.
 - **`src/beamfind/service_timer.py`** turns an output off at a deadline, retries until it reads off
   and restores pending timers after a restart. Return `TimerHooks` from `service_timer()`, with
   `new_book` and `turn_off`. Plan the timer before the commit, put `plan.detail()` in the intent,
