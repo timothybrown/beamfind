@@ -131,8 +131,9 @@ class Confirmed(Acme):
     identity_sequence = IdentitySequence()
 
 
-def write_catalog(folder):
-    """The AFG2021's catalog with Acme's pages, and its index, in ``folder``."""
+def write_catalog(folder, recorded):
+    """The AFG2021's catalog with Acme's pages, and its index, in ``folder``. If
+    ``recorded``, each query cited has its bench record too, as once it's confirmed."""
     source = TekAFGFamily.catalog_path()
     catalog = json.loads(source.read_text())
     form = {"effect": "PASSIVE", "reply": "block", "verified_on_bench": "an AFG2021"}
@@ -158,8 +159,8 @@ def write_catalog(folder):
             entry["infixes"] = {"x": [1, 2]}
         infixes = entry.get("infixes", {})
         ends = [sorted(set(ends)) for ends in infixes.values()]
-        if entry["id"] in ("common.idn", "common.stb"):  # the manual alone has them
-            del entry["query"]["verified_on_bench"]
+        if not recorded and entry["id"] in ("common.idn", "common.stb"):
+            del entry["query"]["verified_on_bench"]  # the manual alone has them
         for kind in ("set", "query"):
             if not (form := entry.get(kind)):
                 continue
@@ -171,6 +172,9 @@ def write_catalog(folder):
                 pages[text] = PAGE
             cited = NOT_CITED.get((entry["id"], kind), {"acme": pages})
             form["manual_by_profile"] = cited
+            if recorded and kind == "query" and "acme" in cited:
+                del form["verified_on_bench"]
+                form["verified_by_profile"] = {"acme": dict.fromkeys(pages, "a report")}
     path = folder / "acme.json"
     path.write_text(json.dumps(catalog))
     index = TekAFGFamily.index_path().read_text()
@@ -178,10 +182,12 @@ def write_catalog(folder):
     return path
 
 
-def use_acme(tmp_path, monkeypatch, cls):
+def use_acme(tmp_path, monkeypatch, cls, recorded=None):
     """Load ``cls`` beside the drivers that Beamfind has."""
     tmp_path.mkdir(exist_ok=True)
-    catalog = write_catalog(tmp_path)
+    if recorded is None:
+        recorded = bool(cls.models[0].bench_checked)
+    catalog = write_catalog(tmp_path, recorded)
     monkeypatch.setattr(Acme, "catalog_path", classmethod(lambda cls: catalog))
     drivers = load_drivers(None) | {"acme": cls}
     for module in (app_module, setup_tools):
@@ -189,10 +195,10 @@ def use_acme(tmp_path, monkeypatch, cls):
 
 
 @asynccontextmanager
-async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True):
+async def acme_bench(tmp_path, monkeypatch, *, cls=Acme, line=True, recorded=None):
     """The service with one Acme in its bench file, simulated, and a client. ``line`` is
     whether its entry says that the user accepts the manual's commands."""
-    use_acme(tmp_path, monkeypatch, cls)
+    use_acme(tmp_path, monkeypatch, cls, recorded)
     clock = FakeClock()
     sim = SimAcme(clock=clock.monotonic, firmware=FIRMWARE)
     sim.errors.clear()  # it's been on a while

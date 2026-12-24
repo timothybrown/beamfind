@@ -14,7 +14,8 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
-from dataclasses import replace
+from dataclasses import asdict, make_dataclass, replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2231,6 +2232,11 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         "menu_speeds": {"bad": (9600, 4800)},
     }
     manual = {"models": (replace(PSU_ROW, from_manual=True),)}
+    psu = make_dataclass("Row", [("profile", str)], bases=(ModelRow,), frozen=True)
+    psu = partial(psu, **asdict(PSU_ROW) | {"profile": "a"})
+    shared = manual | {
+        "models": (psu(from_manual=True), psu(idn_model="b", bench_checked=frozenset()))
+    }
     resets = {"quarantine_exit": "reenumeration", "reauthorize_on_quarantine": True}
     for cls, sequence, others, wanted in (
         (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
@@ -2242,6 +2248,7 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         (Psu, IdentitySequence(opening="a reset"), manual, r"IdentitySequence\(\)"),
         (Psu, IdentitySequence(), manual | {"no_class_requests": "x"}, "a profile"),
         (Psu, IdentitySequence(), manual, "declare no_class_requests"),
+        (Psu, IdentitySequence(), shared, "another profile than a"),
         (Psu, IdentitySequence(), manual | resets, "reauthorize_on_quarantine False"),
         (Framed, IdentitySequence(), manual, "implement idle_read"),
     ):

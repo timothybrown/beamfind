@@ -314,6 +314,10 @@ def test_raw_form_shape():
         (raw_entry(drop=("internal",)), "a raw form must be internal"),
         (raw_entry(reply="binary"), "a raw form answers nothing"),
         (raw_entry(reply="prompt"), "a raw form answers nothing"),
+        (
+            raw_entry(manual_by_profile={"a": {"SETUP:RESTORE": "PG p. 9"}}),
+            "a raw form can't cite a manual",
+        ),
         # A query needs a reply kind, and a raw form answers nothing.
         (raw_entry(kind="query"), "a raw form answers nothing"),
         (raw_entry(kind="query", reply="none"), "the query needs a reply kind"),

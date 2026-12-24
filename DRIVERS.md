@@ -469,7 +469,9 @@ confirmed models beside it. For the driver they mean this:
 
 **To confirm a model,** a person reads a bench report that covers every form the driver sends on that
 profile. Copy those texts into `verified_by_profile`, then add the firmware to `bench_checked`. From then
-on a query needs its bench record: a page in the manual doesn't count any more.
+on a query needs its bench record: a page in the manual doesn't count any more. So the service doesn't
+start with a query that's cited for a confirmed model's profile and has no record there. It says which.
+Nor does it start if a model that isn't from its manual has the same profile, or if a raw form is cited.
 
 ### Find a serial instrument
 

@@ -375,6 +375,10 @@ class Form(_Model):
                 "a raw form takes exactly one argument, required:"
                 f' {{"name": "{RAW_ARGUMENT}", "type": "string", "max_len": N}}'
             )
+        if self.manual_by_profile:
+            raise ValueError(
+                "a raw form can't cite a manual: its text can hold any command"
+            )
         return self
 
     @model_validator(mode="after")
@@ -420,9 +424,7 @@ class Form(_Model):
 
     def cited_as(self, text: str) -> str:
         """What a citation calls ``text``, a rendering of this form: a query's exact
-        text, or a set's without its arguments. A raw form goes by its wire."""
-        if self.raw:
-            return self.wire
+        text, or a set's without its arguments."""
         return text if self.wire.endswith("?") else text.split(" ", 1)[0]
 
     def _join(self, entry: Entry) -> None:

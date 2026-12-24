@@ -4,6 +4,7 @@ confirmed them at their bench. ``tests.from_manual`` has the instrument."""
 import pytest
 
 from beamfind.catalog.scpi import parse
+from beamfind.config import ConfigError
 from beamfind.daemon import idle_answer
 from beamfind.workers import Authority, Refused
 from tests.from_manual import FIRMWARE, PAGE, Acme, Confirmed, acme_bench, use_acme
@@ -19,7 +20,6 @@ OFF = ["OUTPut1 OFF", "OUTPut2 OFF"]
 OUTPUTS = ["OUTPut1?", "OUTPut2?"]
 ERRORS = "SYSTem:ERRor?"
 LIMITS = {ch: {"high": 0.5, "low": -0.5, "load": "high_z"} for ch in ("CH1", "CH2")}
-STB = {"instrument": "acme", "command": "*STB?"}  # the manual alone has it
 WIDER = {ch: {"high": 2.0, "low": -2.0, "load": "high_z"} for ch in ("CH1", "CH2")}
 
 
@@ -426,13 +426,15 @@ async def test_its_notice_stands_until_somebody_confirms_it(
         b.sim.gone = False
         for shown in before + await notices(b):
             assert said in shown and (way in shown) is not line, shown
-        assert (await b.call("command_query", **STB)).is_error is not line
+    # Then a page doesn't count any more, so each query needs its record.
+    with pytest.raises(ConfigError, match=r"a bench record for .*OUTPut2\?"):
+        async with acme_bench(
+            tmp_path / "early", monkeypatch, cls=Confirmed, recorded=False
+        ):
+            pass
     async with acme_bench(tmp_path, monkeypatch, cls=Confirmed, line=line) as b:
         for shown in await notices(b):
             assert said not in shown and "Not yet checked" not in shown
-        # Only the bench counts now, and a page in the manual doesn't.
-        refused = await b.call("command_query", **STB)
-        assert "*STB? isn't verified on the bench" in text(refused)
         await new_firmware(b, "power cycle")
         for shown in await notices(b):
             assert said in shown and (way in shown) is not line

@@ -1846,10 +1846,17 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
     problems = []
     if declared_sequence(cls) != IdentitySequence():
         problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
+    others = {getattr(row, "profile", None) for row in cls.models if row not in rows}
     for row in rows:
-        if not PROFILE_NAME.fullmatch(str(getattr(row, "profile", ""))):
+        profile = getattr(row, "profile", "")
+        if not PROFILE_NAME.fullmatch(str(profile)):
             problems.append(
                 f"give {row.idn_model} a profile, by which the catalog cites the manual"
+            )
+        elif profile in others:  # whose records would count for this one
+            problems.append(
+                f"give {row.idn_model} another profile than {profile}, which a model"
+                " that isn't from its manual has"
             )
     if cls.transport_kind == "usbtmc" and cls.no_class_requests is None:
         problems.append("declare no_class_requests, and say why")

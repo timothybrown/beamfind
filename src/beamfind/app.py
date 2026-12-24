@@ -163,7 +163,7 @@ from beamfind.arming import Arming, LevelRange, outside_limits
 from beamfind.bench_tools import bench_tool_specs
 from beamfind.benchfile import BenchFile, Candidate, RenamedButUnfinished, Written
 from beamfind.capture_tools import capture_tool_specs
-from beamfind.catalog.model import Catalog, load_catalog
+from beamfind.catalog.model import Catalog, is_request, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
@@ -418,6 +418,7 @@ class App:
                 catalog = load_catalog(cls.catalog_path())
                 _check_predicates(cls, catalog)
                 _check_framing(cls, catalog)
+                _check_manual(cls, catalog)
                 catalogs[cls] = catalog
             self.drivers[name] = driver
             self.catalogs[name] = catalog
@@ -1966,6 +1967,45 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
         raise ConfigError(
             f"{cls.catalog_path()}: the {cls.model} driver reaches its instrument over"
             f" {how}; these don't fit: {'; '.join(misfits)}"
+        )
+
+
+def _check_manual(cls: type[Driver], catalog: Catalog) -> None:
+    """The catalog of a model from its manual (``ModelRow.from_manual``) checks what
+    backs its queries. Once a firmware is confirmed, a page counts no more, so each query
+    cited needs its bench record, or a stop there would go out and read nothing after
+    it."""
+    rows = [row for row in cls.models if row.from_manual]
+    if not rows:
+        return
+    problems = []
+    if not catalog.queries_require_verification:
+        problems.append("set queries_require_verification")
+    forms = [
+        (kind, form)
+        for entry in catalog.entries
+        for kind in ("query", "set")
+        if (form := getattr(entry, kind)) is not None
+    ]
+    for row in rows:
+        profile = getattr(row, "profile", None)
+        missing = [
+            text
+            for kind, form in forms
+            if kind == "query" or is_request(kind, form)
+            for text in form.manual_by_profile.get(profile, {})
+            if catalog.backing(form, text, profile) != "bench"
+        ]
+        if row.bench_checked and missing:
+            problems.append(
+                f"give {row.idn_model}, which is confirmed on"
+                f" {', '.join(sorted(row.bench_checked))}, a bench record for"
+                f" {', '.join(missing)}"
+            )
+    if problems:
+        raise ConfigError(
+            f"{cls.catalog_path()}: the {cls.model} driver has a model from its manual,"
+            f" so {'; '.join(problems)}"
         )
 
 
