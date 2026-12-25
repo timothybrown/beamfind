@@ -32,6 +32,8 @@ CLASSES = {
     "GeneratorDriver": ("Generator", "signal limits, live changes"),
     "LoadDriver": ("Electronic load", "limits, timer, input"),
 }
+# Only what two kinds have in common, so its classes hang on the one above it.
+LEFT_OUT = ("ScopeDriver",)
 THEMES = {
     "light": {
         "page": "#FBFCFA", "box": "#FFFFFF", "class": "#EAF3EC", "root": "#15231C",
@@ -86,6 +88,8 @@ def tree(plans: list[dict[str, str]]) -> Node:
     """Each class under the nearest one above it that is an equipment class or a family."""
     families = {cls: family(cls) for cls in load_drivers(None).values()}
     known = {cls.__name__: cls for cls in _EQUIPMENT_CLASSES | {Driver}}
+    for name in LEFT_OUT:
+        del known[name]
     nodes = {name: Node(name, *_words(name)) for name in sorted(known, key=_order)} | {
         node.name: node for node in families.values()
     }

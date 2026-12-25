@@ -61,6 +61,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.journal import public_id
+from beamfind.scope.base import unchanged
 from beamfind.scope.capture import (
     COUNT_SETTLE_S,
     LEASE_ENDED,
@@ -94,7 +95,6 @@ from beamfind.scope.driver import (
     Unsupported,
     _whole,
     check_record_hooks,
-    unchanged,
 )
 from beamfind.scope.setups import (
     SetupReason,

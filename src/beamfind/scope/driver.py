@@ -1,8 +1,10 @@
 """What every scope is held to and what they share: ``DigitalScope`` (Design 6).
 
-    DigitalScope                  status, the screenshot, the frame of a change of
+    ScopeDriver                  the services, the frame of each sequence and the
+                                 lease's rules (``base``)
+    └─ DigitalScope              status, the screenshot, the frame of a change of
                                  settings, how a recording's channels are kept
-    └─ CountingScope             one whose acquisition counter shows that a record is
+       └─ CountingScope          one whose acquisition counter shows that a record is
                                  new: configure, capture, arm, fetch and saved setups
                                  (``counting``)
 
@@ -44,7 +46,8 @@ implements the hooks.
   (``attach``); until then ``services`` refuses, so nothing reaches the leases, the
   stimulus stamps or the background schedule without them. A scope whose attach
   failed takes no call but bench_safe's (``App.unattached``).
-- **Rules.** ``check_class`` holds the class's rules. ``DigitalScope`` is an
+- **Rules.** ``check_class`` holds the class's rules, beside ``ScopeDriver``'s.
+  ``DigitalScope`` is an
   equipment class, so ``check_driver`` runs them after a family's own.
 - **Sequences.** Every scope tool runs its sequence through ``sequence_call``
   (``in_sequence`` on the worker's thread), reading and writing alike: it starts
@@ -69,8 +72,7 @@ implements the hooks.
 import dataclasses
 import itertools
 import math
-import time
-from abc import ABCMeta, abstractmethod
+from abc import abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
@@ -80,13 +82,9 @@ from typing import Annotated, ClassVar, Literal, get_args
 import anyio
 from pydantic import Field, PrivateAttr, field_serializer
 
-from beamfind.catalog.model import Form
-from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
-    Driver,
-    DriverServices,
     ModelRow,
     ToolError,
     ToolInput,
@@ -99,6 +97,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.numbers import Sentinel
+from beamfind.scope.base import ArmPermit, ScopeDriver
 from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import ConfigureOut
 from beamfind.scope.types import (
@@ -130,22 +129,13 @@ from beamfind.scope.watch import ArmView
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.stores import StoreRefused
 from beamfind.transports.base import ContractViolation
-from beamfind.transports.open import kinds_of
-from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
-    TAKEN_BACK,
-    TREATED_AS_TAKEN_BACK,
     Health,
     SequenceContext,
 )
 
 PanelLock = Literal["locked", "unlocked", "unknown"]
 StopAfter = Literal["sequence", "runstop"]
-# Which call a sequence's writes belong to, for the arm guard in begin_write (Task
-# 22): scope_configure's cancel, the arm's own fetch, the screenshot and the
-# lease-end clean-up.
-ArmPermit = Literal["cancel", "fetch", "screenshot", "cleanup"]
-ARM_PERMITS: tuple[str, ...] = get_args(ArmPermit)
 # Builder's number: a sequence that reads the setup (SET?: 3.22 s on the bench,
 # its read deadline 15 s) and stores it, as a type may do before the first change.
 SETUP_SEQUENCE_S = 30.0
@@ -390,17 +380,9 @@ class ScopeCapabilities:
 
 # The class's own methods: its policy, which a family doesn't override.
 _CLASS_LAYER = (
-    "attach",
-    "services",
     "_poll_read",
     "poll_running",
     "poll_trigger_state",
-    "begin_write",
-    "before_write",
-    "arm_permit",
-    "_before_call",
-    "sequence_call",
-    "in_sequence",
     "snapshot",
     "_arm_view",
     "_saved_setup",
@@ -413,14 +395,6 @@ _CLASS_LAYER = (
 )
 
 
-def unchanged(ctx: SequenceContext) -> str:
-    """What a write's refusal says it changed: nothing, or, once a write of the
-    call's may have gone (``ctx.wrote``), nothing further."""
-    if ctx.wrote:
-        return "no further setting was changed; this call's earlier settings were sent"
-    return "no setting was changed"
-
-
 @dataclass(frozen=True)
 class TimedScreenImage(ScreenImage):
     """A screen image with the state and time read just before its request."""
@@ -431,59 +405,23 @@ class TimedScreenImage(ScreenImage):
 
 
 @equipment_class
-class DigitalScope(Driver, metaclass=ABCMeta):
+class DigitalScope(ScopeDriver):
     """The scope equipment class. See the module docstring."""
 
     capabilities: ClassVar[ScopeCapabilities]
     models: ClassVar[tuple[ScopeModelRow, ...]]
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
-    output_bearing = False
-    quarantine_exit = "reenumeration"
-    no_class_requests = (
-        "no USBTMC clear or status-byte read is sent to a scope (one sent while the"
-        " MSO2024B was busy hung its USB link until a power cycle)"
-    )
-
-    def __init__(
-        self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
-    ) -> None:
-        super().__init__(unit, sleep=sleep)
-        self._services: DriverServices | None = None
-        self._arm_permit: ArmPermit | None = None
 
     @classmethod
     def check_class(cls) -> None:
-        """The class's rules for a family (``Driver.check_class``): no outputs;
-        capabilities given; never a class control request; scope rows; each hook as the
-        class declares it; and the class's own methods left alone."""
+        """The class's rules for a family, beside ``ScopeDriver``'s: capabilities given;
+        scope rows; each hook as the class declares it; and the class's own methods left
+        alone."""
         name = cls.__qualname__
-        if cls.output_bearing is not False:
-            raise TypeError(
-                f"{name}.output_bearing must be False: a scope has no outputs, and"
-                " a scope's calls are refused, when they must be, only on an instrument"
-                " without outputs"
-            )
         capabilities = getattr(cls, "capabilities", None)
         if not isinstance(capabilities, ScopeCapabilities):
             raise TypeError(
                 f"{name}.capabilities must be a ScopeCapabilities, not {capabilities!r}"
-            )
-        if cls.stb_mode is not StbMode.NONE:
-            raise TypeError(
-                f"{name}.stb_mode must be StbMode.NONE: polling the status byte"
-                " (READ_STB) is a class control request, which the class never"
-                " sends a scope"
-            )
-        by_usb = "usbtmc" in kinds_of(cls)
-        if by_usb and cls.no_class_requests is None:
-            raise TypeError(
-                f"{name}.no_class_requests must stay as the class declares it, or say why"
-                " in other words: a clear can hang a scope's USB link until a power cycle"
-            )
-        if cls.reached_by and not by_usb and cls.quarantine_exit != "safe":
-            raise TypeError(
-                f'{name}.quarantine_exit must be "safe": no USB link leads to it that'
-                " Beamfind could reset"
             )
         rows = [row for row in cls.models if not isinstance(row, ScopeModelRow)]
         if rows:
@@ -499,27 +437,6 @@ class DigitalScope(Driver, metaclass=ABCMeta):
         check_hooks(cls, DigitalScope, _SCOPE_HOOKS)
 
     # The class's own methods
-
-    def attach(self, services: DriverServices) -> None:
-        """Keep the App's services (``Driver.attach``), once, with no I/O."""
-        if not isinstance(services, DriverServices):
-            raise TypeError(f"attach takes DriverServices, not {services!r}")
-        if self._services is not None:
-            raise RuntimeError(
-                f"{self.unit.name}'s driver has its services already: they are"
-                " attached once"
-            )
-        self._services = services
-
-    @property
-    def services(self) -> DriverServices:
-        """The App's services; refused until the App has attached them."""
-        if self._services is None:
-            raise RuntimeError(
-                f"{self.unit.name}'s driver has no services: the App hasn't attached"
-                " them (it does as it starts)"
-            )
-        return self._services
 
     def _poll_read[T](
         self, ctx: SequenceContext, read: Callable[[], T], what: str
@@ -561,141 +478,10 @@ class DigitalScope(Driver, metaclass=ABCMeta):
 
     # Sequences
 
-    @property
-    def arm_permit(self) -> ArmPermit | None:
-        """The running sequence's arm permit (``sequence_call``), for
-        ``begin_write``; None outside one, and in a sequence with none."""
-        return self._arm_permit
-
-    async def sequence_call[T](
-        self,
-        call: CallContext,
-        fn: Callable[[SequenceContext], T],
-        *,
-        label: str,
-        deadline_s: float,
-        writes: bool,
-        arm_permit: ArmPermit | None = None,
-        before_framing: Callable[[SequenceContext], None] | None = None,
-    ) -> T:
-        """Run ``fn`` as one sequence on the unit's worker, as every scope tool
-        does: ``in_sequence`` on the worker's thread, labelled ``<unit>_<label>``,
-        with the call's authority. ``writes`` claims the unit's lease as the
-        worker admits it and frames the body as a write sequence. An optional
-        ``before_framing`` checks the identified model without I/O."""
-        _check_permit(arm_permit)
-        worker = call.app.workers[self.unit.name]
-
-        def sequence(ctx: SequenceContext) -> T:
-            self._before_call(ctx)
-            if before_framing is not None:
-                # A local validation failure sends nothing, including error reads.
-                ctx.skip_error_collection()
-                before_framing(ctx)
-            return self.in_sequence(ctx, fn, writes=writes, arm_permit=arm_permit)
-
-        return await worker.submit(
-            sequence,
-            label=f"{self.unit.name}_{label}",
-            authority=call.authority,
-            writes=writes,
-            deadline_s=deadline_s,
-        )
-
-    def in_sequence[T](
-        self,
-        ctx: SequenceContext,
-        fn: Callable[[SequenceContext], T],
-        *,
-        writes: bool,
-        arm_permit: ArmPermit | None = None,
-    ) -> T:
-        """The sequence ``sequence_call`` runs, on the worker's thread: ``HEADer
-        OFF`` first, in ``ctx.framing()`` (no write, no lease; a family whose
-        replies carry no headers sends nothing), then ``fn``; when ``writes``,
-        both inside ``write_sequence``, whose ``begin_write`` comes before them and
-        sends nothing (it refuses a scope taken back before any I/O).
-        ``arm_permit`` stands on the driver until the sequence ends, however it
-        ends (one sequence runs on a unit at a time)."""
-        _check_permit(arm_permit)
-        if type(writes) is not bool:
-            raise TypeError(f"writes must be True or False, not {writes!r}")
-        self._arm_permit = arm_permit
-        try:
-            if writes:
-                # begin_write first: on a scope taken back it refuses before any
-                # I/O, HEADer OFF included.
-                with self.write_sequence(ctx):
-                    self._header_off(ctx)
-                    return fn(ctx)
-            self._header_off(ctx)
-            return fn(ctx)
-        finally:
-            self._arm_permit = None
-
     def _header_off(self, ctx: SequenceContext) -> None:
         if self.capabilities.header_mode == "off_command":
             with ctx.framing():
                 ctx.send("header", {"state": "OFF"})
-
-    def _before_call(self, ctx: SequenceContext) -> None:
-        """What a type has to say first in the next call's result, such as how a
-        recording that was waiting has ended. No I/O. The class has nothing."""
-
-    def begin_write(
-        self, ctx: SequenceContext, *, turning_off: bool = False
-    ) -> list[str]:
-        """A write sequence's start (``write_sequence``): on a unit taken back (the
-        user's, or treated as such since the lease file was set aside at start-up)
-        a write is refused before any I/O, until the user approves
-        ``bench_reclaim``. A scope has no remote mode to enter and nothing to turn
-        off, so it finds nothing otherwise."""
-        if not turning_off and ctx.remote_hold() == "taken_back":
-            raise self._taken_back(ctx)
-        return []
-
-    def before_write(self, ctx: SequenceContext, form: Form) -> None:
-        """Just before each write of the caller's goes out: none on a unit taken back,
-        a clean-up's included, and none once the call is known cancelled but a
-        clean-up's put-backs (``ctx.cleaning``)."""
-        self._check_held(ctx)
-        self._forget_readings(ctx)
-
-    def _forget_readings(self, ctx: SequenceContext) -> None:
-        # A direct command, a tool or a clean-up can change what bench_status
-        # shows. Drop the old readings before the send, even if it later times out.
-        ctx.unit.snapshot = None
-        ctx.unit.snapshot_at = None
-
-    def _taken_back(self, ctx: SequenceContext) -> ToolError:
-        """A write's refusal on a unit taken back: nothing further is changed
-        (``unchanged`` says whether the call's earlier settings went; a read's
-        framed HEADer OFF may have gone before it), and the
-        worker leaves the error queue unread. It gives the takeover's own reason
-        where it isn't the user's (``ctx.takeover_why``)."""
-        ctx.skip_error_collection()
-        unit = self.unit.name
-        why = ctx.takeover_why
-        if why is None:
-            what = f"{TAKEN_BACK}: {unit} is the user's, so {unchanged(ctx)}"
-        else:
-            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so {unchanged(ctx)}"
-        return ToolError(
-            what,
-            unit=unit,
-            next_step=(
-                f"writes to {unit} are refused until the user approves"
-                " bench_reclaim; its reads still work"
-            ),
-        )
-
-    def _check_held(self, ctx: SequenceContext) -> None:
-        """Recheck takeover and cancellation after a pre-write read.
-        A clean-up's put-backs still go on a cancelled call."""
-        if self.services.taken_back(self.unit.name):
-            raise self._taken_back(ctx)
-        if not ctx.cleaning:
-            ctx.check_cancelled()
 
     # Session
 
@@ -1230,14 +1016,6 @@ _SCOPE_HOOKS = frozenset(
         "scale_for_offset",
     }
 )
-
-
-def _check_permit(arm_permit: object) -> None:
-    if arm_permit is not None and arm_permit not in ARM_PERMITS:
-        raise ValueError(
-            f"an arm permit is one of {', '.join(map(repr, ARM_PERMITS))} or None,"
-            f" not {arm_permit!r}"
-        )
 
 
 class StatusArgs(ToolInput):

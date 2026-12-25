@@ -20,6 +20,7 @@ from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.numbers import Sentinel, parse_nr3
+from beamfind.scope.base import unchanged
 from beamfind.scope.configure import check_averages, check_models, check_offset
 from beamfind.scope.counting import CountingScope
 from beamfind.scope.driver import (
@@ -27,7 +28,6 @@ from beamfind.scope.driver import (
     ScopeModelRow,
     StopAfter,
     Unsupported,
-    unchanged,
 )
 from beamfind.scope.types import (
     AcquisitionChange,

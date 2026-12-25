@@ -64,13 +64,13 @@ from beamfind.instruments._tek_scope import (
     read_block,
 )
 from beamfind.instruments.base import IdentitySequence, ToolError
+from beamfind.scope.base import unchanged
 from beamfind.scope.configure import check_models
 from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeModelRow,
     ScopeStatus,
     TimedScreenImage,
-    unchanged,
 )
 from beamfind.scope.types import (
     PNG_SIGNATURE,
