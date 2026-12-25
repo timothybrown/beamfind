@@ -40,6 +40,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | Supply | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
 | Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
 | Meter | Tektronix DMM4020, Fluke 8808A and Fluke 45. From their manuals: Keysight 34461A, without current, and [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) behind a GPIB adapter that speaks VXI-11 | DMM4020, firmware 2.5 D2.0. HP 3456A: DC volts, through our own adapter. Nobody has tried the 34461A |
+| Counter | [HP 5335A](guide/counter.md) with Option 040, from its manual, behind a GPIB adapter that speaks VXI-11 | Nobody has tried it yet |
 | Generator | Tektronix AFG2021 and AFG3021B | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link. The AFG3021B's driver is from its manuals, and nobody has tried it |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
