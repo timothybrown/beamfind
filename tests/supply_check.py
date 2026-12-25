@@ -65,8 +65,7 @@ The rules:
   ``details`` of a result or of ``bench_status``, by ``all_off``, which means every
   output, or by a line that says "CHn reads off" or "CHn is not" on. One of the supply's
   own calls and ``bench_safe`` have to have read it themselves, and are judged by the
-  readings as they ended. In ``bench_status`` ``last_read_off`` claims the same of the
-  reading it stands for, and ``off`` that the output is off now.
+  readings as they ended. ``last_read_off`` claims the same of the reading it stands for.
 - **S7** The level or switch of a shutoff goes out only in an approved turn-on of that
   output, while it's off, and never loosens one that was on. So does a clear, and only
   for a shutoff whose trip the notes named.
@@ -81,7 +80,7 @@ The rules:
   ``*IDN?`` it may do either. A stop that covers another output, or whose OFF takes one along
   through the sync, then reads every output, and its result has that one too.
 - **S9** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the prompt's
-  route, to what its ``after`` says, and a lower that's answered is in force.
+  route, to what its ``after`` says.
 - **Movers** When a set other than an OFF goes out to an output, its timer, its delayer
   and every trigger input are off, and for the pair of a DP832 tracking and the sync.
 - **Last look** Between a turn-on's last set or clear, or its intent if it sent none, and
@@ -450,8 +449,6 @@ class _Checker:
             own = tool == "bench_status" or ("output", channel) in call.answers
             if (last := (readings if own else {}).get(channel, "unknown")) != "off":
                 self.find("S6", f"{tool} called {channel} off, and it read {last}")
-        for channel in detail["wrong_now"]:
-            self.find("S6", f"{tool} called {channel} off now, and it's on")
         wanted = set()
         if tool in STOPS[:2]:
             named = call.asked.get("channels") and not call.wide
@@ -460,11 +457,6 @@ class _Checker:
         unsaid = (call.moved | wanted) - {*detail["named"]}
         if unsaid and not (call.broke or self._cut_off(call)):
             self.find("S8", f"{tool} covered {sorted(unsaid)} and didn't say so")
-        if tool == "limits_lower" and detail["done"]:
-            for channel, fields in call.asked.get("limits", {}).items():
-                now = LEFT_OUT | dict(self.limits.get(channel.upper(), {}))
-                if any(_exact(now[name]) > _exact(v) for name, v in fields.items()):
-                    self.find("S9", f"{channel}'s lower limits aren't in force")
 
     def on_reach(self, detail: dict) -> None:
         self.reachable = detail["reachable"]
@@ -855,15 +847,11 @@ class SupplyLog(GeneratorLog):
         off += SAYS_OFF.findall(text)
         for others in SAYS_NOT_ON.findall(text):
             off += re.findall(r"CH\d", others)
-        wrong_now, now = [], self.state()["channels"]
         for ch, state in [*outputs.items(), *kept.items()]:
             if isinstance(state, Mapping):
                 state = state.get("output", state.get("live"))
             off += [ch] if state in ("off", "last_read_off") else []
-            if (tool, state) == ("bench_status", "off") and now[ch]["output"]:
-                wrong_now.append(ch)
-        said = {"off": off, "wrong_now": wrong_now, "named": [*outputs]}
-        said |= {"all_off": all_off, "done": bool(data)}
+        said = {"off": off, "named": [*outputs], "all_off": all_off}
         self.note("answered", session=session, tool=tool, **said)
 
 

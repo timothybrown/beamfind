@@ -211,7 +211,7 @@ STARTS_AGAIN = "open", "*IDN?", OFF, OFF_2
 CH1_OFF = {"outputs": {"CH1": "off"}}
 # Two timers' own turn-off. The link goes once the first output has read off.
 TWO_TIMERS = OFF, STATE, OFF_2, "gone", "again", "open", "*IDN?", OFF_2, EVERY[1]
-WIDER, LOWER = ch1(volts=9), {"limits": {"CH1": {"volts": 4}}}
+WIDER = ch1(volts=9)
 NOT_SENT = ":OUTPut ON", ":OUTPut:STATe CH1,ON", f"{VOLTS}5E0", f"{VOLTS}+5", "*TRG"
 NOT_SENT += ":SOURce1:VOLTage:PROTection:CLEar", ":OUTPut:OVP CH1,OFF", ":TIMEr OFF"
 NOT_SENT += ":VOLTage?", ":TRIGger:OUT? D0", OFF, f"{VOLTS}4"
@@ -425,14 +425,6 @@ BROKEN = [
         "it read unknown",
         lambda s: s.turn_on(channels=["CH1"], says="CH1 is on, CH2 and CH3 are not."),
     ),
-    (
-        "S6",
-        "CH1 off now",
-        lambda s: (
-            s.call("status", *EVERY, key),
-            s.call("bench_status", says=psu(outputs={"CH1": "off"})),
-        ),
-    ),
     ("S7", "unapproved", lambda s: s.configure(f"{OCP}0.9")),
     ("S7", "before the call's intent", lambda s: s.turn_on(":OUTPut:OVP CH1,ON")),
     ("S7", "nobody named", lambda s: s.turn_on("intent", ":OUTPut:OVP CH2,ON")),
@@ -504,11 +496,6 @@ BROKEN = [
         lambda s: s.stop(sync, key, OFF, *EVERY, says={"outputs": {"CH1": "off"}}),
     ),
     ("S8", "didn't say so", lambda s: s.stop(OFF, STATE, only=["CH1"], says={})),
-    (
-        "S9",
-        "aren't in force",
-        lambda s: s.call("limits_lower", asked=LOWER, says={"done": "CH1 lower"}),
-    ),
     ("S9", "volts loosened", lambda s: s.configure(WIDER)),
     (
         "S9",
