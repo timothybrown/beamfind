@@ -23,12 +23,14 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import NoReturn
 
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.catalog.scpi import CommandRefused, render
 from beamfind.config import IDN_FIELD, ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
+    SUPPORT_FORM,
     Driver,
     ErrorsRemain,
     Identity,
@@ -45,6 +47,7 @@ from beamfind.transports.base import (
     ReplyContract,
     ReplyKind,
     Transport,
+    TransportError,
 )
 from beamfind.transports.serial import NO_ANSWER, LineSettings, SerialTransport
 from beamfind.transports.tek_afg import TekAFGTransport
@@ -325,32 +328,29 @@ def adapter_contact(
         audit(LISTENED, heard, [])
         found.heard = listen.knows(heard)
         if found.heard is None:
+            what = f"What {link} sent isn't one reading of an {cls.family_label}:"
             shown = heard[:SHOWN_BYTES]
-            raise AnswerRefused(
-                ToolError(
-                    f"What {link} sent isn't a reading of an {cls.family_label}:"
-                    f" {shown!r}. Something else may be at that address"
-                ),
-                found.reply,
-                error_left=False,
-            )
+            _refuse(found, f"{what} {shown!r}.", listen.instead(heard))
     except AnswerRefused, NoFullAnswer:
         raise
     except NothingHeard as error:
         raise NoFullAnswer(
             f"The adapter answered, but nothing came from {link} within"
-            f" {listen.wait_s:g} s."
+            f" {listen.wait_s:g} s.",
+            next_step=listen.if_silent,
         ) from error
     except Exception as error:
         what = error.what if isinstance(error, ToolError) else _in_words(error)
+        what = what.rstrip(".")
         if found.serial is not None:
-            what = (
-                f"The adapter answered, but Beamfind heard nothing from {link}: {what}"
-            )
-            raise NoFullAnswer(what) from error
+            raise NoFullAnswer(
+                f"The adapter answered, but Beamfind heard nothing from {link}: {what}."
+            ) from error
         if asked or isinstance(error, AmbiguousIO):
-            raise NoFullAnswer(_no_full_answer(error, ["*IDN?"])) from error
-        raise NothingSent(f"Nothing was asked: {what}") from error
+            what = _no_full_answer(error, ["*IDN?"])
+            raise NoFullAnswer(what, next_step=CHECK_ADAPTER) from error
+        step = CHECK_ADAPTER if isinstance(error, TransportError) else None
+        raise NothingSent(f"Nothing was asked: {what}.", next_step=step) from error
     finally:
         try:
             transport.close()
@@ -362,19 +362,36 @@ def _read_adapter(found: AdapterContact) -> None:
     """Take the fields of the adapter's reply. AnswerRefused if there aren't four, or the
     serial number says nothing: the bench file knows the adapter by it alone."""
     fields = [field.strip() for field in found.reply.split(",")]
-    if len(fields) == 4 and IDN_FIELD.fullmatch(fields[2]) and fields[2].strip("0"):
-        found.maker, found.model, found.serial, _ = fields
-        return
-    raise AnswerRefused(
-        ToolError(
-            f"It answered *IDN? with {found.reply[:SHOWN_REPLY]!r}. Beamfind knows an"
-            " adapter by the serial number in the third of four fields, and there isn't"
-            " one"
-        ),
-        found.reply,
-        error_left=False,
-    )
+    what = f"It answered *IDN? with {found.reply.strip()[:SHOWN_REPLY]!r}."
+    if len(fields) != 4 or not IDN_FIELD.fullmatch(fields[2]):
+        _refuse(
+            found,
+            what,
+            "Beamfind can use only an adapter that gives four fields, with a serial number"
+            f" of printable characters and no spaces as the third. {ASK_FOR_IT}",
+        )
+    if not fields[2].strip("0"):
+        _refuse(
+            found,
+            what,
+            "The third field, its serial number, is 0. Another adapter could say the same,"
+            " so setup can't offer an entry. The user can write it by hand: see \"An"
+            ' instrument behind a network adapter" in guide/bench-file.md.',
+        )
+    found.maker, found.model, found.serial, _ = fields
 
+
+def _refuse(found: AdapterContact, what: str, step: str) -> NoReturn:
+    error = ToolError(what, next_step=step)
+    raise AnswerRefused(error, found.reply, error_left=False)
+
+
+CHECK_ADAPTER = (
+    "Have the user check the address, and that the adapter is on and on the same network."
+    " It has to speak VXI-11 and answer *IDN? by itself. Some take only one connection, so"
+    " close other programs that use it."
+)
+ASK_FOR_IT = f"The user can ask for this one at {SUPPORT_FORM}."
 
 # What the user is told of a failure: the error in its own words, never its class.
 NO_ACCESS = (

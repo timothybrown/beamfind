@@ -105,6 +105,17 @@ def elsewhere(b) -> None:
     b.server.devices["gpib0,2"] = b.server.devices.pop(LINK)
 
 
+def restarts(b) -> None:
+    adapter = b.server.devices["inst0"]
+    say = adapter.say
+
+    def and_drains(size, wait_s):
+        b.app.draining = True
+        return say(size, wait_s)
+
+    adapter.say = and_drains
+
+
 def quiet(*ports):
     return lambda b: b.server.silent_ports.update(ports)
 
@@ -135,7 +146,7 @@ WRONG = {
     "a silent adapter": (says(""), ("no_answer", "no full answer", ASKED, 7)),
     "no serial number": (
         says("ACME,GPIB adapter,0,1.0\n"),
-        ("not_usable", "there isn't one", ASKED, 7),
+        ("not_usable", "The user can write it by hand", ASKED, 7),
     ),
     "an oscilloscope": (
         lambda b: (says("ACME,SCOPE,C000000,1.0\n")(b), elsewhere(b)),
@@ -147,12 +158,17 @@ WRONG = {
     ),
     "a meter in Hold": (
         lambda b: b.meter.panel(running=False),
-        ("no_answer", "nothing came from gpib0,1 within 5 s", HEARD, 12),
+        ("no_answer", "nothing came from gpib0,1 within 6 s", HEARD, 13),
     ),
     "another instrument": (
         lambda b: b.meter.panel(shows=b"F  1.0000000E+6"),
-        ("not_usable", "isn't a reading of an HP 3456A", HEARD, 12),
+        ("not_usable", "Something else may be at that address", HEARD, 13),
     ),
+    "several readings for one trigger": (
+        lambda b: b.meter.panel(N=3),
+        ("not_usable", "store 1 in the register N RDGS/TRIG", HEARD, 13),
+    ),
+    "a restart meanwhile": (restarts, ("no_answer", "is restarting", ASKED, 7)),
 }
 
 
@@ -171,6 +187,9 @@ async def test_nothing_more_goes_out_and_no_entry_comes_of_a_wrong_place(
         assert said in asked["reason"] and sent(b.server) == went_out
         assert b.clock.monotonic() - began <= most_s
         assert all(stream.closed for stream in b.server.connections)
+        # RESET costs the meter its settings, so it's named only where that can help.
+        assert ("RESET" in asked["reason"]) is (what == "a meter in Hold")
+        b.app.draining = False
         entry = {"driver": "hp3456a", **AT, "gateway_serial": SERIAL, **MINE}
         refused = await edit(b.client, "dvm", after={**entry, "unconfirmed": True})
         assert "only once it has heard it there" in text(refused)
@@ -180,6 +199,9 @@ async def test_one_that_is_heard_can_be_added_moved_and_removed(tmp_path, monkey
     async with bench(tmp_path, monkeypatch) as b:
         asked = await b.ask()
         assert sent(b.server) == HEARD and b.meter.written == []
+        log = edited(await b.client.call_tool("bench_log", {"limit": 200}))["records"]
+        there = [r["command"] for r in log if r["unit"] == f"{ADDRESS} {LINK}"]
+        assert there == ["*IDN?", "listened, nothing sent"]
         assert (asked["outcome"], asked["adapter_serial"]) == ("identified", SERIAL)
         assert float(asked["heard"]) == float(b.meter.shows)
         assert asked["add_also_needs"] == ["wiring", "wiring_date", "unconfirmed"]
@@ -203,6 +225,8 @@ async def test_one_that_is_heard_can_be_added_moved_and_removed(tmp_path, monkey
         was = {"address": ADDRESS}
         refused = await edit(b.client, "dvm", before=was, after=moved)
         assert "only once it has heard it there" in text(refused)
+        both = {"before": AT, "after": {**AT, "link": "gpib0,2"}}
+        assert "heard it there" in text(await edit(b.client, "dvm", **both))
         there = await b.ask(**moved)
         assert there["add"] is None and "It's `dvm`" in " ".join(there["notes"])
         edited(await edit(b.client, "dvm", before=was, after=moved))

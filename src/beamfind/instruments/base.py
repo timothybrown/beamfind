@@ -424,10 +424,12 @@ class FirstListen:
     """How setup learns that an instrument behind a network adapter is the one its driver
     is for, with no message to it: Beamfind listens once, for up to ``wait_s``, and
     ``knows`` gives what came as text to show the user, or None if it isn't in that
-    instrument's own form. ``if_silent`` says what the user can do if nothing came."""
+    instrument's own form, of which ``instead`` says why and what to do. ``if_silent`` says
+    what the user can do if nothing came."""
 
     wait_s: float
     knows: Callable[[bytes], str | None]
+    instead: Callable[[bytes], str]
     if_silent: str
 
 

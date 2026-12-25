@@ -2235,6 +2235,11 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         networked = driver is not None and driver.transport_kind == "vxi11"
         needed = _TO_ADD_ON_NETWORK if networked else _TO_ADD
         missing = [name for name in needed if name not in after]
+        if networked and (extra := ENTRY_KINDS["vxi11"].not_its(after)):
+            raise ToolError(
+                f"the {driver.model} driver reaches its instrument {kind.how}, so after"
+                f" can't give {', '.join(extra)}"
+            )
         if driver is not None and driver.allow_usb_port:
             if ("usb_serial" in after) == ("usb_port" in after):
                 raise ToolError(

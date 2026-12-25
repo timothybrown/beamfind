@@ -31,7 +31,6 @@ from beamfind.first_contact import (
 )
 from beamfind.instruments.base import (
     NOT_REPORTED,
-    SUPPORT_FORM,
     CallContext,
     Driver,
     Identity,
@@ -81,6 +80,13 @@ class IdentifyNetworkArgs(ToolInput):
     address: Annotated[StrictStr, AfterValidator(ipv4)] = Field(
         description="The adapter's own IPv4 address, from the user"
     )
+
+
+_OUTCOMES = {
+    AnswerRefused: "not_usable",
+    NoFullAnswer: "no_answer",
+    NothingSent: "not_asked",
+}
 
 
 class NewNetworkEntry(BaseModel):
@@ -151,8 +157,9 @@ def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
                 continue
             if held:
                 raise NothingSent(
-                    f"It was `{name}`, which was removed from the bench file. Beamfind"
-                    " holds it until it restarts: call bench_restart, then ask again."
+                    f"It's where `{name}` was until its entry was removed or changed."
+                    " Beamfind holds it until it restarts: call bench_restart, then ask"
+                    " again."
                 )
             raise NothingSent(f"It's `{name}`, which is in the bench file.")
     cls = app.driver_classes.get(args.driver)
@@ -177,13 +184,15 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
     key = (args.address, args.link)
 
     def answer(outcome: Any, reason: str | None = None, **more: Any) -> AskedNetwork:
-        named = " ".join(filter(None, (found.maker, found.model))) or None
+        named = " ".join(filter(None, (found.maker, found.model)))
+        if not named and found.serial is not None:
+            named = "one that gives no name"
         return AskedNetwork(
             address=args.address,
             link=args.link,
             outcome=outcome,
             reason=reason,
-            adapter=named,
+            adapter=named or None,
             adapter_serial=found.serial,
             notes=notes,
             **more,
@@ -211,29 +220,28 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             raise NothingSent(
                 "Beamfind is running a simulation, so there's no real instrument to ask."
             )
-        app.network_answers.pop(key, None)  # whatever comes now replaces it
-        adapter_contact(
-            cls,
-            Vxi11Transport(*key, adapter=ADAPTER),
-            found,
-            audit=audit,
-            before_each=still_wanted,
-            clock=CLOCK,
+        # One call at a time for each place, so that the last one's answer stands.
+        with app.device_locks.held(" ".join(key), 0):
+            app.network_answers.pop(key, None)
+            adapter_contact(
+                cls,
+                Vxi11Transport(*key, adapter=ADAPTER),
+                found,
+                audit=audit,
+                before_each=still_wanted,
+                clock=CLOCK,
+            )
+            app.network_answers[key] = (cls.model, found.reply)
+    except (AnswerRefused, NoFullAnswer, NothingSent) as e:
+        outcome = _OUTCOMES[type(e)]
+        reason = " ".join(filter(None, (e.what, e.next_step)))
+        held = next(
+            (n for n, u in app.config.units.items() if u.address == args.address), None
         )
-    except AnswerRefused as e:
-        return answer(
-            "not_usable",
-            f"{e.what.rstrip('.')}. If this instrument isn't supported yet, the user can"
-            f" ask for it at {SUPPORT_FORM}.",
-        )
-    except NoFullAnswer as e:
-        assert cls.first_listen is not None
-        step = [] if found.serial is None else [cls.first_listen.if_silent]
-        return answer("no_answer", " ".join([e.what, *step]))
-    except NothingSent as e:
-        return answer("not_asked", e.what)
+        if outcome == "not_asked" and e.next_step is not None and held is not None:
+            reason += f" Beamfind itself has one for `{held}`."
+        return answer(outcome, reason)
     assert found.serial is not None
-    app.network_answers[key] = (cls.model, found.reply)
     row = cls.models[0]
     identity = Identity(row, found.serial, NOT_REPORTED)
     model = f"{row.idn_maker} {row.idn_model}"
