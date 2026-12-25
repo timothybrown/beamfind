@@ -1,7 +1,8 @@
 """The links that lead to an instrument, and the one place that opens them.
 
 A driver says in ``reached_by`` which links lead to its instrument, and with which transport
-if its wire isn't the plain one. ``links_of`` gives them, also for a driver that says it the
+if its wire isn't the plain one. Which of them leads to one instrument, its entry in the
+bench file says, by the fields it gives (``link_of``). ``links_of`` gives them, also for a driver that says it the
 older way (``transport_kind`` and its own ``open_transport``). A link makes an unopened
 transport from any of three:
 
@@ -11,11 +12,19 @@ transport from any of three:
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from beamfind.config import UnitConfig
+from beamfind.config import (
+    ENTRY_KINDS,
+    NETWORK_FIELDS,
+    SERIAL_FIELDS,
+    ConfigError,
+    Kind,
+    UnitConfig,
+    entry_kind,
+)
 from beamfind.transports import discovery
 from beamfind.transports.base import Transport, TransportError, checked_open
 from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
@@ -188,3 +197,39 @@ def links_of(cls: type[Driver], *, simulated: bool = False) -> tuple[Link, ...]:
             raise NotImplementedError(f"the {cls.model} driver opens its own transport")
         return (Serial() if own is None else Serial(own),)
     return (Usbtmc() if own is None else Usbtmc(own),)
+
+
+def kinds_of(cls: type[Driver]) -> tuple[Kind, ...]:
+    """The kinds of the links that lead to ``cls``' instrument."""
+    if declares_links(cls):
+        return tuple(link.kind for link in cls.reached_by or ())
+    return (cls.transport_kind,)
+
+
+def kind_for(cls: type[Driver], given: Iterable[str]) -> Kind:
+    """The kind of link that an entry with the fields ``given`` picks. A driver with one
+    has no choice, and its own checks then say what's wrong with the fields. ConfigError
+    if a driver with several has none of that kind."""
+    kinds = kinds_of(cls)
+    if len(kinds) == 1:
+        return kinds[0]
+    if (kind := entry_kind(given)) in kinds:
+        return kind
+    ways = " or ".join(ENTRY_KINDS[each].how for each in kinds)
+    raise ConfigError(
+        f"the {cls.model} driver reaches its instrument {ways}, and this entry is for one"
+        f" reached {ENTRY_KINDS[kind].how}"
+    )
+
+
+def kind_of(unit: UnitConfig, cls: type[Driver]) -> Kind:
+    """``kind_for`` the entry ``unit``."""
+    own = {"usb_port", *SERIAL_FIELDS, *NETWORK_FIELDS}
+    return kind_for(cls, [name for name in own if getattr(unit, name) is not None])
+
+
+def link_of(cls: type[Driver], unit: UnitConfig, *, simulated: bool = False) -> Link:
+    """The one of ``cls``' links that the entry ``unit`` picks."""
+    links = links_of(cls, simulated=simulated)
+    kind = kind_of(unit, cls)
+    return next(link for link in links if link.kind == kind)

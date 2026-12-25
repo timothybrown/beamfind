@@ -206,7 +206,7 @@ from beamfind.sim.vxi11 import SimGateway
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb, UsbAccess
-from beamfind.transports.open import Serial, Vxi11, links_of
+from beamfind.transports.open import Serial, Vxi11, kinds_of, link_of
 from beamfind.transports.usbtmc import (
     ForeignTransport,
     _without_class_requests,
@@ -1969,7 +1969,7 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
     prompts, has none to end it."""
     framing = cls.line_framing
     prompted = (
-        cls.transport_kind == "serial" and framing is not None and bool(framing.prompts)
+        kinds_of(cls) == ("serial",) and framing is not None and bool(framing.prompts)
     )
     misfits = []
     for entry in catalog.entries:
@@ -1986,7 +1986,7 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
             else:
                 allowed = set(ReplyKind) - {ReplyKind.PROMPT}
                 # A set that answers with one isn't known as a request yet.
-                if cls.transport_kind != "serial" or kind == "set":
+                if kinds_of(cls) != ("serial",) or kind == "set":
                     allowed -= {ReplyKind.COUNT, ReplyKind.QUIET}
             if form.reply not in allowed:
                 misfits.append(f"{entry.id}'s {kind} form {form.wire} ({form.reply})")
@@ -2061,7 +2061,7 @@ def _sim_opener(
     how: dict[str, Any] = {"clock": clock}
     if isinstance(sim, SimGateway):
         return partial(Vxi11().to_unit, cls, unit, connect=sim.connect, **how)
-    link = links_of(cls, simulated=True)[0]
+    link = link_of(cls, unit, simulated=True)
     how |= {"sleep": sleep, "usb_path": usb_path}
     if isinstance(link, Serial):
         settings = cls.line_settings_for(unit)

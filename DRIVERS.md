@@ -293,7 +293,7 @@ overrides of shared methods such as `make_safe` and requires `output_bearing=Tru
 `quarantine_exit="safe"` and `GENERATOR_LIMITS`.
 
 Follow `TekAFGFamily` in `src/beamfind/instruments/tek_afg.py`. Supply the catalog, identity
-fields, `parse_firmware`, `open_transport`, `simulator` and `instructions_paragraph`. Use
+fields, `parse_firmware`, `reached_by`, `simulator` and `instructions_paragraph`. Use
 `GeneratorModelRow` in `generator/levels.py` for each model. Give the channel names,
 source resistance, open-circuit peak, load range and voltage resolution.
 The configured channels select the first matching row even before identification.
@@ -304,8 +304,8 @@ every supported mode fit the class's [peak calculation](guide/generator.md#using
 
 Implement the synchronous `GeneratorHooks` in `generator/hooks.py`. Keep command spellings,
 reply formats and recovery procedures in the family and its transport. For example,
-`TekAFGTransport` resynchronizes the link on open and clear. Set `sim_transport` to exercise
-that transport in simulation too. The AFG panel stays local during USB control.
+`TekAFGTransport` resynchronizes the link on open and clear, and
+`reached_by = (Usbtmc(TekAFGTransport),)` uses it for the instrument, setup and simulation alike. The AFG panel stays local during USB control.
 `enter_write` and `leave_write` both record that state.
 
 | What the class needs | What the family supplies |
@@ -649,9 +649,31 @@ on a query needs its bench record: a page in the manual doesn't count any more. 
 start with a query that's cited for a confirmed model's profile and has no record there. It says which.
 Nor does it start if a model that isn't from its manual has the same profile, or if a raw form is cited.
 
+### Say which links lead to it
+
+`reached_by` names them, from `src/beamfind/transports/open.py`, the usual one first:
+
+| Link | For |
+|---|---|
+| `Usbtmc()` | USB, found by the driver's `vid`, the rows' `pid` and the entry's `usb_serial`. This is the default |
+| `Serial(LineTransport)` | a serial line with plain replies, through a USB-serial cable or the instrument's own USB port |
+| `Serial()` | the same for the Fluke 45 family, which answers each line with a prompt |
+| `Vxi11(behind_adapter=True)` | an old instrument behind a network adapter, which can't say who it is |
+
+- **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
+  `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
+  simulator, so there's nothing else to write.
+- **With USB and a serial line** the entry in the bench file picks one, by its fields: line settings mean a
+  cable, and otherwise it's USB. A network link can't stand beside another yet.
+- **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
+  `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
+  end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
+  shortens the wait. A set that answers with `count` or `quiet` isn't supported yet.
+- **A driver that overrides `open_transport` still works** as it did, with `transport_kind` and `sim_transport`.
+
 ### Find a serial instrument
 
-For `transport_kind = "serial"` the Fluke family leaves the driver `vid` and row `pid` unset
+For a serial link the Fluke family leaves the driver `vid` and row `pid` unset
 (`None`). The cable has its own `usb_vid`, `usb_pid` and `usb_serial` in the bench file.
 On each open, `src/beamfind/transports/discovery.py` looks under `/sys/class/tty` for
 `ttyUSB*` and `ttyACM*`. It follows each `device` to the nearest USB parent with `idVendor`.
@@ -660,7 +682,7 @@ matches, even two ports on one adapter. Never remember the node number between o
 
 `bench_scan` lists cables under `serial_ports` without opening them. It reports the node group
 and read/write access when it can check them. Only the instrument can supply its identity.
-Use `line_settings_for(unit)` and the family's `line_framing` in `open_transport`. Provide a
+The link opens the cable at the entry's line settings, with the family's `line_framing`. Provide a
 `SimLineDevice` for the same serial path in simulation (section 6).
 
 **For a new serial family, set `clear_byte=None` in `line_framing`.** The default sends Ctrl-C on each open,
@@ -1032,7 +1054,7 @@ meter and builds a fresh `SimSerialPort` and `SerialTransport` on each open. Bot
 bench file's line settings. The transport uses the family's `stream_line` test to separate
 unsolicited readings from replies. Exercise the real framing, echoes and prompts this way.
 A family whose replies need different handling sets `sim_transport` to its own transport, as
-the load does with `OwonOELTransport`. A device can also define `port_opened(now)`, which each new
+the load did with `OwonOELTransport` before it had `reached_by`. A device can also define `port_opened(now)`, which each new
 port calls once as it opens. Use it for what an open changes, such as dropping bytes sent while
 no port was open.
 

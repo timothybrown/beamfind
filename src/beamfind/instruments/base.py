@@ -87,7 +87,14 @@ from beamfind.transports.base import (
     Transport,
 )
 from beamfind.transports.discovery import DeviceNode
-from beamfind.transports.open import Link, declares_links, links_of
+from beamfind.transports.open import (
+    Link,
+    declares_links,
+    kind_of,
+    kinds_of,
+    link_of,
+    links_of,
+)
 from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
 from beamfind.words import described, listed
@@ -786,11 +793,12 @@ class Driver:
 
     How the instrument is reached:
 
-    - ``reached_by``: the link that leads to the instrument (``transports.open``):
-      ``(Usbtmc(),)``, ``(Serial(),)`` or ``(Vxi11(behind_adapter=True),)``, with the
-      family's own transport if its wire isn't the plain one. It gives ``transport_kind``,
-      and opens the instrument for the worker, setup and the simulator alike. None for a
-      driver that says it by what follows.
+    - ``reached_by``: the links that lead to the instrument (``transports.open``), the
+      usual one first: ``Usbtmc()``, ``Serial()`` or ``Vxi11(behind_adapter=True)``, each
+      with the family's own transport if its wire isn't the plain one. With several, the
+      fields of the entry in the bench file pick one. It opens the instrument for the
+      worker, setup and the simulator alike. None for a driver that says it by what
+      follows.
     - ``transport_kind``: ``"usbtmc"`` (the default), found by the table's USB IDs
       and the instrument's ``usb_serial``, ``"serial"``, through a USB-serial cable
       named by its USB IDs and serial or port, at the configured line settings, or
@@ -979,7 +987,7 @@ class Driver:
         """The transport seam: find the instrument now, over the link that leads to it
         (``reached_by``), and return a transport to it, unopened (Task 5). A driver that
         reaches it another way overrides it."""
-        return links_of(cls)[0].to_unit(cls, unit)
+        return link_of(cls, unit).to_unit(cls, unit)
 
     @classmethod
     def transport_to(
@@ -995,7 +1003,9 @@ class Driver:
         open and nothing sent (``checked_open``). A family that declares an
         ``identity_sequence`` overrides both or neither. ``open_transport`` never calls
         this one, since a driver that declares none may use its name."""
-        return links_of(cls)[0].to_node(cls, node, settings, check)
+        kind = "usbtmc" if settings is None else "serial"
+        links = {link.kind: link for link in links_of(cls)}
+        return links[kind].to_node(cls, node, settings, check)
 
     @classmethod
     def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
@@ -1011,7 +1021,7 @@ class Driver:
         """A serial unit's line settings: the bench file's, with the family's
         framing. ConfigError for a driver that isn't serial, or a unit that leaves
         one out. No I/O."""
-        if cls.transport_kind != "serial" or cls.line_framing is None:
+        if "serial" not in kinds_of(cls) or cls.line_framing is None:
             raise ConfigError(
                 f"the {cls.model} driver doesn't reach its instrument over a serial"
                 " line, so it has no line settings"
@@ -1404,7 +1414,7 @@ class Driver:
         that failed. The worker checks every ``*IDN?`` reply on a connection with
         it, so it does no I/O. Behind a network adapter the reply is the adapter's
         (``_behind_adapter``)."""
-        if self.transport_kind == "vxi11":
+        if self.first_listen is not None:  # it can't be asked itself
             return _behind_adapter(self, reply)
         expected = self.unit.instrument_serial
 
@@ -1858,7 +1868,14 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     byte (RS-232 has none); a USBTMC driver has no line framing. One behind a network
     adapter has neither, one model, which nothing but the bench file names, and so no
     outputs."""
-    if cls.transport_kind == "vxi11":
+    kinds = kinds_of(cls)
+    if len(set(kinds)) != len(kinds):
+        raise TypeError(f"{name}.reached_by has two links of one kind: {kinds}")
+    if "vxi11" in kinds:
+        if len(kinds) > 1:
+            raise TypeError(
+                f"{name} is reached over a network, so for now nothing else can lead to it"
+            )
         if cls.output_bearing or cls.limits_model is not None:
             raise TypeError(
                 f"{name} has outputs, so it can't be behind a network adapter: Beamfind"
@@ -1879,7 +1896,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         return
     if cls.first_listen is not None:
         raise TypeError(f"{name}.first_listen is for one behind a network adapter")
-    if cls.transport_kind == "usbtmc":
+    if "serial" not in kinds:
         if cls.allow_usb_port:
             raise TypeError(f"{name}.allow_usb_port requires a serial driver")
         if cls.line_framing is not None:
@@ -1905,12 +1922,13 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append(
             "set clear_byte=None so only *IDN? is sent before identification"
         )
-    if cls.vid is not None:
+    by_usb = "usbtmc" in kinds  # too, so its USB IDs are its own
+    if cls.vid is not None and not by_usb:
         problems.append(
             f"have vid None, not {cls.vid!r}: the cable's IDs are the instrument's"
         )
     pids = [row.pid for row in cls.models if row.pid is not None]
-    if pids:
+    if pids and not by_usb:
         problems.append(
             f"have no row with a pid ({', '.join(pids)}): the cable's IDs are the"
             " instrument's"
@@ -1919,7 +1937,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append(
             f"use StbMode.NONE, not {cls.stb_mode!r}: RS-232 has no status byte"
         )
-    if cls.no_class_requests is not None:
+    if cls.no_class_requests is not None and not by_usb:
         problems.append("leave no_class_requests None: RS-232 has no class requests")
     if problems:
         raise TypeError(f"{name} is a serial driver, so it must {'; '.join(problems)}")
@@ -1961,7 +1979,7 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
         return
     problems = []
     # Setup can't ask over a network, and a connection there sends *IDN? alone.
-    networked = cls.transport_kind == "vxi11"
+    networked = cls.first_listen is not None
     if not networked and declared_sequence(cls) != IdentitySequence():
         problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
     others = {getattr(row, "profile", None) for row in cls.models if row not in rows}
@@ -1976,7 +1994,7 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
                 f"give {row.idn_model} another profile than {profile}, which a model"
                 " that isn't from its manual has"
             )
-    if cls.transport_kind == "usbtmc" and cls.no_class_requests is None:
+    if "usbtmc" in kinds_of(cls) and cls.no_class_requests is None:
         problems.append("declare no_class_requests, and say why")
     if cls.reauthorize_on_quarantine:
         problems.append("leave reauthorize_on_quarantine False")
@@ -2022,9 +2040,13 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
     cable and line fields its transport needs and no others, and the wiring keys
     the driver declares. ConfigError naming each field."""
     where = f"{cls.instrument_label} {unit.name}"
-    if cls.transport_kind == "vxi11":
+    try:
+        picked = kind_of(unit, cls)
+    except ConfigError as error:
+        raise ConfigError(f"{where}: {error}") from None
+    if picked == "vxi11":
         _check_network_unit(cls, unit, where)
-    elif cls.allow_usb_port:
+    elif cls.allow_usb_port and picked == "serial":
         if unit.usb_port is None and not unit.usb_serial.strip():
             if "usb_serial" in unit.model_fields_set:
                 raise ConfigError(f"{where}: give a non-blank usb_serial or usb_port")
@@ -2042,9 +2064,9 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
         )
     elif "usb_serial" not in unit.model_fields_set:
         raise ConfigError(f"units.{unit.name}.usb_serial: Field required")
-    kind = ENTRY_KINDS[cls.transport_kind]
+    kind = ENTRY_KINDS[picked]
     given = [name for name in OPTIONAL_FIELDS if getattr(unit, name) is not None]
-    if cls.transport_kind == "serial":
+    if picked == "serial":
         missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
         if not cls.allow_usb_port and not unit.usb_serial.strip():
             missing.insert(0, "usb_serial (the cable's, which can't be blank)")
@@ -2064,7 +2086,7 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
                 f"{where}: the {cls.model} driver reaches its instrument {kind.how}, so"
                 f" the bench file can't give {', '.join(extra)}"
             )
-    elif cls.transport_kind == "usbtmc" and (
+    elif picked == "usbtmc" and (
         given := [
             name
             for name in given
@@ -2075,7 +2097,7 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
             f"{where}: the {cls.model} driver reaches its instrument by USBTMC, so"
             f" the bench file can't give {', '.join(given)}"
         )
-    elif cls.transport_kind == "usbtmc" and not unit.usb_serial.strip():
+    elif picked == "usbtmc" and not unit.usb_serial.strip():
         raise ConfigError(f"{where}: usb_serial can't be blank")
     if cls.wiring_keys is not None and unit.wiring.keys() != cls.wiring_keys:
         wanted = ", ".join(sorted(cls.wiring_keys))
@@ -2290,9 +2312,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         lambda v: v is None or isinstance(v, LimitsModel),
     ),
     "reached_by": (
-        "None or a tuple of one link of beamfind.transports.open",
+        "None or a tuple of links of beamfind.transports.open",
         lambda v: (
-            v is None or (type(v) is tuple and len(v) == 1 and isinstance(v[0], Link))
+            v is None
+            or (type(v) is tuple and v and all(isinstance(each, Link) for each in v))
         ),
     ),
     "transport_kind": (

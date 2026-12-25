@@ -72,7 +72,7 @@ class EntryKind:
         return [name for name in given if name in others - {*self.needs, *self.may}]
 
 
-# By a driver's ``transport_kind``.
+# By the kind of link (``Link.kind``), which is a driver's ``transport_kind`` if it has one.
 ENTRY_KINDS = {
     "usbtmc": EntryKind(
         "USB",
@@ -96,6 +96,17 @@ ENTRY_KINDS = {
         fixed=("gateway_serial",),
     ),
 }
+
+Kind = Literal["usbtmc", "serial", "vxi11"]
+
+
+def entry_kind(given: Iterable[str]) -> Kind:
+    """The kind of link that an entry with these fields is for."""
+    names = set(given)
+    if names & {*NETWORK_FIELDS}:
+        return "vxi11"
+    return "serial" if names & {"usb_port", *SERIAL_FIELDS} else "usbtmc"
+
 
 # Limits are finite and not negative: a NaN limit would pass every comparison with a maximum.
 # Strict, so true or "0.5" is refused; a TOML integer is still accepted.
