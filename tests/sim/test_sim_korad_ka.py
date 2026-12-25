@@ -13,7 +13,7 @@ from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.serial import LineFraming, LineSettings
 
 LINE = LineSettings(9600, 8, "none", 1, "none", LineFraming(b"", (), None))
-NAME = b"KORAD KA3005P V5.8 SN:1234567"
+NAME = b"KORAD KA3005P V5.8 SN:1234567\x01"
 LOADS = {"nothing": NOTHING, "short": SHORT, "battery": Load(0.5, 12.0)}
 LOADS |= {"2-ohms": Load(2), "10-ohms": Load(10)}
 
@@ -72,6 +72,8 @@ MEASURED = {"volts_while_off": "terminals"}
 TAKEN = {"too_soon": "taken"}
 GOES_OFF = {"set_while_on": "off"}
 RESET = {"port_opened": "reset"}
+NULS = {"tail": "numbers"}
+STORED = {"set_into_memory": True}
 
 
 @pytest.mark.parametrize(
@@ -84,6 +86,8 @@ RESET = {"port_opened": "reset"}
         ({}, f"2-ohms {ON}", True, True, 0x50, 2, 1, "02.00"),
         ({}, f"short {ON}", True, True, 0x50, 0, 1, "00.00"),
         ({}, f"{ON} OUT0", False, False, 0x11, 0, 0, "00.00"),
+        ({"status_off": 0x12}, f"{ON} OUT0", False, False, 0x12, 0, 0, "00.00"),
+        ({"status_off": 0x20}, f"{ON} OUT0", False, False, 0x20, 0, 0, "00.00"),
         ({}, f"{ON} OUT0/0.05", False, False, 0x11, 3.35, 0, None),
         ({}, f"10-ohms {ON} OUT0/0.05", False, False, 0x11, 0, 0, None),
         # A battery holds the terminals up
@@ -113,6 +117,7 @@ RESET = {"port_opened": "reset"}
         ({}, f"{ON} OVP1", True, False, 0xFF, 0, 0, None),
         ({}, "OVP1 OVP0", None, False, 0x11, 0, 0, None),
         ({}, f"{ON} wait/20 ovp", True, True, 0xD1, 5, 0, None),
+        ({}, f"{ON} wait/20 ocp", True, True, 0x71, 5, 0, None),
         ({}, f"{ON} wait/20 ovp battery", True, False, 0xFF, 12, 0, None),
         # The cable, the port and the mains switch
         ({}, f"{ON} cable/out wait/60", True, True, 0x51, 5, 0, None),
@@ -137,6 +142,10 @@ def test_told_does_answers_and_shows(sides, steps, told, on, status, volts, amps
     changed = [e.new for e in sim.log if e.kind == "change" and e.detail == "on"]
     assert all(old is not new for old, new in pairwise([False, *changed]))
     assert ([False, *changed])[-1] is on
+    if says is not None:  # it's up to date without a read of anything else
+        bench.port.write(b"OUT0")
+        bench.clock.sleep(1)
+        assert "OUT0" in [e.detail for e in sim.log[-2:]]
 
 
 @pytest.mark.parametrize(
@@ -146,7 +155,9 @@ def test_told_does_answers_and_shows(sides, steps, told, on, status, volts, amps
         ({}, "VSET1:5.00/0.4 VSET1?", [b"", b""]),
         ({}, "VSET1:5.00/0.55 VSET1?", [b"", b"05.00"]),
         ({"too_soon": "taken"}, "VSET1:5.00/0.05 VSET1?", [b"", b"05.00"]),
-        ({}, "STATUS?/0.05 STATUS? STATUS?", [b"\x11", b"", b"\x11"]),
+        ({}, "STATUS?/0.2 STATUS? STATUS?", [b"\x11", b"", b"\x11"]),
+        ({}, "STATUS?/0.25 STATUS?", [b"\x11"] * 2),
+        ({"too_soon": "taken"}, "*IDN?/0.02 VSET1?", [b"", NAME + b"12.00"]),
         ({}, "OUT1/0.005 STATUS? STATUS?", [b"", b"", b"\x11"]),  # one unknown command
         # The sixth byte
         ({}, "ISET1?/0.05 wait/0.5 ISET1?", [b"1.000", b"\x001.000\x00"]),
@@ -160,10 +171,12 @@ def test_told_does_answers_and_shows(sides, steps, told, on, status, volts, amps
             "*IDN? mains/off mains/on *IDN? wait/1 *IDN?",
             [NAME, b"", NAME],
         ),
-        ({"name_in_parts": True}, "*IDN?/0.08 *IDN?", [NAME[:-2], NAME[-2:]]),
-        ({}, "OUT0 *IDN? *IDN?/2", [b"", b"", NAME + NAME]),
-        ({"names_after_set": "one"}, "OUT0 *IDN? *IDN?/2", [b"", b"", NAME]),
-        ({"names_after_set": "each"}, "OUT0 *IDN? *IDN?", [b"", NAME, NAME]),
+        ({"name_in_parts": True}, "*IDN?/0.08 *IDN?", [NAME[:-3], NAME[-3:]]),
+        # What stands behind an answer
+        ({"tail": "none"}, "*IDN? VSET1? STATUS?", [NAME[:-1], b"12.00", b"\x11"]),
+        (NULS, "*IDN? VSET1? STATUS?", [NAME[:-1], b"12.00\0\0", b"\x11"]),
+        (NULS, "ISET1? VOUT1? IOUT1?", [b"1.000\0\0\0", b"00.00\0\0", b"0.000\0\0"]),
+        ({}, "10-ohms VSET1:5.00 OUT1 IOUT1?", [b"", b"", b"0.500"]),
         # What it makes of a number
         ({}, "VSET1:05 VSET1?", [b"", b"05.00"]),
         ({}, "VSET1: VSET1?", [b"", b"00.00"]),
@@ -176,10 +189,12 @@ def test_told_does_answers_and_shows(sides, steps, told, on, status, volts, amps
         ({}, "mains/off *IDN? mains/on wait/1 *IDN?", [b"", NAME]),
         ({}, "mains/off there", [True]),
         ({"mains_off": "port goes"}, "mains/off there mains/on there", [False, True]),
-        ({}, "VSET1?/0 reopen wait/0.2 VSET1?", [b"", b"12.0012.00"]),
+        ({}, "VSET1?/0 reopen wait/0.3 VSET1?", [b"", b"12.0012.00"]),
         ({"port_opened": "reset"}, "VSET1?/0 reopen wait/0.6 VSET1?", [b"", b"12.00"]),
-        # The memory in use takes every setpoint, and M1's is there at the next power-up
-        ({}, "VSET1:7.00 mains/off mains/on wait/1 VSET1?", [b"", b"07.00"]),
+        ({}, "VSET1?/0.015 cable/out cable/in reopen wait/1 VSET1?", [b"", b"12.00"]),
+        # M1's setpoint is there at the next power-up
+        ({}, "VSET1:7.00 mains/off mains/on wait/1 VSET1?", [b"", b"12.00"]),
+        (STORED, "VSET1:7.00 mains/off mains/on wait/1 VSET1?", [b"", b"07.00"]),
         # What Beamfind never sends does what it says
         ({}, "SAV2 VSET1:7.00 wait/20 memory/2 VSET1?", [b"", b"", True, b"12.00"]),
         ({}, "VSET1:7.00 SAV2 wait/20 memory/2 VSET1?", [b"", b"", True, b"07.00"]),

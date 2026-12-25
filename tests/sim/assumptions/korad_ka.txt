@@ -22,10 +22,10 @@ Digits: VSET1:5.00 and VSET1:05.00 both work, by the logs of two programs. Guess
 past the second one for volts, or the third for amps, are cut off. The sheet's examples
 have just these many (p. 1). Not yet settled on the bench.
 
-A command that was cut: an owner of a V1.3 saw VSET1:05.50 set 0, 5 or 5.5 V. Guess: a
+A cut command: an owner of a V1.3 saw VSET1:05.50 set 0, 5 or 5.5 V. Guess: a
 setpoint acts with the digits that came, and with none it's 0. OUT without its digit does
-nothing, which is the easier guess. The other side: anything cut is ignored. Not yet
-settled on the bench.
+nothing, which is the easier guess. The other side: anything cut is ignored. The bad line
+never cuts one, so a test has to send the pieces. Not yet settled on the bench.
 
 Too high: a program set 31 V and 5.1 A on a Tenma 72-2540 (30 V, 5 A). Guess: every model
 takes 1 V and 0.1 A over its rating, and ignores a setpoint above that without a sign.
@@ -33,13 +33,18 @@ Not yet settled on the bench.
 
 Too soon: owners report commands that were lost without a sign, with pauses needed from
 15 to 530 ms. Guess: every command that begins within 0.5 s of a set is dropped, and so
-is one between a question and 80 ms after the last byte of its answer. A dropped one
-doesn't make the wait longer. The other side: all are taken. Not yet settled on the bench.
+is one between a question and 0.2 s after the last byte of its answer, the pause that an
+owner of an RND V2.0 gives. A dropped one doesn't make the wait longer. The other side: all are taken. Not yet settled on the bench.
 
 Answers: they have no end mark. They come about 20 ms after the question, by one owner's
 log of a Tenma 72-2540 V5.2. Guess: at the pace of the line, about 1 ms for each byte, and
-one that nobody has read waits, also for a port that's opened later. Not yet settled on
-the bench.
+one that nobody has read waits, also for a port that's opened later. Two never mix, but
+for one that's late on the line. Not yet settled on the bench.
+
+A tail: on a KA3005P V2.0 a 0x01 stood behind the name after the knob and the output had
+been used, until the next power-up, and on another a 0xBC. On a Tenma 72-2540 V2.1 NULs
+stood behind answers in text. Guess: the 0x01 is always there. The other sides: two NULs
+behind each number, or nothing. STATUS? has none. Not yet settled on the bench.
 
 The sixth byte: on several models at V2.0 the answer to ISET1? has a sixth byte. After a
 power-up it's probably a NUL, and after an *IDN? the sixth character of that text. It
@@ -47,22 +52,17 @@ comes late. Guess: by 50 ms. The other sides: always a NUL, or no such byte, as 
 72-2540 V5.8. Not yet settled on the bench.
 
 The name: the maker, the model and the firmware, and from about V5 a serial number too.
-Older Korads leave out the spaces. Some text has come with a 0x01 or 0xBC after it, which
-isn't modelled. Guess: every *IDN? is answered. The other side: only the first after each
+Older Korads leave out the spaces. Guess: every *IDN? is answered. The other side: only the first after each
 power-up, as an owner of a KA3005P V5.8 found. Not yet settled on the bench.
 
 A name in two parts: on a Tenma 72-2540 V5.2 the last two characters came 45 ms after the
 others. Guess: that's rare, so by default it comes in one piece, which is the easier side.
 Not yet settled on the bench.
 
-Two names at once: nobody has reported it. Guess: an *IDN? within 2 s of a set is answered
-only when those 2 s are over. A second one until then is answered too, and both texts come
-as one. The other sides: only the first is answered, or each is at its own time. Not yet
-settled on the bench.
-
 Status: bit 6 is the output, bit 0 constant voltage, bit 4 the beep, bit 5 OCP and bit 7
-OVP (the sheet p. 2). Guess: bit 0 is set too while the output is off, as in the 0x11 of a
-Tenma 72-2535, and bits 1 to 3 are always clear. Not yet settled on the bench.
+OVP (the sheet p. 2). While the output is off a Tenma 72-2535 gave 0x11, a 72-2540 V5.2
+0x12 and a KA3005P V1.3 0x20. Guess: 0x11, and the others are its other sides. While it's
+on, bits 1 to 3 are clear. Not yet settled on the bench.
 
 Status after a trip: 0xFF, as a program's author found on an RND V2.0. Bit 6 then says on
 while the output is off. The other side: 0x30, as in an owner's table for OCP on a V1.3.
@@ -71,7 +71,8 @@ Guess: it's the same for an OVP trip. Not yet settled on the bench.
 A trip: OCP and OVP act at the set amps and volts, as an owner of a V5.8 says. The output
 goes off (the guide pp. 6 and 11). Guess: OCP trips as soon as the current limit holds the
 output, OVP as soon as something lifts it above the set volts, and an OUT1 does nothing
-until the trip is cleared. Not yet settled on the bench.
+until the trip is cleared. The guide also has a set above the OVP value switch the output
+off (p. 11). Here OVP goes along with the set volts, so that never happens. Not yet settled on the bench.
 
 Clearing a trip: the same key again, and the supply recovers (the guide p. 6). Guess: an
 output that was on comes back, also after an OUT0 in between, and the shutoff is off then.
@@ -88,10 +89,10 @@ A set while on: an owner's scope showed that the output stays on. A program's ow
 says that it goes off, which is the other side. Guess: the first. Not yet settled on the
 bench.
 
-Memories: a memory key puts the output off (the guide p. 11). An owner of a V5.5 found
-that a new setpoint goes into the selected memory at once. Guess: all of them do that, and
-SAV overwrites the memory that it names. Owners say that it can overwrite the one in use
-instead, which here has the same setpoints already. RCL turns the output on, as one
+Memories: a memory key puts the output off (the guide p. 11). An owner of a V5.8 found
+that a new setpoint doesn't change the memory in use. Guess: that's so on all. The other
+side: it goes in at once, as on a V5.5. SAV overwrites the memory that it names, though
+owners say that it can be the one in use instead. RCL turns the output on, as one
 program says and others deny. All five memories start at 12 V and 1 A. Not yet settled on
 the bench.
 

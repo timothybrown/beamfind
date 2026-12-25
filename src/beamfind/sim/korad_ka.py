@@ -30,10 +30,9 @@ BYTE_S = 10 / 9600
 CHARACTER_GAP_S = 0.010  # with no byte for this long, a command is over
 ANSWER_S = 0.020
 AFTER_SET_S = 0.5
-AFTER_ANSWER_S = 0.080
+AFTER_ANSWER_S = 0.2
 SIXTH_BYTE_S = 0.050
 SECOND_PART_S = 0.045
-NAME_HELD_S = 2.0
 KEYS_BACK_S = 20.0
 START_S = 1.0
 LINK_RESET_S = 0.5
@@ -41,7 +40,7 @@ LINK_RESET_S = 0.5
 CAPACITOR_F = 330e-6
 BLEED_OHMS = 300.0
 
-# Each model's maker, volts and amps.
+# Each model's maker, volts and amps. The catalog has nothing for the 72-2550.
 MODELS = {
     "KA3003P": ("KORAD", 30, 3),
     "KA3005P": ("KORAD", 30, 5),
@@ -63,10 +62,13 @@ Origin = Literal["computer", "panel", "supply", "power"]
 class Sides:
     """What nobody can say of a real one. The first of each is the default."""
 
-    # A command within 0.5 s of a set, or before 80 ms after an answer
+    # A command within 0.5 s of a set, or before 0.2 s after an answer
     too_soon: Literal["dropped", "taken"] = "dropped"
     # The byte after the answer to ISET1?: the sixth of the last *IDN?, a NUL or none
     after_iset: Literal["name", "nul", "none"] = "name"
+    # What stands behind the answers: 0x01 after the name, NULs after the numbers
+    tail: Literal["name", "numbers", "none"] = "name"
+    status_off: Literal[0x11, 0x12, 0x20] = 0x11  # with OCP and OVP off
     status_after_trip: Literal[0xFF, 0x30] = 0xFF
     # What the output does when a trip is cleared
     trip_cleared: Literal["on", "off"] = "on"
@@ -74,10 +76,9 @@ class Sides:
     volts_while_off: Literal["zero", "terminals"] = "zero"
     name_once: bool = False  # *IDN? is answered only once after each power-up
     name_in_parts: bool = False
-    # Several *IDN? within 2 s of a set: answered together, only one, or each by itself
-    names_after_set: Literal["joined", "one", "each"] = "joined"
     # What the output does at a new setpoint while it's on
     set_while_on: Literal["on", "off"] = "on"
+    set_into_memory: bool = False  # a new setpoint goes into the memory in use
     # A command that was cut in the middle
     cut_command: Literal["acts", "ignored"] = "acts"
     port_opened: Literal["nothing", "reset"] = "nothing"
@@ -174,7 +175,7 @@ class SimKoradKA:
         self.tops = {"volts": volts + 1, "amps": Decimal(amps) + Decimal("0.1")}
         self.sides = sides
         self.line = line
-        self.log: list[SimEvent] = []
+        self._log: list[SimEvent] = []
         self._chance = random.Random(seed)
         self._next_stray = inf
         self._told: bool | None = None
@@ -207,9 +208,14 @@ class SimKoradKA:
         self._sent: list[tuple[float, int, bytes]] = []
         self._count = 0
         self._deaf: list[tuple[float, float]] = []  # when it drops what comes
-        self._last_set = self._names_end = -inf
+        self._said = -inf  # the end of the last answer
 
     # --- What tests ask ---------------------------------------------------------
+
+    @property
+    @_up_to_now
+    def log(self) -> list[SimEvent]:
+        return self._log
 
     @property
     @_up_to_now
@@ -269,8 +275,10 @@ class SimKoradKA:
         if self._tripped:
             return self.sides.status_after_trip
         steady = not self._target()[2]
-        bits = (steady, 0, 0, 0, self._beep, self._ocp, self._on, self._ovp)
-        return sum(1 << n for n, bit in enumerate(bits) if bit)
+        bits = 0x50 | steady if self._on else self.sides.status_off
+        if not self._beep:
+            bits &= ~0x10
+        return bits | 0x20 * self._ocp | 0x80 * self._ovp
 
     def _change(self, at: float, origin: Origin, **changes: Any) -> None:
         """Change these, and trip if that's what follows."""
@@ -279,7 +287,7 @@ class SimKoradKA:
             old = getattr(self, f"_{name}")
             if old != new:
                 setattr(self, f"_{name}", new)
-                self.log.append(SimEvent(at, origin, "change", name, old, new))
+                self._log.append(SimEvent(at, origin, "change", name, old, new))
         volts, _, limited = self._target()
         if self._on and self._ocp and limited:
             self._trip(at, "ocp")
@@ -287,13 +295,13 @@ class SimKoradKA:
             self._trip(at, "ovp")
 
     def _trip(self, at: float, which: Literal["ocp", "ovp"]) -> None:
-        self.log.append(SimEvent(at, "supply", "trip", which))
+        self._log.append(SimEvent(at, "supply", "trip", which))
         self._comes_back = self._on
         self._change(at, "supply", tripped=which, on=False)
 
     def _set(self, at: float, origin: Origin, name: str, value: Decimal) -> None:
-        """A setpoint, which goes into the selected memory too."""
-        self._memories[self._selected][name == "amps"] = value
+        if self.sides.set_into_memory:
+            self._memories[self._selected][name == "amps"] = value
         stays = self._on and (origin == "panel" or self.sides.set_while_on == "on")
         self._change(at, origin, **{name: value, "on": stays})
 
@@ -381,7 +389,7 @@ class SimKoradKA:
 
     def _note(self, at: float, kind: str, data: bytes) -> None:
         text = data.decode("ascii", "backslashreplace")
-        self.log.append(SimEvent(at, "computer", kind, text))
+        self._log.append(SimEvent(at, "computer", kind, text))
 
     def _advance(self, now: float) -> None:
         """A command has no end of its own: it's over when no more comes."""
@@ -408,10 +416,8 @@ class SimKoradKA:
             self._say_name(at)
         elif (reply := self._reply(text)) is not None:
             self._note(at, "command", data)
-            end = self._say(at + ANSWER_S, reply)
-            self._deaf.append((at, end + AFTER_ANSWER_S))
+            self._say(at, reply)
         elif self._act(text, data, at):
-            self._last_set = at
             self._deaf.append((at, at + AFTER_SET_S))
         else:
             self._note(at, "unknown", data)
@@ -421,44 +427,35 @@ class SimKoradKA:
         volts, amps = self._terminals(self._over_at)
         if not self._on and self.sides.volts_while_off == "zero":
             volts = 0.0
+        tail = b"\x00\x00" if self.sides.tail == "numbers" else b""
         match text:
             case "STATUS?":
                 return [(0, bytes([self._status()]))]
             case "VSET1?":
-                return [(0, b"%05.2f" % self._volts)]
+                return [(0, b"%05.2f" % self._volts + tail)]
             case "VOUT1?":
-                return [(0, b"%05.2f" % volts)]
+                return [(0, b"%05.2f" % volts + tail)]
             case "IOUT1?":
-                return [(0, b"%05.3f" % amps)]
+                return [(0, b"%05.3f" % amps + tail)]
             case "ISET1?":
                 sixth = {"name": self._sixth, "nul": b"\x00", "none": b""}
                 late = SIXTH_BYTE_S, sixth[self.sides.after_iset]
-                return [(0, b"%05.3f" % self._amps), late]
+                return [(0, b"%05.3f" % self._amps + tail), late]
         return None
 
     def _say_name(self, at: float) -> None:
         if self.sides.name_once and self._named:
             return
         name = self.name.encode("ascii")
-        parts = [(0.0, name)]
-        if self.sides.name_in_parts:
-            parts = [(0.0, name[:-2]), (SECOND_PART_S, name[-2:])]
-        start = at + ANSWER_S
-        held = (
-            self.sides.names_after_set != "each" and at < self._last_set + NAME_HELD_S
-        )
-        if held:
-            waiting = at < self._names_end
-            if waiting and self.sides.names_after_set == "one":
-                self._note(at, "lost", b"*IDN?")
-                return
-            start = max(self._last_set + NAME_HELD_S, self._names_end)
         self._named, self._sixth = True, name[5:6]
-        self._names_end = self._say(start, parts)
-        self._deaf.append((start if held else at, self._names_end + AFTER_ANSWER_S))
+        if self.sides.tail == "name":
+            name += b"\x01"
+        cut = len(self.name) - 2 if self.sides.name_in_parts else len(name)
+        self._say(at, [(0.0, name[:cut]), (SECOND_PART_S, name[cut:])])
 
-    def _say(self, at: float, parts: list[tuple[float, bytes]]) -> float:
-        """Send an answer, and return when it's over."""
+    def _say(self, asked: float, parts: list[tuple[float, bytes]]) -> None:
+        """Send an answer, after the one before it."""
+        at = max(asked + ANSWER_S, self._said)
         lost, late = (self._happens(c) for c in (self.line.lost, self.line.late))
         delay = self._chance.uniform(0.1, 2.0) if late else 0.0
         text = b"".join(data for _, data in parts)
@@ -470,7 +467,8 @@ class SimKoradKA:
                 if not lost:
                     self._send(at + delay, bytes([byte]))
                 at += BYTE_S
-        return at
+        self._said = at
+        self._deaf.append((asked, at + AFTER_ANSWER_S))
 
     def _send(self, at: float, byte: bytes) -> None:
         self._count += 1  # keeps bytes of the same moment in order
@@ -513,7 +511,7 @@ class SimKoradKA:
         if self.sides.keys == "dead":
             works = works and now >= self._last_talk + KEYS_BACK_S
         kind = "key" if works else "dead key"
-        self.log.append(SimEvent(now, "panel", kind, name))
+        self._log.append(SimEvent(now, "panel", kind, name))
         return works
 
     @_up_to_now
@@ -555,7 +553,7 @@ class SimKoradKA:
     def switch_off(self) -> None:
         """At its mains switch, which always works."""
         now = self.clock()
-        self.log.append(SimEvent(now, "power", "power", "off"))
+        self._log.append(SimEvent(now, "power", "power", "off"))
         self._change(now, "power", on=False, tripped=None)
         self._forget()
         self._powered = False
@@ -563,5 +561,5 @@ class SimKoradKA:
     @_up_to_now
     def switch_on(self) -> None:
         if not self._powered:
-            self.log.append(SimEvent(self.clock(), "power", "power", "on"))
+            self._log.append(SimEvent(self.clock(), "power", "power", "on"))
             self._power_up()

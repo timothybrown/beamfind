@@ -20,7 +20,7 @@ from beamfind.transports.line import LineTransport
 from beamfind.transports.serial import LineFraming, LineSettings
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
-FRAMING = LineFraming(b"", (), None, after_reply_s=0.1, after_set_s=0.6, quiet_s=0.1)
+FRAMING = LineFraming(b"", (), None, after_reply_s=0.25, after_set_s=0.6, quiet_s=0.1)
 LINE = LineSettings(9600, 8, "none", 1, "none", FRAMING)
 TENMAS = "the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"
 # Each profile's model and where its commands are. The sheets agree on every page here.
@@ -32,7 +32,7 @@ PROFILES = {
 # Each question with its page, how its answer ends and how long that may be, and the
 # answer after the sets below.
 QUERIES = {
-    "*IDN?": ("2", "quiet", 40, rb"[A-Z]+ (320-|72-|KA)\w+ V5\.8 SN:1234567"),
+    "*IDN?": ("2", "quiet", 40, rb"[A-Z]+ (320-|72-|KA)\w+ V5\.8 SN:1234567\x01"),
     "STATUS?": ("2", "count", 1, rb"\x11"),
     "VSET1?": ("1", "count", 5, rb"20\.50"),
     "ISET1?": ("1", "quiet", 6, rb"2\.225[ 2]"),
@@ -79,8 +79,6 @@ def test_what_goes_out_has_its_page_and_is_taken_and_the_rest_is_refused(profile
         assert render(form, parsed.args) == text
         assert catalog.unverified(form, text, profile, manual=True) is None
         found |= form.manual_by_profile[profile]
-        if text == "*IDN?":
-            clock.sleep(2)  # sooner after a set the simulator holds the answer back
         link.send(text, end)
         if text in SETS:
             assert form.effect is SETS[text][1] and form.internal
