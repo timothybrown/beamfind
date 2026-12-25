@@ -1,6 +1,6 @@
 {
   "alphabetical": 416,
-  "group_tables": 396,
+  "group_tables": 410,
   "corrections": {},
   "only_in_alphabetical": [
     ":AUToscale",
@@ -8,21 +8,7 @@
     ":RUN",
     ":STOP",
     ":SINGle",
-    ":TFORce",
-    ":MATH:FILTer:TYPE",
-    ":MATH:FILTer:W1",
-    ":MATH:FILTer:W2",
-    ":MATH:OPTion:STARt",
-    ":MATH:OPTion:END",
-    ":MATH:OPTion:INVert",
-    ":MATH:OPTion:SENSitivity",
-    ":MATH:OPTion:DIStance",
-    ":MATH:OPTion:ASCale",
-    ":MATH:OPTion:THReshold1",
-    ":MATH:OPTion:THReshold2",
-    ":MATH:OPTion:FX:SOURce1",
-    ":MATH:OPTion:FX:SOURce2",
-    ":MATH:OPTion:FX:OPERator"
+    ":TFORce"
   ],
   "only_in_group_tables": [],
   "extraction_errors": 0,
@@ -30,7 +16,7 @@
   "checked": "2026-12-24",
   "notes": {
     "method": "Rigol DS1000Z Programming Guide, May 2019 (PGA19110-1110). The edition of December 2015 (PGA19108-1110) has no :LAN commands and other page numbers from p. 2-89 on, so the two can't be mixed. Built from the headings of chapter 2 (pp. 2-2 to 2-230) under DRIVERS.md section 5, not with tools/build_index.py, since the guide has no Group fields. A script read the guide as text and compared the headings with the contents (pp. III-VIII), with the lists that open the groups, and with each Syntax field. No page was read as a picture.",
-    "count": "Chapter 2 has headings for 416 commands, and alphabetical counts those. group_tables counts the lists that open the groups and their parts, which give 396. They leave out the six commands that come before the first group (pp. 2-2, 2-3), and :MATH:FILTer and :MATH:OPTion, 14 commands (p. 2-94). The contents name 244 commands with the same pages. For the other 172 they name only one of 23 parts of a group, such as :TRIGger:EDGe, which isn't a command itself and has no row here.",
+    "count": "Chapter 2 has headings for 416 commands, and alphabetical counts those. group_tables counts the lists that open the groups and their parts, which give 410. The :MATH list goes on over the page (pp. 2-94, 2-95). The lists leave out only the six commands that come before the first group (pp. 2-2, 2-3). The contents name 244 commands with the same pages. For the other 172 they name only one of 23 parts of a group, such as :TRIGger:EDGe, which isn't a command itself and has no row here.",
     "joins": "A setting and its query share one heading. Only a command that is just a query keeps its question mark. Five sets of headings share one text and stay separate rows: :RUN and :STOP (p. 2-2), the four :DECoder<n>:THREshold:CHANnel ones (p. 2-40), AM and FM for :INTernal:FREQuency (p. 2-142) and :INTernal:FUNCtion (p. 2-143), and the six :APPLy waveforms (p. 2-145). The page is the one with the heading, also where the text runs on to the next page.",
     "groups": "The section titles as printed, with the leading colon where they have one. The six commands before the first group have no title, and their group reads (no group).",
     "spellings": "Headers are as the headings print them. The Syntax fields spell the same commands, but on p. 2-140 the one for the offset has a space before [:IMMediate]."
