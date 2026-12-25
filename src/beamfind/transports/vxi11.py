@@ -38,11 +38,17 @@ doesn't take it later.
 **Reading without asking.** Some old instruments have a reading ready for whoever asks
 them to talk. ``listen`` takes it, and hearing nothing in time is no failure of the link.
 
-**An instrument that can't say who it is** is known by the adapter it's behind. With
-``adapter``, opening the connection opens a link to the adapter alone. ``*IDN?`` goes
-there and nowhere else, and nothing else does. The instrument's own link opens on the same
-connection with the first ``listen``, which the worker allows only once the adapter's
-``*IDN?`` has been accepted. Until then no message for the instrument goes out.
+**An instrument behind an adapter** is known by the adapter. With ``adapter``, opening the
+connection opens a link to the adapter alone. There are two kinds:
+
+- One that can't say who it is. ``*IDN?`` goes to the adapter and nowhere else, and nothing
+  else does. The instrument's own link opens on the same connection with the first
+  ``listen``, which the worker allows only once that ``*IDN?`` has been accepted.
+- One that ``answers`` it. ``ask_adapter`` puts the question to the adapter, and whoever
+  accepts the reply sets ``adapter_proved``. From then on, on this connection, every message
+  goes to the instrument, ``*IDN?`` too.
+
+Until then no message for the instrument goes out.
 
 **That link lasts for one call** (``let_go``, which the worker calls at its end), and the next
 ``listen`` or message opens it again. An adapter may keep its bus for whoever has a link to
@@ -286,7 +292,8 @@ class Vxi11Transport(Transport):
     After any AmbiguousIO it is poisoned until it's opened again. ``locked`` says
     whether the device's link got its lock when it was last opened on this connection, None
     before that.
-    ``adapter`` is the link that is asked in the device's place (module docstring)."""
+    ``adapter`` is the adapter's own link, and ``answers`` whether the instrument behind it
+    says who it is by itself (module docstring)."""
 
     networked = True
 
@@ -296,11 +303,15 @@ class Vxi11Transport(Transport):
         link: str,
         *,
         adapter: str | None = None,
+        answers: bool = False,
         connect: Callable[[str, int, float], Stream] = tcp_connect,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.address, self.link = address, link
-        self._asked = adapter or link  # the link that *IDN? goes to
+        self._door = adapter or link  # the link that opens with the connection
+        self._asked = link if answers else self._door  # the one that *IDN? goes to
+        # Whether the adapter is the right one, on this connection.
+        self.adapter_proved = False
         self._owes = self._asked  # the link of the last message, which owes any reply
         self.usb_path = None
         self.node = f"{address} {link}"
@@ -327,8 +338,8 @@ class Vxi11Transport(Transport):
             raise self._unreachable(error) from error
         core = _Program(stream, _CORE, 1, self._clock)
         try:
-            if refused := self._create_link(core, self._asked, end):
-                if self._asked != self.link:
+            if refused := self._create_link(core, self._door, end):
+                if self._door != self.link:
                     refused += ". Beamfind needs an adapter that answers *IDN? there"
                 raise TransportError(refused)
         except (OSError, _Untrusted) as error:
@@ -387,7 +398,7 @@ class Vxi11Transport(Transport):
         core, self._core = self._core, None
         self._links = {}
         self.locked = None
-        self._listened = False
+        self._listened = self.adapter_proved = False
         if core is not None and not self.poisoned:  # poisoned, it's closed already
             core.stream.close(reset=False)
 
@@ -399,12 +410,31 @@ class Vxi11Transport(Transport):
             raise ValueError(f"command is not ASCII: {command!r}") from None
         self._command = command
         link = self._asked if command == _IDENTITY else self.link
-        if link not in self._links and self._listened:
+        if link not in self._links and (self._listened or self.adapter_proved):
             self._open_behind(core, "write", deadline)
         if link not in self._links:
             raise NotSent(
                 f"{command!r} wasn't sent: {link}'s link isn't open on this connection"
             )
+        self._write(core, link, message, deadline)
+
+    @property
+    def adapter_due(self) -> bool:
+        """Whether the adapter has to be asked before the instrument on this connection."""
+        behind_one = self._door != self.link and self._asked == self.link
+        return behind_one and not self.adapter_proved
+
+    def ask_adapter(self, contract: ReplyContract, deadline: float) -> bytes:
+        """The adapter's reply to ``*IDN?``, asked on its own link."""
+        core = self._ready(deadline)
+        self._command = _IDENTITY
+        self._write(core, self._door, f"{_IDENTITY}\n".encode("ascii"), deadline)
+        return self.receive(contract, deadline)
+
+    def _write(
+        self, core: _Program, link: str, message: bytes, deadline: float
+    ) -> None:
+        """Send one message to ``link``, which owes any reply from then on."""
         self._owes = link
         link_id, piece_max = self._links[link]
         for start in range(0, len(message), piece_max):
@@ -466,7 +496,7 @@ class Vxi11Transport(Transport):
         """At the end of a call: close the link of an instrument behind an adapter, so that
         other programs can use the bus. If that fails, end the connection, which closes it
         too, and the next call opens a new one. Never raises for the other end's sake."""
-        if self._asked == self.link or self._core is None or self.poisoned:
+        if self._door == self.link or self._core is None or self.poisoned:
             return
         link = self._links.pop(self.link, None)
         if link is None:

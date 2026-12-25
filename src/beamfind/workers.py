@@ -197,6 +197,7 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # The catalog entry for IEEE 488.2's *IDN?, in every catalog: the worker keeps the
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
+IDENTITY = "*IDN?"
 # How the audit log and a fault's report name a reading that nothing asked for.
 LISTENED = "listened, nothing sent"
 RESTARTING = "the service is restarting"
@@ -1300,6 +1301,29 @@ class SequenceContext:
         self._in_flight = None
         self._audit(LISTENED, heard, [])
         return heard
+
+    def prove_adapter(self) -> None:
+        """Before an instrument behind a network adapter is asked who it is: ask the adapter,
+        and go on only if it's the one in the bench file. Once on each connection. For any
+        other instrument, one that can't be asked included, this does nothing."""
+        from beamfind.instruments.base import check_adapter  # base imports this module
+
+        transport = self.transport
+        if not getattr(transport, "adapter_due", False):
+            return
+        contract = _reply(self._worker._catalog.entry(IDN_ENTRY).query)
+        deadline = self._io_deadline(IDENTITY)
+        self._sent, self._in_flight = True, IDENTITY
+        try:
+            reply = transport.ask_adapter(contract, deadline)
+        except BaseException as e:
+            self._note_fault(e)
+            self._audit(IDENTITY, None, [_describe(e)])
+            raise
+        self._in_flight = None
+        self._audit(IDENTITY, reply, [])
+        check_adapter(self._worker.unit, reply.decode("latin-1"))
+        transport.adapter_proved = True
 
     def query_bytes(
         self,
@@ -3502,6 +3526,7 @@ class InstrumentWorker:
 
     def _identify(self, ctx: SequenceContext) -> None:
         with ctx._as_worker():
+            ctx.prove_adapter()
             identity = self._driver.identify(ctx)
         self._confirm_identity(identity)
 

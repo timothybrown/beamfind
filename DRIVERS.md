@@ -662,7 +662,7 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 | `Usbtmc()` | USB, found by the driver's `vid`, the rows' `pid` and the entry's `usb_serial`. This is the default |
 | `Serial(LineTransport)` | a serial line with plain replies, through a USB-serial cable or the instrument's own USB port |
 | `Serial()` | the same for the Fluke 45 family, which answers each line with a prompt |
-| `Vxi11(behind_adapter=True)` | an old instrument behind a network adapter, which can't say who it is |
+| `Vxi11(behind_adapter=True)` | an instrument on a GPIB bus, behind a network adapter |
 
 - **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
   `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
@@ -706,9 +706,15 @@ with those USB IDs.
 
 ### Reach an instrument behind a network adapter
 
-`reached_by = (Vxi11(behind_adapter=True),)` is for an old instrument that has no `*IDN?`, behind an adapter that speaks
-VXI-11. `src/beamfind/instruments/hp3456a.py` is the example, and `src/beamfind/transports/vxi11.py` says what
-the transport sends and what it never does.
+`reached_by = (Vxi11(behind_adapter=True),)` is for an instrument on a GPIB bus, behind an adapter that speaks
+VXI-11. `src/beamfind/transports/vxi11.py` says what the transport sends and what it never does.
+
+**If it answers `*IDN?`,** declare `identity_sequence = IdentitySequence()`, no `first_listen`, and a row for each model.
+On each connection Beamfind asks the adapter, whose serial number has to be the entry's `gateway_serial`, and then the
+instrument, whose make and model have to fit. Its serial number isn't checked, and the entry has none. The rest is as over USB,
+but its link is open only while a call runs, there's no clear, and after a lost reply the worker opens a new connection.
+
+**If it doesn't,** `src/beamfind/instruments/hp3456a.py` is the example, and the rest of this section is for you.
 
 - **The adapter stands in for the instrument.** The entry gives `address`, `link` and `gateway_serial`. The
   base class opens the connection and accepts the adapter's `*IDN?` by its serial number. So the driver

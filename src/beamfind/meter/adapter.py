@@ -1,5 +1,5 @@
 """What the drivers of old instruments behind a network adapter share: the status, which
-asks the instrument nothing, and the line that says what Beamfind takes on trust."""
+asks the instrument nothing."""
 
 from typing import Literal
 
@@ -21,23 +21,15 @@ class StatusResult(MeterResult):
         description="Whether the last call could keep other programs off the instrument"
     )
     notice: str | None
-    on_trust: str = Field(description="What Beamfind can't check")
     last_reading: Reading | None
 
     def summary(self) -> str:
         parts = [f"{self.model or 'Model unknown'} at {self.address} {self.link}."]
         if self.last_reading is not None:
             parts.append(_last_reading(self.last_reading).strip())
-        said = (self.notice, self.on_trust)
-        parts += [line for line in said if line and line not in self.notes]
+        if self.notice and self.notice not in self.notes:
+            parts.append(self.notice)
         return self._summary(" ".join(parts))
-
-
-def on_trust(driver: MeterDriver) -> str:
-    return (
-        f"Beamfind can only check the adapter. It takes your word that the"
-        f" {driver.family_label} is at {driver.unit.link}."
-    )
 
 
 def adapter_status(
@@ -64,6 +56,5 @@ def adapter_status(
         link=unit.link,
         lock="unknown" if locked is None else "taken" if locked else "none",
         notice=driver.untested(identity) if identity else None,
-        on_trust=on_trust(driver),
         last_reading=last,
     )
