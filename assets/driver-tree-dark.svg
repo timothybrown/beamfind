@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 700" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1020 784" role="img" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
 <title>The tree of Beamfind's driver classes, from Driver to each instrument family</title>
-<rect width="1020" height="700" rx="12" fill="#0E1511"/>
-<path d="M198 371.0H210Q218 371.0 218 363.0V106.0Q218 98.0 226 98.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 371.0H210Q218 371.0 218 363.0V232.0Q218 224.0 226 224.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 371.0H210Q218 371.0 218 363.0V358.0Q218 350.0 226 350.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 371.0H210Q218 371.0 218 379.0V468.0Q218 476.0 226 476.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M198 371.0H210Q218 371.0 218 379.0V636.0Q218 644.0 226 644.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<rect width="1020" height="784" rx="12" fill="#0E1511"/>
+<path d="M198 413.0H210Q218 413.0 218 405.0V106.0Q218 98.0 226 98.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 413.0H210Q218 413.0 218 405.0V232.0Q218 224.0 226 224.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 413.0H210Q218 413.0 218 405.0V400.0Q218 392.0 226 392.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 413.0H210Q218 413.0 218 421.0V552.0Q218 560.0 226 560.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M198 413.0H210Q218 413.0 218 421.0V720.0Q218 728.0 226 728.0H238" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M450 98.0H462Q470 98.0 470 90.0V64.0Q470 56.0 478 56.0H490" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M450 98.0H462Q470 98.0 470 106.0V132.0Q470 140.0 478 140.0H490" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M694 56.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
@@ -42,8 +42,9 @@
 <text x="252" y="212.0" font-size="16" fill="#F2F5EF" font-weight="600">Oscilloscope</text>
 <text x="252" y="231.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">ScopeDriver</text>
 <text x="252" y="250.0" font-size="13" fill="#B6CDB9">captures, screenshots</text>
-<path d="M450 350.0H462Q470 350.0 470 342.0V316.0Q470 308.0 478 308.0H490" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M450 350.0H462Q470 350.0 470 358.0V384.0Q470 392.0 478 392.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M450 392.0H462Q470 392.0 470 384.0V316.0Q470 308.0 478 308.0H490" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M450 392.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M450 392.0H462Q470 392.0 470 400.0V468.0Q470 476.0 478 476.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M694 308.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
 <rect x="734" y="272" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="296" font-size="16" fill="#F2F5EF" font-weight="600">Fluke 45 family</text>
@@ -55,42 +56,47 @@
 <text x="504" y="315.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CurrentPathMeter</text>
 <text x="504" y="334.0" font-size="13" fill="#B6CDB9">can open the circuit</text>
 <rect x="734" y="356" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
-<text x="748" y="380" font-size="16" fill="#F2F5EF" font-weight="600">Keysight 34461A</text>
-<text x="748" y="399" font-size="13" fill="#B6CDB9">34461A</text>
+<text x="748" y="380" font-size="16" fill="#F2F5EF" font-weight="600">HP 3456A</text>
+<text x="748" y="399" font-size="13" fill="#B6CDB9">3456A</text>
 <circle cx="753" cy="413.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
 <text x="765" y="418" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
-<rect x="238" y="314.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
-<text x="252" y="338.0" font-size="16" fill="#F2F5EF" font-weight="600">Meter</text>
-<text x="252" y="357.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">MeterDriver</text>
-<text x="252" y="376.0" font-size="13" fill="#B6CDB9">readings</text>
-<path d="M450 476.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
-<path d="M747.0 512V552.0Q747.0 560.0 755.0 560.0H760" fill="none" stroke="#4B6353" stroke-width="2"/>
-<rect x="760" y="524" width="240" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
-<text x="774" y="548" font-size="16" fill="#F2F5EF" font-weight="600">Tek AFG3000</text>
-<text x="774" y="567" font-size="13" fill="#B6CDB9">AFG3021B</text>
-<circle cx="779" cy="581.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
-<text x="791" y="586" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
 <rect x="734" y="440" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
-<text x="748" y="464" font-size="16" fill="#F2F5EF" font-weight="600">Tek AFG</text>
-<text x="748" y="483" font-size="13" fill="#B6CDB9">AFG2021</text>
-<circle cx="753" cy="497.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
-<text x="765" y="502" font-size="13" fill="#42ED3A">AFG2021 tried on a real bench</text>
-<rect x="238" y="440.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
-<text x="252" y="464.0" font-size="16" fill="#F2F5EF" font-weight="600">Generator</text>
-<text x="252" y="483.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GeneratorDriver</text>
-<text x="252" y="502.0" font-size="13" fill="#B6CDB9">signal limits, live changes</text>
-<path d="M450 644.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
-<rect x="734" y="608" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
-<text x="748" y="632" font-size="16" fill="#F2F5EF" font-weight="600">OWON OEL</text>
-<text x="748" y="651" font-size="13" fill="#B6CDB9">9 models</text>
-<circle cx="753" cy="665.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
-<text x="765" y="670" font-size="13" fill="#42ED3A">OEL1520 tried on a real bench</text>
-<rect x="238" y="608.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
-<text x="252" y="632.0" font-size="16" fill="#F2F5EF" font-weight="600">Electronic load</text>
-<text x="252" y="651.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LoadDriver</text>
-<text x="252" y="670.0" font-size="13" fill="#B6CDB9">limits, timer, input</text>
-<rect x="20" y="335.0" width="178" height="72" rx="8" fill="#B6CDB9" stroke="#4B6353" stroke-width="1.5"/>
-<text x="34" y="359.0" font-size="16" fill="#0E1511" font-weight="600">Every instrument</text>
-<text x="34" y="378.0" font-size="12.5" fill="#0E1511" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Driver</text>
-<text x="34" y="397.0" font-size="13" fill="#0E1511">identity, approvals</text>
+<text x="748" y="464" font-size="16" fill="#F2F5EF" font-weight="600">Keysight 34461A</text>
+<text x="748" y="483" font-size="13" fill="#B6CDB9">34461A</text>
+<circle cx="753" cy="497.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
+<text x="765" y="502" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
+<rect x="238" y="356.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
+<text x="252" y="380.0" font-size="16" fill="#F2F5EF" font-weight="600">Meter</text>
+<text x="252" y="399.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">MeterDriver</text>
+<text x="252" y="418.0" font-size="13" fill="#B6CDB9">readings</text>
+<path d="M450 560.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
+<path d="M747.0 596V636.0Q747.0 644.0 755.0 644.0H760" fill="none" stroke="#4B6353" stroke-width="2"/>
+<rect x="760" y="608" width="240" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
+<text x="774" y="632" font-size="16" fill="#F2F5EF" font-weight="600">Tek AFG3000</text>
+<text x="774" y="651" font-size="13" fill="#B6CDB9">AFG3021B</text>
+<circle cx="779" cy="665.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
+<text x="791" y="670" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
+<rect x="734" y="524" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
+<text x="748" y="548" font-size="16" fill="#F2F5EF" font-weight="600">Tek AFG</text>
+<text x="748" y="567" font-size="13" fill="#B6CDB9">AFG2021</text>
+<circle cx="753" cy="581.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
+<text x="765" y="586" font-size="13" fill="#42ED3A">AFG2021 tried on a real bench</text>
+<rect x="238" y="524.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
+<text x="252" y="548.0" font-size="16" fill="#F2F5EF" font-weight="600">Generator</text>
+<text x="252" y="567.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">GeneratorDriver</text>
+<text x="252" y="586.0" font-size="13" fill="#B6CDB9">signal limits, live changes</text>
+<path d="M450 728.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
+<rect x="734" y="692" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
+<text x="748" y="716" font-size="16" fill="#F2F5EF" font-weight="600">OWON OEL</text>
+<text x="748" y="735" font-size="13" fill="#B6CDB9">9 models</text>
+<circle cx="753" cy="749.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
+<text x="765" y="754" font-size="13" fill="#42ED3A">OEL1520 tried on a real bench</text>
+<rect x="238" y="692.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
+<text x="252" y="716.0" font-size="16" fill="#F2F5EF" font-weight="600">Electronic load</text>
+<text x="252" y="735.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">LoadDriver</text>
+<text x="252" y="754.0" font-size="13" fill="#B6CDB9">limits, timer, input</text>
+<rect x="20" y="377.0" width="178" height="72" rx="8" fill="#B6CDB9" stroke="#4B6353" stroke-width="1.5"/>
+<text x="34" y="401.0" font-size="16" fill="#0E1511" font-weight="600">Every instrument</text>
+<text x="34" y="420.0" font-size="12.5" fill="#0E1511" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Driver</text>
+<text x="34" y="439.0" font-size="13" fill="#0E1511">identity, approvals</text>
 </svg>
