@@ -37,7 +37,7 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Kind | Models | Tried on a real bench |
 |---|---|---|
 | Supply | Keithley 2220-30-1 and 2230-30-1, and their G, J and GJ versions | 2230-30-1, firmware 1.15-1.03 |
-| Supply | Rigol DP832, DP822 and DP821, with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
+| Supply | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
 | Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
 | Meter | Tektronix DMM4020, Fluke 8808A, Fluke 45 | DMM4020, firmware 2.5 D2.0 |
 | Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |

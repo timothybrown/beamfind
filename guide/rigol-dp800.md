@@ -103,7 +103,7 @@ Leave everything disconnected for a first try. These settings fit the [example l
 | "If one doesn't come on, the others stay on without it." | You're turning on more than one |
 | `high_voltage`: "CH1: 48 V, above your 30 V high-voltage line" | The output is above the bench file's [high-voltage line](bench-file.md) |
 
-**If the result says that an output may be on, or reads unknown, treat it as on.** Call `supply_output_off`. If you still can't confirm off, use the power switch.
+**If the result says that an output may be on, or reads unknown, treat it as on. The same goes for an error.** Call `supply_output_off`. If you still can't confirm off, use the power switch.
 
 ### Several outputs
 
@@ -111,7 +111,9 @@ Name them in one call, such as `channels=["CH1", "CH2"]`. They come on in that o
 
 ### From your Yes until power is on
 
-**Leave the panel alone.** Beamfind looks at the volts, the amps and the shutoffs a last time about 2 seconds before power comes on, or 6 seconds with three outputs. It looks at timers, delayers, trigger inputs, tracking and sync up to 15 seconds before. These times are for a supply that takes 0.2 s to answer, which is our guess.
+**Leave the panel alone. Changed your mind? Use the power switch.** The On/Off key would turn the output on.
+
+Beamfind looks at the volts, the amps and the shutoffs a last time about 2 seconds before power comes on, or 6 seconds with three outputs. It looks at timers, delayers, trigger inputs, tracking and sync up to 15 seconds before. These times are for a supply that takes 0.2 s to answer, which is our guess.
 
 - **If somebody changes the volts, the amps or a shutoff after that,** the output comes on all the same. The result then says that it isn't as you approved it, and how to turn it off.
 - **If somebody switches on tracking, sync, a timer, a delayer or a trigger input after that,** Beamfind doesn't notice.
@@ -124,7 +126,7 @@ Name them in one call, such as `channels=["CH1", "CH2"]`. They come on in that o
 supply_set_live(channel="CH1", expect_before={"volts": 5, "amps": 0.5}, timer_s=600, volts=4.5)
 ```
 
-Check in the prompt what CH1 is set to now (`expect_before`), the new timer, and the new value at the end. The prompt has no notes, so it doesn't repeat that nobody has tried this on a real supply. If CH1 isn't on, or isn't set to that any more, nothing is changed. This never turns an output on, and never changes the supply's own shutoffs.
+Check in the prompt what CH1 is set to now (`expect_before`), the new timer, and the new value at the end. The prompt has no notes, so it doesn't warn you if the new volts are close to a shutoff, or if `"none"` leaves the output on for good. If CH1 isn't on, or isn't set to that any more, nothing is changed. This never turns an output on, and never changes the supply's own shutoffs.
 
 ## The supply's own shutoffs
 
@@ -145,7 +147,7 @@ The panel calls them OVP, for over-voltage, and OCP, for over-current. With one 
 
 **An output can stay on past its deadline.** Beamfind can't turn it off while its service is stopped, the lab machine sleeps or the USB cable is out. It tries again every 10 seconds, when the supply is back and after a restart. Have `~/.local/bin/beamfind doctor` check that the service keeps running after you log out.
 
-- **An output switched off and on again at the panel keeps its timer.** Only a turn-off by Beamfind that reads off ends it, or a new turn-on or live change that worked.
+- **An output that you turn on at the panel has no timer,** unless Beamfind's is still running for it. Once read, it's under `no_timer` in `bench_status`. One that's switched off and on again keeps its timer: only a turn-off by Beamfind that reads off ends it, or a new turn-on or live change that worked.
 - **If a turn-on or a change is uncertain,** the earliest deadline holds.
 - **When the service stops,** it first tries to turn off every output that has a timer. One without a timer stays on.
 
@@ -155,7 +157,7 @@ The [bench file](bench-file.md#limits-for-a-rigol-dp800) has them for each outpu
 
 - **To lower one,** `supply_limits_lower(limits={"CH1": {"volts": 5}})` needs no approval. An output that's on has to fit the new limits already.
 - **To raise one,** you approve `supply_limits_raise`. Its last line says what changes, such as `supply CH1 volts 6 V → 12 V`.
-- **A raise leaves the supply's own shutoffs where they are.** Beamfind never loosens one that's on, so raise it at the panel too: press **Back** if the supply is in remote, select the output, press **OVP** or **OCP** and set the new level.
+- **A raise leaves the supply's own shutoffs where they are.** Beamfind never loosens one that's on, so raise it at the panel too: press **Back** if the supply is in remote, select the output, press **OVP** or **OCP**, type the new level and press **OK** briefly.
 
 ## What it refuses, and why
 
@@ -173,7 +175,7 @@ The [bench file](bench-file.md#limits-for-a-rigol-dp800) has them for each outpu
 
 ## The panel
 
-While a computer has control (remote), Rigol says that only the On/Off keys, the power switch and **Back** work (PG p. 2-121). Its guide doesn't say whether every command brings that about. So **Beamfind gives the panel back after every call,** and you can use it between calls. If the supply is still in remote, press **Back**. That can happen after Beamfind has just started or the cable was out, until the next call that isn't a turn-off.
+While a computer has control (remote), Rigol says that only the On/Off keys, the power switch and **Back** work (PG p. 2-121). Its guide doesn't say whether every command brings that about. So **Beamfind gives the panel back after every call,** and you can use it between calls. If the supply is still in remote, press **Back**. That can happen after a refused call, after Beamfind has just started or after the cable was out.
 
 What you change at the panel, Beamfind finds at its next call.
 
