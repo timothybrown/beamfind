@@ -158,6 +158,17 @@ class Unsupported(Exception):
     a family that Beamfind takes no recordings of."""
 
 
+# Every scope family's paragraph of the server's instructions, which counts once
+# however many families a bench has. What holds for each tool is in its description.
+INSTRUCTIONS_PARAGRAPH = """\
+Scopes:
+- <instrument>_capture takes a new record, or reads the one on screen with \
+record="on_screen". Read either with capture_info and capture_window.
+- For a transient Beamfind causes, use <instrument>_arm, then the stimulus, \
+then <instrument>_fetch, if the scope has them.
+- Beamfind never clears a scope. If one stops answering, do what the refusal says.
+"""
+
 NO_RECORDINGS = "Beamfind takes no recordings of this scope"
 
 
@@ -421,6 +432,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     capabilities: ClassVar[ScopeCapabilities]
     models: ClassVar[tuple[ScopeModelRow, ...]]
+    instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     output_bearing = False
     quarantine_exit = "reenumeration"
     no_class_requests = (

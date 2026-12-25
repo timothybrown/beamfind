@@ -364,22 +364,6 @@ PANEL_STILL_LOCKED = (
     " next call"
 )
 
-# The family's paragraph of the server's instructions: at most 600 characters
-# (server.INSTRUCTIONS_PARAGRAPH_LIMIT). What holds for each tool is in its
-# description.
-INSTRUCTIONS_PARAGRAPH = """\
-Tek MSO/DPO2000 scopes:
-- Use <instrument>_configure, then <instrument>_capture for a new record. \
-Read it with capture_info and capture_window.
-- For a transient Beamfind causes, use <instrument>_arm, then the stimulus, \
-then <instrument>_fetch.
-- For a panel record, use <instrument>_capture with record="on_screen".
-- <instrument>_screenshot shows the screen even while armed.
-- Beamfind never clears a scope (a clear hung one until a power-cycle). One that \
-stops answering is quarantined; if re-authorizing its USB device doesn't bring it \
-back, ask the user to power-cycle it.
-"""
-
 
 # The worker decodes bytes as Latin-1. Python's bare strip also removes
 # corrupt bytes such as 0x85, which could make a bad switch reply read as off.
@@ -682,7 +666,6 @@ class TekMSO2000Family(CountingScope):
     simulator = _simulator
     family_label = "Tek MSO/DPO2000"
     bench_sheet = "scope"
-    instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     quarantine_exit = "reenumeration"
     reauthorize_on_quarantine = True
     quarantine_next_step = QUARANTINE_NEXT_STEP
