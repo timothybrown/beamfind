@@ -7,6 +7,7 @@ question."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
+from typing import ClassVar, NamedTuple
 
 from beamfind.instruments.base import OutputState
 from beamfind.supply.limits import Rated
@@ -14,7 +15,19 @@ from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.workers import SequenceContext
 
 
+class SupplyWords(NamedTuple):
+    """What a person reads that holds for this family alone, from its own guides."""
+
+    comes_on: str  # the prompt's line on how long an ON can take after the Yes
+    follows: str  # how each further output of one call comes on after the first
+    raise_volts: str  # how to raise {output}'s over-voltage shutoff at the panel
+    raise_any: str  # the same for any shutoff of any output
+    stays_off: str  # why one may stay off after an ON, though no shutoff tripped
+
+
 class SupplyHooks(ABC):
+    words: ClassVar[SupplyWords | None] = None  # every family gives its own
+
     # True while an approved, committed turn-on sends what the family's ``check_wire``
     # refuses at any other time: an ON and everything that changes a shutoff.
     energizing: bool = False

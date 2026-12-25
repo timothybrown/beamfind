@@ -12,6 +12,7 @@ from typing import Final
 
 from beamfind.catalog.scpi import _decimal as shown
 from beamfind.instruments.base import OutputState, ToolError
+from beamfind.supply.hooks import SupplyWords
 from beamfind.supply.limits import Rated
 from beamfind.supply.types import Quantity, Trip
 from beamfind.words import listed
@@ -69,17 +70,17 @@ class Ready:
                 found.append(f"has its {name} at {reads(quantity, trip)}")
         return found
 
-    def check_panel(self, step: Decimal, back: str) -> None:
-        """Refuse volts that aren't a step below an over-voltage shutoff that's on. An
-        over-current one may lie below the amps, as a fuse does (DP800 UG p. 2-3)."""
+    def check_panel(self, step: Decimal, way: str) -> None:
+        """Refuse volts that aren't a step below an over-voltage shutoff that's on, with
+        the ``way`` to raise it. An over-current one may lie below the amps, as a fuse
+        does (DP800 UG p. 2-3)."""
         now = self.trips.get("volts")
         if now and now.on == "on" and exact(self.volts) + step > exact(now.level):
             how = "below" if now.level < self.volts else "too close to"
             raise ToolError(
                 f"{self.output}'s over-voltage shutoff is at {shown(now.level)} V, {how}"
                 f" its {shown(self.volts)} V.",
-                next_step=f"Set lower volts, or press {back}, select {self.output}, press"
-                " OVP and raise its level.",
+                next_step=f"Set lower volts, or {way.format(output=self.output)}.",
             )
 
 
@@ -112,17 +113,13 @@ def turn_on_notes(
     found: Sequence[Ready],
     timer_s: float | str,
     rated: Callable[[str], Rated],
+    words: SupplyWords,
     *,
     untested: bool,
 ) -> list[str]:
     """The lines a turn-on of these outputs, in this order, is approved with."""
     names, many = listed(one.output for one in found), len(found) > 1
-    notes = [
-        (
-            "After your Yes, power can take 15 seconds to come on. Leave the panel alone"
-            " until then."
-        )
-    ]
+    notes = [words.comes_on]
     if untested:
         notes.insert(
             0, "Beamfind is untested on this supply. Stay within reach of its keys."
@@ -162,7 +159,7 @@ def turn_on_notes(
             f"{one.output} {comes} at {shown(one.volts)} V, limited to"
             f" {shown(one.amps)} A."
         )
-        comes = "follows at once,"
+        comes = f"{words.follows},"
     return [*notes, *at_once, *tripped, " ".join(last)]
 
 
@@ -171,13 +168,14 @@ def turned_on_notes(
     tripped: Mapping[str, Sequence[str]],
     stopped: str,
     way_off: str,
+    stays_off: str,
     *,
     timed: bool,
     was_on: bool,
 ) -> list[str]:
     """What to say after the ONs of these outputs, those that came on first if they
-    aren't all. ``stopped`` is why not every ON went out, and ``way_off`` the tool. Or,
-    if it ``was_on``, after a live change."""
+    aren't all. ``stopped`` is why not every ON went out, ``way_off`` the tool, and
+    ``stays_off`` the family's own words. Or, if it ``was_on``, after a live change."""
     notes = []
     on = [o for o, live in readings.items() if live == "on" and not tripped[o]]
     if on and len(on) < len(readings):
@@ -199,10 +197,8 @@ def turned_on_notes(
             still = off if live == "off" else f"{output} reads on all the same"
             notes.append(f"{still}. Its {listed(tripped[output])} tripped.")
         elif live == "off" and not stopped:
-            # A clear may take only the label away (DP800 PG pp. 2-55, 2-86).
             notes.append(
-                f"{off}, and no shutoff says that it tripped. An earlier trip may still"
-                " block it, and switching the supply off and on may clear that. Its"
-                " display may say more."
+                f"{off}, and no shutoff says that it tripped. {stays_off} Its display may"
+                " say more."
             )
     return notes

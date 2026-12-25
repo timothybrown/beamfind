@@ -70,7 +70,7 @@ from beamfind.supply.high_voltage import (
     high_voltage_refusal,
     high_voltage_text,
 )
-from beamfind.supply.hooks import SupplyHooks
+from beamfind.supply.hooks import SupplyHooks, SupplyWords
 from beamfind.supply.limits import (
     LIMITS_WORDS,
     SUPPLY_LIMITS,
@@ -173,6 +173,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             raise TypeError("the supply class declares all supply tools")
         if cls.limits_model is not SUPPLY_LIMITS:
             raise TypeError("a separate-switch supply keeps SUPPLY_LIMITS, both caps")
+        if not isinstance(cls.words, SupplyWords):
+            raise TypeError("set words, what holds for this family alone (SupplyWords)")
 
     # Limits. A turn-off never reads them.
 
@@ -682,7 +684,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """Refuse what an output may not go on at, or be changed to while it's on."""
         self._check_most(one.output, "volts", one.volts)
         self._check_most(one.output, "amps", one.amps)
-        one.check_panel(self.rated(one.output).volts_step, self.local_key)
+        one.check_panel(self.rated(one.output).volts_step, self.words.raise_volts)
 
     def _approval(
         self, ctx: SequenceContext, found: Sequence[Ready], timer_s: float | str
@@ -701,6 +703,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 found,
                 timer_s,
                 self.rated,
+                self.words,
                 untested=ctx.unit.identity.unconfirmed,
             ),
         }
@@ -947,6 +950,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             tripped,
             stopped,
             f"{unit}_output_off",
+            self.words.stays_off,
             timed=wall is not None,
             was_on=not sent,
         )
@@ -1199,7 +1203,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if any(t["supply_volts_cap"] or t["supply_amps_cap"] for t in raised):
             ctx.note(
                 "A shutoff that's already on at the supply stays as it is. To raise one"
-                f" there: press {self.local_key}, select the output, press OVP or OCP."
+                f" there: {self.words.raise_any}."
             )
         return result
 
