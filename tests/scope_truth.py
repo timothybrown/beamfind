@@ -42,13 +42,15 @@ class Record(Protocol):
     by: str | None  # what triggered it
     whole: bool
     pieces: tuple  # empty: it never got into the memory
-    filled: int  # how many points are its own, from the first
+    filled: tuple[int, int]  # its own points, the first and the one after the last
     settings: Any
 
     @property
     def channels(self) -> tuple[str, ...]: ...
 
     def volts(self, name: str) -> np.ndarray: ...
+
+    def numbers(self, name: str) -> tuple[float, int, int]: ...
 
 
 @dataclass(frozen=True)
@@ -88,7 +90,7 @@ def _holds(record: Record, claim: Claim) -> bool:
         true = record.volts(name)[: len(channel.volts)]
         if true.shape != channel.volts.shape:
             return False
-        code = record.settings.channel(name).step
+        code = record.numbers(name)[0]
         if not (np.abs(channel.volts - true) <= CODE * code).all():
             return False
     return True
@@ -108,7 +110,7 @@ def _wrong(record: Record, claim: Claim, call_began: float) -> list[str]:
     if claim.triggered and record.by not in CAUSES[claim.triggered]:
         wrong.append(f"triggered: {claim.triggered}, but it was {record.by}")
     if claim.whole:
-        left_s = (true.points - record.filled) / true.rate
+        left_s = (true.points - record.filled[1]) / true.rate
         if not record.whole and (record.by is None or left_s > claim.open_s):
             wrong.append("whole: the record was cut short")
         if any(len(c.volts) != true.points for c in claim.channels.values()):

@@ -53,13 +53,16 @@ class Scope:
         for text in texts:
             assert self.error_after(text) == NO_ERROR, text
 
-    def block(self, text=":WAV:DATA?"):
+    def block(self, text=":WAV:DATA?", digits=9, line_feed=None):
         self.write(text)
         data = self.port.read(2_000_000)
-        assert data[:2] == b"#9"
-        end = 11 + int(data[2:11])
-        assert data[end:] == b"\n" * self.sim.answers.line_feed
-        return data[11:end]
+        assert data[:2] == b"#%d" % digits
+        start = 2 + digits
+        end = start + int(data[2:start])
+        if line_feed is None:
+            line_feed = self.sim.answers.line_feed
+        assert data[end:] == b"\n" * line_feed
+        return data[start:end]
 
     def raw(self, channel, first, last):
         self.write(f":WAV:SOUR {channel}", ":WAV:MODE RAW", ":WAV:FORM BYTE")
@@ -131,6 +134,11 @@ def test_identity_the_link_and_its_errors():
         ("", ":CHAN1:SCAL 101", ":CHAN1:SCAL?", OUT_OF_RANGE),
         (":CHAN1:PROB 1", ":CHAN1:SCAL 0.001", ":CHAN1:SCAL?", "1.000000e-03"),
         (":CHAN1:PROB 1", ":CHAN1:SCAL 11", ":CHAN1:SCAL?", OUT_OF_RANGE),
+        (":CHAN1:PROB 1000", ":CHAN1:SCAL 10000", ":CHAN1:SCAL?", "1.000000e+04"),
+        (":CHAN1:PROB 2", ":CHAN1:SCAL 0.004", ":CHAN1:SCAL?", "4.000000e-03"),
+        ("", ":CHAN1:OFFS 1E-100", ":CHAN1:OFFS?", "1.000000e-100"),
+        ("", ":SYST:LOCK 0", ":TIM:DEL:ENAB?", "0"),
+        ("", ":DISP:DATA? ON,OFF", ":SYST:LOCK?", BAD_VALUE),
         ("", ":CHAN1:PROB 3", ":CHAN1:PROB?", BAD_VALUE),
         ("", ":CHAN1:PROB 1", ":CHAN1:SCAL?", "1.000000e-01"),
         (":CHAN1:SCAL 5", ":CHAN1:OFFS 1000", ":CHAN1:OFFS?", "1.000000e+03"),
@@ -203,11 +211,12 @@ def test_a_single_from_start_to_end():
     fmt, mode, points, count, dt, t0, _, dy, y0, yr = map(
         float, scope.ask(":WAV:PRE?").split(",")
     )
-    assert (fmt, mode, points, count, dt, t0) == (0, 2, 12000, 1, 2e-4, -1.2)
+    assert (fmt, mode, points, count, dt, t0) == (0, 2, 12000, 1, 2e-4, 0)
     volts = (codes - y0 - yr) * dy
     assert np.array_equal(codes, new.codes("CHAN1"))
-    assert np.abs(volts[:6000]).max() == pytest.approx(0.08)  # two codes of noise
-    assert np.abs(volts[6000:] - 4).max() == pytest.approx(0.08)
+    noise = 2 * 1.0332 / 25  # two codes
+    assert np.abs(volts[:6000]).max() == pytest.approx(noise)
+    assert np.abs(volts[6000:] - 4).max() == pytest.approx(noise, abs=dy / 2)
 
 
 # What is done 2 s into a wait of a Single, on which side: then the status and the
@@ -216,19 +225,20 @@ def test_a_single_from_start_to_end():
 @pytest.mark.parametrize(
     "answers,act,state,memory,ended",
     [
-        ({}, "stop", ("STOP", 6001), "old old", None),
+        ({}, "stop", ("STOP", 5901), "old old", None),
+        ({"stopped_position": "old"}, "stop", ("STOP", 6001), "old old", None),
         ({"stopped_position": "none"}, "stop", ("STOP", -2), "old old", None),
-        ({"stopped_memory": "overwritten"}, "stop", ("STOP", 6001), "new new", None),
-        ({"stopped_memory": "nothing"}, "stop", ("STOP", -2), None, None),
-        ({}, "force", ("STOP", 6001), "new new", "force key"),
+        ({"stopped_memory": "overwritten"}, "stop", ("STOP", 5901), "new new", None),
+        ({"stopped_memory": "nothing"}, "stop", ("STOP", 5901), None, None),
+        ({}, "force", ("STOP", 5901), "new new", "force key"),
         ({}, "single", ("WAIT", -2), "old old", None),
         ({"waiting_position": "old"}, "single", ("WAIT", 6001), "old old", None),
         ({}, "auto", ("STOP", -2), "new new", "auto"),
-        ({"auto_position": "real"}, "auto", ("STOP", 6001), "new new", "auto"),
+        ({"auto_position": "real"}, "auto", ("STOP", 5901), "new new", "auto"),
         ({}, "knob", ("WAIT", -2), "old old", None),
         ({}, "locked", ("WAIT", -2), "old old", None),
         ({}, "recording", ("WAIT", -2), "old old", None),
-        ({}, "power", ("STOP", -2), None, None),
+        ({}, "power", ("STOP", 5901), None, None),
         ({}, "replug", ("WAIT", -2), "old old", None),
     ],
 )
@@ -236,7 +246,7 @@ def test_people_at_the_panel_during_a_wait(answers, act, state, memory, ended):
     scope = Scope(**answers).ready()
     old, sim = scope.record(3.0), scope.sim
     sim.put("CHAN1", Signal("level", 0.0, noise=2))
-    scope.write(":SING")
+    scope.write(":TIM:OFFS 1e-5", ":SING")  # a hundred points
     scope.clock.sleep(2)
     attempt = sim.acquisitions[-1]
     if act == "stop":
@@ -313,18 +323,34 @@ def test_reading_a_record_and_what_is_not_there():
     assert scope.block() == b""
     assert scope.raw("CHAN2", 11991, 12000).tobytes() == truth[-10:].tobytes()
 
-    # The reference in the middle, and the numbers that follow a knob.
-    scope.write(":WAV:MODE NORM", ":WAV:STAR 1", ":WAV:STOP 1200")
+    # A channel that's off may answer with noise, and says so only in its increment.
+    answers.missing_channel = "noise"
+    assert len(set(scope.raw("CHAN1", 1, 1200))) > 100
+    assert scope.ask(":WAV:YINC?") == "7.760000e+00"
+    assert sim.reads[-1].record is None and sim.reads[-2].record is record
+
+    # RAW and the screen have numbers of their own, and RAW's follow a knob. The first
+    # row's are those that an owner has published.
+    scope.write(":WAV:SOUR CHAN2", ":WAV:MODE NORM", ":WAV:STAR 1", ":WAV:STOP 1200")
     screen = np.frombuffer(scope.block(), np.uint8)
-    numbers = [f":WAV:{name}?" for name in ("YREF", "YINC", "XINC")]
-    assert list(map(scope.ask, numbers)) == ["127", "4.000000e-02", "1.000000e-06"]
-    assert np.array_equal(screen, truth[::10].astype(int) - 122 + 127)
-    scope.write(":WAV:MODE RAW")
-    assert list(map(scope.ask, numbers)) == ["122", "4.000000e-02", "1.000000e-08"]
-    sim.panel_set("CHAN2", scale=5.0)
-    assert list(map(scope.ask, numbers)) == ["127", "2.000000e-01", "1.000000e-08"]
-    answers.numbers_follow, answers.reference_varies = "record", False
-    assert list(map(scope.ask, numbers)) == ["127", "4.000000e-02", "1.000000e-07"]
+    drawn = (screen - 127.0) * 0.04
+    assert np.abs(drawn - record.volts("CHAN2")[::10]).max() < 0.021
+
+    def numbers(mode):
+        scope.write(f":WAV:MODE {mode}")
+        asked = (f":WAV:{name}?" for name in ("YOR", "YREF", "YINC", "XINC"))
+        return [float(scope.ask(query)) for query in asked]
+
+    assert numbers("RAW") == [0, 122, 0.041328, 1e-8]
+    sim.panel_set("CHAN2", scale=0.5, offset=-1.52)
+    assert numbers("NORM") == [-76, 127, 0.02, 1e-6]
+    assert numbers("RAW") == [-72, 121, 0.0209375, 1e-8]
+    answers.raw_numbers = "screen"
+    assert numbers("RAW") == [-76, 127, 0.02, 1e-8]
+    answers.raw_numbers, answers.numbers_follow = "own", "record"
+    assert numbers("RAW") == [0, 122, 0.041328, 1e-7]
+    sim.panel_set("CHAN2", offset=-2)
+    assert scope.ask(":CHAN2:OFFS?") == "-2.000000e+00"
 
     answers.keys_while_reading = False
     scope.block()
@@ -339,13 +365,133 @@ def test_reading_a_record_and_what_is_not_there():
     assert scope.block() == b"" and sim.memory is None
 
     for invert in ("OFF", "0"):
-        picture = scope.block(f":DISP:DATA? ON,{invert},PNG")
+        picture = scope.block(f":DISP:DATA? ON,{invert},PNG", 4, True)
         assert picture.startswith(b"\x89PNG")
         assert picture[16:24] == b"\0\0\x03\x20\0\0\x01\xe0"  # 800 by 480
-    assert len(scope.block(":DISP:DATA?")) == 1_152_054
-    setup = scope.block(":SYST:SET?")
+    assert len(scope.block(":DISP:DATA?", 7, True)) == 1_152_054
+    setup = scope.block(":SYST:SET?", 4)
     scope.send(":CHAN2:OFFS 1")
-    assert len(setup) == 2077 and scope.block(":SYST:SET?") != setup
+    assert len(setup) == 2077 and scope.block(":SYST:SET?", 4) != setup
+
+
+def moved_offset(scope):
+    """The position after the offset moved on a stopped scope, at once and later."""
+    scope.write(":TIM:OFFS 1e-5")
+    first = scope.state()[1]
+    scope.clock.sleep(0.4)
+    return first, scope.state()[1]
+
+
+def right_after_the_stop(scope):
+    """The status, whose points a read gets, and whose it gets later."""
+    sim, clock = scope.sim, scope.clock
+    old, sim.reply_delay_s = sim.memory, 0
+    sim.put("CHAN1", Signal("step", 2.0, 0.0, at=clock.now + 1))
+    scope.write(":SING")
+    clock.sleep(1.001)
+    word = scope.state()[0]
+    for wait in (0, 0.4):
+        clock.sleep(wait)
+        scope.raw("CHAN1", 1, 10)
+    return word, *("old" if r.record is old else "new" for r in sim.reads[-2:])
+
+
+def early_edge(scope):
+    """An edge 0.2 s into the 0.6 s that the part before the trigger takes."""
+    scope.write(":TIM:SCAL 0.1")
+    scope.sim.put("CHAN1", Signal("step", 2.0, 0.0, at=scope.clock.now + 0.2))
+    scope.write(":SING")
+    scope.clock.sleep(3)
+    attempt = scope.sim.acquisitions[-1]
+    return attempt.by, attempt.whole, attempt.filled, len(attempt.pieces)
+
+
+def knob_in_the_fill(scope):
+    """Whether the attempt goes on after a knob is turned, 0.1 s after its trigger."""
+    sim, clock = scope.sim, scope.clock
+    scope.write(":TIM:SCAL 0.1")
+    sim.put("CHAN1", Signal("step", 2.0, 0.0, at=clock.now + 1))
+    scope.write(":SING")
+    clock.sleep(1.1)
+    attempt = sim.acquisitions[-1]
+    sim.panel_set("CHAN1", scale=2.0)
+    clock.sleep(1)
+    return sim.memory is attempt
+
+
+def offset_after_a_slow_stop(scope):
+    """The offset set right after a Stop, 0.6 s after one, and right after in roll."""
+    scope.write(":TIM:SCAL 0.2")
+    kept = []
+    for wait, mode in ((0, "MAIN"), (0.6, "MAIN"), (0, "ROLL")):
+        scope.write(f":TIM:MODE {mode}", ":TIM:OFFS 0", ":SING", ":STOP")
+        scope.clock.sleep(wait)
+        scope.write(":TIM:OFFS 0.1")
+        kept.append(float(scope.ask(":TIM:OFFS?")) == 0.1)
+        scope.clock.sleep(1)
+    return tuple(kept)
+
+
+def new_depth(scope):
+    """The depth set on the stopped scope, before the next start and after it."""
+    scope.send(":ACQ:MDEP 120000")
+    before = scope.ask(":ACQ:MDEP?")
+    scope.write(":SING")
+    return before, scope.ask(":ACQ:MDEP?")
+
+
+def raw_origin(scope):
+    """At 100 ns a division, where the record is ten times as long as the screen."""
+    scope.send(":TIM:SCAL 1e-7", ":WAV:MODE RAW")
+    return float(scope.ask(":WAV:XOR?"))
+
+
+@pytest.mark.parametrize(
+    "ask,normally,answers,otherwise",
+    [
+        (moved_offset, (6001, 6001), {"position_follows": "at once"}, (5901, 5901)),
+        (moved_offset, (6001, 6001), {"position_follows": "late"}, (6001, 5901)),
+        (
+            right_after_the_stop,
+            ("STOP", "new", "new"),
+            {"memory_late_s": 0.3, "late_stop_s": 0.5, "stale_s": 0.0},
+            ("TD", "old", "new"),
+        ),
+        (
+            early_edge,
+            (None, False, (0, 0), 0),
+            {"early_trigger": True},
+            ("trigger", False, (4000, 12000), 2),
+        ),
+        (knob_in_the_fill, True, {"fill_restarts": True}, False),
+        (
+            offset_after_a_slow_stop,
+            (False, True, True),
+            {"slow_stop_s": 0.0},
+            (True, True, True),
+        ),
+        (
+            new_depth,
+            ("12000", "120000"),
+            {"stopped_depth": "at once"},
+            ("120000", "120000"),
+        ),
+        (
+            new_depth,
+            ("12000", "120000"),
+            {"stopped_depth": "ignored"},
+            ("12000", "12000"),
+        ),
+        (raw_origin, 0, {"raw_origin": "screen"}, -6e-7),
+        (raw_origin, 0, {"raw_origin": "record"}, -6e-6),
+    ],
+)
+def test_both_answers_to_an_open_question(ask, normally, answers, otherwise):
+    for side, expected in (({}, normally), (answers, otherwise)):
+        scope = Scope().ready()
+        scope.record(3.0)
+        scope.sim.answers = Answers(**side)
+        assert ask(scope) == expected, side
 
 
 def test_the_judge_finds_each_wrong_word():

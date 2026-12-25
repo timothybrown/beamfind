@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 import pytest
+from conftest import FakeClock
 
 from beamfind.catalog.index import load_index
 from beamfind.catalog.model import load_catalog
@@ -13,7 +14,10 @@ from beamfind.catalog.scpi import CommandRefused, parse, render
 from beamfind.command_tools import _prepared
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.rigol_ds1000z import SimRigolDS1000Z
 from beamfind.transports.base import ReplyKind
+from beamfind.transports.usbtmc import EOM
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 LINE = (ReplyKind.LINE, 256)
@@ -209,10 +213,29 @@ def test_each_command_is_cited_on_its_page(catalog, index):
 
 
 def test_only_the_guides_values_go_out_and_each_reply_has_room(catalog):
+    clock = FakeClock()
+    sim = SimRigolDS1000Z(clock=clock.monotonic)
+    port = SimKernelPort(sim, clock.monotonic, clock.sleep)
+    for setting in ("ACQ:MDEP 12000", "TRIG:SWE NORM", "TFOR"):
+        port.write(f":{setting}\n".encode())  # a record to read
+        clock.sleep(1)
+    port.write(b":STOP\n")
+
     def sent(text):
         parsed = parse(catalog, text)
         assert render(parsed.form, parsed.args) == text
         assert catalog.unverified(parsed.form, text, "ds1000z", manual=True) is None
+        # The simulated scope knows it, though not every value fits its other settings.
+        port.write(b":WAV:SOUR CHAN1\n:TRIG:EDG:SOUR CHAN1\n")
+        sim.errors.clear()
+        port.write(text.encode() + b"\n")
+        unfit = -224 if "MDEPth" in text else -222
+        assert sim.errors in ([], [unfit]), text
+        if "?" in text:
+            reply = port.read(parsed.form.max_bytes)
+            assert port.transfer_attributes() == EOM, text
+            block = parsed.form.reply is ReplyKind.BLOCK
+            assert reply.startswith(b"#") if block else reply.endswith(b"\n"), text
         return parsed.form
 
     replies = {t: ("", *LINE) for text in OPEN for t in channels(text)} | ASKED
