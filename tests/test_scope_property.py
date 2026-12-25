@@ -60,7 +60,7 @@ from beamfind.generator.levels import Levels
 from beamfind.generator.live import approval_notes
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter import mismatch as jack_record
-from beamfind.scope.watch import WATCH_INTERVAL_S
+from beamfind.scope.watch import WATCH_INTERVAL_S, _hms
 from beamfind.service_timer import RETRY_S, TIMER_LABEL, Wakeup
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
@@ -732,10 +732,16 @@ class History(Observer):
                     codes = bytes(wide)
                 h.record_codes[acquisition, ch] = codes
         notes, warnings = [], []
+        # What was sent inside the trigger's window, before this call began.
+        lower, upper = data["bracket"] or (0, 0)
+        until = min(upper, h.wall_of_sim(events[0][1].t))
+        sent = [write for write in h.other_writes if lower < write[0] <= until]
         for note in data["notes"]:
             if note in NOTES:
                 notes.append(NOTES[note])
-            if "falls inside that window" in note:
+            _, says_so, named = note.partition("falls inside that window")
+            # A note that leaves one of them out doesn't count as saying so.
+            if says_so and all(f"{w[3]} at {_hms(w[0])}" in named for w in sent):
                 notes.append(WINDOW_NOTE)
         for warning in data["warnings"]:
             if warning == ZERO:
@@ -766,12 +772,14 @@ class History(Observer):
         }
 
     def count_stimulus(self, ctx, write):
-        """Count a call's last write alone, as the App stamps it."""
-        item, earlier = self.counted.get(write[1], (None, None))
-        if item is ctx._item:
+        """Count a call's last write alone, as the App stamps it. When a timer's turn-off
+        loses its answer it tries once more, and each try counts."""
+        call = ctx._item, write[3] == TIMER_LABEL and ctx._escalated
+        last, earlier = self.counted.get(write[1], (None, None))
+        if last == call:
             self.history.other_writes.remove(earlier)
         self.history.other_writes.append(write)
-        self.counted[write[1]] = ctx._item, write
+        self.counted[write[1]] = call, write
 
     def check(self):
         self.events()
