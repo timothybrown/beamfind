@@ -95,11 +95,20 @@ UsbId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{4}$")]
 UsbPort = Annotated[
     str, Field(strict=True, pattern=r"^[1-9][0-9]*-[1-9][0-9]*(\.[1-9][0-9]*)*$")
 ]
+
+
 # An address on a GPIB bus, as a VXI-11 adapter takes it (VXI-11.2, B.1.1 and B.1.2). One
 # spelling for each, so that two entries for one instrument are found.
-GpibLink = Annotated[
-    str, Field(strict=True, pattern=r"^gpib(0|[1-9][0-9]?),(0|[1-9]|[12][0-9]|30)$")
-]
+def _gpib_link(link: str) -> str:
+    if not re.fullmatch(r"gpib(0|[1-9][0-9]?),(0|[1-9]|[12][0-9]|30)", link):
+        raise ValueError(
+            f"{link!r} isn't a link, such as gpib0,1: gpib and the bus number, a comma,"
+            " and the instrument's address from 0 to 30, with no spaces"
+        )
+    return link
+
+
+GpibLink = Annotated[StrictStr, AfterValidator(_gpib_link)]
 # Strict, so true or "9600" is refused; each a TOML integer.
 Baud = Annotated[int, Field(strict=True), _one_of(BAUD_RATES)]
 DataBits = Annotated[int, Field(strict=True), _one_of((7, 8))]

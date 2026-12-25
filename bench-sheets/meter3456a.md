@@ -27,7 +27,7 @@ Ask the person to check that no other program is using the adapter, and to press
 3. `dvm_status()`. **Expect:** `lock` is `held` or `none`. Write down which.
 4. Wait a minute. Change to the other voltage, wait until the display shows it, and at once `dvm_read()`. **Expect:** the new value, not the old one. Do this three times: Beamfind marks every reading as one that may be old until this step has shown otherwise.
 5. Wait a minute. Change it again, wait for the display, and at once `dvm_read(mode="latest")`. **Write down** whether that's the old value or the new one. Either is right.
-6. `dvm_read(mode="burst", count=10)`. **Expect:** ten readings. **Ask:** "Do the keys on the panel still work while it reads?"
+6. `dvm_read(mode="burst", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s` and how many of the ten differ. **Ask:** "Do the keys on the panel still work while it reads?"
 7. Have the person press **HOLD**. `dvm_read()`. **Expect:** an error after 10 to 20 s that names Hold and **INT**. Then **INT**, and `dvm_read()` again. **Expect:** a reading.
 8. Have the person choose the 100 mV range, with more than 0.2 V on the input. `dvm_read()`. **Expect:** `validity` is `overload`, and no value. Then **AUTO** again.
 9. Leads off. Have the person choose 2-wire ohms and put a known resistor on the input, connected to nothing else. `dvm_read()`. **Write down** the number and the resistor's value. That shows whether the reading is in ohms (p. 3-15).

@@ -599,8 +599,11 @@ def _report(app: App, up_s: float, began: float, args: ReportArgs) -> ReportResu
         "commands": evidence,
     }
     units = [*app.config.units.values(), *app.file_config.units.values()]
-    own = [(u.usb_serial, u.instrument_serial, u.gateway_serial or "") for u in units]
-    serials = {serial for three in own for serial in three}
+    own = [
+        (u.usb_serial, u.instrument_serial, u.gateway_serial or "", u.address or "")
+        for u in units
+    ]
+    serials = {private for each in own for private in each}
     makers = {
         row.idn_maker for cls in app.driver_classes.values() for row in cls.models
     }

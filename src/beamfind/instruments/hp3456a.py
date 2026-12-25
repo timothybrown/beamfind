@@ -59,13 +59,16 @@ _OVERLOAD = re.compile(rb"[+-]1999999\.E\+?9\r")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
 SHOULD_BE_NEW = (
-    "Beamfind dropped the reading that waited in the meter, so this one should be new. No one"
-    " has checked that on a real 3456A yet: compare it with the display."
+    "Beamfind dropped the reading that waited in the meter, so this one should have been"
+    " finished after the call began. It may have begun before: after a change, wait for one"
+    " measurement first. No one has checked this on a real 3456A yet, so compare it with the"
+    " display."
 )
 WHAT_TO_PRESS = (
-    "It's probably in Hold, or waits for a single or external trigger. Have the user press"
-    " INT in the trigger keys at its panel, then call again. A long settling delay looks"
-    " the same"
+    "Have the user check that it's on, that its cable is in, and that its address is the"
+    " one in the bench file's link. If so, it's probably in Hold, or waits for a single or"
+    " external trigger: they press INT in the trigger keys at its panel, then you call"
+    " again. A long settling delay looks the same"
 )
 
 

@@ -228,6 +228,7 @@ async def test_fresh_was_finished_after_the_call_began_and_hold_is_no_fault(tmp_
         start, connection = b.clock.monotonic(), b.state.generation
         held = await b.read()
         assert held.is_error and "Hold" in text(held) and "press INT" in text(held)
+        assert "check that it's on" in text(held)
         assert b.clock.monotonic() - start <= 21
         assert (b.state.health, b.state.generation) == (Health.OK, connection)
         b.meter.say = say
@@ -258,7 +259,7 @@ ANOTHER = ENTRY.replace("units.dvm", "units.dvm2")
 WRONG = {
     f'address = "192.0.2.10"\nlink = "{LINK}"': ("", "leaves out address, link"),
     '"192.0.2.10"': ('"adapter.example"', "address: .*IPv4 address"),
-    f'"{LINK}"': ('"gpib0,31"', "link: "),
+    f'"{LINK}"': ('"gpib0,31"', "link: .*isn't a link, such as gpib0,1"),
     f'"{SERIAL}"': ('"two words"', "gateway_serial: .*adapter's"),
     'driver = "hp3456a"': (
         'driver = "hp3456a"\nusb_serial = "1234567"\ninstrument_serial = "1234567"',

@@ -425,7 +425,10 @@ class Vxi11Transport(Transport):
                 detail = f"opening {self.link}: {_described(e)}"
                 raise self._ambiguous("read", detail) from e
             if refused:
-                raise NotSent(f"{refused}. Nothing was read")
+                raise NotSent(
+                    f"{refused}. Nothing was read. Check that the instrument is on, and"
+                    " link in the bench file"
+                )
         return self._read_message(core, self.link, contract, end, unasked=True)
 
     def _read_message(
