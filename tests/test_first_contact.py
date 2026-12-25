@@ -19,17 +19,21 @@ from beamfind.first_contact import (
     AnswerRefused,
     NoFullAnswer,
     NothingSent,
+    asks_alike,
     first_contact,
 )
 from beamfind.instruments import fluke45
 from beamfind.instruments.base import IdentitySequence, check_driver
+from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import discovery, owon_oel
 from beamfind.transports import open as opening
 from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DeviceNode
+from beamfind.transports.open import Usbtmc
 from beamfind.transports.serial import LineFraming, LineSettings
+from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health
 from tests.conftest import every_family
@@ -697,3 +701,19 @@ def test_setup_goes_by_what_the_driver_itself_declares(
     with pytest.raises(NoFullAnswer if sent else NothingSent, match=case.why):
         ask(cls, sim, clock, monkeypatch, alter=case.alter)
     assert link == list(case.sent)
+
+
+def test_drivers_that_reach_it_over_other_links_do_not_ask_alike():
+    """The first one's link would be opened for all of them, resync included."""
+
+    class Plain(TekAFG3000):
+        identity_sequence = IdentitySequence()
+
+    class Resyncing(Plain):
+        identity_sequence = IdentitySequence()
+        reached_by = (Usbtmc(TekAFGTransport),)
+
+    class Same(Plain):
+        identity_sequence = IdentitySequence()
+
+    assert asks_alike([Plain, Same]) and not asks_alike([Plain, Resyncing])
