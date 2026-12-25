@@ -732,6 +732,8 @@ VXI-11. `src/beamfind/transports/vxi11.py` says what the transport sends and wha
 On each connection Beamfind asks the adapter, whose serial number has to be the entry's `gateway_serial`, and then the
 instrument, whose make and model have to fit. Its serial number isn't checked, and the entry has none. The rest is as over USB,
 but its link is open only while a call runs, there's no clear, and after a lost reply the worker opens a new connection.
+**A power cycle between two calls goes unnoticed,** since the connection is the adapter's. So don't rely on what
+`on_connect` set: ask again before anything that depends on it.
 
 **If it doesn't,** `src/beamfind/instruments/hp3456a.py` is the example, and the rest of this section is for you.
 

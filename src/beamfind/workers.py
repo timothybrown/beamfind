@@ -2131,7 +2131,7 @@ class InstrumentWorker:
         self._identity_reply: str | None = None  # and its *IDN? reply
         # Why the address behind an adapter isn't asked *IDN? again, if it isn't.
         self._asked_in_vain: Callable[[], Exception] | None = None
-        self._refused_reply = ""  # the last *IDN? reply that wasn't accepted
+        self._refused_reply: str | None = None  # the last *IDN? reply not accepted
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -3534,7 +3534,7 @@ class InstrumentWorker:
             raise self._asked_in_vain()
         with ctx._as_worker():
             ctx.prove_adapter()
-            self._refused_reply = ""
+            self._refused_reply = None
             try:
                 identity = self._driver.identify(ctx)
             except Exception as error:
@@ -3545,21 +3545,24 @@ class InstrumentWorker:
     def _keep_from_asking(self, error: Exception) -> None:
         """On a bus the address alone leads to an instrument, so a wrong one may be there,
         which each ``*IDN?`` could disturb. If it took the first one and said that it's
-        another, or nothing, it isn't asked again before a restart of the service. One that
-        has said who it is since the last restart may just be busy, and is asked again. So is
-        one that didn't take the question, since it was probably off."""
-        if self.state.ever_identified or not getattr(
-            self._transport, "asks_behind", False
-        ):
+        another, or nothing, it isn't asked again before a restart of the service or an
+        approved ``bench_identify_network`` that knows it (``ask_again``). One that has
+        said who it is since the last restart may just be busy, and is asked again until
+        four fields name another. So is one that didn't take the question, since it was
+        probably off."""
+        if not getattr(self._transport, "asks_behind", False):
+            return
+        reply = self._refused_reply
+        if self.state.ever_identified and (reply is None or reply.count(",") != 3):
             return
         lost = _find(error, AmbiguousIO)
-        if not self._refused_reply and (lost is None or lost.phase != "read"):
+        if reply is None and (lost is None or lost.phase != "read"):
             return
         from beamfind.instruments.base import ToolError
 
         said = "gave no answer that Beamfind could read"
-        if self._refused_reply:
-            said = f"answered {self._refused_reply.strip()[:80]!r}"
+        if reply is not None:
+            said = f"answered {reply.strip()[:80]!r}"
         self._asked_in_vain = partial(
             ToolError,
             f"{self.unit.link} was asked *IDN? once and {said}, so another instrument may be"
@@ -3567,9 +3570,18 @@ class InstrumentWorker:
             " now",
             unit=self.unit.name,
             next_step="have the user check the GPIB address set on the instrument, and link"
-            " in the bench file. Once it's right, or if it was only starting up, call"
-            " bench_restart",
+            " in the bench file. Once it's right, or if it was only starting up, ask it"
+            " again with bench_identify_network, which the user approves",
         )
+
+    @property
+    def given_up(self) -> bool:
+        """Whether the instrument isn't asked who it is any more (``_keep_from_asking``)."""
+        return self._asked_in_vain is not None
+
+    def ask_again(self) -> None:
+        """Setup has asked it, with the user's approval, and it's the right one."""
+        self._asked_in_vain = None
 
     def _note_standing_timers(
         self, ctx: SequenceContext, error: BaseException | None
@@ -3607,7 +3619,7 @@ class InstrumentWorker:
         if hurry is not None and ctx._opened:
             hurry(asks=True)
         while True:
-            self._refused_reply = ""
+            self._refused_reply = None
             try:
                 return self._identify(ctx)
             except Exception as error:
@@ -3618,7 +3630,7 @@ class InstrumentWorker:
                 ):
                     raise
                 failed = error
-            if self._names_another(self._refused_reply):
+            if self._names_another(self._refused_reply or ""):
                 said = "says that it's another instrument"
                 break
             clear = getattr(self._transport, "clear_for_stop", None)

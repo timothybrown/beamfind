@@ -152,9 +152,18 @@ CATALOG_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 # What an identity refusal gives as the next step. (The base identify reads
 # IDN_ENTRY, IEEE 488.2's *IDN?, in every catalog.)
 IDENTITY_NEXT_STEP = (
-    "check that the bench file's serials and driver name the instrument on this USB"
-    " port; a model the driver doesn't list is refused"
+    "check that the bench file's entry, with its driver and serials, is for the"
+    " instrument that's connected there; a model the driver doesn't list is refused"
 )
+
+SHOWN_NAME = 40  # the most that's shown of a maker's, a model's or a firmware's name
+
+
+def shown_name(field: str) -> str | None:
+    """A name that a device gives itself, cut to what is shown, or None for one that can't
+    be. Claude reads it, and whoever answers has chosen it."""
+    return field[:SHOWN_NAME] if field.isascii() and field.isprintable() else None
+
 
 # Where a request for a new model goes.
 SUPPORT_FORM = (
@@ -1446,9 +1455,18 @@ class Driver:
                 return None
             return f"serial: expected {expected!r}, found {serial!r}"
 
-        return _identity_in(
+        identity = _identity_in(
             self, reply, self.unit.name, serial_problem, self.row_problem
         )
+        if behind_adapter and shown_name(identity.firmware) != identity.firmware:
+            raise ToolError(
+                f"{self.unit.name}'s *IDN? gives a firmware that Beamfind can't show:"
+                f" {identity.firmware[:SHOWN_NAME]!r}",
+                unit=self.unit.name,
+                command="*IDN?",
+                next_step=IDENTITY_NEXT_STEP,
+            )
+        return identity
 
     @classmethod
     def found_identity(cls, reply: str) -> Identity:
