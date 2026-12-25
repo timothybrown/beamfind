@@ -106,21 +106,24 @@ class LineTransport(Transport):
     def hurry(self) -> None:
         """The next message is a stop, which gets no reply. It waits only ``after_reply_s``
         behind the last byte either way, and not for silence after a stray one, which
-        could spoil nothing. What's sent after it waits as long as ever."""
-        soon = self._last_byte + self._framing.after_reply_s
-        self._next_send = min(self._next_send, soon)
+        could spoil nothing. What's sent after it waits as long as ever, also if the stop
+        didn't go out."""
         self._hurried = True
 
     def send(self, command: str, deadline: float) -> None:
+        hurried, self._hurried = self._hurried, False
         port = self._usable()
         message = _encode_line(command, self._framing)
-        if self._next_send >= deadline:
+        due = self._next_send
+        if hurried:
+            due = min(due, self._last_byte + self._framing.after_reply_s)
+        if due >= deadline:
             raise DeadlineExceeded("no time for the gap before the next command")
-        if (gap := self._next_send - self._clock()) > 0:
+        if (gap := due - self._clock()) > 0:
             self._sleep(gap)
         self._command = command
         self.poison(f"sending {command!r} broke off")
-        when, hurried, self._hurried = _BEFORE_SEND, self._hurried, False
+        when = _BEFORE_SEND
         if not self._take_strays(port, deadline, when, wait=not hurried):
             self.poisoned = False  # nothing was sent, and the next send goes on waiting
             raise DeadlineExceeded("deadline passed before sending the command")
