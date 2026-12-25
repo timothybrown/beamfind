@@ -964,9 +964,9 @@ hardware or use real bench state.
   setups and waveform transfers. The module docstring lists assumptions from the first
   family. Adapt those that do not hold for the next one.
 
-  The `bench` fixture in `tests/scope/bench.py` builds only the Tek family and its simulator.
-  The scope class suite in `tests/scope/` runs on Tek alone until the new family's plan makes
-  `bench` take a family.
+  The `bench` fixture in `tests/scope/bench.py` takes a `family`, on the simulated Tek.
+  `tests/scope/made_up.py` has some that nobody owns: use it to test what a type or the base asks of
+  one. The rest of the scope class suite in `tests/scope/` runs on Tek alone.
 - Add family tests for identity mismatches, unavailable channels, malformed replies and lost
   connections. For outputs, test a stop during a lease, drain and quarantine. Verify the commands
   sent and the reported states.

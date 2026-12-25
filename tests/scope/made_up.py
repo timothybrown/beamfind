@@ -6,26 +6,36 @@ from itertools import product
 
 from beamfind.instruments.base import IdentitySequence
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
-from beamfind.scope.counting import CountingScope
-from beamfind.scope.driver import RECORD_HOOKS, ScopeDriver
+from beamfind.scope.driver import ScopeDriver
 from beamfind.scope.types import SampleMeaning
 
-
-def _shared(name):
-    """Whether what the Tektronix calls ``name`` is for every scope, by itself."""
-    return not (
-        name.startswith(("__", "_abc"))
-        or name in RECORD_HOOKS
-        or name in ("check_wire", "check_limits")  # which call super()
-        or (hasattr(CountingScope, name) and not hasattr(ScopeDriver, name))
-    )
-
-
-# A family of the base alone: no counter, no recordings, no setups.
+# What a family of the base alone doesn't write, the counter first, and two hooks that
+# call super().
+LEFT_OUT = {
+    "acquisition_counter",
+    "arm_single",
+    "force_trigger",
+    "channel_on",
+    "waveform_read",
+    "to_waveform",
+    "sample_meaning",
+    "may_be_placeholder",
+    "digital_read",
+    "to_digital",
+    "setup_text",
+    "learn_check",
+    "setup_send",
+    "check_wire",
+    "check_limits",
+}
 Plain = type(
     "Plain",
     (ScopeDriver,),
-    {n: v for n, v in vars(TekMSO2000Family).items() if _shared(n)}
+    {
+        name: value
+        for name, value in vars(TekMSO2000Family).items()
+        if not name.startswith(("__", "_abc")) and name not in LEFT_OUT
+    }
     | {"__module__": __name__, "model": "plain_scope"},
 )
 
