@@ -1,6 +1,7 @@
-"""The meter equipment class: ``MeterDriver``, its rows and its four tools.
+"""The meter classes: ``MeterDriver``, which every meter shares, and ``CurrentPathMeter``,
+its rows and its four tools.
 
-``MeterDriver`` names no model, so the loader never loads it alone; a family
+Neither names a model, so the loader never loads it alone; a family
 subclasses it, names its model and gives its table, catalog and transport. The
 class checks the family with ``check_driver``, so a family with outputs, without
 profiles on its rows or overriding the class's own policy never loads.
@@ -20,18 +21,19 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.instruments.fluke45 import Fluke45Family
-from beamfind.meter.driver import (
+from beamfind.meter.current_path import (
     ConfigureArgs,
     CurrentPathArgs,
-    MeterDriver,
-    MeterModelRow,
+    CurrentPathMeter,
 )
+from beamfind.meter.driver import MeterDriver
+from beamfind.meter.types import MeterModelRow
 from beamfind.transports.serial import LineFraming
 
 ROW = MeterModelRow("ACME", "M1", None, False, frozenset(), profile="acme")
 
 
-class TestMeter(MeterDriver):
+class TestMeter(CurrentPathMeter):
     """The smallest family the class accepts: one row, a serial cable, no
     catalog read."""
 
@@ -59,19 +61,25 @@ class TestMeter(MeterDriver):
     configure_in = current_path_in = _never
 
 
-def family(**attributes) -> type[MeterDriver]:
+def family(**attributes) -> type[CurrentPathMeter]:
     return type("Variant", (TestMeter,), {"__module__": __name__, **attributes})
 
 
 def test_check_class_refuses_a_concrete_model_or_outputs():
     # The class names no model, so it is never a driver of its own: equipment_class
     # takes it, refuses a class that names one, and the loader never loads it.
-    assert "model" not in vars(MeterDriver)
+    assert "model" not in vars(CurrentPathMeter)
     with pytest.raises(TypeError, match="names no model"):
-        equipment_class(type("Concrete", (MeterDriver,), {"model": "concrete"}))
-    assert MeterDriver not in loader.load_drivers(None).values()
+        equipment_class(type("Concrete", (CurrentPathMeter,), {"model": "concrete"}))
+    assert CurrentPathMeter not in loader.load_drivers(None).values()
     check_driver(TestMeter)
     check_driver(Fluke45Family)
+    # A meter that has no current function brings tools of its own, these two at least.
+    own = {n: v for n, v in vars(TestMeter).items() if not n.startswith("_")}
+    own |= {"__module__": __name__, "status": CurrentPathMeter.status}
+    with pytest.raises(TypeError, match="lacks a tool that every meter has.*: read"):
+        check_driver(type("Plain", (MeterDriver,), own))
+    check_driver(type("Plain", (MeterDriver,), own | {"read": CurrentPathMeter.read}))
 
     for attributes, wanted in (
         # A meter has no outputs, so nothing a safety check visits.
@@ -88,7 +96,7 @@ def test_check_class_refuses_a_concrete_model_or_outputs():
         # The bench file's current_jack is checked against the family's words.
         ({"current_jacks": frozenset()}, "current_jacks must be a non-empty"),
         # The tools call these, so a family without one never loads.
-        ({"read_sample": MeterDriver.read_sample}, "must implement read_sample"),
+        ({"read_sample": CurrentPathMeter.read_sample}, "must implement read_sample"),
         ({"configure_in": lambda self, ctx: None}, "configure_in must take"),
         # The class's own policy stays the class's.
         ({"validate_unit": lambda self, unit: None}, "overrides validate_unit"),
@@ -134,13 +142,13 @@ TOOLS = {
 def test_meter_tools_and_effects_are_declared_once(unit_config):
     # Declared on the class alone: every family has the same four, as the class
     # declares them, and the family declares none of its own.
-    assert tool_effects(MeterDriver) == {
+    assert tool_effects(CurrentPathMeter) == {
         name: opening.effect for name, opening in TOOLS.items()
     }
     for meter in (TestMeter, Fluke45Family):
-        assert tool_effects(meter) == tool_effects(MeterDriver)
+        assert tool_effects(meter) == tool_effects(CurrentPathMeter)
     for name in TOOLS:
-        assert name in vars(MeterDriver) and name not in vars(Fluke45Family)
+        assert name in vars(CurrentPathMeter) and name not in vars(Fluke45Family)
     driver = TestMeter(
         unit_config(
             name="meter",
