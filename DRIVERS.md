@@ -188,11 +188,11 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
-- `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(MeterDriver)`, model `fluke45`.
-  The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
-  serial protocol and picks the command profile from the identified `MeterModelRow`. Every meter
-  family must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
-  `configure_in` and `current_path_in`, as `MeterDriver` declares them. `check_driver` refuses a
+- `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
+  The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
+  serial protocol and picks the command profile from the identified `MeterModelRow`. Every family
+  of this type must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
+  `configure_in` and `current_path_in`, as the type declares them. `check_driver` refuses a
   family without one.
 
 ### Files for a private driver
@@ -216,14 +216,25 @@ loaded driver, private ones too.
 
 ### Meter families
 
-Subclass `MeterDriver`. Use a `MeterModelRow` for each model, naming its `profile`. Declare `current_jacks`,
-the words the bench file's `current_jack` may say. A meter on a serial cable also needs what
-[Find a serial instrument](#find-a-serial-instrument) says.
+Every meter is a `MeterDriver` (`src/beamfind/meter/driver.py`): no outputs, a `MeterModelRow` for each
+model, naming its `profile`, and at least a `status` and a `read` tool, both PASSIVE. Pick what to subclass:
 
-**The current-path rules know two profiles, `dmm4020` and `fluke45`.** A new one passes the class's
+- **`CurrentPathMeter`** (`src/beamfind/meter/current_path.py`) if Beamfind may put the meter into or out of
+  a current function. It has the four tools and the approvals. Declare `current_jacks`, the words the bench
+  file's `current_jack` may say.
+- **`MeterDriver`** itself if it never does, with the family's own tools. It still needs `read_sample`, which
+  `take_readings` (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and
+  `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
+
+A driver written before there were two types, with `current_jacks` and the five hooks, subclasses
+`CurrentPathMeter` now. `ConfigureArgs` and the other argument classes moved with it.
+
+A meter on a serial cable also needs what [Find a serial instrument](#find-a-serial-instrument) says.
+
+**The current-path rules know two profiles, `dmm4020` and `fluke45`.** A new one passes the type's
 check, but `judge` in `src/beamfind/meter/effects.py` then treats every change as needing approval, and
 `meter_current_path` can't name the profile. So a new profile needs rules of its own in that file and in
-the tool's arguments (`src/beamfind/meter/driver.py`), with tests. Until it has them, refuse every change of
+the tool's arguments (`src/beamfind/meter/current_path.py`), with tests. Until it has them, refuse every change of
 setting and only read. Never borrow another meter's 10 A exceptions.
 
 ### Generator families
@@ -916,7 +927,7 @@ Use `tests/conftest.py`'s `unit_config` fixture, put `state_dir` under `tmp_path
 fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must never open real
 hardware or use real bench state.
 
-- Run the equipment class's conformance suite first. For a meter, follow
+- Run the equipment class's conformance suite first. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`

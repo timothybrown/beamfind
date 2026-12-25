@@ -242,11 +242,19 @@ class Rig:
         changed = None if reply is None else lambda _: reply.encode("ascii") + b"\n"
         self.tap.rewrite = lambda text: changed if text == query else None
 
+    def answer_once(self, query, reply):
+        """The same, only the first time."""
+        left = [reply.encode() + b"\n"]
+        self.tap.rewrite = lambda text: (
+            (lambda _: left.pop()) if text == query and left else None
+        )
+
     def kill(self):
         """Let the service end as if it was killed: it sends nothing more, and whatever
         reply it waited for is still there to be read."""
         kernel._data_for(self.tap).stale = False
         self.app._turn_off_at_stop = lambda *_: asyncio.sleep(0)
+        self.log.note("given_up")
 
     def before_on(self, act, *what):
         """Do this once CH1's ON is sent, after the last look, and before it arrives."""
@@ -705,6 +713,23 @@ async def every_stop_goes_past_a_hold_a_drain_and_a_fault(r):
         await r.call("bench_release", instruments=["psu"])
         assert not (await r.call("psu_status")).error and not a.is_remote(r.sim)
         assert not any("remote" in n for n in (await r.bench())["notices"])
+
+        # The write of one OFF times out, the first or a later one, and never arrives.
+        for late in ([fill(a.off)], [fill(a.off, "CH3")]):
+
+            def times_out(text, late=late):
+                if text in late:
+                    late.clear()
+                    raise TimeoutError(text)
+
+            assert not (await r.call("psu_status")).error
+            r.on(*OUTPUTS)
+            r.tap.before = times_out
+            found = await r.call(stop, who=1)
+            r.tap.before = None
+            report = found.data.get("units", {}).get("psu", found.data)
+            assert report["outputs"] == dict.fromkeys(OUTPUTS, "off"), found.text
+            assert not late and not any(r.live().values())
     r.on("CH3")
     r.worker.drain()
     await r.stop()
@@ -791,7 +816,12 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
     found = await r.stop("CH2")
     assert "CH1 came on again" in found.text and not any(r.live().values())
     a.leave_volts(r.sim, "CH3", 3.7)
-    for tool in ("psu_output_off", "bench_safe"):  # it comes on as the stop still reads
+    # It comes on as the stop still reads. The last one got no right answer to its first
+    # *IDN?, and cleared the link.
+    for tool, clears in (("psu_output_off", 0), ("bench_safe", 0), ("bench_safe", 1)):
+        if clears:
+            r.replug()
+            r.answer_once("*IDN?", "OFF")
         a.ends_on(r.sim)
         found = await r.call(tool)
         said = f"{found.text}{found.data}"
@@ -834,13 +864,6 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         assert not (await r.call(tool, **arguments)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])
-    # So does a stop that loses the answer to its own *IDN? on a new connection.
-    assert not (await r.call("psu_status")).error
-    first = ["*IDN?"]
-    r.replug()
-    r.tap.drop = lambda text: text in first and first.pop()
-    found = await r.stop()
-    assert "didn't read" in found.text and not first, found.text
     # The service then stops with nothing to turn off and the supply set aside. The supply
     # check sees that it asks only who is there.
     r.tap.drop = lambda text: text == fill(a.state)

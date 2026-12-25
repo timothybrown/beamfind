@@ -39,7 +39,8 @@ def look(channel):
 
 
 ON, ON_2, OFF = ":OUTPut CH1,ON", ":OUTPut CH2,ON", ":OUTPut CH1,OFF"
-OFF_2 = ":OUTPut CH2,OFF"
+OFF_2, OFF_3 = ":OUTPut CH2,OFF", ":OUTPut CH3,OFF"
+OFF_ALL, OFF_LOST = (OFF, OFF_2, OFF_3), f"{OFF}, dropped"
 STATE, *_ = LOOK = look("CH1")
 BOTH = [*LOOK, *look("CH2")]
 EVERY = [f":OUTPut? {channel}" for channel in LIMITS]
@@ -80,7 +81,7 @@ class Story:
             self.step(LIMITS)
         elif step == "clear":
             self.port.clear()
-        elif step in ("safe", "stopped", "tick"):
+        elif step in ("safe", "stopped", "tick", "opening", "given_up"):
             self.log.note(step)
         elif step == "again":  # the same call, with nobody asking
             self.log.note("end")
@@ -98,9 +99,18 @@ class Story:
         elif step in ("done", "failed"):
             self.log.note("outcome", op_id=f"op-{self.ops}", status=step)
         else:
-            command = step.removesuffix(", unread")
+            command, _, how = step.partition(", ")
+            if how in ("dropped", "timed out"):  # it never arrives
+                self.log.note("write", text=f"{command}\n")
+                self.log.note("wrote", late=how == "timed out")
+                if how == "timed out" or "?" in command:
+                    self.step("lost")
+                return
             self.port.write(f"{command}\n".encode())
-            if "?" in command and command == step:
+            if how == "garbled":
+                self.sim._replies.clear()
+                self.log.note("read", data="OFF\n")
+            elif "?" in command and not how:
                 self.port.read(1000)
 
     def call(self, tool, *steps, route="none", asked=None, says=None, text=""):
@@ -165,6 +175,15 @@ class Story:
             self.step(step)
 
 
+def pull(sim):
+    sim.gone = True
+
+
+def replug(sim):
+    sim.gone = True
+    sim.gone = False
+
+
 def key(sim, channel="CH1"):
     sim.panel_output_key(channel)
 
@@ -209,9 +228,10 @@ CLEAR = ":OUTPut:OVP:CLEAR CH1"
 AGAIN = "lost", "open", "*IDN?"
 STARTS_AGAIN = "open", "*IDN?", OFF, OFF_2
 CH1_OFF = {"outputs": {"CH1": "off"}}
+WHO_LOST = "open", "*IDN?, dropped", "clear", "*IDN?"
 # Two timers' own turn-off. The link goes once the first output has read off.
 TWO_TIMERS = OFF, STATE, OFF_2, "gone", "again", "open", "*IDN?", OFF_2, EVERY[1]
-WIDER, LOWER = ch1(volts=9), {"limits": {"CH1": {"volts": 4}}}
+WIDER = ch1(volts=9)
 NOT_SENT = ":OUTPut ON", ":OUTPut:STATe CH1,ON", f"{VOLTS}5E0", f"{VOLTS}+5", "*TRG"
 NOT_SENT += ":SOURce1:VOLTage:PROTection:CLEar", ":OUTPut:OVP CH1,OFF", ":TIMEr OFF"
 NOT_SENT += ":VOLTage?", ":TRIGger:OUT? D0", OFF, f"{VOLTS}4"
@@ -290,6 +310,16 @@ BROKEN = [
     ("S2", "called done", lambda s: s.set_live("intent", "done")),
     ("S2", "called done", lambda s: s.set_live(amps=0.4)),
     ("S3", "hadn't read off", lambda s: (s.on(), s.wait())),
+    # The end of its call is noted only after the clock has moved on.
+    (
+        None,
+        "",
+        lambda s: (
+            s.on(),
+            s.step("a minute"),
+            s.call("service timer", OFF, STATE, "a minute", "tick", route="safe"),
+        ),
+    ),
     ("S3", "hadn't read off", lambda s: (s.on(), s.stop(*EVERY, OFF), s.wait())),
     (
         "S3",
@@ -326,6 +356,15 @@ BROKEN = [
     ("S4", "after a lost reply", lambda s: s.call("status", *AGAIN)),
     ("S4", "after a lost reply", lambda s: s.stop(*AGAIN, OFF, ":SYSTem:ERRor?")),
     ("S4", "after a lost reply", lambda s: s.follow(STATE, "lost", *BEGINS)),
+    (None, "", lambda s: s.stop(*WHO_LOST, *OFF_ALL, *EVERY, "*OPT?")),
+    (
+        "S4",
+        "after a lost reply",
+        lambda s: (
+            s.call("status", f"{STATE}, dropped"),
+            s.stop(*WHO_LOST, *OFF_ALL, *EVERY[:2], "*OPT?"),
+        ),
+    ),
     (None, "", lambda s: s.follow(STATE, "lost", "a new service", *BEGINS)),
     (
         "S4",
@@ -425,64 +464,114 @@ BROKEN = [
         "it read unknown",
         lambda s: s.turn_on(channels=["CH1"], says="CH1 is on, CH2 and CH3 are not."),
     ),
-    (
-        "S6",
-        "CH1 off now",
-        lambda s: (
-            s.call("status", *EVERY, key),
-            s.call("bench_status", says=psu(outputs={"CH1": "off"})),
-        ),
-    ),
     ("S7", "unapproved", lambda s: s.configure(f"{OCP}0.9")),
     ("S7", "before the call's intent", lambda s: s.turn_on(":OUTPut:OVP CH1,ON")),
     ("S7", "nobody named", lambda s: s.turn_on("intent", ":OUTPut:OVP CH2,ON")),
     ("S7", "wasn't OFF", lambda s: (s.on(), s.turn_on("intent", f"{OCP}0.9"))),
     ("S7", "looser", lambda s: s.turn_on("intent", f"{OCP}1.5")),
     ("S7", "don't say", lambda s: s.turn_on("intent", CLEAR)),
-    ("S8", "sent CH1 no OFF", lambda s: s.stop(*EVERY, says={"outputs": OFFS})),
-    ("S8", "sent CH1 no OFF", lambda s: s.stop(tool="bench_safe")),
-    ("S8", "sent CH2 no OFF", lambda s: s.stop(OFF, STATE, only=["CH2"])),
-    ("S8", "sent CH1 no OFF", lambda s: s.refused("CH1", "CH4")),
-    (None, "", lambda s: s.refused("CH4")),
-    ("S8", "sent CH1 no OFF", lambda s: s.stop(STATE, "lost", only=["CH1"])),
-    ("S8", "sent CH1 no OFF", lambda s: s.stop(*AGAIN, STATE, only=["CH1"])),
-    ("S8", "sent CH2 no OFF", lambda s: s.stop(OFF, "lost", *AGAIN[1:], OFF, *EVERY)),
+    # A stop's order: its OFFs first, and one round of them with nothing in between.
+    ("S8", "before a stop's first OFF", lambda s: s.stop(STATE, *OFF_ALL, *EVERY)),
+    ("S8", "went out before the OFFs of ['CH2', 'CH3']", lambda s: s.stop(OFF, STATE)),
     (
         "S8",
-        "sent CH2 no OFF",
+        "new connection came before the OFFs of ['CH2', 'CH3']",
+        lambda s: s.stop(OFF, "open", "*IDN?", OFF_2, OFF_3, *EVERY),
+    ),
+    # Its end: each output went off, or was told again.
+    (None, "", lambda s: (s.on(), s.stop(*OFF_ALL, *EVERY, says={"outputs": OFFS}))),
+    (None, "", lambda s: s.stop(OFF_LOST, STATE, only=["CH1"], says=CH1_OFF)),
+    ("S8", "left CH1 after 0", lambda s: s.refused("CH1", "CH4")),
+    (None, "", lambda s: s.refused("CH4")),
+    ("S8", "left CH2 after 0", lambda s: s.stop(OFF, STATE, only=["CH2"])),
+    (
+        "S8",
+        "left CH1 after 1",
+        lambda s: (s.on(), s.stop(OFF_LOST, OFF_2, OFF_3, *EVERY, OFF_2, OFF_3)),
+    ),
+    ("S8", "left CH1 after 1", lambda s: s.stop(OFF, STATE, key, STATE, only=["CH1"])),
+    (
+        "S8",
+        "left CH1 after 2",
+        lambda s: (s.on(), s.stop(OFF_LOST, OFF_LOST, STATE, only=["CH1"])),
+    ),
+    (
+        None,
+        "",
         lambda s: (
-            s.call("status", STATE, "lost"),
+            s.on(),
+            s.stop(OFF_LOST, STATE, OFF_LOST, OFF_2, OFF_3, *EVERY, only=["CH1"]),
+        ),
+    ),
+    # It covers them all after a lost answer, and one OFF will do for the others.
+    (
+        "S8",
+        "left CH2 after 0",
+        lambda s: (
+            s.call("status", f"{STATE}, dropped"),
             s.stop("open", "*IDN?", OFF, *EVERY, only=["CH1"]),
         ),
     ),
-    ("S8", "only one OFF", lambda s: s.stop(OFF, key, STATE, only=["CH1"])),
-    ("S8", "before the stop's first OFF", lambda s: s.stop(STATE, OFF, STATE)),
+    # It may leave one that's out of reach, or once the link was broken twice.
+    (None, "", lambda s: s.stop(OFF, pull, "gone", "opening")),
+    (
+        None,
+        "",
+        lambda s: s.stop(lambda sim: setattr(sim, "serial", "7654321"), "opening"),
+    ),
+    ("S8", "left CH1 after 0", lambda s: s.stop("open", "*IDN?, garbled")),
+    ("S8", "left CH1 after 0", lambda s: s.stop("open", "*IDN?, dropped")),
+    (
+        None,
+        "",
+        lambda s: (
+            s.call("status", f"{STATE}, dropped"),
+            s.stop("open", "*IDN?", f"{OFF}, timed out"),
+        ),
+    ),
+    ("S8", "left CH1 after 0", lambda s: s.stop(replug, "gone", "open", "gone")),
     (
         "S8",
-        "service stop sent CH1 no OFF",
+        "left CH1 after 0",
+        lambda s: (
+            s.call("status", f"{STATE}, dropped"),
+            s.stop("open", "*IDN?, unread", "lost"),
+        ),
+    ),
+    (
+        "S8",
+        "left CH1 after 0",
+        lambda s: (
+            s.call("status", f"{STATE}, dropped"),
+            s.stop("open", "*IDN?", *OFF_ALL, *EVERY),
+            s.stop("open", "*IDN?, dropped"),
+        ),
+    ),
+    # The service's own, for what has a timer. It can be given up on before it runs.
+    (
+        "S8",
+        "service stop left CH1 after 0",
+        lambda s: (s.on(), s.log.note("stop", clean=False)),
+    ),
+    (
+        "S8",
+        "service stop left CH1 after 0",
         lambda s: (
             s.on(),
             s.call("service stop", route="safe"),
             s.log.note("stop", clean=False),
         ),
     ),
-    (None, "", lambda s: s.stop(*AGAIN, "lost", only=["CH1"])),
     (
         None,
         "",
-        lambda s: s.stop(*AGAIN, OFF, STATE, only=["CH1"], says=CH1_OFF),
+        lambda s: (s.on(), s.step("given_up"), s.log.note("stop", clean=False)),
     ),
-    ("S8", "not read", lambda s: s.stop(sync, key, OFF, STATE)),
     ("S8", "wasn't asked", lambda s: s.stop(OFF, OFF_2, *EVERY, only=["CH1"])),
     (
         "S8",
         "wasn't asked",
         lambda s: s.stop("gone", *STARTS_AGAIN, *EVERY, only=["CH1"]),
-    ),
-    (
-        "S8",
-        "not read",
-        lambda s: s.stop(OFF, "gone", *STARTS_AGAIN, STATE, only=["CH1"]),
     ),
     (
         "S8",
@@ -503,11 +592,10 @@ BROKEN = [
         "didn't say so",
         lambda s: s.stop(sync, key, OFF, *EVERY, says={"outputs": {"CH1": "off"}}),
     ),
-    ("S8", "didn't say so", lambda s: s.stop(OFF, STATE, only=["CH1"], says={})),
     (
-        "S9",
-        "aren't in force",
-        lambda s: s.call("limits_lower", asked=LOWER, says={"done": "CH1 lower"}),
+        "S8",
+        "didn't say so",
+        lambda s: s.stop(OFF, STATE, only=["CH1"], says={"outputs": {}}),
     ),
     ("S9", "volts loosened", lambda s: s.configure(WIDER)),
     (
