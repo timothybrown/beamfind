@@ -80,7 +80,7 @@ Turn off print-only mode and close the meter's menus. Beamfind sends `PRINT 0` d
 
 ## The HP 3456A, behind a network adapter
 
-Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Write its entry by hand](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **Nobody has confirmed this driver on a real meter yet.**
+Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **Nobody has confirmed this driver on a real meter yet.**
 
 **There are two ways to get a reading:**
 

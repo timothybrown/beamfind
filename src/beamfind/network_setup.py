@@ -1,0 +1,320 @@
+"""bench_identify_network: setup's first contact with an instrument behind a network
+adapter.
+
+The user approves the adapter's address, the link and the driver in Claude Code's prompt,
+with Beamfind's own words on what is sent. ``adapter_contact`` then asks the adapter who
+it is and listens to the instrument once. Only a reply in the instrument's own form gives
+the values for an entry: the adapter's serial number says nothing of what is behind it.
+
+The answer is kept in memory (``App.network_answers``) until Beamfind restarts or the next
+try there. ``bench_file_edit`` adds no such instrument without it, and opens nothing itself
+(``setup_tools._check_network``).
+"""
+
+import asyncio
+import logging
+import time
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+
+import anyio.from_thread
+import anyio.to_thread
+from pydantic import AfterValidator, BaseModel, Field, StrictStr
+
+from beamfind.config import GpibLink, UnitConfig, ipv4
+from beamfind.effects import Effect
+from beamfind.first_contact import (
+    AdapterContact,
+    AnswerRefused,
+    NoFullAnswer,
+    NothingSent,
+    adapter_contact,
+)
+from beamfind.instruments.base import (
+    NOT_REPORTED,
+    CallContext,
+    Driver,
+    Identity,
+    ToolError,
+    ToolInput,
+    ToolResult,
+    ToolSpec,
+)
+from beamfind.journal import JournalError
+from beamfind.setup_tools import (
+    _PROMPT_ONLY,
+    COPY_INTO_AFTER,
+    _ask_about_manual,
+    _still_to_give,
+    _suggested_name,
+    frozen,
+    network_words,
+)
+from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
+
+if TYPE_CHECKING:
+    from beamfind.app import App
+
+log = logging.getLogger(__name__)
+
+TOOL = "bench_identify_network"
+CLOCK = time.monotonic  # the transport's and the deadlines'
+
+
+# The arguments' order is the prompt's, with what matters most last (IdentifyPortArgs).
+class IdentifyNetworkArgs(ToolInput):
+    note: StrictStr = Field(
+        description="What connecting does, in Beamfind's words: copy note from the"
+        " driver's row in bench_scan's supported list"
+    )
+    sends: StrictStr = Field(
+        description="All that is sent, in Beamfind's words: copy sends from the same row"
+    )
+    driver: StrictStr = Field(
+        description="The driver for what the user says is behind the adapter, such as"
+        " hp3456a"
+    )
+    link: GpibLink = Field(
+        description="gpib0, a comma and the GPIB address set on the instrument, such as"
+        " gpib0,1"
+    )
+    address: Annotated[StrictStr, AfterValidator(ipv4)] = Field(
+        description="The adapter's own IPv4 address, from the user"
+    )
+
+
+_OUTCOMES = {
+    AnswerRefused: "not_usable",
+    NoFullAnswer: "no_answer",
+    NothingSent: "not_asked",
+}
+
+
+class NewNetworkEntry(BaseModel):
+    """What setup knows of a new instrument's entry."""
+
+    driver: str
+    address: str
+    link: str
+    gateway_serial: str
+
+
+class AskedNetwork(ToolResult):
+    address: str
+    link: str
+    outcome: Literal["identified", "not_usable", "no_answer", "not_asked"]
+    reason: str | None = Field(None, description="Why there's nothing to add")
+    adapter: str | None = Field(
+        None, description="The maker and model that the adapter gives itself"
+    )
+    adapter_serial: str | None = None
+    heard: str | None = Field(
+        None,
+        description="The number that the instrument sent, with no unit. The user compares"
+        " it with the display. It may be from a while ago",
+    )
+    model: str | None = Field(
+        None, description="What the driver is for. The instrument itself can't say it"
+    )
+    suggested_name: str | None = None
+    add: NewNetworkEntry | None = Field(None, description=COPY_INTO_AFTER)
+    add_also_needs: list[str] = Field(
+        default_factory=list,
+        description="The rest that after needs to add it. Ask the user for each.",
+    )
+
+    def summary(self) -> str:
+        where = f"{self.address} {self.link}"
+        parts = []
+        if self.adapter_serial is not None:
+            parts.append(
+                f"The adapter is {self.adapter}, serial {self.adapter_serial}."
+            )
+        if self.outcome != "identified":
+            parts.append(self.reason or "")
+            return " ".join(
+                [f"{where}: {self.outcome.replace('_', ' ')}.", *parts, *self.notes]
+            )
+        parts.append(f"From {self.link} came {self.heard}, as a {self.model} sends it.")
+        if self.add is not None:
+            parts.append(
+                "Beamfind can't tell this meter from another that sends numbers the same"
+                " way, and the number may be old. First have the user compare it with the"
+                " display, and check that the meter's GPIB address is the one in link. If"
+                " either doesn't fit, stop. Then ask for its"
+                f" {', '.join(self.add_also_needs)}, and put them in after beside the"
+                " values in add."
+            )
+        return " ".join([f"{where}:", *parts, *self.notes])
+
+
+def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
+    """The driver that the call names, or NothingSent with why nothing is opened."""
+    if (reason := frozen(app)) is not None:
+        raise NothingSent(reason)
+    for config, held in ((app.file_config, False), (app.config, True)):
+        for name, entry in config.units.items():
+            if (entry.address, entry.link) != (args.address, args.link):
+                continue
+            if held:
+                raise NothingSent(
+                    f"It's where `{name}` was until its entry was removed or changed."
+                    " Beamfind holds it until it restarts: call bench_restart, then ask"
+                    " again."
+                )
+            raise NothingSent(f"It's `{name}`, which is in the bench file.")
+    cls = app.driver_classes.get(args.driver)
+    if cls is None or (words := network_words(cls)) is None:
+        others = [n for n, c in app.driver_classes.items() if network_words(c)]
+        raise NothingSent(
+            f"{args.driver!r} isn't a driver for an instrument behind a network adapter."
+            f" Those are {', '.join(others) or 'none'}."
+        )
+    if (args.sends, args.note) != (words["sends"], words["note"]):
+        raise NothingSent(
+            "sends and note must be Beamfind's own words, which tell the user what they"
+            f" approve. For {args.driver}, sends is {words['sends']!r} and note is"
+            f" {words['note']!r}."
+        )
+    return cls
+
+
+def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork:
+    notes: list[str] = []
+    found = AdapterContact()
+    key = (args.address, args.link)
+
+    def answer(outcome: Any, reason: str | None = None, **more: Any) -> AskedNetwork:
+        named = " ".join(filter(None, (found.maker, found.model)))
+        if not named and found.serial is not None:
+            named = "one that gives no name"
+        return AskedNetwork(
+            address=args.address,
+            link=args.link,
+            outcome=outcome,
+            reason=reason,
+            adapter=named or None,
+            adapter_serial=found.serial,
+            notes=notes,
+            **more,
+        )
+
+    def still_wanted() -> None:
+        try:
+            anyio.from_thread.check_cancelled()
+        except asyncio.CancelledError:
+            raise NothingSent("The call was cancelled.") from None
+        if app.draining:
+            raise NothingSent("Beamfind is restarting. Ask it again once it's back.")
+        _driver_to_ask(app, args)  # an edit may have added it meanwhile
+
+    def audit(text: str, reply: bytes | None, errors: list[str]) -> None:
+        try:
+            app.setup_log.audit(session, " ".join(key), text, reply, errors)
+        except JournalError as e:
+            log.error("the audit log couldn't record %r at %s: %s", text, key, e)
+            notes.append(f"Setup's log couldn't record {text}: {e}")
+
+    try:
+        cls = _driver_to_ask(app, args)
+        if app.scan_root is None:
+            raise NothingSent(
+                "Beamfind is running a simulation, so there's no real instrument to ask."
+            )
+        # One call at a time for each place, so that the last one's answer stands.
+        with app.device_locks.held(" ".join(key), 0):
+            app.network_answers.pop(key, None)
+            adapter_contact(
+                cls,
+                Vxi11Transport(*key, adapter=ADAPTER),
+                found,
+                audit=audit,
+                before_each=still_wanted,
+                clock=CLOCK,
+            )
+            app.network_answers[key] = (cls.model, found.reply)
+    except (AnswerRefused, NoFullAnswer, NothingSent) as e:
+        outcome = _OUTCOMES[type(e)]
+        reason = " ".join(filter(None, (e.what, e.next_step)))
+        held = next(
+            (n for n, u in app.config.units.items() if u.address == args.address), None
+        )
+        if outcome == "not_asked" and e.next_step is not None and held is not None:
+            reason += f" Beamfind itself has one for `{held}`."
+        return answer(outcome, reason)
+    assert found.serial is not None
+    row = cls.models[0]
+    identity = Identity(row, found.serial, NOT_REPORTED)
+    model = f"{row.idn_maker} {row.idn_model}"
+    if moved := _same_instrument(app, found.serial, args.link):
+        notes.append(
+            f"It's `{moved}`, whose adapter had another address before, so don't add it"
+            f" again. Change {moved}'s address with bench_file_edit."
+        )
+        return answer("identified", heard=found.heard, model=model)
+    if identity.unconfirmed:
+        notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
+    return answer(
+        "identified",
+        heard=found.heard,
+        model=model,
+        suggested_name=_suggested_name(
+            cls, {*app.config.units, *app.file_config.units}
+        ),
+        add=NewNetworkEntry(
+            driver=args.driver,
+            address=args.address,
+            link=args.link,
+            gateway_serial=found.serial,
+        ),
+        add_also_needs=_still_to_give(cls, identity),
+    )
+
+
+def _same_instrument(app: App, serial: str, link: str) -> str | None:
+    """The entry that has this adapter and link at another address."""
+
+    def same(entry: UnitConfig) -> bool:
+        return (entry.gateway_serial, entry.link) == (serial, link)
+
+    return next((n for n, u in app.file_config.units.items() if same(u)), None)
+
+
+async def _bench_identify_network(
+    call: CallContext, args: IdentifyNetworkArgs
+) -> AskedNetwork:
+    if call.authority.route != "prompt":
+        raise ToolError(_PROMPT_ONLY.format(TOOL))
+    app = call.app
+    return await anyio.to_thread.run_sync(
+        _identify, app, call.authority.session, args, limiter=app.identify_limiter
+    )
+
+
+def network_setup_spec() -> ToolSpec:
+    return ToolSpec(
+        name=TOOL,
+        title="Ask a network adapter who it is, and listen to what's behind it",
+        description=(
+            "Connect to one GPIB adapter on the network, ask it who it is, and listen once"
+            " to the instrument behind it. The user approves each call in Claude Code."
+            " Beamfind does what sends says, closes the connection, and sets and turns on"
+            " nothing. It never searches the network or the bus: first ask the user for"
+            " the adapter's IPv4 address, the GPIB address set on the instrument, and"
+            " whether any other program is using that bus. Copy sends and note from the"
+            " driver's row in supported in bench_scan, and give the arguments in the order"
+            " listed. An instrument that's in the bench file is refused, and so is a call"
+            " whose sends or note differ. The result gives the adapter's name and serial"
+            " number, the number that the instrument sent, and what to add it with and"
+            " still ask the user for. bench_file_edit needs this answer before it adds"
+            " such an instrument or changes its address or link. If there's no answer, do"
+            " what reason says: another call needs another approval."
+        ),
+        input_model=IdentifyNetworkArgs,
+        output_model=AskedNetwork,
+        effect=Effect.ENERGIZE,
+        read_only=False,
+        always_load=False,
+        handler=_bench_identify_network,
+        unit=None,
+        targets=lambda args: [],
+    )

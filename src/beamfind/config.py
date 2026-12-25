@@ -3,6 +3,8 @@
 import re
 import tomllib
 from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -51,6 +53,50 @@ NETWORK_FIELDS = ("address", "link", "gateway_serial")
 # into a unit's table, nor shown as a value.
 OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack", "usb_port", *NETWORK_FIELDS)
 
+
+@dataclass(frozen=True)
+class EntryKind:
+    """What an entry says of how its instrument is reached. ``needs`` are the fields that
+    say it, ``may`` those that a driver of this kind can also take, and ``fixed`` those
+    that are changed only by removing the instrument and adding it again."""
+
+    connects_by: Literal["USB", "serial cable", "network"]
+    how: str
+    needs: tuple[str, ...]
+    may: tuple[str, ...]
+    fixed: tuple[str, ...]
+
+    def not_its(self, given: Iterable[str]) -> list[str]:
+        """Which of ``given`` say how another kind of instrument is reached."""
+        others = {"usb_serial", "instrument_serial", *OPTIONAL_FIELDS}
+        return [name for name in given if name in others - {*self.needs, *self.may}]
+
+
+# By a driver's ``transport_kind``.
+ENTRY_KINDS = {
+    "usbtmc": EntryKind(
+        "USB",
+        "by USBTMC",
+        needs=("usb_serial", "instrument_serial"),
+        may=("current_jack",),
+        fixed=("usb_serial",),
+    ),
+    "serial": EntryKind(
+        "serial cable",
+        "through a USB-serial cable",
+        needs=("usb_serial", "instrument_serial", *SERIAL_FIELDS),
+        may=("usb_port", "current_jack"),
+        fixed=("usb_serial", "usb_vid", "usb_pid"),
+    ),
+    "vxi11": EntryKind(
+        "network",
+        "through a network adapter",
+        needs=NETWORK_FIELDS,
+        may=(),
+        fixed=("gateway_serial",),
+    ),
+}
+
 # Limits are finite and not negative: a NaN limit would pass every comparison with a maximum.
 # Strict, so true or "0.5" is refused; a TOML integer is still accepted.
 Magnitude = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
@@ -70,7 +116,7 @@ def _absolute(path: Path) -> Path:
 AbsolutePath = Annotated[Path, AfterValidator(_absolute)]
 
 
-def _ipv4(address: str) -> str:
+def ipv4(address: str) -> str:
     """Numbers only: a name could lead to another adapter tomorrow."""
     try:
         return str(IPv4Address(address))
@@ -172,7 +218,7 @@ class UnitConfig(_Model):
     flow_control: FlowControl | None = None
     # The adapter's IPv4 address, the instrument's address on its bus, and the third
     # field of the adapter's own *IDN? reply; None for a unit that isn't behind one.
-    address: Annotated[StrictStr, AfterValidator(_ipv4)] | None = None
+    address: Annotated[StrictStr, AfterValidator(ipv4)] | None = None
     link: GpibLink | None = None
     gateway_serial: StrictStr | None = None
     # Which current input is wired, in words the unit's driver checks; None for a

@@ -124,6 +124,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - loosen a limit, or change the load declared for a generator
 - edit the bench file, take control again after you took a panel back, or overwrite a saved setup or waveform
 - open a serial port during setup, to ask a meter or a load who it is
+- connect to a network adapter during setup, to ask who it is and listen to the instrument behind it
 
 **Read the tool name and every value in the prompt.** For a generator or a load, it also says what Claude may change later without asking.
 

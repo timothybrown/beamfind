@@ -69,7 +69,13 @@ from tomlkit.container import Container, OutOfOrderTableProxy
 from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import Comment, InlineTable, Table, Whitespace
 
-from beamfind.config import OPTIONAL_FIELDS, BenchConfig, ConfigError, UnitConfig
+from beamfind.config import (
+    NETWORK_FIELDS,
+    OPTIONAL_FIELDS,
+    BenchConfig,
+    ConfigError,
+    UnitConfig,
+)
 from beamfind.stores import make_directories, sync_directory
 
 HISTORY_FOLDER = "bench-history"
@@ -476,6 +482,7 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         "usb_pid",
         "usb_serial",
         "usb_port",
+        *NETWORK_FIELDS,
         "instrument_serial",
         "baud",
         "data_bits",

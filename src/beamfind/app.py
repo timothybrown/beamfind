@@ -173,6 +173,7 @@ from beamfind.journal import SETUP_AUDIT, Journal, JournalError, public_id
 from beamfind.kernlog import kernel_lines
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
+from beamfind.network_setup import network_setup_spec
 from beamfind.registry import Registry
 from beamfind.report import report_tool_specs
 from beamfind.scope.captures import CaptureRefused, CaptureStore
@@ -383,6 +384,9 @@ class App:
         self.identify_limiter = anyio.CapacityLimiter(4)
         self.device_locks = DeviceLocks()
         self.setup_record = SetupRecord(config.state_dir)
+        # What setup heard behind a network adapter since this start, by its address and
+        # link: the driver's model, and the adapter's *IDN? reply (``network_setup``).
+        self.network_answers: dict[tuple[str, str], tuple[str, str]] = {}
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -435,6 +439,7 @@ class App:
         for spec in [
             *bench_tool_specs(self),
             *setup_tool_specs(self),
+            network_setup_spec(),
             *command_tool_specs(self),
             *capture_tool_specs(),
             *report_tool_specs(self),
