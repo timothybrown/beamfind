@@ -548,8 +548,12 @@ LISTED = ["LXI:RESet", {"[:SOURce[<n>]]:MOD?": ["SOURce<n>:MOD", "[SOURce:]MOD"]
         (["LXI:RESet", "LXI:RESTart"], "LXI:RESTart' isn't in the index"),
         ([*LISTED, "LXI:RESet"], "LXI:RESet' isn't in the index, is there twice"),
         (["SYSTem:KEY"], "SYSTem:KEY' isn't in the index, is there twice"),
-        ([{"LXI:RESet": []}], "has no pattern"),
-        ([{"LXI:RESet": ["OUTPut[:STATe]"]}], "also matches refused OUTPut[:STATe]"),
+        ([], "at least 1 item"),
+        *(
+            ([{"LXI:RESet": wrong}], "its patterns have other letters")
+            for wrong in ([], ["LXI:RESte"], ["LXI:RESTart"], ["LXI:RESet", "LXI:RES"])
+        ),
+        ([{"[:SOURce]:OUTPut": ["[SOURce:]OUTPut"]}], "also matches refused [SOURce:]"),
     ],
 )
 def test_each_command_of_a_refused_list_stands_as_an_entry(tmp_path, commands, problem):
@@ -561,7 +565,7 @@ def test_each_command_of_a_refused_list_stands_as_an_entry(tmp_path, commands, p
     index = [{k: e[k] for k in ("header", "page", "group")} for e in data["entries"]]
     index += [
         {"header": header, "page": "7", "group": "Rest"}
-        for header in ("LXI:RESet", "[:SOURce[<n>]]:MOD?")
+        for header in ("LXI:RESet", "[:SOURce[<n>]]:MOD?", "[:SOURce]:OUTPut")
     ]
     data["entries"].insert(1, {"refused": "never sent", "commands": commands})
     path = tmp_path / "listed.json"

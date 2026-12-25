@@ -1039,12 +1039,14 @@ A list stands among the entries, next to those it belongs with:
 }
 ```
 
-- **Name a command by its header as the index has it.** Its page and group come from there. A leading colon and
-  a final `?` don't matter, and both its set and its query are refused.
-- **Give the patterns beside a header that isn't a pattern itself,** as in the last line: an optional
-  number takes two, and a digit in a word takes a placeholder, such as `RS<n>` for `RS232`.
-- **The catalog doesn't load** if a listed header isn't in the index, has an entry or is listed twice, or if
-  its pattern also matches the wire of a command that can be sent.
+- **Name a command by its header exactly as the index has it,** with its leading colon and its `?`. Its page and
+  group come from there. Both its set and its query are refused.
+- **Give the patterns beside a header that isn't a pattern itself or has the wrong capitals,** as in the last
+  line: an optional number takes two, and a digit in a word takes a placeholder, such as `RS<n>` for `RS232`.
+  The letters have to be the header's. A header with a choice of words, such as `TRACe|DATA:COPY`, needs an
+  entry of its own.
+- **The catalog doesn't load** if a listed header isn't in the index, has an entry or is listed twice, if its
+  patterns have other letters, or if one of them also matches the wire of a command that can be sent.
 - **`command_search` finds a listed command** by its header, its group and, after all other hits, by the words of
   the reason. If people would look for it by another word, such as "generator" for `:SOURce`, put that word in the reason
   or give the command an entry.

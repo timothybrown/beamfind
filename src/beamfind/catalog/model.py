@@ -800,6 +800,15 @@ def _infix_samples(infixes: dict[str, tuple[int, int]]) -> list[dict[str, int]]:
     return [dict(zip(names, values)) for values in itertools.product(*ends)]
 
 
+def _letters(command: str) -> str:
+    return re.sub("<[a-z]+>|[^A-Za-z]", "", command).upper()
+
+
+class _RefusedList(_Model):
+    refused: Reason
+    commands: Annotated[list[str | dict[str, list[str]]], Field(min_length=1)]
+
+
 def _each_refused(data: Any, path: Path) -> Any:
     """The catalog with an entry for each command of a list like this, in its place:
 
@@ -818,16 +827,16 @@ def _each_refused(data: Any, path: Path) -> Any:
         if entry not in lists:
             found.append(entry)
             continue
-        if entry.keys() != {"refused", "commands"}:
-            raise ConfigError(f"{path}: a list has only refused and commands: {entry}")
-        for command in entry["commands"]:
+        listed = _RefusedList.model_validate(entry)
+        for command in listed.commands:
             if isinstance(command, str):
                 command = {command: [command.removeprefix(":").removesuffix("?")]}
             for header, patterns in command.items():
-                if header not in index or header in taken or not patterns:
+                spelt = set(map(_letters, patterns)) == {_letters(header)}
+                if header not in index or header in taken or not spelt:
                     raise ConfigError(
                         f"{path}: the refused command {header!r} isn't in the index, is"
-                        " there twice or has no pattern"
+                        f" there twice or its patterns have other letters: {patterns}"
                     )
                 taken.add(header)
                 for pattern in patterns:
@@ -835,7 +844,7 @@ def _each_refused(data: Any, path: Path) -> Any:
                     found.append(
                         asdict(index[header])
                         | {"id": f"refused {pattern}", "pattern": pattern}
-                        | {"refused": entry["refused"], "description": ""}
+                        | {"refused": listed.refused, "description": ""}
                         # Any number: the refusal comes before a look at its range
                         | {"infixes": dict.fromkeys(names, (0, 999))}
                     )
@@ -854,8 +863,8 @@ def load_catalog(path: Path) -> Catalog:
         raise ConfigError(f"{path}, line {e.lineno}, column {e.colno}: {e.msg}") from e
     except ValueError as e:  # not UTF-8, or a key given twice
         raise ConfigError(f"{path}: {e}") from e
-    data = _each_refused(data, path)
     try:
+        data = _each_refused(data, path)
         return Catalog.model_validate(data)
     except ValidationError as e:
         raise ConfigError(f"{path}: {_describe(e, data)}") from e
