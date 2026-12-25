@@ -455,13 +455,14 @@ class SearchHit(BaseModel):
     description: str | None = Field(
         description=(
             "The catalog's own description of the command; null if the command isn't"
-            " in the catalog"
+            " in the catalog, or if the catalog only says why it is refused"
         )
     )
     pattern: str | None = Field(
         description=(
             "The spelling the parser accepts: capitals are the short form, [...] may"
-            " be left out; null if the command isn't in the catalog"
+            " be left out; null if the command isn't in the catalog, or if the"
+            " catalog only says why it is refused"
         )
     )
     infixes: dict[str, InfixRange] = Field(
@@ -497,6 +498,7 @@ class SearchResult(ToolResult):
                         "header": hit.header,
                         "page": hit.page,
                         "pattern": hit.pattern,
+                        **({"refused": True} if hit.refused else {}),
                         "forms": [
                             f"{form.kind} {form.wire}: {form.status}"
                             + (f" ({form.tool})" if form.tool else "")
@@ -704,8 +706,8 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
         _hit(catalog, by_header.get(each.header), each, unit, profile, manual)
         for each in found + more[: args.limit - len(found)]
     ]
-    # The catalog's notes, once, with any hit that has forms from it (Task 13b).
-    shown = catalog.notes if any(hit.forms for hit in hits) else None
+    # The catalog's notes, once, with any hit that is in it (Task 13b).
+    shown = catalog.notes if any(hit.header in by_header for hit in hits) else None
     return SearchResult(
         unit=unit,
         words=words,
@@ -939,8 +941,8 @@ DESCRIPTIONS = {
         " The search ignores case and skips words shorter than"
         f" {MIN_WORD} letters or digits. Nothing is parsed or"
         " sent to the instrument. Each hit gives the command's header, page and group"
-        " in the manual, the catalog's own description (null if the command isn't in"
-        " the catalog), the spelling the parser accepts (pattern), and each form"
+        " in the manual, the catalog's own description (null if it has none), the"
+        " spelling the parser accepts (pattern), and each form"
         " (set or query): what is sent, its effect class, its arguments and its"
         " status: executable, with the tool that sends it (command_query, command_set"
         " or command_live); internal (only the server sends it; the reason names the"

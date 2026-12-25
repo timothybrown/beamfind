@@ -1060,7 +1060,7 @@ A list stands among the entries, next to those it belongs with:
   joins the paragraphs and rejects a bench reaching Claude Code's 4,096-character cutoff. Put
   procedures in tool descriptions.
 - Optional catalog `notes` cover all direct commands on the model. Keep them within 300
-  characters. `command_search` shows them once when a hit has a catalog form.
+  characters. `command_search` shows them once when a hit is in the catalog.
 - Write `<unit>_set_live` in descriptions, reasons and notes. The tools substitute the configured
   instrument name. `tests/catalog/test_model.py` rejects hard-coded `supply_`, `scope_`, `meter_` and
   `generator_` tool names.

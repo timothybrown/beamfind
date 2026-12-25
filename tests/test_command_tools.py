@@ -562,6 +562,15 @@ async def test_command_search_shows_a_listed_command_with_its_reason(fake_app):
         "refused": "it cuts the network: see fake_status",
         "forms": [],
     }
+    # The short form says that it's refused, and the notes come with it alone too.
+    many = found.structured_content | {"hits": [reset] * 15}
+    short = command_tools.SearchResult.model_validate(many).summary()
+    assert short.count('"refused":true') == 15
+    fake_app.catalogs["fake"].notes = "Ask first."
+    alone = await call(
+        fake_app, "command_search", {"instrument": "fake", "query": "network"}
+    )
+    assert alone.structured_content["catalog_notes"] == "Ask first."
 
 
 # What every 2230 direct command goes out with: the catalog's notes (Task 13b's fix
