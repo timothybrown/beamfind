@@ -115,6 +115,14 @@ def test_what_comes_unasked_is_no_part_of_a_reply():
     assert link.receive(contract(COUNT, 1), clock.now + 9) == b"7"
     assert link.take_unsolicited() == [("unexpected", "00 41")]
     assert link.take_unsolicited() == []
+    link.poison("the worker lost track")
+    for refused in (
+        lambda: link.send("OUT0", clock.now + 9),
+        lambda: link.receive(contract(COUNT, 1), clock.now + 9),
+    ):
+        with pytest.raises(TransportError, match="the worker lost track"):
+            refused()
+    link.clear(clock.now + 9)
     port.write = lambda data: 1  # a cut message may have been acted on
     with pytest.raises(AmbiguousIO, match="short write"):
         link.send("OUT0", clock.now + 9)

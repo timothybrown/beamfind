@@ -113,7 +113,7 @@ class LineFraming:
     # a reply without an end of its own is over.
     after_reply_s: float = 0.0
     after_set_s: float = 0.0
-    quiet_s: float = 0.05
+    quiet_s: float = 0.1
 
     def __post_init__(self) -> None:
         unknown = [prompt for prompt in self.prompts if prompt not in _PROMPTS]
