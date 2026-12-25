@@ -824,11 +824,14 @@ async def test_setup_prompt_text(app, session):
 
 def test_the_guide_and_instructions_name_only_real_tools_and_arguments(tmp_path):
     """On a bench with every kind of instrument: each snake_case word is a tool, a
-    driver, or a field or value of a tool's arguments or result."""
+    driver, a driver's wiring key, or a field or value of a tool's arguments or
+    result."""
     config = load_bench(ROOT / "deploy" / "bench.example.toml")
     app = App(config.model_copy(update={"state_dir": tmp_path}))
     specs = {spec.name: spec for spec in app.registry.specs()}
-    known = {*specs, *load_drivers(None)}
+    drivers = load_drivers(None)
+    known = {*specs, *drivers}
+    known.update(*(driver.wiring_keys or () for driver in drivers.values()))
 
     def learn(schema: object) -> None:
         if isinstance(schema, dict):

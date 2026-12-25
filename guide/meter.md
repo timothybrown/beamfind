@@ -19,6 +19,20 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 `meter_configure` sends `DBCLR` for `db="off"` or to switch between dB and dB power. `meter_current_path` sends it for `clear="db"`. It also clears REL and MIN MAX (DMM4020 manual, p. 4-19, Fluke 45 *Users Manual*, p. 5-23). If either held the range fixed, the simulator restores autorange. Check the range on the meter even if the call stopped early.
 
+## The Keysight 34461A
+
+**Nobody has confirmed this driver on a real 34461A yet.** It was written from Keysight's manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The pages here are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13). The meter connects by USB. The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
+
+**Beamfind never selects current on this meter and never measures in it.** The manual doesn't say whether a circuit in an amps jack stays closed when the function, the range or the control changes. So if the meter is in current, or its function can't be read, `meter_status` and `meter_read` with `{"mode":"latest"}` still work, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it. The amps jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may conduct whatever the meter shows.
+
+- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts or ohms or `"auto"`, `nplc` and `trigger`. Period, temperature and ratio can be read once you've chosen them at the panel.
+- **The input's limits:** 1000 V DC or 750 V AC rms, and 300 V AC on the mains (pp. 18, 19 and 374). The 1000 V range is no permission to go beyond that. Ohms, continuity and diode tests pass up to 1 mA through the circuit (pp. 162, 242 and 244).
+- **A fresh reading is refused if it might never come,** with an external trigger, an endless count or a long delay. `{"trigger":"immediate"}` puts that right. It's also refused while null or dB scaling waits for its first reading, which would become the new zero (pp. 222 and 373).
+- **Null and scaling change the number.** The result says when either is on. The meter's 9.9E37 is never given as a number: the result says whether it's an overload, an open diode or a scaled result out of bounds. 0 Hz can mean no signal (p. 282).
+- **Every measurement gives a 3.3 V pulse at the rear VM Comp connector** (p. 457), the panel's own ones too, and no command stops that. Say in the bench file's `vm_comp` what's connected there.
+- **The panel.** Any call may put the meter in remote and end readings running at the panel. Beamfind gives the panel back after each call unless a session holds the meter, and that clears the stored readings (p. 99). In current it doesn't, since the panel might then start measuring by itself. Press **Local** when the circuit can take it. After Beamfind has connected by itself, press **Local** too if the panel doesn't react.
+- **Beamfind notices that somebody used the panel only if a setting changed.** Never use the panel, or another program on the meter's network port, during a call. Beamfind asks for the function right before each setting and each measurement, but a change to current in the milliseconds after that goes unseen.
+
 ## Take a reading
 
 For a meter named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"VDC","autorange":true}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.

@@ -1,0 +1,394 @@
+"""Keysight's 34461A, whose driver was written from its manual, over its simulator."""
+
+from types import SimpleNamespace
+
+import pytest
+from meter.conformance import (
+    USBTMC_CHECKS,
+    meter_rig,
+    meter_unit,
+    run_conformance,
+)
+
+from beamfind.catalog.model import load_catalog
+from beamfind.command_tools import _prepared
+from beamfind.effects import Effect
+from beamfind.instruments.base import ToolError
+from beamfind.instruments.keysight34461a import (
+    NOT_GIVEN_BACK,
+    ConfigureArgs,
+    Keysight34461A,
+)
+from beamfind.sim.keysight34461a import Sim34461A
+from beamfind.transports.base import AmbiguousIO
+from beamfind.workers import Health
+from tests.test_bench_identify import Bus, identify
+from tests.test_benchfile_units import example_path
+from tests.test_server import settle
+from tests.test_setup_tools import edited, served
+
+pytestmark = pytest.mark.anyio
+
+FAMILY = Keysight34461A
+LOCAL = "SYSTem:LOCal"
+REFUSED = "doesn't switch this meter into or out of current"
+PANEL = SimpleNamespace(
+    in_remote=lambda sim: sim.remote,
+    take_back=lambda sim: sim.local(),
+    change=lambda sim: sim.panel(function="RES"),
+    setting="VOLTage:AC:BANDwidth 3",
+    other_setting="VOLTage:IMPedance:AUTO ON",
+    query="SYSTem:LFRequency?",
+)
+
+
+def rig_for(tmp_path, **options):
+    return meter_rig(FAMILY, Sim34461A, tmp_path, **options)
+
+
+def configure(rig, **args):
+    return rig.driver.configure(rig.call, ConfigureArgs(**args))
+
+
+def notes(result) -> str:
+    return " ".join(getattr(result, "notes", getattr(result, "__notes__", ())))
+
+
+async def refusal(call) -> ToolError | None:
+    try:
+        await call()
+    except ToolError as refused:
+        return refused
+    return None
+
+
+def acted(lines: list[str]) -> list[str]:
+    """What did more than ask: each setting and each measurement."""
+    return [line for line in lines if not line.endswith("?") or line == "READ?"]
+
+
+@pytest.mark.parametrize("check", USBTMC_CHECKS)
+async def test_conformance(check, tmp_path):
+    await run_conformance(FAMILY, Sim34461A, tmp_path=tmp_path, panel=PANEL, only=check)
+
+
+@pytest.mark.parametrize(
+    "function,setup,said",
+    [
+        ("CURR", {}, "in DC current, 3 A terminals, front"),
+        ("CURR:AC", {"CURR:AC:TERM": 10}, "in AC current, 10 A terminals, front"),
+        ("VOLT", {"garbled": {"FUNC": '"CAP"'}}, "couldn't read which function"),
+        ("VOLT", {"garbled": {"FUNC": "VOLT"}}, "couldn't read which function"),
+    ],
+    ids=["dc", "ac on 10 A", "another name", "no quotes"],
+)
+async def test_in_current_nothing_is_set_and_nothing_measured(
+    tmp_path, function, setup, said
+):
+    async with rig_for(tmp_path) as rig:
+        await rig.status()  # by then the new connection's own hand-back is over
+        sim, start = rig.sim, len(rig.lines)
+        sim.panel(function=function)
+        sim.signal |= {"CURR": 0.02, "CURR:AC": 0.02}
+        sim.garbled = setup.get("garbled", {})
+        sim.values |= {k: v for k, v in setup.items() if k != "garbled"}
+        calls = [
+            lambda: configure(rig, function="dc_volts"),
+            lambda: configure(rig, range=10),
+            lambda: configure(rig, range="auto", nplc=1),
+            lambda: configure(rig, trigger="immediate"),
+            lambda: rig.set("VOLT:AC:BAND 3"),
+            lambda: rig.set("VOLT:DC:NULL OFF"),
+            lambda: rig.read(mode="fresh"),
+            lambda: rig.read(mode="settled"),
+            lambda: rig.read(mode="burst", count=2),
+        ]
+        for hold in ("free", "held"):
+            rig.hold = hold
+            for call in calls:
+                refused = await refusal(call)
+                assert refused is not None and REFUSED in refused.what
+                assert said in refused.what
+                assert "no change of function and no new" in refused.what
+                assert (NOT_GIVEN_BACK in notes(refused)) is (hold == "free")
+        rig.hold = "free"
+        status = await rig.status()
+        [latest] = (await rig.read(mode="latest")).readings
+        assert NOT_GIVEN_BACK in notes(status)
+        assert latest.may_be_arbitrarily_old and latest.value is not None
+        if sim.current:
+            fixed = function == "CURR:AC"
+            assert status.settings.amps_terminals == ("10A" if fixed else "3A")
+            assert status.settings.range == (10 if fixed else 0.1)
+        assert acted(rig.lines[start:]) == [] and sim.touched == []
+
+
+async def test_current_chosen_in_the_middle_ends_the_call(tmp_path):
+    async with rig_for(tmp_path) as rig:
+
+        def to_current(when):
+            def act(n):
+                if n == when:
+                    rig.sim.function = "CURR"
+
+            return act
+
+        rig.after_reply("read", to_current(2))
+        burst = await rig.read(mode="burst", count=5)
+        assert burst.partial and burst.samples == 2 and REFUSED in burst.reason
+        assert "sent nothing more after that" in burst.reason
+        assert rig.lines.count("READ?") == 2
+        # Here once the first setting has gone and has been read back.
+        rig.sim.panel(function="VOLT")
+        rig.after_reply("voltage.dc.range", to_current(2))
+        with pytest.raises(ToolError, match=REFUSED) as refused:
+            await configure(rig, range=10, nplc=1)
+        assert "voltage" in notes(refused.value).lower()
+        assert acted(rig.lines[-30:])[-1] == "VOLTage:DC:RANGe 10"
+        assert rig.sim.touched == []
+
+
+# Each setting that can be sent: by the driver alone, or by command_set too.
+OURS = """FUNCtion SYSTem:LOCal VOLTage:DC:RANGe VOLTage:DC:RANGe:AUTO VOLTage:NPLC
+VOLTage:AC:RANGe VOLTage:AC:RANGe:AUTO RESistance:RANGe RESistance:RANGe:AUTO
+RESistance:NPLC FRESistance:RANGe FRESistance:RANGe:AUTO FRESistance:NPLC
+FREQuency:VOLTage:RANGe FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe
+PERiod:VOLTage:RANGe:AUTO TRIGger:SOURce TRIGger:COUNt TRIGger:DELay:AUTO
+SAMPle:COUNt"""
+DIRECT = """VOLTage:AC:BANDwidth VOLTage:IMPedance:AUTO FREQuency:APERture
+FREQuency:RANGe:LOWer CALCulate:SCALe VOLTage:DC:NULL VOLTage:AC:NULL RESistance:NULL
+FRESistance:NULL FREQuency:NULL PERiod:NULL TEMPerature:NULL"""
+ASKS = """*IDN? FUNCtion? ROUTe VOLTage RESistance FRESistance FREQuency PERiod TEMPerature
+CURRent UNIT CALCulate TRIGger SAMPle DATA OUTPut SYSTem"""
+NEVER = """MEAS:CURR:DC?|MEAS:VOLT:DC?|CONF:CURR:DC|CONF:VOLT:DC|FUNC "CURR"|FUNC "VOLT"
+*RST|SYST:PRES|*RCL|MMEM:LOAD:STAT|MMEM:LOAD:PREF|MMEM:STAT:REC:AUTO ON|INIT|*TRG|READ?
+CURR:DC:TERM 10|CURR:DC:RANG 1|CURR:AC:RANG:AUTO ON|CURR:DC:ZERO:AUTO ONCE|CURR:NPLC 1
+FETC?|R?|TEST:ALL?|*TST?|SYST:LOCK:REQ?|SYST:LOC|SYST:SEC:IMM|CAL:ALL?|SYST:IDEN DEF
+SYST:COMM:LAN:DHCP ON|SYST:LIC:DEL:ALL|TRIG:SOUR EXT|VOLT:DC:RANG 10|VOLT:DC:NULL ON"""
+
+
+async def test_no_command_in_the_catalog_reaches_current(tmp_path):
+    sent: dict[tuple[str, bool], set[str]] = {}
+    catalog = load_catalog(FAMILY.catalog_path())
+    for entry in catalog.entries:
+        for kind in ("set", "query"):
+            form = getattr(entry, kind)
+            if form and not (entry.refused or form.refused):
+                assert form.effect in (Effect.PASSIVE, Effect.CONFIGURE)
+                sent.setdefault((kind, bool(form.internal)), set()).add(form.wire)
+    assert sent["set", True] == set(OURS.split())
+    assert sent["set", False] == set(DIRECT.split())
+    assert sent["query", True] == {"READ?", "SYSTem:ERRor?"}
+    first = {wire.split(":")[0] for wire in sent["query", False]}
+    assert first == set(ASKS.split())
+    async with rig_for(tmp_path) as rig:
+        start = len(rig.lines)
+        for name in ("CURR", "CURR:AC", "VOLT:RAT", "TEMP", "CAP"):
+            with pytest.raises(ToolError, match="never selects"):
+                await rig.run(
+                    lambda ctx, name=name: ctx.send("function", {"value": name}),
+                    writes=True,
+                )
+        for command in NEVER.replace("\n", "|").split("|"):
+            tool = "command_query" if command.endswith("?") else "command_set"
+            with pytest.raises(ToolError, match="wasn't sent"):
+                _prepared(tool, catalog, "meter", command, rig.driver, "k34461a", True)
+        assert set(acted(rig.lines[start:])) <= {LOCAL}
+
+
+async def test_which_names_it_takes(tmp_path, monkeypatch):
+    """Only a 34461A under either maker's name. The refusals help, and an ID that's only
+    probably one of these meters is named without being asked."""
+    replies = {
+        "2-1": "Keysight Technologies,34461A",
+        "2-2": "Agilent Technologies,34461A",
+        "2-3": "HEWLETT-PACKARD,34401A",
+        "2-4": "Keysight Technologies,34465A",
+    }
+    bus, sims = Bus(tmp_path, monkeypatch), []
+    for minor, (path, name) in enumerate(replies.items()):
+        sim = Sim34461A(serial=f"700000{minor}")
+        sim.identity = sim.identity.replace("Keysight Technologies,34461A", name)
+        sims.append(sim)
+        ids = {"vid": "2a8d", "pid": "1301", "serial": f"A{minor}", "product": ""}
+        bus.plug(minor, path, sim, **ids)
+    for minor, (vid, pid) in enumerate((("2a8d", "0101"), ("0957", "1a07")), 4):
+        sims.append(Sim34461A())
+        bus.plug(minor, f"3-{minor}", sims[-1], vid=vid, pid=pid, serial=f"B{minor}")
+    async with served(example_path(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        await settle(app)
+        new, old, hp, other = await identify(client, *replies)
+        scanned = edited(await client.call_tool("bench_scan"))["devices"]
+    for found in (new, old):
+        assert found["add"]["driver"] == "keysight34461a"
+        assert {"current_jack", "unconfirmed"} <= set(found["add_also_needs"])
+    assert hp["outcome"] == "not_usable" and "so can a 34460A" in hp["reason"]
+    assert "choose 34461A as its SCPI ID" in hp["reason"]
+    assert other["add"] is None
+    assert "Beamfind doesn't support the 34465A yet" in other["notes"][-1]
+    assert [found["driver"] for found in scanned[-2:]] == [None, None]
+    said = {found["usb_path"]: found["note"] for found in scanned}
+    assert "probably a Keysight 34465A" in said["3-4"]
+    assert "probably an older 34461A" in said["3-5"]
+    assert [sim.received for sim in sims] == [["*IDN?"]] * 4 + [[]] * 2
+    # An entry written by hand doesn't get another model driven either.
+    with pytest.raises(ToolError, match="doesn't support the 34470A yet"):
+        FAMILY(meter_unit(FAMILY)).check_identity(
+            "Keysight Technologies,34470A,1234567,A.03.03"
+        )
+
+
+@pytest.mark.parametrize(
+    "values,said",
+    [
+        ({"TRIG:SOUR": "EXT"}, "trigger source is EXT"),
+        ({"TRIG:SOUR": "BUS"}, "trigger source is BUS"),
+        ({"TRIG:COUN": 9.9e37}, "trigger count is without end"),
+        ({"TRIG:COUN": 2.0}, "trigger count is 2"),
+        ({"SAMP:COUN": 5}, "sample count is 5"),
+        ({"TRIG:DEL": 3600.0, "TRIG:DEL:AUTO": False}, "delay in seconds is 3600"),
+        ({"VOLT:NULL": True, "VOLT:NULL:VAL:AUTO": True}, "null may be waiting"),
+        ({"CALC:SCAL": True, "CALC:SCAL:FUNC": "DB"}, "dB scaling may be waiting"),
+    ],
+)
+async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
+    tmp_path, values, said
+):
+    async with rig_for(tmp_path) as rig:
+        rig.sim.running = False
+        rig.sim.values |= values
+        for mode in ("fresh", "settled", "burst"):
+            with pytest.raises(ToolError, match="started no measurement") as refused:
+                await rig.read(mode=mode)
+        assert said in str(refused.value) and "READ?" not in rig.lines
+        if "trigger" in str(refused.value.next_step):
+            await configure(rig, trigger="immediate")
+        else:
+            await rig.set("VOLT:DC:NULL OFF" if "null" in said else "CALC:SCAL OFF")
+        assert (await rig.read()).readings[0].value == 0
+        assert rig.lines.count("READ?") == 1
+
+
+@pytest.mark.parametrize(
+    "function,values,signal,validity,value,unit,said",
+    [
+        ("VOLT", {}, 5.0, "ok", 5.0, "V DC", ""),
+        ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
+        ("DIOD", {}, 6.0, "overload", None, "V DC", "open"),
+        ("CONT", {}, 9.9e37, "overload", None, "ohm", "an open circuit"),
+        ("FREQ", {}, 0.0, "ok", 0.0, "Hz", "found no signal"),
+        ("TEMP", {"UNIT:TEMP": "F"}, 70.0, "ok", 70.0, "°F", ""),
+        (
+            "RES",
+            {"RES:NULL": True, "RES:NULL:VAL": 0.5},
+            100.5,
+            "ok",
+            100.0,
+            "ohm",
+            "takes 0.5 off each reading",
+        ),
+        ("VOLT", {"CALC:SCAL": True}, 0.0, "underload", None, "dBm", "out of bounds"),
+        ("VOLT", {"CALC:SCAL": True}, 0.7745967, "ok", 0.0, "dBm", "are in dBm, not"),
+    ],
+)
+async def test_what_a_number_means(
+    tmp_path, function, values, signal, validity, value, unit, said
+):
+    async with rig_for(tmp_path) as rig:
+        await rig.status()  # which takes the notes of a new connection
+        rig.sim.running = False
+        rig.sim.values |= values
+        rig.sim.signal[function] = signal
+        rig.sim.function = function
+        rig.driver.forget()  # or it says that somebody chose this
+        result = await rig.read()
+        [reading] = result.readings
+        assert (reading.validity, reading.unit) == (validity, unit)
+        assert reading.value == pytest.approx(value, abs=1e-6)
+        assert said in notes(result) and bool(said) is bool(result.notes)
+
+
+async def test_the_panel_is_given_back_unless_held_or_in_current(tmp_path):
+    async with rig_for(tmp_path) as rig:
+        first = await rig.status()
+        assert "may have put its panel in remote" in notes(first)
+        assert "VM Comp connector (nothing) gives a 3.3 V pulse" in notes(first)
+        assert first.remote == "unknown" and "3 A jack" not in notes(first)
+        for call in (rig.status, rig.read, lambda: rig.query(PANEL.query)):
+            await call()
+            assert rig.lines[-1] == LOCAL and not rig.sim.remote
+        rig.hold, given = "held", rig.lines.count(LOCAL)
+        await configure(rig, function="ac_volts")
+        await rig.read()
+        assert rig.lines.count(LOCAL) == given and rig.worker.state.remote == "held"
+        rig.hold = "free"
+        rig.worker.request_hand_back()
+        await rig.settle()
+        assert rig.lines[-2:] == ["FUNCtion?", LOCAL]
+        # In current it stays, and Beamfind doesn't ask again by itself, which would
+        # take the panel from whoever pressed Local.
+        rig.sim.panel(function="CURR")
+        await rig.status()
+        count = len(rig.lines)
+        rig.sim.local()
+        for _ in range(3):
+            rig.worker.request_hand_back()
+            await rig.settle()
+        assert rig.lines[count - 1] == "FUNCtion?" and len(rig.lines) == count
+    lead = meter_unit(FAMILY, current_jack="3A")
+    async with rig_for(tmp_path, unit=lead) as rig:
+        assert "a lead in the 3 A jack" in notes(await rig.status())
+
+
+async def test_after_a_lost_reply_nothing_more_goes_out(tmp_path):
+    async with rig_for(tmp_path) as rig:
+        rig.sim.lost = "READ"
+        began = rig.clock.monotonic()
+        with pytest.raises(AmbiguousIO):
+            await rig.read()
+        assert 20 <= rig.clock.monotonic() - began < 21
+        assert rig.lines[-1] == "READ?" and rig.health is Health.ABSENT
+        count = len(rig.lines)
+        assert (await rig.read()).readings[0].value == 0
+        assert rig.lines[count] == "*IDN?"
+        # A reply that isn't one reading means the same.
+        rig.sim.garbled = {"READ": "+1.0E+00,+2.0E+00"}
+        with pytest.raises(AmbiguousIO, match="isn't one reading"):
+            await rig.read()
+        assert rig.lines[-1] == "READ?" and rig.health is Health.ABSENT
+
+
+async def test_each_setting_and_error_is_read_back(tmp_path):
+    async with rig_for(tmp_path) as rig:
+        rig.sim.panel(TRIG_SOUR="EXT")
+        rig.sim.errors.append('-113,"Undefined header"')
+        done = await configure(
+            rig, function="ohms_4w", range=1e4, nplc=100, trigger="immediate"
+        )
+        now = done.after
+        assert done.stopped is None and done.before.function == "VOLT"
+        assert (now.function, now.range, now.autorange) == ("FRES", 1e4, False)
+        assert (now.nplc, now.trigger_source, now.auto_delay) == (100, "IMM", True)
+        assert 'before this call: -113,"Undefined header"' in notes(done)
+        rig.sim.signal["FRES"] = 5000.0
+        settled = await rig.read(mode="settled")
+        assert settled.settled and settled.readings[0].range == 1e4
+        assert settled.tolerance == pytest.approx(3 * 3e-7 * 1e4)
+        # Another value than asked for, or an error, stops the call.
+        rig.sim.garbled = {"VOLT:RANG": "+1.00000000E+03"}
+        wrong = await configure(rig, function="dc_volts", range=10, nplc=1)
+        assert "reads +1.00000000E+03, not 10" in wrong.stopped
+        assert wrong.sent == ["function VOLT", "voltage.dc.range 10"]
+        rig.sim.garbled = {}
+        conflict = '-221,"Settings conflict"'
+        rig.after_reply(
+            "voltage.dc.nplc", lambda n: rig.sim.errors.extend([conflict] * (n == 2))
+        )
+        failed = await configure(rig, nplc=1)
+        assert "Settings conflict" in failed.stopped
+        for args in ({"range": 5}, {"nplc": 3}, {"function": "diode", "range": 10}):
+            count = len(rig.lines)
+            with pytest.raises(ToolError, match="No setting was sent"):
+                await configure(rig, **args)
+            assert acted(rig.lines[count:]) == [LOCAL]

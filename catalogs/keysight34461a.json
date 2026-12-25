@@ -1,0 +1,3101 @@
+{
+  "model": "keysight34461a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "notes": "Resistance, continuity and diode tests pass current through the circuit. While the meter is in a current function, or its function can't be read, no setting goes out. Use <unit>_configure for the function, range, speed and trigger, and <unit>_read for readings.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "265",
+      "group": "IEEE 488.2 common",
+      "description": "Reads the maker, model, serial number and revisions. The maker and model follow the SCPI ID chosen at the panel.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "*IDN?": "Truevolt guide p. 265"
+          }
+        }
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor[:NEXT]?",
+      "page": "394",
+      "group": "SYSTem",
+      "description": "Reads the oldest error and takes it out of the list.",
+      "pattern": "SYSTem:ERRor[:NEXT]",
+      "query": {
+        "wire": "SYSTem:ERRor?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "internal": "the driver reads the error list before and after each call and reports what it finds",
+        "manual_by_profile": {
+          "k34461a": {
+            "SYSTem:ERRor?": "Truevolt guide p. 394"
+          }
+        }
+      }
+    },
+    {
+      "id": "local",
+      "header": "SYSTem:LOCal",
+      "page": "397",
+      "group": "SYSTem",
+      "description": "Gives the panel back. That clears the stored readings (p. 99).",
+      "pattern": "SYSTem:LOCal",
+      "set": {
+        "wire": "SYSTem:LOCal",
+        "effect": "CONFIGURE",
+        "internal": "the driver gives the panel back after each call, except in current or while a session holds the meter",
+        "manual_by_profile": {
+          "k34461a": {
+            "SYSTem:LOCal": "Truevolt guide p. 397"
+          }
+        }
+      }
+    },
+    {
+      "id": "system.line",
+      "header": "SYSTem:LFRequency?",
+      "page": "397",
+      "group": "SYSTem",
+      "description": "Reads the power line frequency in Hz that the meter found at power-on.",
+      "pattern": "SYSTem:LFRequency",
+      "query": {
+        "wire": "SYSTem:LFRequency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "SYSTem:LFRequency?": "Truevolt guide p. 397"
+          }
+        }
+      }
+    },
+    {
+      "id": "function",
+      "header": "[SENSe:]FUNCtion[:ON]",
+      "page": "309",
+      "group": "SENSe:FUNCtion",
+      "description": "Reads the measuring function. A change of function switches scaling, limits, statistics and the histogram off.",
+      "pattern": "[SENSe:]FUNCtion[:ON]",
+      "set": {
+        "wire": "FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "string",
+            "max_len": 8
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "FUNCtion": "Truevolt guide p. 309"
+          }
+        }
+      },
+      "query": {
+        "wire": "FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FUNCtion?": "Truevolt guide p. 309"
+          }
+        }
+      }
+    },
+    {
+      "id": "terminals",
+      "header": "ROUTe:TERMinals?",
+      "page": "203",
+      "group": "ROUTe",
+      "description": "Reads whether the Front/Rear switch selects the front or the rear terminals. Never move that switch with a signal on either.",
+      "pattern": "ROUTe:TERMinals",
+      "query": {
+        "wire": "ROUTe:TERMinals?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "ROUTe:TERMinals?": "Truevolt guide p. 203"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.range",
+      "header": "[SENSe:]VOLTage:DC:RANGe",
+      "page": "374",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the DC volts range.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe",
+      "set": {
+        "wire": "VOLTage:DC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:RANGe": "Truevolt guide p. 374"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:RANGe?": "Truevolt guide p. 374"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.range.auto",
+      "header": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "page": "375",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the DC volts range is automatic.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:DC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:RANGe:AUTO": "Truevolt guide p. 375"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:RANGe:AUTO?": "Truevolt guide p. 375"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.null",
+      "header": "[SENSe:]VOLTage:DC:NULL[:STATe]",
+      "page": "371",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether null is on for DC volts. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]VOLTage:DC:NULL[:STATe]",
+      "set": {
+        "wire": "VOLTage:DC:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:NULL": "Truevolt guide p. 371"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:DC:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:NULL?": "Truevolt guide p. 371"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.null.value",
+      "header": "[SENSe:]VOLTage:DC:NULL:VALue",
+      "page": "372",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the value that null subtracts from each reading of DC volts.",
+      "pattern": "[SENSe:]VOLTage:DC:NULL:VALue",
+      "query": {
+        "wire": "VOLTage:DC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:NULL:VALue?": "Truevolt guide p. 372"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.null.auto",
+      "header": "[SENSe:]VOLTage:DC:NULL:VALue:AUTO",
+      "page": "373",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the next reading of DC volts becomes the null value.",
+      "pattern": "[SENSe:]VOLTage:DC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "VOLTage:DC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:DC:NULL:VALue:AUTO?": "Truevolt guide p. 373"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.range",
+      "header": "[SENSe:]VOLTage:AC:RANGe",
+      "page": "374",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the AC volts range.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe",
+      "set": {
+        "wire": "VOLTage:AC:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:RANGe": "Truevolt guide p. 374"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:RANGe?": "Truevolt guide p. 374"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.range.auto",
+      "header": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "page": "375",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the AC volts range is automatic.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:AC:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:RANGe:AUTO": "Truevolt guide p. 375"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:RANGe:AUTO?": "Truevolt guide p. 375"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.null",
+      "header": "[SENSe:]VOLTage:AC:NULL[:STATe]",
+      "page": "371",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether null is on for AC volts. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]VOLTage:AC:NULL[:STATe]",
+      "set": {
+        "wire": "VOLTage:AC:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:NULL": "Truevolt guide p. 371"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:AC:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:NULL?": "Truevolt guide p. 371"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.null.value",
+      "header": "[SENSe:]VOLTage:AC:NULL:VALue",
+      "page": "372",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the value that null subtracts from each reading of AC volts.",
+      "pattern": "[SENSe:]VOLTage:AC:NULL:VALue",
+      "query": {
+        "wire": "VOLTage:AC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:NULL:VALue?": "Truevolt guide p. 372"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.null.auto",
+      "header": "[SENSe:]VOLTage:AC:NULL:VALue:AUTO",
+      "page": "373",
+      "group": "SENSe:VOLTage",
+      "description": "Reads whether the next reading of AC volts becomes the null value.",
+      "pattern": "[SENSe:]VOLTage:AC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "VOLTage:AC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:NULL:VALue:AUTO?": "Truevolt guide p. 373"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.nplc",
+      "header": "[SENSe:]VOLTage[:DC]:NPLC",
+      "page": "379",
+      "group": "SENSe:VOLTage",
+      "description": "Reads the integration time of DC volts and ratio, in power line cycles.",
+      "pattern": "[SENSe:]VOLTage[:DC]:NPLC",
+      "set": {
+        "wire": "VOLTage:NPLC",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.02,
+            "max": 100
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:NPLC": "Truevolt guide p. 379"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:NPLC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:NPLC?": "Truevolt guide p. 379"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.ac.filter",
+      "header": "[SENSe:]VOLTage:AC:BANDwidth",
+      "page": "370",
+      "group": "SENSe:VOLTage",
+      "description": "Controls the filter for AC volts by the lowest frequency expected, in Hz. By default a reading waits 2.5 s with 3 Hz, 0.625 s with 20 Hz and 0.025 s with 200 Hz.",
+      "pattern": "[SENSe:]VOLTage:AC:BANDwidth",
+      "set": {
+        "wire": "VOLTage:AC:BANDwidth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "3",
+              "20",
+              "200"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:BANDwidth": "Truevolt guide p. 370"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:AC:BANDwidth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:AC:BANDwidth?": "Truevolt guide p. 370"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.dc.impedance.auto",
+      "header": "[SENSe:]VOLTage[:DC]:IMPedance:AUTO",
+      "page": "378",
+      "group": "SENSe:VOLTage",
+      "description": "Controls the input resistance for DC volts and ratio. Off keeps 10 megohms on each range. On gives more than 10 gigohms on the ranges up to 10 V, which loads the circuit less.",
+      "pattern": "[SENSe:]VOLTage[:DC]:IMPedance:AUTO",
+      "set": {
+        "wire": "VOLTage:IMPedance:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:IMPedance:AUTO": "Truevolt guide p. 378"
+          }
+        }
+      },
+      "query": {
+        "wire": "VOLTage:IMPedance:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "VOLTage:IMPedance:AUTO?": "Truevolt guide p. 378"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance.range",
+      "header": "[SENSe:]RESistance:RANGe",
+      "page": "349",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the resistance range. Shared by 2-wire and 4-wire ohms.",
+      "pattern": "[SENSe:]RESistance:RANGe",
+      "set": {
+        "wire": "RESistance:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 100,
+            "max": 100000000.0,
+            "unit": "ohm"
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:RANGe": "Truevolt guide p. 349"
+          }
+        }
+      },
+      "query": {
+        "wire": "RESistance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:RANGe?": "Truevolt guide p. 349"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance.range.auto",
+      "header": "[SENSe:]RESistance:RANGe:AUTO",
+      "page": "350",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the resistance range is automatic. Shared by 2-wire and 4-wire ohms.",
+      "pattern": "[SENSe:]RESistance:RANGe:AUTO",
+      "set": {
+        "wire": "RESistance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:RANGe:AUTO": "Truevolt guide p. 350"
+          }
+        }
+      },
+      "query": {
+        "wire": "RESistance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:RANGe:AUTO?": "Truevolt guide p. 350"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance.nplc",
+      "header": "[SENSe:]RESistance:NPLC",
+      "page": "344",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the integration time of resistance, in power line cycles. Shared by 2-wire and 4-wire ohms.",
+      "pattern": "[SENSe:]RESistance:NPLC",
+      "set": {
+        "wire": "RESistance:NPLC",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.02,
+            "max": 100
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:NPLC": "Truevolt guide p. 344"
+          }
+        }
+      },
+      "query": {
+        "wire": "RESistance:NPLC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:NPLC?": "Truevolt guide p. 344"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance.null",
+      "header": "[SENSe:]RESistance:NULL[:STATe]",
+      "page": "345",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether null is on for resistance, 2-wire and 4-wire. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]RESistance:NULL[:STATe]",
+      "set": {
+        "wire": "RESistance:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:NULL": "Truevolt guide p. 345"
+          }
+        }
+      },
+      "query": {
+        "wire": "RESistance:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:NULL?": "Truevolt guide p. 345"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance.null.value",
+      "header": "[SENSe:]RESistance:NULL:VALue",
+      "page": "346",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the value that null subtracts from each reading of resistance, 2-wire and 4-wire.",
+      "pattern": "[SENSe:]RESistance:NULL:VALue",
+      "query": {
+        "wire": "RESistance:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:NULL:VALue?": "Truevolt guide p. 346"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance.null.auto",
+      "header": "[SENSe:]RESistance:NULL:VALue:AUTO",
+      "page": "347",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the next reading of resistance, 2-wire and 4-wire becomes the null value.",
+      "pattern": "[SENSe:]RESistance:NULL:VALue:AUTO",
+      "query": {
+        "wire": "RESistance:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "RESistance:NULL:VALue:AUTO?": "Truevolt guide p. 347"
+          }
+        }
+      }
+    },
+    {
+      "id": "fresistance.range",
+      "header": "[SENSe:]FRESistance:RANGe",
+      "page": "349",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the resistance range. Shared by 2-wire and 4-wire ohms.",
+      "pattern": "[SENSe:]FRESistance:RANGe",
+      "set": {
+        "wire": "FRESistance:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 100,
+            "max": 100000000.0,
+            "unit": "ohm"
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:RANGe": "Truevolt guide p. 349"
+          }
+        }
+      },
+      "query": {
+        "wire": "FRESistance:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:RANGe?": "Truevolt guide p. 349"
+          }
+        }
+      }
+    },
+    {
+      "id": "fresistance.range.auto",
+      "header": "[SENSe:]FRESistance:RANGe:AUTO",
+      "page": "350",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the resistance range is automatic. Shared by 2-wire and 4-wire ohms.",
+      "pattern": "[SENSe:]FRESistance:RANGe:AUTO",
+      "set": {
+        "wire": "FRESistance:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:RANGe:AUTO": "Truevolt guide p. 350"
+          }
+        }
+      },
+      "query": {
+        "wire": "FRESistance:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:RANGe:AUTO?": "Truevolt guide p. 350"
+          }
+        }
+      }
+    },
+    {
+      "id": "fresistance.nplc",
+      "header": "[SENSe:]FRESistance:NPLC",
+      "page": "344",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the integration time of resistance, in power line cycles. Shared by 2-wire and 4-wire ohms.",
+      "pattern": "[SENSe:]FRESistance:NPLC",
+      "set": {
+        "wire": "FRESistance:NPLC",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.02,
+            "max": 100
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:NPLC": "Truevolt guide p. 344"
+          }
+        }
+      },
+      "query": {
+        "wire": "FRESistance:NPLC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:NPLC?": "Truevolt guide p. 344"
+          }
+        }
+      }
+    },
+    {
+      "id": "fresistance.null",
+      "header": "[SENSe:]FRESistance:NULL[:STATe]",
+      "page": "345",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether null is on for resistance, 2-wire and 4-wire. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]FRESistance:NULL[:STATe]",
+      "set": {
+        "wire": "FRESistance:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:NULL": "Truevolt guide p. 345"
+          }
+        }
+      },
+      "query": {
+        "wire": "FRESistance:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:NULL?": "Truevolt guide p. 345"
+          }
+        }
+      }
+    },
+    {
+      "id": "fresistance.null.value",
+      "header": "[SENSe:]FRESistance:NULL:VALue",
+      "page": "346",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads the value that null subtracts from each reading of resistance, 2-wire and 4-wire.",
+      "pattern": "[SENSe:]FRESistance:NULL:VALue",
+      "query": {
+        "wire": "FRESistance:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:NULL:VALue?": "Truevolt guide p. 346"
+          }
+        }
+      }
+    },
+    {
+      "id": "fresistance.null.auto",
+      "header": "[SENSe:]FRESistance:NULL:VALue:AUTO",
+      "page": "347",
+      "group": "SENSe:RESistance and FRESistance",
+      "description": "Reads whether the next reading of resistance, 2-wire and 4-wire becomes the null value.",
+      "pattern": "[SENSe:]FRESistance:NULL:VALue:AUTO",
+      "query": {
+        "wire": "FRESistance:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FRESistance:NULL:VALue:AUTO?": "Truevolt guide p. 347"
+          }
+        }
+      }
+    },
+    {
+      "id": "frequency.range",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "page": "338",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the voltage range. Shared by frequency and period.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:VOLTage:RANGe": "Truevolt guide p. 338"
+          }
+        }
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:VOLTage:RANGe?": "Truevolt guide p. 338"
+          }
+        }
+      }
+    },
+    {
+      "id": "frequency.range.auto",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "page": "339",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the voltage range is automatic. Shared by frequency and period.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:VOLTage:RANGe:AUTO": "Truevolt guide p. 339"
+          }
+        }
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:VOLTage:RANGe:AUTO?": "Truevolt guide p. 339"
+          }
+        }
+      }
+    },
+    {
+      "id": "frequency.null",
+      "header": "[SENSe:]FREQuency:NULL[:STATe]",
+      "page": "334",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether null is on for frequency. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]FREQuency:NULL[:STATe]",
+      "set": {
+        "wire": "FREQuency:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:NULL": "Truevolt guide p. 334"
+          }
+        }
+      },
+      "query": {
+        "wire": "FREQuency:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:NULL?": "Truevolt guide p. 334"
+          }
+        }
+      }
+    },
+    {
+      "id": "frequency.null.value",
+      "header": "[SENSe:]FREQuency:NULL:VALue",
+      "page": "335",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the value that null subtracts from each reading of frequency.",
+      "pattern": "[SENSe:]FREQuency:NULL:VALue",
+      "query": {
+        "wire": "FREQuency:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:NULL:VALue?": "Truevolt guide p. 335"
+          }
+        }
+      }
+    },
+    {
+      "id": "frequency.null.auto",
+      "header": "[SENSe:]FREQuency:NULL:VALue:AUTO",
+      "page": "335",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the next reading of frequency becomes the null value.",
+      "pattern": "[SENSe:]FREQuency:NULL:VALue:AUTO",
+      "query": {
+        "wire": "FREQuency:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:NULL:VALue:AUTO?": "Truevolt guide p. 335"
+          }
+        }
+      }
+    },
+    {
+      "id": "period.range",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe",
+      "page": "338",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the voltage range. Shared by frequency and period.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.1,
+            "max": 1000,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:VOLTage:RANGe": "Truevolt guide p. 338"
+          }
+        }
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:VOLTage:RANGe?": "Truevolt guide p. 338"
+          }
+        }
+      }
+    },
+    {
+      "id": "period.range.auto",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "page": "339",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the voltage range is automatic. Shared by frequency and period.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:VOLTage:RANGe:AUTO": "Truevolt guide p. 339"
+          }
+        }
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:VOLTage:RANGe:AUTO?": "Truevolt guide p. 339"
+          }
+        }
+      }
+    },
+    {
+      "id": "period.null",
+      "header": "[SENSe:]PERiod:NULL[:STATe]",
+      "page": "334",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether null is on for period. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]PERiod:NULL[:STATe]",
+      "set": {
+        "wire": "PERiod:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:NULL": "Truevolt guide p. 334"
+          }
+        }
+      },
+      "query": {
+        "wire": "PERiod:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:NULL?": "Truevolt guide p. 334"
+          }
+        }
+      }
+    },
+    {
+      "id": "period.null.value",
+      "header": "[SENSe:]PERiod:NULL:VALue",
+      "page": "335",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads the value that null subtracts from each reading of period.",
+      "pattern": "[SENSe:]PERiod:NULL:VALue",
+      "query": {
+        "wire": "PERiod:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:NULL:VALue?": "Truevolt guide p. 335"
+          }
+        }
+      }
+    },
+    {
+      "id": "period.null.auto",
+      "header": "[SENSe:]PERiod:NULL:VALue:AUTO",
+      "page": "335",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Reads whether the next reading of period becomes the null value.",
+      "pattern": "[SENSe:]PERiod:NULL:VALue:AUTO",
+      "query": {
+        "wire": "PERiod:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "PERiod:NULL:VALue:AUTO?": "Truevolt guide p. 335"
+          }
+        }
+      }
+    },
+    {
+      "id": "frequency.gate",
+      "header": "[SENSe:]FREQuency:APERture",
+      "page": "333",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Controls the gate time of frequency and period in seconds: 0.01, 0.1 or 1.",
+      "pattern": "[SENSe:]FREQuency:APERture",
+      "set": {
+        "wire": "FREQuency:APERture",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "min": 0.01,
+            "max": 1,
+            "unit": "s"
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:APERture": "Truevolt guide p. 333"
+          }
+        }
+      },
+      "query": {
+        "wire": "FREQuency:APERture?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:APERture?": "Truevolt guide p. 333"
+          }
+        }
+      }
+    },
+    {
+      "id": "frequency.filter",
+      "header": "[SENSe:]FREQuency:RANGe:LOWer",
+      "page": "336",
+      "group": "SENSe:FREQuency and PERiod",
+      "description": "Controls the filter for frequency and period by the lowest frequency expected, in Hz.",
+      "pattern": "[SENSe:]FREQuency:RANGe:LOWer",
+      "set": {
+        "wire": "FREQuency:RANGe:LOWer",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "3",
+              "20",
+              "200"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:RANGe:LOWer": "Truevolt guide p. 336"
+          }
+        }
+      },
+      "query": {
+        "wire": "FREQuency:RANGe:LOWer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "FREQuency:RANGe:LOWer?": "Truevolt guide p. 336"
+          }
+        }
+      }
+    },
+    {
+      "id": "temperature.null",
+      "header": "[SENSe:]TEMPerature:NULL[:STATe]",
+      "page": "357",
+      "group": "SENSe:TEMPerature",
+      "description": "Reads whether null is on for temperature. It can only be switched off here. Any change of null clears the stored readings (p. 99).",
+      "pattern": "[SENSe:]TEMPerature:NULL[:STATe]",
+      "set": {
+        "wire": "TEMPerature:NULL",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "TEMPerature:NULL": "Truevolt guide p. 357"
+          }
+        }
+      },
+      "query": {
+        "wire": "TEMPerature:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "TEMPerature:NULL?": "Truevolt guide p. 357"
+          }
+        }
+      }
+    },
+    {
+      "id": "temperature.null.value",
+      "header": "[SENSe:]TEMPerature:NULL:VALue",
+      "page": "357",
+      "group": "SENSe:TEMPerature",
+      "description": "Reads the value that null subtracts from each reading of temperature.",
+      "pattern": "[SENSe:]TEMPerature:NULL:VALue",
+      "query": {
+        "wire": "TEMPerature:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "TEMPerature:NULL:VALue?": "Truevolt guide p. 357"
+          }
+        }
+      }
+    },
+    {
+      "id": "temperature.null.auto",
+      "header": "[SENSe:]TEMPerature:NULL:VALue:AUTO",
+      "page": "358",
+      "group": "SENSe:TEMPerature",
+      "description": "Reads whether the next reading of temperature becomes the null value.",
+      "pattern": "[SENSe:]TEMPerature:NULL:VALue:AUTO",
+      "query": {
+        "wire": "TEMPerature:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "TEMPerature:NULL:VALue:AUTO?": "Truevolt guide p. 358"
+          }
+        }
+      }
+    },
+    {
+      "id": "temperature.unit",
+      "header": "UNIT:TEMPerature",
+      "page": "205",
+      "group": "UNIT",
+      "description": "Reads the unit of temperature readings: C, F or K.",
+      "pattern": "UNIT:TEMPerature",
+      "query": {
+        "wire": "UNIT:TEMPerature?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "UNIT:TEMPerature?": "Truevolt guide p. 205"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.dc.range",
+      "header": "[SENSe:]CURRent:DC:RANGe",
+      "page": "320",
+      "group": "SENSe:CURRent",
+      "description": "Reads the DC current range. With the 10 A terminals selected the meter uses 10 A whatever this says (p. 322).",
+      "pattern": "[SENSe:]CURRent:DC:RANGe",
+      "set": {
+        "wire": "CURRent:DC:RANGe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:DC:RANGe?": "Truevolt guide p. 320"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.dc.range.auto",
+      "header": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "page": "321",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the DC current range is automatic. With the 10 A terminals selected the meter uses 10 A whatever this says (p. 322).",
+      "pattern": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:DC:RANGe:AUTO",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:DC:RANGe:AUTO?": "Truevolt guide p. 321"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.dc.terminals",
+      "header": "[SENSe:]CURRent:DC:TERMinals",
+      "page": "322",
+      "group": "SENSe:CURRent",
+      "description": "Reads which amps terminals DC current measures on, 3 A or 10 A.",
+      "pattern": "[SENSe:]CURRent:DC:TERMinals",
+      "set": {
+        "wire": "CURRent:DC:TERMinals",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:TERMinals?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:DC:TERMinals?": "Truevolt guide p. 322"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.dc.null",
+      "header": "[SENSe:]CURRent:DC:NULL[:STATe]",
+      "page": "317",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether null is on for DC current.",
+      "pattern": "[SENSe:]CURRent:DC:NULL[:STATe]",
+      "query": {
+        "wire": "CURRent:DC:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:DC:NULL?": "Truevolt guide p. 317"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.dc.null.value",
+      "header": "[SENSe:]CURRent:DC:NULL:VALue",
+      "page": "318",
+      "group": "SENSe:CURRent",
+      "description": "Reads the value that null subtracts from each reading of DC current.",
+      "pattern": "[SENSe:]CURRent:DC:NULL:VALue",
+      "query": {
+        "wire": "CURRent:DC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:DC:NULL:VALue?": "Truevolt guide p. 318"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.dc.null.auto",
+      "header": "[SENSe:]CURRent:DC:NULL:VALue:AUTO",
+      "page": "319",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the next reading of DC current becomes the null value.",
+      "pattern": "[SENSe:]CURRent:DC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "CURRent:DC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:DC:NULL:VALue:AUTO?": "Truevolt guide p. 319"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.ac.range",
+      "header": "[SENSe:]CURRent:AC:RANGe",
+      "page": "320",
+      "group": "SENSe:CURRent",
+      "description": "Reads the AC current range. With the 10 A terminals selected the meter uses 10 A whatever this says (p. 322).",
+      "pattern": "[SENSe:]CURRent:AC:RANGe",
+      "set": {
+        "wire": "CURRent:AC:RANGe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:AC:RANGe?": "Truevolt guide p. 320"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.ac.range.auto",
+      "header": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "page": "321",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the AC current range is automatic. With the 10 A terminals selected the meter uses 10 A whatever this says (p. 322).",
+      "pattern": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:AC:RANGe:AUTO",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:AC:RANGe:AUTO?": "Truevolt guide p. 321"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.ac.terminals",
+      "header": "[SENSe:]CURRent:AC:TERMinals",
+      "page": "322",
+      "group": "SENSe:CURRent",
+      "description": "Reads which amps terminals AC current measures on, 3 A or 10 A.",
+      "pattern": "[SENSe:]CURRent:AC:TERMinals",
+      "set": {
+        "wire": "CURRent:AC:TERMinals",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:TERMinals?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:AC:TERMinals?": "Truevolt guide p. 322"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.ac.null",
+      "header": "[SENSe:]CURRent:AC:NULL[:STATe]",
+      "page": "317",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether null is on for AC current.",
+      "pattern": "[SENSe:]CURRent:AC:NULL[:STATe]",
+      "query": {
+        "wire": "CURRent:AC:NULL?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:AC:NULL?": "Truevolt guide p. 317"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.ac.null.value",
+      "header": "[SENSe:]CURRent:AC:NULL:VALue",
+      "page": "318",
+      "group": "SENSe:CURRent",
+      "description": "Reads the value that null subtracts from each reading of AC current.",
+      "pattern": "[SENSe:]CURRent:AC:NULL:VALue",
+      "query": {
+        "wire": "CURRent:AC:NULL:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:AC:NULL:VALue?": "Truevolt guide p. 318"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.ac.null.auto",
+      "header": "[SENSe:]CURRent:AC:NULL:VALue:AUTO",
+      "page": "319",
+      "group": "SENSe:CURRent",
+      "description": "Reads whether the next reading of AC current becomes the null value.",
+      "pattern": "[SENSe:]CURRent:AC:NULL:VALue:AUTO",
+      "query": {
+        "wire": "CURRent:AC:NULL:VALue:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CURRent:AC:NULL:VALue:AUTO?": "Truevolt guide p. 319"
+          }
+        }
+      }
+    },
+    {
+      "id": "scaling",
+      "header": "CALCulate:SCALe[:STATe]",
+      "page": "223",
+      "group": "CALCulate",
+      "description": "Reads whether dB or dBm scaling is on. It can only be switched off here.",
+      "pattern": "CALCulate:SCALe[:STATe]",
+      "set": {
+        "wire": "CALCulate:SCALe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "k34461a": {
+            "CALCulate:SCALe": "Truevolt guide p. 223"
+          }
+        }
+      },
+      "query": {
+        "wire": "CALCulate:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CALCulate:SCALe?": "Truevolt guide p. 223"
+          }
+        }
+      }
+    },
+    {
+      "id": "scaling.function",
+      "header": "CALCulate:SCALe:FUNCtion",
+      "page": "219",
+      "group": "CALCulate",
+      "description": "Reads which scaling is chosen, dB or dBm, on or off.",
+      "pattern": "CALCulate:SCALe:FUNCtion",
+      "query": {
+        "wire": "CALCulate:SCALe:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CALCulate:SCALe:FUNCtion?": "Truevolt guide p. 219"
+          }
+        }
+      }
+    },
+    {
+      "id": "scaling.auto",
+      "header": "CALCulate:SCALe:REFerence:AUTO",
+      "page": "222",
+      "group": "CALCulate",
+      "description": "Reads whether the next reading becomes the reference for dB.",
+      "pattern": "CALCulate:SCALe:REFerence:AUTO",
+      "query": {
+        "wire": "CALCulate:SCALe:REFerence:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "CALCulate:SCALe:REFerence:AUTO?": "Truevolt guide p. 222"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:SOURce",
+      "page": "430",
+      "group": "TRIGger",
+      "description": "Reads what starts a measurement: IMM, EXT or BUS.",
+      "pattern": "TRIGger:SOURce",
+      "set": {
+        "wire": "TRIGger:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "IMMediate"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "TRIGger:SOURce": "Truevolt guide p. 430"
+          }
+        }
+      },
+      "query": {
+        "wire": "TRIGger:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "TRIGger:SOURce?": "Truevolt guide p. 430"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.count",
+      "header": "TRIGger:COUNt",
+      "page": "425",
+      "group": "TRIGger",
+      "description": "Reads how many triggers a measurement takes. 9.9E37 means without end.",
+      "pattern": "TRIGger:COUNt",
+      "set": {
+        "wire": "TRIGger:COUNt",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "int",
+            "min": 1,
+            "max": 1
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "TRIGger:COUNt": "Truevolt guide p. 425"
+          }
+        }
+      },
+      "query": {
+        "wire": "TRIGger:COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "TRIGger:COUNt?": "Truevolt guide p. 425"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.delay",
+      "header": "TRIGger:DELay",
+      "page": "426",
+      "group": "TRIGger",
+      "description": "Reads the delay in seconds between the trigger and the measurement.",
+      "pattern": "TRIGger:DELay",
+      "query": {
+        "wire": "TRIGger:DELay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "TRIGger:DELay?": "Truevolt guide p. 426"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.delay.auto",
+      "header": "TRIGger:DELay:AUTO",
+      "page": "427",
+      "group": "TRIGger",
+      "description": "Reads whether the meter chooses the trigger delay.",
+      "pattern": "TRIGger:DELay:AUTO",
+      "set": {
+        "wire": "TRIGger:DELay:AUTO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "TRIGger:DELay:AUTO": "Truevolt guide p. 427"
+          }
+        }
+      },
+      "query": {
+        "wire": "TRIGger:DELay:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "TRIGger:DELay:AUTO?": "Truevolt guide p. 427"
+          }
+        }
+      }
+    },
+    {
+      "id": "sample.count",
+      "header": "SAMPle:COUNt",
+      "page": "302",
+      "group": "SAMPle",
+      "description": "Reads how many readings each trigger gives.",
+      "pattern": "SAMPle:COUNt",
+      "set": {
+        "wire": "SAMPle:COUNt",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "int",
+            "min": 1,
+            "max": 1
+          }
+        ],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {
+          "k34461a": {
+            "SAMPle:COUNt": "Truevolt guide p. 302"
+          }
+        }
+      },
+      "query": {
+        "wire": "SAMPle:COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "SAMPle:COUNt?": "Truevolt guide p. 302"
+          }
+        }
+      }
+    },
+    {
+      "id": "read",
+      "header": "READ?",
+      "page": "202",
+      "group": "READ",
+      "description": "Starts a measurement and gives its readings. It clears the stored ones.",
+      "pattern": "READ",
+      "query": {
+        "wire": "READ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 20.0,
+        "internal": "only the driver sends it, after it has checked that the meter isn't in current and that the reading can't wait for ever: use <unit>_read",
+        "manual_by_profile": {
+          "k34461a": {
+            "READ?": "Truevolt guide p. 202"
+          }
+        }
+      }
+    },
+    {
+      "id": "data.last",
+      "header": "DATA:LAST?",
+      "page": "252",
+      "group": "DATA",
+      "description": "Reads the last measurement with its unit, or 9.91E37 if there is none. Its age is unknown.",
+      "pattern": "DATA:LAST",
+      "query": {
+        "wire": "DATA:LAST?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "DATA:LAST?": "Truevolt guide p. 252"
+          }
+        }
+      }
+    },
+    {
+      "id": "data.points",
+      "header": "DATA:POINts?",
+      "page": "252",
+      "group": "DATA",
+      "description": "Reads how many readings are stored.",
+      "pattern": "DATA:POINts",
+      "query": {
+        "wire": "DATA:POINts?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "DATA:POINts?": "Truevolt guide p. 252"
+          }
+        }
+      }
+    },
+    {
+      "id": "output.trigger.slope",
+      "header": "OUTPut:TRIGger:SLOPe",
+      "page": "200",
+      "group": "OUTPut",
+      "description": "Reads the slope of the pulse that the rear VM Comp connector gives after each measurement. No command switches the pulse off.",
+      "pattern": "OUTPut:TRIGger:SLOPe",
+      "query": {
+        "wire": "OUTPut:TRIGger:SLOPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "k34461a": {
+            "OUTPut:TRIGger:SLOPe?": "Truevolt guide p. 200"
+          }
+        }
+      }
+    },
+    {
+      "id": "refused.configure",
+      "header": "CONFigure?",
+      "page": "241",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.capacitance",
+      "header": "CONFigure:CAPacitance",
+      "page": "241",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:CAPacitance",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.continuity",
+      "header": "CONFigure:CONTinuity",
+      "page": "242",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:CONTinuity",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.current.ac",
+      "header": "CONFigure:CURRent:AC",
+      "page": "243",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:CURRent:AC",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.current.dc",
+      "header": "CONFigure:CURRent:DC",
+      "page": "243",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:CURRent:DC",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.diode",
+      "header": "CONFigure:DIODe",
+      "page": "244",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:DIODe",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.frequency",
+      "header": "CONFigure:FREQuency",
+      "page": "245",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:FREQuency",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.period",
+      "header": "CONFigure:PERiod",
+      "page": "245",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:PERiod",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.resistance",
+      "header": "CONFigure:RESistance",
+      "page": "246",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:RESistance",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.fresistance",
+      "header": "CONFigure:FRESistance",
+      "page": "246",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:FRESistance",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.temperature",
+      "header": "CONFigure:TEMPerature",
+      "page": "247",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure:TEMPerature",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.voltage.ac",
+      "header": "CONFigure[:VOLTage]:AC",
+      "page": "248",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure[:VOLTage]:AC",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.voltage.dc",
+      "header": "CONFigure[:VOLTage]:DC",
+      "page": "248",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure[:VOLTage]:DC",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.configure.voltage.dc.ratio",
+      "header": "CONFigure[:VOLTage][:DC]:RATio",
+      "page": "250",
+      "group": "CONFigure",
+      "description": "Sets a function with every other setting at its default.",
+      "pattern": "CONFigure[:VOLTage][:DC]:RATio",
+      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+    },
+    {
+      "id": "refused.measure.capacitance",
+      "header": "MEASure:CAPacitance?",
+      "page": "278",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:CAPacitance",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.continuity",
+      "header": "MEASure:CONTinuity?",
+      "page": "279",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:CONTinuity",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.current.ac",
+      "header": "MEASure:CURRent:AC?",
+      "page": "280",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:CURRent:AC",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.current.dc",
+      "header": "MEASure:CURRent:DC?",
+      "page": "280",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:CURRent:DC",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.diode",
+      "header": "MEASure:DIODe?",
+      "page": "281",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:DIODe",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.frequency",
+      "header": "MEASure:FREQuency?",
+      "page": "282",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:FREQuency",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.period",
+      "header": "MEASure:PERiod?",
+      "page": "282",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:PERiod",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.resistance",
+      "header": "MEASure:RESistance?",
+      "page": "283",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:RESistance",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.fresistance",
+      "header": "MEASure:FRESistance?",
+      "page": "283",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:FRESistance",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.temperature",
+      "header": "MEASure:TEMPerature?",
+      "page": "284",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure:TEMPerature",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.voltage.ac",
+      "header": "MEASure[:VOLTage]:AC?",
+      "page": "285",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure[:VOLTage]:AC",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.voltage.dc",
+      "header": "MEASure[:VOLTage]:DC?",
+      "page": "285",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure[:VOLTage]:DC",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.measure.voltage.dc.ratio",
+      "header": "MEASure[:VOLTage][:DC]:RATio?",
+      "page": "286",
+      "group": "MEASure",
+      "description": "Configures and measures in one step.",
+      "pattern": "MEASure[:VOLTage][:DC]:RATio",
+      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+    },
+    {
+      "id": "refused.current.ac.bandwidth",
+      "header": "[SENSe:]CURRent:AC:BANDwidth",
+      "page": "316",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent:AC:BANDwidth",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.ac.secondary",
+      "header": "[SENSe:]CURRent:AC:SECondary",
+      "page": "323",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent:AC:SECondary",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.dc.aperture",
+      "header": "[SENSe:]CURRent[:DC]:APERture",
+      "page": "323",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent[:DC]:APERture",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.dc.aperture.enabled",
+      "header": "[SENSe:]CURRent[:DC]:APERture:ENABled",
+      "page": "324",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent[:DC]:APERture:ENABled",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.dc.nplc",
+      "header": "[SENSe:]CURRent[:DC]:NPLC",
+      "page": "325",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent[:DC]:NPLC",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.dc.resolution",
+      "header": "[SENSe:]CURRent[:DC]:RESolution",
+      "page": "326",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent[:DC]:RESolution",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.dc.secondary",
+      "header": "[SENSe:]CURRent[:DC]:SECondary",
+      "page": "327",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent[:DC]:SECondary",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.dc.zero.auto",
+      "header": "[SENSe:]CURRent[:DC]:ZERO:AUTO",
+      "page": "328",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent[:DC]:ZERO:AUTO",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.current.switch.mode",
+      "header": "[SENSe:]CURRent:SWITch:MODE",
+      "page": "329",
+      "group": "SENSe:CURRent",
+      "description": "Sets a current measurement.",
+      "pattern": "[SENSe:]CURRent:SWITch:MODE",
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+    },
+    {
+      "id": "refused.initiate.immediate",
+      "header": "INITiate[:IMMediate]",
+      "page": "199",
+      "group": "INITiate",
+      "description": "Arms the trigger.",
+      "pattern": "INITiate[:IMMediate]",
+      "refused": "never sent because it starts a measurement, waits for one or takes readings out: use <unit>_read"
+    },
+    {
+      "id": "refused.trg",
+      "header": "*TRG",
+      "page": "271",
+      "group": "IEEE 488.2 common",
+      "description": "Gives a bus trigger.",
+      "pattern": "*TRG",
+      "refused": "never sent because it starts a measurement, waits for one or takes readings out: use <unit>_read"
+    },
+    {
+      "id": "refused.fetch",
+      "header": "FETCh?",
+      "page": "198",
+      "group": "FETCh",
+      "description": "Waits for the measurement to end and gives its readings.",
+      "pattern": "FETCh",
+      "refused": "never sent because it starts a measurement, waits for one or takes readings out: use <unit>_read"
+    },
+    {
+      "id": "refused.r",
+      "header": "R?",
+      "page": "201",
+      "group": "Root",
+      "description": "Gives stored readings and takes them out.",
+      "pattern": "R",
+      "refused": "never sent because it starts a measurement, waits for one or takes readings out: use <unit>_read"
+    },
+    {
+      "id": "refused.cal",
+      "header": "*CAL?",
+      "page": "262",
+      "group": "IEEE 488.2 common",
+      "description": "Belongs to calibration.",
+      "pattern": "*CAL",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.adc",
+      "header": "CALibration:ADC?",
+      "page": "233",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:ADC",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.all",
+      "header": "CALibration[:ALL]?",
+      "page": "234",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration[:ALL]",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.count",
+      "header": "CALibration:COUNt?",
+      "page": "234",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:COUNt",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.date",
+      "header": "CALibration:DATE?",
+      "page": "235",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:DATE",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.secure.code",
+      "header": "CALibration:SECure:CODE",
+      "page": "235",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:SECure:CODE",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.secure.state",
+      "header": "CALibration:SECure:STATe",
+      "page": "236",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:SECure:STATe",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.store",
+      "header": "CALibration:STORe",
+      "page": "236",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:STORe",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.string",
+      "header": "CALibration:STRing",
+      "page": "237",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:STRing",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.temperature",
+      "header": "CALibration:TEMPerature?",
+      "page": "237",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:TEMPerature",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.time",
+      "header": "CALibration:TIME?",
+      "page": "237",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:TIME",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.calibration.value",
+      "header": "CALibration:VALue",
+      "page": "238",
+      "group": "CALibration",
+      "description": "Belongs to calibration.",
+      "pattern": "CALibration:VALue",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.system.acalibration.date",
+      "header": "SYSTem:ACALibration:DATE?",
+      "page": "390",
+      "group": "SYSTem",
+      "description": "Belongs to calibration.",
+      "pattern": "SYSTem:ACALibration:DATE",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.system.acalibration.temperature",
+      "header": "SYSTem:ACALibration:TEMPerature?",
+      "page": "390",
+      "group": "SYSTem",
+      "description": "Belongs to calibration.",
+      "pattern": "SYSTem:ACALibration:TEMPerature",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.system.acalibration.time",
+      "header": "SYSTem:ACALibration:TIME?",
+      "page": "391",
+      "group": "SYSTem",
+      "description": "Belongs to calibration.",
+      "pattern": "SYSTem:ACALibration:TIME",
+      "refused": "never sent because Beamfind doesn't calibrate instruments"
+    },
+    {
+      "id": "refused.mmemory.load.preferences",
+      "header": "MMEMory:LOAD:PREFerences",
+      "page": "294",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:LOAD:PREFerences",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.load.state",
+      "header": "MMEMory:LOAD:STATe",
+      "page": "295",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:LOAD:STATe",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.store.preferences",
+      "header": "MMEMory:STORe:PREFerences",
+      "page": "294",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:STORe:PREFerences",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.store.state",
+      "header": "MMEMory:STORe:STATe",
+      "page": "295",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:STORe:STATe",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.state.recall.auto",
+      "header": "MMEMory:STATe:RECall:AUTO",
+      "page": "295",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:STATe:RECall:AUTO",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.state.recall.select",
+      "header": "MMEMory:STATe:RECall:SELect",
+      "page": "296",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:STATe:RECall:SELect",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.state.valid",
+      "header": "MMEMory:STATe:VALid?",
+      "page": "296",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:STATe:VALid",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.rcl",
+      "header": "*RCL",
+      "page": "269",
+      "group": "IEEE 488.2 common",
+      "description": "Recalls a stored state.",
+      "pattern": "*RCL",
+      "refused": "never sent because it can change the measuring function with every other setting"
+    },
+    {
+      "id": "refused.sav",
+      "header": "*SAV",
+      "page": "269",
+      "group": "IEEE 488.2 common",
+      "description": "Stores a state.",
+      "pattern": "*SAV",
+      "refused": "never sent because it can change the measuring function with every other setting"
+    },
+    {
+      "id": "refused.mmemory.catalog.all",
+      "header": "MMEMory:CATalog[:ALL]?",
+      "page": "289",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:CATalog[:ALL]",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.cdirectory",
+      "header": "MMEMory:CDIRectory",
+      "page": "290",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:CDIRectory",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.copy",
+      "header": "MMEMory:COPY",
+      "page": "290",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:COPY",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.delete",
+      "header": "MMEMory:DELete",
+      "page": "291",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:DELete",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.mdirectory",
+      "header": "MMEMory:MDIRectory",
+      "page": "290",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:MDIRectory",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.move",
+      "header": "MMEMory:MOVE",
+      "page": "291",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:MOVE",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.rdirectory",
+      "header": "MMEMory:RDIRectory",
+      "page": "290",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:RDIRectory",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.download.data",
+      "header": "MMEMory:DOWNload:DATA",
+      "page": "299",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:DOWNload:DATA",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.download.fname",
+      "header": "MMEMory:DOWNload:FNAMe",
+      "page": "299",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:DOWNload:FNAMe",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.format.reading.cseparator",
+      "header": "MMEMory:FORMat:READing:CSEParator",
+      "page": "299",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:FORMat:READing:CSEParator",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.format.reading.information",
+      "header": "MMEMory:FORMat:READing:INFormation",
+      "page": "300",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:FORMat:READing:INFormation",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.format.reading.rlimit",
+      "header": "MMEMory:FORMat:READing:RLIMit",
+      "page": "300",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:FORMat:READing:RLIMit",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.store.data",
+      "header": "MMEMory:STORe:DATA",
+      "page": "301",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:STORe:DATA",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.mmemory.upload",
+      "header": "MMEMory:UPLoad?",
+      "page": "301",
+      "group": "MMEMory",
+      "description": "Manages files, stored states or preferences.",
+      "pattern": "MMEMory:UPLoad",
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+    },
+    {
+      "id": "refused.rst",
+      "header": "*RST",
+      "page": "270",
+      "group": "IEEE 488.2 common",
+      "description": "Restores the factory settings.",
+      "pattern": "*RST",
+      "refused": "never sent because it can change the measuring function with every other setting"
+    },
+    {
+      "id": "refused.tst",
+      "header": "*TST?",
+      "page": "272",
+      "group": "IEEE 488.2 common",
+      "description": "Runs the short self-test.",
+      "pattern": "*TST",
+      "refused": "never sent because a self-test needs every lead off the meter, and the full one drives its current shunts"
+    },
+    {
+      "id": "refused.lxi.identify.state",
+      "header": "LXI:IDENtify[:STATe]",
+      "page": "273",
+      "group": "LXI",
+      "description": "Belongs to the network functions.",
+      "pattern": "LXI:IDENtify[:STATe]",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.lxi.mdns.enable",
+      "header": "LXI:MDNS:ENABle",
+      "page": "273",
+      "group": "LXI",
+      "description": "Belongs to the network functions.",
+      "pattern": "LXI:MDNS:ENABle",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.lxi.mdns.hname.resolved",
+      "header": "LXI:MDNS:HNAMe[:RESolved]?",
+      "page": "274",
+      "group": "LXI",
+      "description": "Belongs to the network functions.",
+      "pattern": "LXI:MDNS:HNAMe[:RESolved]",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.lxi.mdns.sname.desired",
+      "header": "LXI:MDNS:SNAMe:DESired",
+      "page": "274",
+      "group": "LXI",
+      "description": "Belongs to the network functions.",
+      "pattern": "LXI:MDNS:SNAMe:DESired",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.lxi.mdns.sname.resolved",
+      "header": "LXI:MDNS:SNAMe[:RESolved]?",
+      "page": "274",
+      "group": "LXI",
+      "description": "Belongs to the network functions.",
+      "pattern": "LXI:MDNS:SNAMe[:RESolved]",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.lxi.reset",
+      "header": "LXI:RESet",
+      "page": "275",
+      "group": "LXI",
+      "description": "Belongs to the network functions.",
+      "pattern": "LXI:RESet",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.lxi.restart",
+      "header": "LXI:RESTart",
+      "page": "275",
+      "group": "LXI",
+      "description": "Belongs to the network functions.",
+      "pattern": "LXI:RESTart",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.identify",
+      "header": "SYSTem:IDENtify",
+      "page": "396",
+      "group": "SYSTem",
+      "description": "Chooses the maker and model in the *IDN? reply.",
+      "pattern": "SYSTem:IDENtify",
+      "refused": "never sent because it changes the name that the meter gives"
+    },
+    {
+      "id": "refused.system.preset",
+      "header": "SYSTem:PRESet",
+      "page": "398",
+      "group": "SYSTem",
+      "description": "Presets the meter.",
+      "pattern": "SYSTem:PRESet",
+      "refused": "never sent because it can change the measuring function with every other setting"
+    },
+    {
+      "id": "refused.system.security.count",
+      "header": "SYSTem:SECurity:COUNt?",
+      "page": "398",
+      "group": "SYSTem",
+      "description": "Belongs to the security functions.",
+      "pattern": "SYSTem:SECurity:COUNt",
+      "refused": "never sent because it erases the meter's memory"
+    },
+    {
+      "id": "refused.system.security.immediate",
+      "header": "SYSTem:SECurity:IMMediate",
+      "page": "399",
+      "group": "SYSTem",
+      "description": "Belongs to the security functions.",
+      "pattern": "SYSTem:SECurity:IMMediate",
+      "refused": "never sent because it erases the meter's memory"
+    },
+    {
+      "id": "refused.system.usb.host.enable",
+      "header": "SYSTem:USB:HOST:ENABle",
+      "page": "415",
+      "group": "SYSTem",
+      "description": "Switches the front USB port.",
+      "pattern": "SYSTem:USB:HOST:ENABle",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.test.all",
+      "header": "TEST:ALL?",
+      "page": "204",
+      "group": "TEST",
+      "description": "Runs the full self-test.",
+      "pattern": "TEST:ALL",
+      "refused": "never sent because a self-test needs every lead off the meter, and the full one drives its current shunts"
+    },
+    {
+      "id": "refused.system.lock.name",
+      "header": "SYSTem:LOCK:NAME?",
+      "page": "417",
+      "group": "SYSTem",
+      "description": "Manages the interface lock, which takes the panel too.",
+      "pattern": "SYSTem:LOCK:NAME",
+      "refused": "never sent because it can lock the panel, even as a query"
+    },
+    {
+      "id": "refused.system.lock.owner",
+      "header": "SYSTem:LOCK:OWNer?",
+      "page": "417",
+      "group": "SYSTem",
+      "description": "Manages the interface lock, which takes the panel too.",
+      "pattern": "SYSTem:LOCK:OWNer",
+      "refused": "never sent because it can lock the panel, even as a query"
+    },
+    {
+      "id": "refused.system.lock.release",
+      "header": "SYSTem:LOCK:RELease",
+      "page": "417",
+      "group": "SYSTem",
+      "description": "Manages the interface lock, which takes the panel too.",
+      "pattern": "SYSTem:LOCK:RELease",
+      "refused": "never sent because it can lock the panel, even as a query"
+    },
+    {
+      "id": "refused.system.lock.request",
+      "header": "SYSTem:LOCK:REQuest?",
+      "page": "418",
+      "group": "SYSTem",
+      "description": "Manages the interface lock, which takes the panel too.",
+      "pattern": "SYSTem:LOCK:REQuest",
+      "refused": "never sent because it can lock the panel, even as a query"
+    },
+    {
+      "id": "refused.system.license.catalog",
+      "header": "SYSTem:LICense:CATalog?",
+      "page": "419",
+      "group": "SYSTem",
+      "description": "Manages licenses.",
+      "pattern": "SYSTem:LICense:CATalog",
+      "refused": "never sent because Beamfind doesn't manage licenses"
+    },
+    {
+      "id": "refused.system.license.delete",
+      "header": "SYSTem:LICense:DELete",
+      "page": "420",
+      "group": "SYSTem",
+      "description": "Manages licenses.",
+      "pattern": "SYSTem:LICense:DELete",
+      "refused": "never sent because Beamfind doesn't manage licenses"
+    },
+    {
+      "id": "refused.system.license.delete.all",
+      "header": "SYSTem:LICense:DELete:ALL",
+      "page": "420",
+      "group": "SYSTem",
+      "description": "Manages licenses.",
+      "pattern": "SYSTem:LICense:DELete:ALL",
+      "refused": "never sent because Beamfind doesn't manage licenses"
+    },
+    {
+      "id": "refused.system.license.description",
+      "header": "SYSTem:LICense:DESCription?",
+      "page": "420",
+      "group": "SYSTem",
+      "description": "Manages licenses.",
+      "pattern": "SYSTem:LICense:DESCription",
+      "refused": "never sent because Beamfind doesn't manage licenses"
+    },
+    {
+      "id": "refused.system.license.error",
+      "header": "SYSTem:LICense:ERRor?",
+      "page": "421",
+      "group": "SYSTem",
+      "description": "Manages licenses.",
+      "pattern": "SYSTem:LICense:ERRor",
+      "refused": "never sent because Beamfind doesn't manage licenses"
+    },
+    {
+      "id": "refused.system.license.error.count",
+      "header": "SYSTem:LICense:ERRor:COUNt?",
+      "page": "421",
+      "group": "SYSTem",
+      "description": "Manages licenses.",
+      "pattern": "SYSTem:LICense:ERRor:COUNt",
+      "refused": "never sent because Beamfind doesn't manage licenses"
+    },
+    {
+      "id": "refused.system.license.install",
+      "header": "SYSTem:LICense:INSTall",
+      "page": "422",
+      "group": "SYSTem",
+      "description": "Manages licenses.",
+      "pattern": "SYSTem:LICense:INSTall",
+      "refused": "never sent because Beamfind doesn't manage licenses"
+    },
+    {
+      "id": "refused.system.communicate.enable",
+      "header": "SYSTem:COMMunicate:ENABle",
+      "page": "403",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:ENABle",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.gpib.address",
+      "header": "SYSTem:COMMunicate:GPIB:ADDRess",
+      "page": "404",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:GPIB:ADDRess",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.control",
+      "header": "SYSTem:COMMunicate:LAN:CONTrol?",
+      "page": "405",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:CONTrol",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.dhcp",
+      "header": "SYSTem:COMMunicate:LAN:DHCP",
+      "page": "405",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:DHCP",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.domain",
+      "header": "SYSTem:COMMunicate:LAN:DOMain?",
+      "page": "406",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:DOMain",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.gateway",
+      "header": "SYSTem:COMMunicate:LAN:GATeway",
+      "page": "407",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:GATeway",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.hostname",
+      "header": "SYSTem:COMMunicate:LAN:HOSTname",
+      "page": "408",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:HOSTname",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.ipaddress",
+      "header": "SYSTem:COMMunicate:LAN:IPADdress",
+      "page": "409",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:IPADdress",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.mac",
+      "header": "SYSTem:COMMunicate:LAN:MAC?",
+      "page": "409",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:MAC",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.smask",
+      "header": "SYSTem:COMMunicate:LAN:SMASk",
+      "page": "410",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:SMASk",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.telnet.prompt",
+      "header": "SYSTem:COMMunicate:LAN:TELNet:PROMpt",
+      "page": "411",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:TELNet:PROMpt",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.telnet.wmessage",
+      "header": "SYSTem:COMMunicate:LAN:TELNet:WMESsage",
+      "page": "412",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:TELNet:WMESsage",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    },
+    {
+      "id": "refused.system.communicate.lan.update",
+      "header": "SYSTem:COMMunicate:LAN:UPDate",
+      "page": "412",
+      "group": "SYSTem",
+      "description": "Sets or reads an interface.",
+      "pattern": "SYSTem:COMMunicate:LAN:UPDate",
+      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+    }
+  ]
+}

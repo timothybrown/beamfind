@@ -1,0 +1,16 @@
+{
+  "alphabetical": 320,
+  "group_tables": 320,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-24",
+  "notes": {
+    "method": "Keysight Truevolt Series Operating and Service Guide, 34460-90901, Edition 13. Built from the headers in its command quick reference (pp. 432-449), in the text that pdftotext gives. The page is the one that describes the command (pp. 197-431).",
+    "choices": "A header printed with a choice of words in braces, such as AC or DC, is listed once for each word.",
+    "models": "The guide covers four models. It marks the commands that only the 34465A and 34470A have by color, which the text doesn't keep, so the index has them too. None of them has a form in the catalog that Beamfind sends.",
+    "queries": "Every query that is sent is cited from its page and none has a bench record."
+  }
+}

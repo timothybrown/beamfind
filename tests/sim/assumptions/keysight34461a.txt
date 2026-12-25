@@ -1,0 +1,77 @@
+# What the simulator in src/beamfind/sim/keysight34461a.py assumes. Its comments call
+# this list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once
+# whether the bench has settled it. A line break reads as a space. It's a 34461A by its
+# manual, the Truevolt Series Operating and Service Guide (34460-90901, Edition 13), with
+# the pages as printed. What the manual doesn't say is marked as a guess. It's the one
+# that's harder for a driver, except where the entry says otherwise.
+
+Identity: *IDN? gives Keysight Technologies, 34461A, the serial number and the revisions
+(pp. 265 and 266). The revisions are made up. Not yet settled on the bench.
+
+Functions: FUNC? gives the short name in double quotes, without the words that can be left
+out (p. 309, which shows four of them). Guess: the others follow the same rule. Not yet
+settled on the bench.
+
+Function memory: each function keeps its range, speed and null, and a change of function
+switches scaling off (p. 309). 2-wire and 4-wire ohms share theirs (pp. 344 to 350).
+Frequency and period share the voltage range, the gate time and the filter (pp. 333 to
+339), but each has a null of its own (p. 334). Not yet settled on the bench.
+
+Ranges: a fixed one switches automatic ranging off (p. 374). Automatic ranging goes up
+above 120% of the range (p. 375). Guess: it takes the lowest range that fits, and the
+range query then gives that one. A value between two ranges takes the higher one. Not yet
+settled on the bench.
+
+Filters: guess: a frequency between two of the filters takes the higher one. Page 370
+says the lower one. Beamfind sends only the three filters themselves. Not yet settled on
+the bench.
+
+Amps terminals: 3 or 10 (p. 322). With 10 the range queries go on giving the 3 A input's
+settings (p. 320). Not yet settled on the bench.
+
+Amps jack: guess: anything that measures in a current function, chooses or leaves one,
+sets anything in one or gives the panel back in one disturbs the circuit in the jack. The
+manual says only that the jack is at about LO's voltage unless a fuse is open (p. 18). Not
+yet settled on the bench.
+
+Remote: guess: every message puts the meter in remote, *IDN? too. Page 81 says so of its
+two larger sisters. Not yet settled on the bench.
+
+Local: SYST:LOC and the Local key give the panel back (pp. 150 and 397), and that clears
+the stored readings (pp. 98 and 99). Guess: the panel then measures again by itself, so a
+new last reading is there when the next message comes. Not yet settled on the bench.
+
+Stored readings: every setting clears them (p. 252). Page 99 says that a range doesn't.
+Only the last one is kept here. Not yet settled on the bench.
+
+Last reading: DATA:LAST? gives a number and a unit, or 9.91E37 with a unit if there is
+none (p. 252). Guess: the units other than VDC. Not yet settled on the bench.
+
+READ?: it clears the stored readings, measures and answers once every reading is done (p.
+202). With an external or bus trigger, or a count without end, it never answers here (pp.
+425 and 431). Not yet settled on the bench.
+
+Time: a measurement takes twice its integration time at 50 Hz (p. 450), the second half
+for autozero (p. 353), and a trigger delay of one's own on top (p. 426). Guess: automatic
+delays and range changes take none. That's the easier guess. Not yet settled on the bench.
+
+Overload: 9.9E37 above 120% of a fixed range (pp. 374 and 375), and in a diode test above
+5.05 V (p. 244). Page 78 says 5 V. Continuity gives the resistance as it is (p. 242). Not
+yet settled on the bench.
+
+Null: it's subtracted from each reading (p. 102). Switched on, it takes the next reading
+as its value (p. 373), and that can be the panel's own. Not yet settled on the bench.
+
+Scaling: dBm is against 600 ohms unless set otherwise, and dB is the difference from a
+reference that can be the next reading (pp. 218 to 222). A result out of bounds is 9.9E37
+or -9.9E37 (p. 220). Not yet settled on the bench.
+
+Errors: the list holds 20, first in first out, and then says -350 (p. 394). An unknown
+header is -113 (p. 394). Guess: -222 and -224 for values that aren't taken, and -410 for a
+question before the last answer was read. Not yet settled on the bench.
+
+VM Comp: one pulse for each measurement, the panel's too (pp. 95, 200 and 457). Not yet
+settled on the bench.
+
+Power: the meter comes back with the settings it had, current too, as it does from the
+factory (p. 295). Not yet settled on the bench.

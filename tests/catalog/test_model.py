@@ -641,4 +641,12 @@ def test_coverage_lists_every_entry_once(driver, capsys):
         e.header for e in cat.entries
     )
     unverified = {row.split("`")[1] for row in rows if "unverified" in row}
-    assert unverified == EXPECTED_UNVERIFIED.get(cat.model, set())
+    if any(row.from_manual for row in driver.models):  # its pages stand in for a bench
+        expected = {
+            e.header
+            for e in cat.entries
+            if e.query and e.query.manual_by_profile and not e.query.internal
+        }
+    else:
+        expected = EXPECTED_UNVERIFIED.get(cat.model, set())
+    assert unverified == expected
