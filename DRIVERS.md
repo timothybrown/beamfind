@@ -438,8 +438,9 @@ Keep tests of literal replies, the transport and the model rows in the family's 
 
 Every supply is a `SupplyDriver` (`src/beamfind/supply/base.py`). It has no sequence of its own. Its
 `check_class` holds each family to the same eight tools and effects, and to the fields of
-`SUPPLY_LIMITS`. A supply with one main switch may leave out a cap it lacks. The separate type's
-sequences need both for now. Subclass one of its two types, by how the outputs are switched:
+`SUPPLY_LIMITS`. A supply with one main switch may leave out a cap it lacks. One of the separate type
+keeps both, and says which of them it can't set and why. Subclass one of the two types, by how the
+outputs are switched:
 
 | | `SeparateSwitchSupply` (`supply/driver.py`) | `MainSwitchSupply` (`supply/main_switch.py`) |
 |---|---|---|
@@ -471,27 +472,40 @@ The class owns the eight tools, the order of everything they send, the approval'
 every turn-off. Your family translates. It never decides whether something may go out.
 
 `check_class` wants a `local_key` (the panel key that ends remote), `no_class_requests` with the
-reason, a `check_wire` of your own and `SupplyModelRow` entries, and refuses an override of the
-class's own methods. Leave `limits_model` alone. A row without `channels` is a model that Beamfind
-only recognises.
+reason, `words` (below), a `check_wire` of your own and `SupplyModelRow` entries, and refuses an
+override of the class's own methods. Leave `limits_model` alone. A row without `channels` is a model
+that Beamfind only recognises.
 
 Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last four in this table have a
-default, for a supply without shutoffs of its own or without anything that restarts an output.
+default, for a supply that says what it lacks or has nothing that restarts an output.
 
 | Hooks | What they do |
 |---|---|
-| `rated` | The ratings, steps and shutoffs of an output on the identified model, as a `Rated`. No I/O |
+| `rated` | The ratings and steps of an output on the identified model, as a `Rated`, with the lowest amps it can be set to, and the step, the lowest level and the tolerance of each shutoff that has a level. No I/O |
 | `connected` | What's read once per connection, such as the options. A full status calls it again |
-| `read_output`, `send_off`, `send_on` | One switch each. `send_off` and `send_on` send the commands and ask nothing |
+| `read_output`, `send_off`, `send_on` | One switch each. If one query can say off while the output still gives power, ask what else tells: off means that each of them says off. `send_off` and `send_on` send the commands and ask nothing |
 | `read_setpoints`, `write_setpoint`, `read_measured` | The settings, and what an output gives |
 | `movers` | Each thing that could change an output by itself, such as tracking or a timer in the supply, and whether it's on, off or unknown |
 | `read_error`, `release_panel` | One error from the supply's list, and the command that gives the panel back |
 | `panel_stop`, `fixed_outputs` | How a person stops it, and what no turn-off reaches. No I/O |
-| `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. Clear one only by a command that leaves the output off |
+| `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. One that can't be switched off reads as on. Clear one only by a command that leaves the output off |
 | `restarters` | Those of the `movers` that can turn an output on again after an OFF |
+
+Say what holds for your family alone in these class attributes. A family that forgets one it needs
+doesn't load:
+
+| Attribute | What it says |
+|---|---|
+| `words` | A `SupplyWords`: how long an ON can take, how a second output follows, how a person raises a shutoff at the panel, and why an output may stay off with no trip to show for it |
+| `no_level` | The shutoffs that can be read but have no level of their own, and why, as a `Lacking`. Their `Trip.level` is `None`. The bench file can't ask for them |
+| `unreadable` | The shutoffs that Beamfind can neither set nor read, or that the supply hasn't got, and why. A status and a turn-on's prompt say so, and the bench file can't ask for them |
+| `no_clear` | What a person does about a trip, if Beamfind sends no command that clears one. A trip then blocks a turn-on |
+| `trip_reads_on` | Whether the switch can go on reading on after a trip. The trip is then named before anything else, and in the status |
 
 What a family has to keep to:
 
+- **Every shutoff is read or named in `unreadable`.** One that `read_trips` leaves out otherwise counts
+  as unread, and blocks a turn-on.
 - **Unread is `None` or unknown.** For every reply of the wrong form, call `misread` with the command as
   it was sent. The link may be a reply behind, so a turn-on then stops, and a stop calls every output unknown.
 - **`check_wire` is the last guard.** It sees every command. Refuse there what the model lacks, and
@@ -505,8 +519,11 @@ What a family has to keep to:
 `tests/supply/conformance.py`, parametrize over `CHECKS` and await
 `run_conformance(ADAPTER, tmp_path=tmp_path, monkeypatch=monkeypatch, only=check)`. Every one of these
 tests is also judged by the supply check, `tests/supply_check.py`. It reads the wire, the simulated
-supply and the journal, never asks the driver, and holds them to the nine rules in its docstring. It's
-written for the DP800's commands, so a second family has to give it its own.
+supply and the journal, never asks the driver, and holds them to the nine rules in its docstring. Its
+rules read the DP800's commands, replies and simulator. A second family gives its ratings there, and
+in `TABLES` what it has in place of another table. A supply with other commands or replies needs more
+than that. `tests/supply/made_up.py` has supplies that lack each of these things, and an `Adapter` for
+one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
 ### Share what the output classes share
 

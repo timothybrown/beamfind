@@ -7,6 +7,7 @@ question."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
+from typing import ClassVar, NamedTuple
 
 from beamfind.instruments.base import OutputState
 from beamfind.supply.limits import Rated
@@ -14,7 +15,37 @@ from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.workers import SequenceContext
 
 
+class SupplyWords(NamedTuple):
+    """What a person reads that holds for this family alone, from its own guides."""
+
+    comes_on: str  # the prompt's line on how long an ON can take after the Yes
+    follows: str  # how each further output of one call comes on after the first
+    raise_volts: str  # how to raise {output}'s over-voltage shutoff at the panel
+    raise_any: str  # the same for any shutoff of any output
+    stays_off: str  # why one may stay off after an ON, though no shutoff tripped
+
+
+class Lacking(NamedTuple):
+    """The shutoffs that lack something, and why, as what follows "since"."""
+
+    which: tuple[Quantity, ...] = ()
+    why: str = ""
+
+
 class SupplyHooks(ABC):
+    words: ClassVar[SupplyWords | None] = None  # every family gives its own
+    # Shutoffs that can be read but have no level of their own: their ``Trip.level`` is
+    # None. ``Rated.shutoffs`` leaves out these and the next.
+    no_level: ClassVar[Lacking] = Lacking()
+    # Those that Beamfind can neither set nor read, or that the supply hasn't got. A status
+    # and a turn-on's prompt say so. Every other one has to be in ``read_trips``.
+    unreadable: ClassVar[Lacking] = Lacking()
+    # What a person does about a trip on {output}, if Beamfind sends no clear. It then
+    # blocks a turn-on. None if ``clear_trip`` clears it.
+    no_clear: ClassVar[str | None] = None
+    # Whether the switch may go on reading on after a trip.
+    trip_reads_on: ClassVar[bool] = False
+
     # True while an approved, committed turn-on sends what the family's ``check_wire``
     # refuses at any other time: an ON and everything that changes a shutoff.
     energizing: bool = False
@@ -30,7 +61,9 @@ class SupplyHooks(ABC):
 
     @abstractmethod
     def read_output(self, ctx: SequenceContext, output: str) -> OutputState:
-        """On or off as the switch reads, else unknown. Never infer it."""
+        """On or off as the switch reads, else unknown. Never infer it. If one query
+        can say off while the output still gives power, as during a delay, ask what else
+        tells: off means that each of them says off."""
 
     @abstractmethod
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
@@ -57,19 +90,20 @@ class SupplyHooks(ABC):
         """What the output gives, and how it regulates if it reads ``on``."""
 
     def read_trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
-        """The supply's own shutoffs on this output's volts and amps. A supply without
-        one leaves it out."""
+        """The supply's own shutoffs on this output's volts and amps. One that's missing
+        and not in ``unreadable`` is unread. One that can't be switched off is on."""
         return {}
 
     def write_trip(
         self, ctx: SequenceContext, output: str, quantity: Quantity, level: float
     ) -> None:
         """Set one of the shutoffs that ``read_trips`` gives to this level, then switch
-        it on. The caller reads it back."""
+        it on, unless it can't be switched off. The caller reads it back."""
         raise NotImplementedError
 
     def clear_trip(self, ctx: SequenceContext, output: str, quantity: Quantity) -> None:
-        """Clear one that tripped, by a command that leaves the output off."""
+        """Clear one that tripped, by a command that leaves the output off. Never called
+        on a family with ``no_clear``."""
         raise NotImplementedError
 
     @abstractmethod
