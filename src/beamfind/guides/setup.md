@@ -115,6 +115,11 @@ get Beamfind's notes on the new instruments. Reconnect brings just their tools.
 
 ## Supply
 
+Go by the supply's `driver`, and use only its part. The two makes are stopped at the
+panel in different ways. If the user has both, say which steps are for which.
+
+### Keithley 2220 and 2230 (`keithley2230`)
+
 - Give `volts` and `amps` for every channel and for both combined outputs, `V1+V2` and
   `I1+I2`. `"none"` allows that value's rated maximum.
 - For a board, suggest a little over its voltage, such as 3.6 V for 3.3 V or 5.5 V for
@@ -134,6 +139,51 @@ get Beamfind's notes on the new instruments. Reconnect brings just their tools.
   user manual, pp. 7 and 16).
 - **Have the user turn Output Recall off** (Menu > User Settings). With it on, outputs
   can come back on at power-up (p. 20).
+
+### Rigol DP800 (`rigol_dp800`)
+
+UG is Rigol's *DP800 User's Guide*, UGH04109-1110. PG is its *DP800 Programming Guide*,
+PGH03109-1110.
+
+- **Say first that this driver is written from Rigol's manuals, and that nobody has tried
+  it on a real supply.** Step 5's `unconfirmed` question is about that.
+- **Never connect a battery, a charged capacitor bank or another supply to an output.**
+  This supply can't take power in (UG p. III). Ask before going on.
+- **Have the user switch these off at the panel now.** Beamfind sets nothing and turns
+  nothing on while it finds one of the first two on. The third blocks CH1 and CH2.
+  - Each output's timer and delayer: select the output, then press **Timer** (UG pp. 2-15
+    and 2-16). Each output has two keys. One selects it. The other, On/Off, switches it,
+    so not that one.
+  - The trigger inputs D0 to D3, if the supply has that option (UG pp. 2-38 and 2-39).
+  - On a DP832, tracking for CH1 and CH2 (select each, press **Track**) and their on/off
+    sync (Utility > System > Track Set > On/Off, UG pp. 2-11 and 2-12).
+- Give `volts` and `amps` for each output it has: CH1, CH2 and CH3 on a DP832, CH1 and
+  CH2 on a DP821 or DP822. There are no combined outputs. `"none"` allows the output's
+  rating. For a board, suggest a little over its voltage and the current it draws. For an
+  unused output suggest 0 V and 0.1 A, with neither of the shutoffs below. Limits don't
+  bind the panel.
+- **Ask whether the supply itself should also shut an output off at its limits,** with
+  `supply_volts_cap` and `supply_amps_cap`. Put it to them like this, figures included:
+
+  > Beamfind can set the supply's own shutoffs to your limits each time it turns an
+  > output on. It never loosens one that's tighter. They aren't exact: one can act 0.5%
+  > and 0.5 V, or 0.5% and 0.5 A, below or above its level. So an amps limit under about
+  > 0.5 A protects little. And with a volts limit close to the voltage you use, the
+  > output can shut off at once.
+
+  Those figures are Rigol's (UG p. 5-3). For a DP822 say that there are none. Each needs
+  a number as its limit, and more room than above: suggest a volts limit about 1 V above
+  the working voltage, and an amps limit about 0.6 A above what the load draws.
+- Ask if any outputs are wired together, in series or in parallel. **Beamfind doesn't know
+  about it, and treats each output by itself.** Say it in `wiring` for each of them. In
+  series their volts add up, and in parallel their amps: choose limits whose sum is safe.
+- **Beamfind runs its timer.** Tell the user the generator's conditions and have them make
+  its check here too. A turn-on proposes 3600 s. For another, give `timer_default_s`.
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press the
+  On/Off key beside each output that's on, and only those. It toggles: on an output that's
+  off, it turns it on. These keys work in remote too (PG p. 2-121), but somebody can have
+  locked them (UG pp. 2-58 and 2-70). Don't use the key for all outputs: it can turn them
+  all on (UG p. 1-5).
 
 ## Generator
 
