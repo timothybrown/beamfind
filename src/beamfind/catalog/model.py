@@ -119,6 +119,8 @@ _PATTERN = re.compile(
 )
 _NODE = re.compile(rf"(\[)?:?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
+# A program code from before SCPI, spelled out: F1, or W10STI, which stores a number.
+_CODE = re.compile(r"[A-Z]{1,2}[0-9]|W-?[0-9.]+ST[A-Z]")
 # Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0") and
 # then parts in capitals and digits after underscores ("COMPOSITE_YT"), which both forms
 # keep; or they are digits alone ("100000").
@@ -158,13 +160,14 @@ class Node(NamedTuple):
 @cache
 def pattern_nodes(pattern: str) -> tuple[Node, ...]:
     """The nodes of a pattern; ValueError if it isn't one."""
-    if _COMMON.fullmatch(pattern):
+    if _COMMON.fullmatch(pattern) or _CODE.fullmatch(pattern):
         return (Node(pattern),)
     if not _PATTERN.fullmatch(pattern):
         raise ValueError(
             f"{pattern!r} isn't a pattern: write nodes as capitals then lower-case letters,"
             " joined by ':'; optional nodes as [NODE:] before the first required node and"
-            " [:NODE] after it; an infix as <x> on a required node; or *NAME"
+            " [:NODE] after it; an infix as <x> on a required node; or *NAME; or a"
+            " program code, such as F1"
         )
     return tuple(Node(m[2], m[3], m[1] is not None) for m in _NODE.finditer(pattern))
 
