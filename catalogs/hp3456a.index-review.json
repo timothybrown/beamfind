@@ -1,0 +1,14 @@
+{
+  "alphabetical": 1,
+  "group_tables": 1,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-24",
+  "notes": {
+    "method": "Written by hand. The one command that Beamfind sends goes to the network adapter, and IEEE 488.2 defines it (section 10.14).",
+    "scope": "The meter's own program codes (Operating and Service Manual 03456-90006, Table 3-9A, p. 3-24) aren't listed, since Beamfind sends the meter nothing."
+  }
+}

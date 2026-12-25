@@ -132,6 +132,31 @@ CH3 = "nothing"
 
 Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#changing-limits-through-beamfind). Neither changes anything on the supply. [The Rigol page](rigol-dp800.md#limits) has the rest.
 
+## An instrument behind a network adapter
+
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's the [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), for readings only. **You write this entry yourself.** `bench_file_edit` leaves it alone, and `bench_scan` doesn't search the network.
+
+```toml
+[units.dvm]
+driver = "hp3456a"
+address = "192.0.2.10"                # the adapter's own IPv4 address, not a name
+link = "gpib0,1"                      # bus 0, and the address set on the instrument
+gateway_serial = "0123456789ABCDEF"   # the third field of the adapter's *IDN? reply
+unconfirmed = true                    # you accept that nobody has confirmed this driver
+wiring_date = 2026-12-24
+
+[units.dvm.wiring]
+input = "supply CH1"
+```
+
+- **The adapter is checked, not the instrument.** A 3456A can't say who it is. On each connection Beamfind asks the adapter, and goes on only if its serial number is `gateway_serial`. It takes your word for what sits at `link`.
+- **The adapter has to answer `*IDN?` by itself,** as the device `inst0`, with four fields. If you don't know its serial number, write any word there: the refusal shows the whole reply.
+- **Give the adapter a fixed address,** in your router or on the adapter. If another device gets the address, Beamfind refuses it.
+- **No USB field, line setting or `instrument_serial`** goes with these. Two entries can't have the same `address` and `link`.
+- **Beamfind stays connected** while it runs, and takes the adapter's lock on the instrument if it has one. Other programs, and the adapter's own commands, may then find the bus in use. Stop Beamfind to free it.
+
+Then check the file and restart, as in [Editing the file by hand](#editing-the-file-by-hand).
+
 ## Optional limits and voltage caps
 
 This section is about the Keithley.

@@ -35,6 +35,13 @@ doesn't take it later.
 
 **Reading without asking.** Some old instruments have a reading ready for whoever asks
 them to talk. ``listen`` takes it, and hearing nothing in time is no failure of the link.
+
+**An instrument that can't say who it is** is known by the adapter it's behind. With
+``adapter``, opening the connection opens a link to the adapter alone, and every message
+goes there. The instrument's own link opens on the same connection with the first
+``listen``, which the worker allows only once the adapter's ``*IDN?`` has been accepted.
+Nothing is ever written to that link.
+
 ``receive`` is for a reply that something sent before is owed, so there every failure is
 ambiguous.
 
@@ -53,6 +60,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
     DeviceGone,
+    NothingHeard,
     NotSent,
     ReplyContract,
     ReplyKind,
@@ -67,6 +75,8 @@ _CREATE_LINK, _DEVICE_WRITE, _DEVICE_READ = 10, 11, 12
 _END_FLAG = 8  # of a write's flags: its last byte ends the message
 _END = 4  # of a read's reasons: the message has ended
 _LOCKED, _NOT_SUPPORTED, _TIMED_OUT = 11, 8, 15
+# An adapter itself, by custom: VXI-11.2 names only its buses and what's on them (B.1).
+ADAPTER = "inst0"
 # Table B.2, in our words.
 _ERRORS = {
     1: "a syntax error",
@@ -265,7 +275,8 @@ class Vxi11Transport(Transport):
     """A Transport to the device ``link`` names, on the server at ``address``.
 
     After any AmbiguousIO it is poisoned until it's opened again. ``locked`` says
-    whether this connection has the device's lock."""
+    whether this connection has the device's lock, None before its link is open.
+    ``adapter`` is the link that is asked in the device's place (module docstring)."""
 
     networked = True
 
@@ -274,19 +285,21 @@ class Vxi11Transport(Transport):
         address: str,
         link: str,
         *,
+        adapter: str | None = None,
         connect: Callable[[str, int, float], Stream] = tcp_connect,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.address, self.link = address, link
+        self._asked = adapter or link  # the link that messages go to
         self.usb_path = None
         self.node = f"{address} {link}"
         self.poisoned = False
-        self.locked = False
+        self.locked: bool | None = None
         self._connect = connect
         self._clock = clock
         self._core: _Program | None = None
-        self._link_id = 0
-        self._piece_max = 0  # the most bytes the server takes in one write
+        # The open links by name: each one's ID, and the most bytes it takes in one write.
+        self._links: dict[str, tuple[int, int]] = {}
         self._command = ""  # the last command sent, named in errors
         self._why = ""  # why it is poisoned
 
@@ -301,12 +314,10 @@ class Vxi11Transport(Transport):
             raise self._unreachable(error) from error
         core = _Program(stream, _CORE, 1, self._clock)
         try:
-            error_code, link_id, piece_max = self._create_link(core, end)
-            if error_code:
-                raise TransportError(
-                    f"{self.address} didn't open {self.link}:"
-                    f" {_ERRORS.get(error_code, f'error {error_code}')}"
-                )
+            if refused := self._create_link(core, self._asked, end):
+                if self._asked != self.link:
+                    refused += ". Beamfind needs an adapter that answers *IDN? there"
+                raise TransportError(refused)
         except (OSError, _Untrusted) as error:
             _cut(stream)
             raise self._unreachable(error) from error
@@ -314,8 +325,6 @@ class Vxi11Transport(Transport):
             _cut(stream)
             raise
         self._core = core
-        self._link_id = link_id
-        self._piece_max = piece_max or _ANSWER_MAX  # B.6.3: at least 1024
         self.poisoned = False
         self._why = ""
 
@@ -337,18 +346,22 @@ class Vxi11Transport(Transport):
             raise _Untrusted("there's no VXI-11 server")
         return port
 
-    def _create_link(self, core: _Program, end: float) -> tuple[int, int, int]:
-        """(error, link, the most bytes in one write), with a lock if there is one."""
-        for lock in (True, False):
-            arguments = struct.pack(">3I", 0, lock, 0) + _opaque(
-                self.link.encode("ascii")
-            )
+    def _create_link(self, core: _Program, name: str, end: float) -> str | None:
+        """Open a link, or say why the server didn't. The device's own takes the lock if
+        there is one. An adapter's never does, since other programs ask it too."""
+        for lock in (True, False) if name == self.link else (False,):
+            arguments = struct.pack(">3I", 0, lock, 0) + _opaque(name.encode("ascii"))
             results = core.call(_CREATE_LINK, arguments, end)
             error, link_id, _, piece_max = _words(results, 4)
             if not (lock and error in (_NOT_SUPPORTED, _LOCKED)):
                 break
-        self.locked = lock and not error
-        return error, link_id, piece_max
+        if error:
+            why = _ERRORS.get(error, f"error {error}")
+            return f"{self.address} didn't open {name}: {why}"
+        self._links[name] = link_id, piece_max or _ANSWER_MAX  # B.6.3: at least 1024
+        if name == self.link:
+            self.locked = lock
+        return None
 
     def _unreachable(self, error: Exception) -> TransportError:
         return TransportError(
@@ -357,7 +370,8 @@ class Vxi11Transport(Transport):
 
     def close(self) -> None:
         core, self._core = self._core, None
-        self.locked = False
+        self._links = {}
+        self.locked = None
         if core is not None and not self.poisoned:  # poisoned, it's closed already
             core.stream.close(reset=False)
 
@@ -368,19 +382,20 @@ class Vxi11Transport(Transport):
         except UnicodeEncodeError:
             raise ValueError(f"command is not ASCII: {command!r}") from None
         self._command = command
-        for start in range(0, len(message), self._piece_max):
-            piece = message[start : start + self._piece_max]
+        link_id, piece_max = self._links[self._asked]
+        for start in range(0, len(message), piece_max):
+            piece = message[start : start + piece_max]
             last = start + len(piece) == len(message)
             flags = _END_FLAG if last else 0
             try:
-                head = (self._link_id, self._server_ms(deadline), 0, flags)
+                head = (link_id, self._server_ms(deadline), 0, flags)
                 arguments = struct.pack(">4I", *head) + _opaque(piece)
                 results = core.call(_DEVICE_WRITE, arguments, deadline)
                 error, written = _words(results, 2)
             except (OSError, _Untrusted) as e:
                 raise self._ambiguous("write", _described(e)) from e
             if error == _LOCKED and start + written == 0:
-                raise self._in_use()
+                raise self._in_use(self._asked)
             if error or written != len(piece):
                 detail = (
                     _ERRORS.get(error, f"error {error}") if error else "short write"
@@ -394,7 +409,7 @@ class Vxi11Transport(Transport):
         # A reply is owed from here on, so failing to read all of it is ambiguous.
         if self._clock() >= end:
             raise self._ambiguous("read", "deadline passed before the reply was read")
-        return self._read_message(core, contract, end)
+        return self._read_message(core, self._asked, contract, end)
 
     def listen(self, contract: ReplyContract, deadline: float) -> bytes:
         """The next message of a device that sends one unasked. Nothing is owed yet, so
@@ -403,11 +418,23 @@ class Vxi11Transport(Transport):
         end = min(deadline, self._clock() + contract.deadline_s)
         core = self._ready(end)
         self._command = "a reading"
-        return self._read_message(core, contract, end, unasked=True)
+        if self.link not in self._links:
+            try:
+                refused = self._create_link(core, self.link, end)
+            except (OSError, _Untrusted) as e:
+                detail = f"opening {self.link}: {_described(e)}"
+                raise self._ambiguous("read", detail) from e
+            if refused:
+                raise NotSent(
+                    f"{refused}. Nothing was read. Check that the instrument is on, and"
+                    " link in the bench file"
+                )
+        return self._read_message(core, self.link, contract, end, unasked=True)
 
     def _read_message(
         self,
         core: _Program,
+        link: str,
         contract: ReplyContract,
         end: float,
         *,
@@ -417,13 +444,14 @@ class Vxi11Transport(Transport):
             raise ValueError(f"no VXI-11 reply to read for a {contract.kind} contract")
         data = bytearray()
         while True:
-            error, reason, piece = self._read_piece(core, contract, len(data), end)
+            got = len(data)
+            error, reason, piece = self._read_piece(core, link, contract, got, end)
             data += piece
             if unasked and error == _LOCKED and not data:
-                raise self._in_use()
+                raise self._in_use(link)
             if unasked and error == _TIMED_OUT and not data:
-                raise NotSent(
-                    f"{self.link} at {self.address} had nothing to say in time. Nothing"
+                raise NothingHeard(
+                    f"{link} at {self.address} had nothing to say in time. Nothing"
                     " was sent to it"
                 )
             if error:
@@ -438,14 +466,14 @@ class Vxi11Transport(Transport):
                 raise self._ambiguous("read", detail)
 
     def _read_piece(
-        self, core: _Program, contract: ReplyContract, got: int, end: float
+        self, core: _Program, link: str, contract: ReplyContract, got: int, end: float
     ) -> tuple[int, int, bytes]:
         """One device_read: its error, why it ended and its bytes."""
         # One more than the cap allows, so a reply that fits exactly is told apart from
         # one that runs over.
         size = min(contract.max_bytes - got + 1, _READ_MAX)
         try:
-            arguments = (self._link_id, size, self._server_ms(end), 0, 0, 0)
+            arguments = (self._links[link][0], size, self._server_ms(end), 0, 0, 0)
             packed = struct.pack(">6I", *arguments)
             results = core.call(_DEVICE_READ, packed, end, data_max=size)
             error, reason, length = _words(results, 3)
@@ -500,9 +528,9 @@ class Vxi11Transport(Transport):
             raise TimeoutError("timed out")
         return max(1, int(1000 * (left - min(SERVER_MARGIN_S, left / 4))))
 
-    def _in_use(self) -> NotSent:
+    def _in_use(self, link: str) -> NotSent:
         return NotSent(
-            f"{self.link} at {self.address}: {_ERRORS[_LOCKED]}. So {self._command!r} was"
+            f"{link} at {self.address}: {_ERRORS[_LOCKED]}. So {self._command!r} was"
             " refused, and none of it reached the instrument. Close the other program or"
             " wait, then call again"
         )

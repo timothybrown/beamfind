@@ -2,7 +2,9 @@
 
 import re
 import tomllib
+from collections import Counter
 from datetime import date
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -16,6 +18,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     ValidationError,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -42,9 +45,11 @@ SERIAL_FIELDS = (
 )
 # Those that must match the instrument's own.
 LINE_FIELDS = SERIAL_FIELDS[2:]
+# An instrument behind a network adapter needs these, and no other cable or serial.
+NETWORK_FIELDS = ("address", "link", "gateway_serial")
 # The fields that are None unless the unit's driver uses them. None is never written
 # into a unit's table, nor shown as a value.
-OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack", "usb_port")
+OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack", "usb_port", *NETWORK_FIELDS)
 
 # Limits are finite and not negative: a NaN limit would pass every comparison with a maximum.
 # Strict, so true or "0.5" is refused; a TOML integer is still accepted.
@@ -65,6 +70,16 @@ def _absolute(path: Path) -> Path:
 AbsolutePath = Annotated[Path, AfterValidator(_absolute)]
 
 
+def _ipv4(address: str) -> str:
+    """Numbers only: a name could lead to another adapter tomorrow."""
+    try:
+        return str(IPv4Address(address))
+    except ValueError as e:
+        raise ValueError(
+            f"{address!r} isn't an IPv4 address, such as 192.0.2.10"
+        ) from e
+
+
 def _one_of[T](allowed: tuple[T, ...]) -> AfterValidator:
     def check(value: T) -> T:
         if value not in allowed:
@@ -80,6 +95,20 @@ UsbId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{4}$")]
 UsbPort = Annotated[
     str, Field(strict=True, pattern=r"^[1-9][0-9]*-[1-9][0-9]*(\.[1-9][0-9]*)*$")
 ]
+
+
+# An address on a GPIB bus, as a VXI-11 adapter takes it (VXI-11.2, B.1.1 and B.1.2). One
+# spelling for each, so that two entries for one instrument are found.
+def _gpib_link(link: str) -> str:
+    if not re.fullmatch(r"gpib(0|[1-9][0-9]?),(0|[1-9]|[12][0-9]|30)", link):
+        raise ValueError(
+            f"{link!r} isn't a link, such as gpib0,1: gpib and the bus number, a comma,"
+            " and the instrument's address from 0 to 30, with no spaces"
+        )
+    return link
+
+
+GpibLink = Annotated[StrictStr, AfterValidator(_gpib_link)]
 # Strict, so true or "9600" is refused; each a TOML integer.
 Baud = Annotated[int, Field(strict=True), _one_of(BAUD_RATES)]
 DataBits = Annotated[int, Field(strict=True), _one_of((7, 8))]
@@ -119,7 +148,8 @@ class UnitConfig(_Model):
     # discovery. A cable named by port has no serial to show or write.
     usb_serial: str = Field("", exclude_if=lambda serial: not serial)
     usb_port: UsbPort | None = None
-    instrument_serial: str
+    # Left out only beside NETWORK_FIELDS, where the adapter's serial stands in for it.
+    instrument_serial: str = Field("", exclude_if=lambda serial: not serial)
     fixture_revision: int = Field(1, strict=True)
     # Each channel's limits as the file spells them: the unit's driver checks them
     # (``Driver.validate_unit``) and resolves them (``Driver.policy``, ``ceilings``).
@@ -140,6 +170,11 @@ class UnitConfig(_Model):
     parity: Parity | None = None
     stop_bits: StopBits | None = None
     flow_control: FlowControl | None = None
+    # The adapter's IPv4 address, the instrument's address on its bus, and the third
+    # field of the adapter's own *IDN? reply; None for a unit that isn't behind one.
+    address: Annotated[StrictStr, AfterValidator(_ipv4)] | None = None
+    link: GpibLink | None = None
+    gateway_serial: StrictStr | None = None
     # Which current input is wired, in words the unit's driver checks; None for a
     # unit whose driver doesn't use it.
     current_jack: StrictStr | None = None
@@ -149,7 +184,14 @@ class UnitConfig(_Model):
     # a model that gets confirmed never stops anybody's service. Shown only when true.
     unconfirmed: bool = Field(False, strict=True, exclude_if=lambda given: not given)
 
-    @field_validator("usb_serial", mode="before")
+    @model_validator(mode="before")
+    @classmethod
+    def _missing_serial(cls, fields: object) -> object:
+        if isinstance(fields, dict) and not fields.keys() & {*NETWORK_FIELDS}:
+            return {"instrument_serial": None, **fields}
+        return fields
+
+    @field_validator("usb_serial", "instrument_serial", mode="before")
     @classmethod
     def _required_serial(cls, value: object) -> object:
         # TOML has no null. The file reader uses None for a missing identifier
@@ -170,15 +212,16 @@ class UnitConfig(_Model):
             raise ValueError(f"{name!r} is reserved for the built-in {name}_ tools")
         return name
 
-    @field_validator("instrument_serial")
+    @field_validator("instrument_serial", "gateway_serial")
     @classmethod
-    def _check_instrument_serial(cls, serial: str) -> str:
+    def _check_idn_serial(cls, serial: str | None, info: ValidationInfo) -> str | None:
         # Identity compares *IDN?'s third field with it, and a simulated unit sends it
         # as that field.
-        if not IDN_FIELD.fullmatch(serial):
+        whose = "adapter" if info.field_name == "gateway_serial" else "instrument"
+        if serial is not None and not IDN_FIELD.fullmatch(serial):
             raise ValueError(
                 f"{serial!r} isn't an *IDN? serial: use the third field of the"
-                " instrument's *IDN? reply, 1 to 64 printable ASCII characters with no"
+                f" {whose}'s *IDN? reply, 1 to 64 printable ASCII characters with no"
                 " spaces or commas"
             )
         return serial
@@ -197,6 +240,14 @@ class BenchConfig(_Model):
                     f"the key {key!r} under [units] doesn't match the instrument's"
                     f" name {unit.name!r}"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _one_entry_for_each_link(self) -> Self:
+        links = [(u.address, u.link) for u in self.units.values() if u.address]
+        for (address, link), entries in Counter(links).items():
+            if entries > 1:
+                raise ValueError(f"two instruments have address {address}, link {link}")
         return self
 
 
@@ -236,7 +287,8 @@ def _read_bench(path: Path, *, defer_identifier: bool) -> tuple[BenchConfig, byt
                     raise ConfigError(
                         f"{path}: units.{name}.name: not allowed; an instrument's name is its table key"
                     )
-                if "usb_serial" not in table and "usb_port" not in table:
+                named_by = {"usb_serial", "usb_port", *NETWORK_FIELDS}
+                if not table.keys() & named_by:
                     missing_identifiers.append(table)
                 table["name"] = name
     data.setdefault("state_dir", Path.home() / ".local" / "state" / "beamfind")
