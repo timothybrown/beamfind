@@ -16,6 +16,7 @@ from beamfind import network_setup
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.network_setup import IdentifyNetworkArgs
 from beamfind.sim.hp3456a import sim_adapter
+from beamfind.sim.hp5335a import Sim5335A
 from beamfind.sim.vxi11 import PORTMAPPER_PORT, SimAnswerer
 from beamfind.transports.vxi11 import Vxi11Transport
 from beamfind.workers import Authority
@@ -263,6 +264,18 @@ async def test_a_name_that_the_adapter_chose_is_cut_and_quoted(
         call = {**await b.words(), "driver": "hp3456a", **AT}
         said = text(await b.client.call_tool("bench_identify_network", call))
         assert (f"calls itself {shown!r}" in said) is (shown is not None)
+
+
+async def test_a_counter_is_heard_that_ends_its_reading_with_a_line_feed_alone(
+    tmp_path, monkeypatch
+):
+    async with bench(tmp_path, monkeypatch) as b:
+        b.server.devices[LINK] = counter = Sim5335A(clock=b.clock.monotonic)
+        supported = edited(await b.client.call_tool("bench_scan"))["supported"]
+        [row] = [row for row in supported if row["driver"] == "hp5335a"]
+        asked = await b.ask(driver="hp5335a", sends=row["sends"], note=row["note"])
+        assert (asked["heard"], asked["suggested_name"]) == ("1000 Hz", "counter")
+        assert asked["add"]["driver"] == "hp5335a" and counter.written == []
 
 
 async def test_nothing_is_opened_without_the_users_yes_to_these_words(
