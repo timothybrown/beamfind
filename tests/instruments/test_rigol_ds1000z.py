@@ -492,6 +492,7 @@ async def test_the_screens_points_are_one_record_or_the_result_says_they_may_not
             assert wrong in ([], [several] if runs else [])
         if "CH1" in waves and 1 not in acts:
             ends = (waves["CH1"].codes == -128) | (waves["CH1"].codes == 127)
+            assert {-128, 127} <= set(waves["CH1"].codes.tolist())  # cut off at both
             assert 0 < ends.sum() == out["channels"]["CH1"]["clipped"]
             window = await call(
                 "capture_window",
