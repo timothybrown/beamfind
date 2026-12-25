@@ -1,0 +1,126 @@
+# What the simulator in src/beamfind/sim/korad_ka.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The sources: Korad's KA Series
+# Remote Control Syntax V4.0 (the sheet), RND's V3.0 for the 320-KA Series, Korad's
+# KA3000/6000 guide (the guide), what owners have written on the EEVblog forum and in the
+# issues of their programs, and what those programs do. Where an open question has two
+# sides, the default is the harder one, and Sides has the others.
+
+Line: 9600 baud, 8 data bits, no parity, 1 stop bit, no flow control (the guide p. 14).
+Guess: at any other setting nothing gets through. The other side: over USB the speed
+makes no difference, as an owner of an RND V2.0 found. Not yet settled on the bench.
+
+End of a command: neither sheet has one. Owners of a KA3005P V1.3 and an RND V2.0 found
+that a command with a CR or LF is ignored, and that typing by hand is too slow. Guess: 10
+ms without a byte end a command, and two that come closer together are one unknown
+command. Not yet settled on the bench.
+
+Unknown commands: they get no answer and do nothing, as an owner of a V1.3 found. Guess:
+the same goes for small letters. Not yet settled on the bench.
+
+Digits: VSET1:5.00 and VSET1:05.00 both work, by the logs of two programs. Guess: digits
+past the second one for volts, or the third for amps, are cut off. The sheet's examples
+have just these many (p. 1). Not yet settled on the bench.
+
+A command that was cut: an owner of a V1.3 saw VSET1:05.50 set 0, 5 or 5.5 V. Guess: a
+setpoint acts with the digits that came, and with none it's 0. OUT without its digit does
+nothing, which is the easier guess. The other side: anything cut is ignored. Not yet
+settled on the bench.
+
+Too high: a program set 31 V and 5.1 A on a Tenma 72-2540 (30 V, 5 A). Guess: every model
+takes 1 V and 0.1 A over its rating, and ignores a setpoint above that without a sign.
+Not yet settled on the bench.
+
+Too soon: owners report commands that were lost without a sign, with pauses needed from
+15 to 530 ms. Guess: every command that begins within 0.5 s of a set is dropped, and so
+is one between a question and 80 ms after the last byte of its answer. A dropped one
+doesn't make the wait longer. The other side: all are taken. Not yet settled on the bench.
+
+Answers: they have no end mark. They come about 20 ms after the question, by one owner's
+log of a Tenma 72-2540 V5.2. Guess: at the pace of the line, about 1 ms for each byte, and
+one that nobody has read waits, also for a port that's opened later. Not yet settled on
+the bench.
+
+The sixth byte: on several models at V2.0 the answer to ISET1? has a sixth byte. After a
+power-up it's probably a NUL, and after an *IDN? the sixth character of that text. It
+comes late. Guess: by 50 ms. The other sides: always a NUL, or no such byte, as on a
+72-2540 V5.8. Not yet settled on the bench.
+
+The name: the maker, the model and the firmware, and from about V5 a serial number too.
+Older Korads leave out the spaces. Some text has come with a 0x01 or 0xBC after it, which
+isn't modelled. Guess: every *IDN? is answered. The other side: only the first after each
+power-up, as an owner of a KA3005P V5.8 found. Not yet settled on the bench.
+
+A name in two parts: on a Tenma 72-2540 V5.2 the last two characters came 45 ms after the
+others. Guess: that's rare, so by default it comes in one piece, which is the easier side.
+Not yet settled on the bench.
+
+Two names at once: nobody has reported it. Guess: an *IDN? within 2 s of a set is answered
+only when those 2 s are over. A second one until then is answered too, and both texts come
+as one. The other sides: only the first is answered, or each is at its own time. Not yet
+settled on the bench.
+
+Status: bit 6 is the output, bit 0 constant voltage, bit 4 the beep, bit 5 OCP and bit 7
+OVP (the sheet p. 2). Guess: bit 0 is set too while the output is off, as in the 0x11 of a
+Tenma 72-2535, and bits 1 to 3 are always clear. Not yet settled on the bench.
+
+Status after a trip: 0xFF, as a program's author found on an RND V2.0. Bit 6 then says on
+while the output is off. The other side: 0x30, as in an owner's table for OCP on a V1.3.
+Guess: it's the same for an OVP trip. Not yet settled on the bench.
+
+A trip: OCP and OVP act at the set amps and volts, as an owner of a V5.8 says. The output
+goes off (the guide pp. 6 and 11). Guess: OCP trips as soon as the current limit holds the
+output, OVP as soon as something lifts it above the set volts, and an OUT1 does nothing
+until the trip is cleared. Not yet settled on the bench.
+
+Clearing a trip: the same key again, and the supply recovers (the guide p. 6). Guess: an
+output that was on comes back, also after an OUT0 in between, and the shutoff is off then.
+The other side: the output stays off. Not yet settled on the bench.
+
+OVP1 and OVP0: on an RND V2.0 OVP1 tripped at once, each time, and OVP0 cleared it. Guess:
+all do so, and OCP0 clears a trip of OCP the same way. Not yet settled on the bench.
+
+VOUT1? while off: 00.00, and IOUT1? 0.000, in the log of a 72-2540 V5.2. Guess: 00.00 is
+always printed, also with a battery at the terminals. The other side: it's measured. Not
+yet settled on the bench.
+
+A set while on: an owner's scope showed that the output stays on. A program's own guide
+says that it goes off, which is the other side. Guess: the first. Not yet settled on the
+bench.
+
+Memories: a memory key puts the output off (the guide p. 11). An owner of a V5.5 found
+that a new setpoint goes into the selected memory at once. Guess: all of them do that, and
+SAV overwrites the memory that it names. Owners say that it can overwrite the one in use
+instead, which here has the same setpoints already. RCL turns the output on, as one
+program says and others deny. All five memories start at 12 V and 1 A. Not yet settled on
+the bench.
+
+Power-up: the output is off and M1's setpoints are loaded, as owners of several have
+found. Guess: OCP and OVP are off, and the first second nothing is heard. Not yet settled
+on the bench.
+
+Keys: they're locked while a computer controls it (the guide p. 15). An owner of a V1.3
+found them dead for 20 s after the last command, and others for up to a minute. Guess: 20
+s, for all keys. An open port alone doesn't lock them. The other side: they always work.
+Not yet settled on the bench.
+
+Opening the port: guess: it changes nothing. The other side: the link starts anew, loses
+what was under way and hears nothing for 0.5 s. The output doesn't care either way. Not
+yet settled on the bench.
+
+The cable: guess: without it the output stays as it is, and answers under way are lost.
+The guide says only that the panel comes back (p. 15). Not yet settled on the bench.
+
+The mains switch: guess: the port stays, since the link has a supply of its own in a
+circuit diagram that somebody drew, and nothing answers. The other side: the port goes and
+comes back. Not yet settled on the bench.
+
+Falling volts: with nothing connected the output of a KA3005D took about half a second to
+empty, and its capacitor is about 330 uF, as two owners found. Guess: a load empties it
+faster in proportion, and it takes in no current of its own, so a battery holds it up. A
+rise is at once, and a set of 0 A gives no volts to a load. Not yet settled on the bench.
+
+Left out, so unknown here: the peak at a turn-on, which owners measured up to 0.5 V above
+the set volts, the display and VOUT1? showing the set volts when the real ones are close,
+the lock key, the older binary protocol and LOCK1. Guess: none of them matters for off and
+on. Not yet settled on the bench.
