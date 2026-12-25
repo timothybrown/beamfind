@@ -602,7 +602,8 @@ confirmed models beside it. For the driver they mean this:
   bench sheet reads each output on and off first.
 - **One without outputs, such as a scope, is absent after a lost reply,** and its next call opens it again,
   with `*IDN?` first. A type's own work in the background, such as the watch on a scope's arm, must send
-  nothing either: see `by_itself` in `src/beamfind/scope/watch.py`.
+  nothing either: see `by_itself` in `src/beamfind/scope/watch.py`. If only a power cycle ends a hang, say so in
+  `absent_next_step`: the usual text only asks whether the instrument is on and connected.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 
@@ -689,7 +690,9 @@ default deadline, and that the first speed, at 8N1, is the factory setting.
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
-`check_class` refuses an override. A load family likewise inherits every connection, write,
+`check_class` refuses an override. It can't refuse one in a private class marked `@equipment_class`, so
+such a class has to call the inherited method: without `ScopeDriver.begin_write` and `before_write`, a
+scope that the user took back would still be written to. A load family likewise inherits every connection, write,
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for

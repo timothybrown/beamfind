@@ -226,7 +226,7 @@ from beamfind.scope.types import (
     TriggerChange,
     TriggerSettings,
 )
-from beamfind.scope.waveform import Waveform, signed_rails
+from beamfind.scope.waveform import Waveform
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Authority, Health, InstrumentWorker, Priority
@@ -1602,8 +1602,8 @@ def _check_byte_order(driver: CountingScope, raw: RawWaveform) -> None:
 
 def _check_rails(driver: CountingScope, raw: RawWaveform, mode: str) -> None:
     """The family applies the rails and sentinel codes it states: a code at either
-    rail (``provenance["rails"]``, or the signed type's own where it states none,
-    as the summary takes them) or at a sentinel code (``sentinel_codes``, in the
+    rail (``sample_meaning``'s ``clipped``, which a recording keeps and its readers go
+    by) or at a sentinel code (``sentinel_codes``, in the
     provenance or its settings) decodes as invalid, and the code just inside each
     rail decodes as valid unless it is a sentinel. The values are the family's
     to choose; its own tests pin them. Codes are written in the transfer's own
@@ -1611,7 +1611,7 @@ def _check_rails(driver: CountingScope, raw: RawWaveform, mode: str) -> None:
     width = raw.width
     where = f"{mode} mode, width {width}"
     wf = driver.to_waveform(raw)
-    low, high = wf.provenance.get("rails", signed_rails(width))
+    low, high = driver.sample_meaning(raw).clipped
     settings = wf.provenance.get("settings", {})
     declared = wf.provenance.get("sentinel_codes", settings.get("sentinel_codes", ()))
     # A family may state one list for formats that can't all carry each code
