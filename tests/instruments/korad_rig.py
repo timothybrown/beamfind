@@ -1,6 +1,8 @@
 """The service with one simulated Korad on its serial line, and a person at the bench."""
 
+import asyncio
 import contextlib
+import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from functools import cache
@@ -84,6 +86,9 @@ class Rig:
         self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
         self.sent, self.lose = [], []  # each message and its time, and what gets lost
         self.garble = 0  # how many more names come with a stray digit behind them
+        # What to do right as the last of these has gone out, or in the pause behind its
+        # answer, and that once it's due.
+        self.behind, self.act, self.in_pause, self._due = [], None, False, None
         self.sends, self.clean = 0, True  # and whether nothing spoils an answer
         receive = sim.receive_bytes
 
@@ -98,6 +103,10 @@ class Rig:
                 self.lose.remove(message)
             else:
                 receive(data, now)
+            if self.behind and message == self.behind[0]:
+                self.behind.pop(0)
+                if not self.behind:
+                    self._due = self.act if self.in_pause else self.act()
 
         sim.receive_bytes = received
 
@@ -121,6 +130,29 @@ class Rig:
             data=result.structured_content or {},
             took=took,
         )
+
+    def pausing(self, seconds):
+        """The service waits this long, for longer than the port does for a byte."""
+        if self._due is not None and seconds > 0.05:
+            act, self._due = self._due, None
+            act()
+
+    def stop_behind(self, stop, *messages, in_pause=False):
+        """Have the other session ask for a stop once these have gone out, one after the
+        other. Returns a list that gets the time and the call's future."""
+        loop, asked = asyncio.get_running_loop(), []
+
+        def ask():
+            call = asyncio.run_coroutine_threadsafe(self.call(stop, who=1), loop)
+            asked.append((self.clock.now, asyncio.wrap_future(call, loop=loop)))
+            before, until = self.worker.state.safe_epoch, time.monotonic() + 10
+            while self.worker._turn_off_waiting() is None and not call.done():
+                if self.worker.state.safe_epoch != before or time.monotonic() > until:
+                    break
+                time.sleep(0.001)
+
+        self.behind, self.act, self.in_pause = [*messages], ask, in_pause
+        return asked
 
     async def turn_on(self, timer_s=60.0):
         found = await self.call(
@@ -169,11 +201,11 @@ async def korad_rig(tmp_path, monkeypatch, *, bench=BENCH, serial="1234567", **h
         sims={"psu": sim},
         monotonic=clock.monotonic,
         boot=clock.monotonic,
-        sleep=clock.sleep,
+        sleep=lambda seconds: (rigs and rigs[0].pausing(seconds), clock.sleep(seconds)),
         wall=clock.wall,
         hand_back_poll_s=None,
     )
-    attach = app._attach_drivers
+    rigs, attach = [], app._attach_drivers
     monkeypatch.setattr(app, "_attach_drivers", lambda: (attach(), log.watch(app)))
     sessions = new_session(), new_session("session B")
     async with contextlib.AsyncExitStack() as stack:
@@ -185,6 +217,7 @@ async def korad_rig(tmp_path, monkeypatch, *, bench=BENCH, serial="1234567", **h
         await settle(app)
         rig = Rig(app, sim, clock, [*zip(sessions, clients, strict=True)], log)
         sent_before = len([e for e in log.seen if e.kind == "wrote"])
+        rigs.append(rig)
         yield rig
     findings = [*log.check(), *astray(log, sent_before + rig.sends, rig.clean)]
     assert not findings, "\n".join(findings)

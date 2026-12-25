@@ -56,7 +56,8 @@ def test_only_four_answers_that_agree_say_off(answers, live, why):
 @pytest.mark.parametrize(
     "how",
     ["ordinary", "the first is lost", "an answer was lost", "and the name is garbled"]
-    + ["and the first *IDN? gets no answer", "battery", "no cable"],
+    + ["and the first *IDN? gets no answer", "battery", "no cable"]
+    + ["behind STATUS?", "behind IOUT1?", "behind ISET1?"],
 )
 async def test_a_stop_goes_out_at_once_and_twice_and_says_if_it_failed(
     tmp_path, monkeypatch, stop, how
@@ -89,7 +90,13 @@ async def test_a_stop_goes_out_at_once_and_twice_and_says_if_it_failed(
         r.lose += ["*IDN?"] * ("*IDN?" in how)
         r.garble = int("garbled" in how)
         logged = len(r.log.seen)
-        found = await r.call(stop)
+        if how.startswith("behind"):  # a call that has more to ask gives way at once
+            asked = r.stop_behind(stop, how.split()[1])
+            await r.call("psu_status")
+            [(began, call)] = asked
+            found, r.sent = await call, [one for one in r.sent if one[0] > began]
+        else:
+            found = await r.call(stop)
         said = f"{found.text} {found.data}"
         if "garbled" in how:  # nor does the log take that one for the supply's name
             names = [one.detail["data"] for one in r.log.seen[logged:]
@@ -101,7 +108,7 @@ async def test_a_stop_goes_out_at_once_and_twice_and_says_if_it_failed(
             return
         first, second, *more = (t for t, text in r.sent if text == "OUT0")
         assert r.sent[0][1] == ("*IDN?" if lost else "OUT0")
-        late = 1.5 if r.sent[1][1] == "*IDN?" else 1.0 if lost else 0.3
+        late = 1.5 if r.sent[1][1] == "*IDN?" else 1.0 if lost else 0.35
         assert first - began <= late and 0.6 <= second - first <= 0.7
         assert not r.sim.on
         live = "unknown" if how == "battery" else "off"
@@ -133,6 +140,17 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
             assert found.data["outputs"] == {"CH1": "off" if lost else "on"}
             told = "It may have given power for a moment" in found.text
             assert told is (lost is not None), found.text
+        # A stop in the link's pause before the ON still holds it back.
+        await r.call("psu_output_off")
+        given = await r.call("psu_preview_output_on", channels=["CH1"], timer_s="none")
+        r.sent.clear()
+        last = "ISET1?", "ISET1?"  # the second one ends the last look
+        asked = r.stop_behind("psu_output_off", *last, in_pause=True)
+        assert (await r.call("psu_output_on", **given.data["arguments"])).error
+        [(_, call)] = asked
+        assert not (await call).error
+        assert "OUT1" not in [text for _, text in r.sent] and not r.sim.on
+        assert not (await r.turn_on()).error
         before = {"volts": 5.0, "amps": 0.5}
         r.sent.clear()
         r.lose = ["ISET1:0.200"]  # down goes first
@@ -250,7 +268,15 @@ async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, line, seed):
                 rnd.choices([*acts], [*acts.values()])[0]()
                 r.log.note("tick")
             else:
+                stops, places = [], ["STATUS?", "IOUT1?", "VSET1?", "ISET1?", "OUT1"]
+                if rnd.random() < 0.3:  # by the other session, in the middle of that
+                    stop = rnd.choice(["psu_output_off", "bench_safe"])
+                    pause = rnd.random() < 0.5
+                    stops = r.stop_behind(stop, rnd.choice(places), in_pause=pause)
                 await rnd.choices([*steps], [*steps.values()])[0]()
+                for _, call in stops:
+                    await call
+                r.behind, r._due = [], None
         sim.line, sim.gone = BadLine(), False
         sim.switch_on()
         sim.connect(NOTHING)  # with a battery it never reads off

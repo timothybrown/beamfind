@@ -335,7 +335,8 @@ class KoradKA(SeparateSwitchSupply):
 
     def _status_byte(self, ctx: SequenceContext, entry: str) -> int | None:
         try:
-            return ctx.query_bytes(entry)[0]
+            # As text, since ``query`` gives way to a turn-off and ``query_bytes`` doesn't.
+            return ord(ctx.query(entry))
         except ContractViolation as error:
             self.misread("STATUS?", str(error))
             return None
@@ -385,15 +386,21 @@ class KoradKA(SeparateSwitchSupply):
         for _ in range(2):
             ctx.send("output.state", {"state": 0})
 
+    def _send(self, ctx: SequenceContext, entry: str, args: dict[str, Any]) -> None:
+        """The pause that the link keeps, before the last look for a stop and not behind
+        it. Else a stop that comes in the pause couldn't hold this back."""
+        self.sleep(self.line_framing.after_reply_s)
+        ctx.send(entry, args)
+
     def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
-        ctx.send("output.state", {"state": 1})
+        self._send(ctx, "output.state", {"state": 1})
 
     def write_setpoint(
         self, ctx: SequenceContext, output: str, quantity: Quantity, value: float
     ) -> None:
         """Read back before anything else goes out. Else a change of both could end with
         the old volts and the new amps, if the first one got lost."""
-        ctx.send(_SETTINGS[quantity], {"x": 1, quantity: value})
+        self._send(ctx, _SETTINGS[quantity], {"x": 1, quantity: value})
         volts, amps = self.read_setpoints(ctx, output)
         if {"volts": volts, "amps": amps}[quantity] != value:
             now = "can't be read"
