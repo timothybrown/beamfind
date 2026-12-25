@@ -110,7 +110,7 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
         raise CommandRefused("the command is empty")
     if len(_split(body, ";")) > 1:
         raise CommandRefused("one command per call: no ';'")
-    typed, _, arg_text = body.partition(" ")
+    typed, _, arg_text = _split_glued(catalog, body) or body.partition(" ")
     kind: Kind = "query" if typed.endswith("?") else "set"
     header = typed.removesuffix("?")
 
@@ -153,6 +153,8 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
             )
     try:
         args = _arguments(typed, form, arg_text)
+        if form.glued and (exact := render(form, infixes | args)) != body:
+            raise CommandRefused(f"{_shown(body)} has to be written as {exact}")
     except CommandRefused as e:
         e.internal = form.internal
         raise
@@ -190,7 +192,8 @@ def render(form: Form, args: dict[str, Any]) -> str:
             f" leaving out only trailing optional ones; got {', '.join(args)}"
         )
     if given:
-        wire += " " + ",".join(_render_value(arg, args[arg.name]) for arg in given)
+        wire += "" if form.glued else " "
+        wire += ",".join(_render_value(arg, args[arg.name]) for arg in given)
     if not _PRINTABLE.fullmatch(wire):
         raise CommandRefused(
             "use printable ASCII only: no CR, LF or other control characters"
@@ -281,6 +284,15 @@ def _refused_reason(entry: Entry, kind: Kind) -> str | None:
     if form is None:
         return f"{entry.pattern} has no {kind} form"
     return form.refused
+
+
+def _split_glued(catalog: Catalog, body: str) -> tuple[str, str, str] | None:
+    """A command and the value glued to it by a colon, if the catalog has such a set."""
+    parts = body.rpartition(":")
+    words = parts[0].split(":")
+    glued = [e.pattern for e in catalog.entries if e.set is not None and e.set.glued]
+    found = any(match_pattern(pattern, words) is not None for pattern in glued)
+    return parts if found else None
 
 
 def _index_spelling(header: str) -> re.Pattern[str]:
@@ -499,6 +511,12 @@ def _render_value(arg: Argument, value: object) -> str:
             value, bool
         ):
             text = render_nr3(_float(arg, value)) if _is_nr3(arg) else _decimal(value)
+            if arg.decimals is not None:
+                text = f"{quantize(value):.{arg.decimals}f}"
+                if float(text) != quantize(value):
+                    raise CommandRefused(
+                        f"{arg.name}: {_decimal(value)} has over {arg.decimals} decimals"
+                    )
         case ArgType.INT if type(value) is int:
             text = str(value)
         case ArgType.BOOL if isinstance(value, bool):

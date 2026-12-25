@@ -247,6 +247,9 @@ class Argument(_Model):
     nr3: bool = Field(default=False, exclude_if=lambda nr3: not nr3)
     optional: bool = False
     max_len: int | None = None
+    # Always sent with this many decimals, right after the colon that its form's wire
+    # ends in: ``VSET1:5.00`` (``Form.glued``). Serialized only when set, as ``nr3``.
+    decimals: int | None = Field(default=None, ge=0, exclude_if=lambda n: n is None)
 
     @field_validator("values")
     @classmethod
@@ -345,6 +348,11 @@ class Form(_Model):
         """Why its entry is refused as a whole, if it is."""
         return self._entry_refused
 
+    @property
+    def glued(self) -> bool:
+        """Whether its one argument follows its wire with no space between."""
+        return any(arg.decimals is not None for arg in self.args)
+
     @model_validator(mode="after")
     def _optional_last(self) -> Self:
         flags = [arg.optional for arg in self.args]
@@ -432,6 +440,8 @@ class Form(_Model):
     def cited_as(self, text: str) -> str:
         """What a citation calls ``text``, a rendering of this form: a query's exact
         text, or a set's without its arguments."""
+        if self.glued:
+            return "".join(text.rpartition(":")[:2])
         return text if self.wire.endswith("?") else text.split(" ", 1)[0]
 
     def _join(self, entry: Entry) -> None:
@@ -508,6 +518,11 @@ def _check_wire(kind: str, form: Form) -> None:
         raise ValueError(
             f"the {kind} wire {wire!r} must be the header alone:"
             " printable ASCII, with no spaces or ';'"
+        )
+    shape = [(arg.type, arg.optional) for arg in form.args]
+    if form.glued and not (wire[-1] == ":" and shape == [(ArgType.NUMBER, False)]):
+        raise ValueError(
+            "decimals are for the one number after a wire that ends in ':'"
         )
     if kind == "query":
         if not wire.endswith("?") or wire.count("?") != 1:
@@ -681,6 +696,7 @@ class Catalog(_Model):
             header = WIRE_INFIX.sub(lambda m, f=filled: str(f[m[1]]), form.wire)
             if header.isascii():  # beyond ASCII, upper case can make ASCII: "ſ" → "S"
                 header = header.upper()
+            header = header.removesuffix(":") if form.glued else header
             words = header.removeprefix(":").removesuffix("?").split(":")
             if match_pattern(entry.pattern, words, long_only=True) != filled:
                 raise ValueError(
