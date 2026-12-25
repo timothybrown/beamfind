@@ -33,8 +33,19 @@ def at(volts: float, amps: float) -> str:
 
 
 def reads(quantity: Quantity, trip: Trip) -> str:
-    tripped = ", tripped" if trip.tripped else ""
-    return f"{shown(trip.level)} {SHUTOFFS[quantity][1]}, {trip.on}{tripped}"
+    """A shutoff by its name, at the level it has, if any."""
+    (name, unit), tripped = SHUTOFFS[quantity], ", tripped" if trip.tripped else ""
+    level = "" if trip.level is None else f"at {shown(trip.level)} {unit}, "
+    return f"{name} {level}{trip.on}{tripped}"
+
+
+def trip_line(output: str, trips: Mapping[Quantity, Trip], live: OutputState) -> str:
+    """Which of an output's shutoffs say that they tripped, or nothing if none does."""
+    if not (names := [SHUTOFFS[q][0] for q, trip in trips.items() if trip.tripped]):
+        return ""
+    have = "have" if len(names) > 1 else "has"
+    still = f". {output} reads on all the same" if live == "on" else ""
+    return f"{output}'s {listed(names)} {have} tripped{still}."
 
 
 @dataclass(frozen=True)
@@ -66,8 +77,7 @@ class Ready:
             found.append(f"is set {at(self.volts, self.amps)}")
         for quantity, trip in self.trips.items():
             if trip != wanted.trips[quantity]:
-                name = SHUTOFFS[quantity][0]
-                found.append(f"has its {name} at {reads(quantity, trip)}")
+                found.append(f"has its {reads(quantity, trip)}")
         return found
 
     def check_panel(self, step: Decimal, way: str) -> None:
@@ -86,12 +96,16 @@ class Ready:
 
 def tolerance(rated: Rated, quantity: Quantity, level: float) -> Decimal | None:
     """How far from its level a shutoff may act, or None if no guide says."""
-    figure = rated.shutoffs[quantity].tolerance
+    figure = rated.shutoffs[quantity].tolerance if quantity in rated.shutoffs else None
     return None if figure is None else exact(level) * figure[0] + figure[1]
 
 
-def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated) -> str:
+def _shutoff_line(
+    one: Ready, quantity: Quantity, rated: Rated, no_level: str | None
+) -> str:
     name, unit = SHUTOFFS[quantity]
+    if one.trips[quantity].level is None:
+        return f"{one.output}'s {name} is on. It has no level of its own, since {no_level}."
     now, then, cap = one.trips[quantity], one.after[quantity], one.caps[quantity]
     before = f"{shown(now.level)} {unit}" if now.on == "on" else "off"
     how, why = "stays at" if now[:2] == then[:2] else f"goes from {before} to", ""
@@ -114,6 +128,7 @@ def turn_on_notes(
     timer_s: float | str,
     rated: Callable[[str], Rated],
     words: SupplyWords,
+    no_level: str | None,
     *,
     untested: bool,
 ) -> list[str]:
@@ -136,7 +151,7 @@ def turn_on_notes(
     for one in found:
         for quantity, trip in one.after.items():
             if trip.on == "on":
-                notes.append(_shutoff_line(one, quantity, rated(one.output)))
+                notes.append(_shutoff_line(one, quantity, rated(one.output), no_level))
                 off = tolerance(rated(one.output), quantity, trip.level)
                 near = off is not None and exact(one.volts) >= exact(trip.level) - off
                 # Not for amps: half an amp either way would say it of nearly all.

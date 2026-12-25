@@ -43,23 +43,24 @@ QUANTITIES: Final = (("volts", "V"), ("amps", "A"))
 
 
 class Shutoff(NamedTuple):
-    """How a supply's own shutoff takes its level: the step, which is also the lowest,
-    and how far off it may act, as a share of the level and a fixed part. None if no
-    guide says."""
+    """How a supply's own shutoff takes its level: the step, the lowest, and how far off
+    it may act, as a share of the level and a fixed part. None if no guide says."""
 
     step: Decimal
+    lowest: Decimal
     tolerance: tuple[Decimal, Decimal] | None
 
 
 class Rated(NamedTuple):
-    """What an output is rated for, the steps that its settings go in, and its shutoffs
-    on volts and amps."""
+    """What an output is rated for, the steps that its settings go in, its shutoffs on
+    volts and amps that have a level, and the lowest amps it can be set to."""
 
     volts: float
     amps: float
     volts_step: Decimal
     amps_step: Decimal
     shutoffs: Mapping[str, Shutoff]
+    lowest_amps: Decimal = Decimal(0)
 
 
 # The functions below take a ``Rated``, or just the volts and amps of one.

@@ -27,6 +27,14 @@ class SupplyWords(NamedTuple):
 
 class SupplyHooks(ABC):
     words: ClassVar[SupplyWords | None] = None  # every family gives its own
+    # Why the over-current shutoff has no level of its own, as what follows "since". Its
+    # ``Trip.level`` is None then, and ``Rated.shutoffs`` leaves it out. None if it has one.
+    no_amps_level: ClassVar[str | None] = None
+    # What a person does about a trip on {output}, if Beamfind sends no clear. It then
+    # blocks a turn-on. None if ``clear_trip`` clears it.
+    no_clear: ClassVar[str | None] = None
+    # Whether the switch may go on reading on after a trip.
+    trip_reads_on: ClassVar[bool] = False
 
     # True while an approved, committed turn-on sends what the family's ``check_wire``
     # refuses at any other time: an ON and everything that changes a shutoff.
@@ -43,7 +51,9 @@ class SupplyHooks(ABC):
 
     @abstractmethod
     def read_output(self, ctx: SequenceContext, output: str) -> OutputState:
-        """On or off as the switch reads, else unknown. Never infer it."""
+        """On or off as the switch reads, else unknown. Never infer it. If one query
+        can say off while the output still gives power, as during a delay, ask what else
+        tells: off means that each of them says off."""
 
     @abstractmethod
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
@@ -71,18 +81,19 @@ class SupplyHooks(ABC):
 
     def read_trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
         """The supply's own shutoffs on this output's volts and amps. A supply without
-        one leaves it out."""
+        one leaves it out. One that can't be switched off is on."""
         return {}
 
     def write_trip(
         self, ctx: SequenceContext, output: str, quantity: Quantity, level: float
     ) -> None:
         """Set one of the shutoffs that ``read_trips`` gives to this level, then switch
-        it on. The caller reads it back."""
+        it on, unless it can't be switched off. The caller reads it back."""
         raise NotImplementedError
 
     def clear_trip(self, ctx: SequenceContext, output: str, quantity: Quantity) -> None:
-        """Clear one that tripped, by a command that leaves the output off."""
+        """Clear one that tripped, by a command that leaves the output off. Never called
+        on a family with ``no_clear``."""
         raise NotImplementedError
 
     @abstractmethod

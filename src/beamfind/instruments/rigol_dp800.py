@@ -138,9 +138,10 @@ class RigolDP800(SeparateSwitchSupply):
         volts, amps, steps, trip_steps = row.figures[row.channels.index(output)]
         fine = FINE in (self._options or ())
         volts_step = Decimal("0.001" if fine else "0.01")
+        amps_level = Decimal(trip_steps[fine])  # its step, and the lowest one
         shutoffs = {
-            "volts": Shutoff(volts_step, row.tolerance),
-            "amps": Shutoff(Decimal(trip_steps[fine]), row.tolerance),
+            "volts": Shutoff(volts_step, volts_step, row.tolerance),
+            "amps": Shutoff(amps_level, amps_level, row.tolerance),
         }
         return Rated(volts, amps, volts_step, Decimal(steps[fine]), shutoffs)
 
