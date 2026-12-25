@@ -1,0 +1,190 @@
+"""The service with one simulated Korad on its serial line, and a person at the bench."""
+
+import contextlib
+from collections import Counter
+from contextlib import asynccontextmanager
+from functools import cache
+from types import SimpleNamespace
+
+import supply_check
+from korad_log import KoradLog
+
+from beamfind import app as app_module
+from beamfind import daemon
+from beamfind.instruments._korad_ka import KoradKA
+from beamfind.instruments.loader import load_drivers
+from beamfind.server import current_session
+from beamfind.sim.korad_ka import SimKoradKA
+from tests.conftest import FakeClock
+from tests.test_benchfile import write_bench
+from tests.test_server import connected, new_session, running, settle, text, wait_for
+
+BENCH = """
+[units.psu]
+driver = "korad_ka"
+usb_vid = "0416"
+usb_pid = "5011"
+usb_port = "1-2"
+instrument_serial = "{serial}"
+baud = 9600
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+wiring_date = 2026-12-25
+unconfirmed = true
+
+[units.psu.limits]
+CH1 = {{ volts = 14, amps = 2 }}
+
+[units.psu.wiring]
+CH1 = "nothing"
+"""
+
+
+def astray(log, received, clean):
+    """Where the log itself can't be right, by what it doesn't write: how many commands
+    reached the supply, how many it took, and what it held as it gave each answer. Each
+    question ends with an answer or with trouble, and on a ``clean`` line each answer
+    arrives as it was given."""
+    kinds, done = (
+        Counter(e.kind for e in events) for events in (log.seen, log.sim.log)
+    )
+    taken = done["command"] + done["unknown"] + done["refused"]
+    found = []
+    if (kinds["wrote"], kinds["took"]) != (received, taken):
+        found.append(f"{kinds} for {received} commands, of which it took {taken}")
+    said, open_question = None, None
+    for kind, detail in ((one.kind, one.detail) for one in log.seen):
+        if kind in ("write", "end") and open_question:
+            found.append(f"nothing says what became of {open_question!r}")
+        if kind == "write":
+            open_question = detail["text"] if "?" in detail["text"] else None
+        elif kind in ("read", "broke", "unclear", "end"):
+            open_question = None
+        if kind == "took" and detail["reply"] is not None:
+            asked, said = detail["command"].name, detail["reply"]
+            held = detail["before"]["channels"]["CH1"]
+            wanted = {
+                "output?": "ON" if held["output"] else "OFF",
+                "volts?": f"{held['volts']:05.2f}",
+                "amps?": f"{held['amps']:05.3f}",
+            }.get(asked, said)
+            if said != wanted and said != "ff":  # which it can say after a trip
+                found.append(f"{asked} was answered {said}, and it held {wanted}")
+        elif kind == "read" and clean and detail["data"].strip() != said:
+            found.append(f"{detail['data']!r} was read, and it said {said!r}")
+    return found
+
+
+class Rig:
+    def __init__(self, app, sim, clock, people, log):
+        self.app, self.sim, self.clock, self.people = app, sim, clock, people
+        self.log = log
+        self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
+        self.sent, self.lose = [], []  # each message and its time, and what gets lost
+        self.garble = 0  # how many more names come with a stray digit behind them
+        self.sends, self.clean = 0, True  # and whether nothing spoils an answer
+        receive = sim.receive_bytes
+
+        def received(data, now):
+            message = data.decode()
+            self.sent.append((now, message))
+            self.sends += 1
+            if message == "*IDN?" and self.garble:
+                self.garble -= 1
+                sim._send(now + 0.1, b"7")
+            if message in self.lose:
+                self.lose.remove(message)
+            else:
+                receive(data, now)
+
+        sim.receive_bytes = received
+
+    async def call(self, name, /, *, who=0, **arguments):
+        session, client = self.people[who]
+        self.log.asking(session.token, name, arguments)
+        before = current_session.set(session)
+        began = self.clock.now
+        try:
+            result = await client.call_tool(name, arguments)
+        finally:
+            current_session.reset(before)
+        took = self.clock.now - began
+        said = result.structured_content
+        self.log.answered(session.token, name, said, text(result))
+        await settle(self.app)
+        self.log.note("tick")
+        return SimpleNamespace(
+            error=result.is_error,
+            text=text(result),
+            data=result.structured_content or {},
+            took=took,
+        )
+
+    async def turn_on(self, timer_s=60.0):
+        found = await self.call(
+            "psu_preview_output_on", channels=["CH1"], timer_s=timer_s
+        )
+        given = found.data["arguments"]
+        assert given, found.text
+        return await self.call("psu_output_on", **given)
+
+    async def wait(self, seconds):
+        """Let this much time pass, and what comes due with it finish."""
+        book = self.driver.timer
+        self.clock.sleep(seconds)
+        self.log.note("chance")
+        book._changed()
+
+        def finished():
+            wake = book.next_wake()
+            with book._lock:
+                claimed = any(channel.in_flight for channel in book._channels.values())
+            return not claimed and (wake is None or wake > self.clock.now)
+
+        await wait_for(finished)
+        await settle(self.app)
+        self.log.note("tick")
+
+
+@asynccontextmanager
+async def korad_rig(tmp_path, monkeypatch, *, bench=BENCH, serial="1234567", **how):
+    drivers = load_drivers(None) | {KoradKA.model: KoradKA}
+    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
+    clock = FakeClock()
+    sim = SimKoradKA(clock=clock.monotonic, serial=serial, **how)
+    named = "/".join(sim.name.replace("KORAD", "KORAD ").replace("PV", "P V").split())
+    # The supply check judges what was done as this ends, with its tables for this model.
+    model = next(known for known in supply_check.TABLES if known in sim.name)
+    for table, its_own in supply_check.TABLES[model].items():
+        monkeypatch.setattr(supply_check, table, its_own)
+    parsed = cache(supply_check._parsed.__wrapped__)
+    monkeypatch.setattr(supply_check, "_parsed", parsed)
+    log = KoradLog(sim, "psu", serial=serial or named, wall=clock.wall)
+    app = daemon.build_app(
+        write_bench(tmp_path, bench.format(serial=serial or named)),
+        drivers_dir=tmp_path / "drivers",
+        simulate=True,
+        sims={"psu": sim},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    attach = app._attach_drivers
+    monkeypatch.setattr(app, "_attach_drivers", lambda: (attach(), log.watch(app)))
+    sessions = new_session(), new_session("session B")
+    async with contextlib.AsyncExitStack() as stack:
+        await stack.enter_async_context(running(app, *sessions))
+        clients = [
+            await stack.enter_async_context(connected(app, "legacy", one))
+            for one in sessions
+        ]
+        await settle(app)
+        rig = Rig(app, sim, clock, [*zip(sessions, clients, strict=True)], log)
+        sent_before = len([e for e in log.seen if e.kind == "wrote"])
+        yield rig
+    findings = [*log.check(), *astray(log, sent_before + rig.sends, rig.clean)]
+    assert not findings, "\n".join(findings)
