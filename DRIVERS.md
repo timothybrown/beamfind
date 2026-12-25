@@ -155,7 +155,7 @@ It can serve many instruments and models.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/driver-tree-dark.svg">
-  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators and loads. Supplies split by how they switch their outputs, and meters by whether they measure current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
+  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators and loads. Supplies split by how they switch their outputs, oscilloscopes by how they show that a record is new, and meters by whether they measure current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
 </picture>
 
 A family goes as far right as it can: whatever a class above it does already, it doesn't do again. The
