@@ -17,6 +17,7 @@ the real ``SerialTransport``, as ``SimKernelPort`` does for USBTMC. What it mode
   parity, stop bits, flow control) match the device's when it is sent: a write while
   they differ never reaches the device, and what the device sent while they differed
   never arrives, even once they match again. Setting ``baudrate`` changes the port's.
+  With ``xonxoff`` the bytes 0x11 and 0x13 never arrive.
 - **Unplugging:** while ``device.gone`` is set, every call but ``close`` raises
   ``OSError(ENODEV)``, which the transport reports as the device gone. ``close``
   always works; a closed port refuses everything with ``EBADF``.
@@ -39,6 +40,7 @@ _WAIT_STEP_S = 0.01  # how often a waiting read looks for bytes
 # otherwise hang: the transport always sets a timeout.
 BLOCK_LIMIT_S = 60.0
 CTRL_C = 0x03
+XON_XOFF = b"\x11\x13"
 
 
 class SimLineDevice(Protocol):
@@ -160,7 +162,10 @@ class SimSerialPort:
         into the port; what it sent at other line settings is lost."""
         now = self._clock()
         when = now if until is None else min(now, until)
-        self._received += self.device.output(when, self.settings)
+        came = self.device.output(when, self.settings)
+        if self.settings.flow_control == "xonxoff":  # the tty takes these for itself
+            came = came.translate(None, XON_XOFF)
+        self._received += came
 
     def _linked(self) -> bool:
         return self.device.line_settings_match(self.settings)

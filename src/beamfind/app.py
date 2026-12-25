@@ -1985,6 +1985,8 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
                 )
             else:
                 allowed = set(ReplyKind) - {ReplyKind.PROMPT}
+                if cls.transport_kind != "serial":
+                    allowed -= {ReplyKind.COUNT, ReplyKind.QUIET}
             if form.reply not in allowed:
                 misfits.append(f"{entry.id}'s {kind} form {form.wire} ({form.reply})")
     if misfits:

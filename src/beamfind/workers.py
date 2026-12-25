@@ -604,6 +604,10 @@ def _check_read_deadline(deadline_s: object) -> None:
         )
 
 
+# The replies that ``query_bytes`` reads.
+_BYTES = (ReplyKind.BLOCK, ReplyKind.BINARY, ReplyKind.COUNT, ReplyKind.QUIET)
+
+
 def _reply_bytes(form: Form, reply: bytes) -> bytes:
     """A reply as the byte reads return it. The transport has already taken a
     block's payload and a line's LF; bare bytes come as read, up to the end of the
@@ -1309,11 +1313,12 @@ class SequenceContext:
         message but one trailing LF (the scope's ``WAVFrm?``: a preamble, then a
         block). ``deadline_s`` is as for ``query``. A line is read with ``query``,
         and so is the identity entry, whatever its reply: the driver observes every
-        identity reply there."""
+        identity reply there. A reply by count or silence on a serial line can be read
+        either way: here a status byte, there a number in text."""
         _check_read_deadline(deadline_s)
         self._check_not_identity(entry_id)
         form = self._form(entry_id, "query")
-        if form.reply not in (ReplyKind.BLOCK, ReplyKind.BINARY):
+        if form.reply not in _BYTES:
             raise Refused(
                 f"{form.wire} answers with a {form.reply}: read it with query"
             )
