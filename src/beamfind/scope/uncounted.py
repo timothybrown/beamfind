@@ -6,20 +6,21 @@ on the screen, and says each time that its age and its trigger aren't known.
 - **Units.** A channel can be in amps or watts, and inverted. ``ChannelSettings`` calls
   everything volts, so the results here have fields of their own, and ``unit`` and
   ``inverted`` stand beside the numbers.
-- **Settings.** ``configure`` reads everything, has the family check the request
-  (``problem``), writes, then reads everything again. A setting that didn't become what
-  was asked is an error with both values, and the result names every other setting that
-  changed. A range can hang on what the call itself changes, so what is sent last is
-  checked again just before.
+- **Settings.** ``configure`` reads everything, writes, then reads everything again. The
+  ranges hang on each other and mostly aren't known, so the read-back decides: what the
+  scope put on the next step of its own grid counts as taken, with both values in the
+  result (``_took``), and anything further off is an error. The result names every other
+  setting that changed.
 - **The screen.** ``waveform_read`` gives the points of the screen, with the numbers that
   the scope gives with them. It raises ``Turned`` if those changed meanwhile, since the
   volts or the times would then be wrong.
 """
 
 import dataclasses
+import math
 from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, StrictBool, StrictInt
 from pydantic.json_schema import SkipJsonSchema
@@ -223,10 +224,12 @@ class ScreenStatus(ToolResult):
         return found
 
     def unit_of(self, name: str) -> str | None:
-        """The unit of a setting in ``flat``, or None if its name says it."""
+        """The unit of a setting in ``flat``, or None if it has none."""
         first, _, field = name.partition(" ")
         if field == "level":
             return self.trigger.level_unit
+        if field in ("seconds_per_div", "offset_s", "holdoff_s"):
+            return "s"
         in_unit = field in ("scale_per_div", "offset")
         return self.channels[first].unit if in_unit else None
 
@@ -313,12 +316,39 @@ def in_words(channels: dict[str, ChannelOut]) -> list[str]:
     return said
 
 
-def _took(name: str, asked: Value, read: Value | None) -> bool:
-    """Whether a setting reads as asked. An offset or a level goes out to a millionth."""
+def _steps(value: float, ratio: float) -> tuple[float, float]:
+    """The steps of 1, 2 and 5, times ``ratio``, on either side of a scale. Both are the
+    scale itself if it's one of them."""
+    power = math.floor(math.log10(value / ratio))
+    steps = [s * 10.0**p * ratio for p in (power, power + 1) for s in (1, 2, 5)]
+    low = max(step for step in steps if step <= value * (1 + 1e-6))
+    return low, min(step for step in steps if step >= value * (1 - 1e-6))
+
+
+def _took(name: str, asked: Value, now: ScreenStatus, codes_per_div: int) -> bool:
+    """Whether a setting reads as asked, or as near as the scope's own grid: a code of
+    the screen for an offset, a level and a time offset, and the next step for a scale.
+    With the fine scale on, a scale can read as anything between two steps."""
+    read = now.flat()[name]
     if isinstance(asked, bool | str) or not isinstance(read, int | float):
         return asked == read
-    slack = 6e-7 if name.endswith((" offset", " level")) else 0.0
-    return abs(asked - read) <= max(1e-5 * abs(asked), slack)
+    channel, _, field = name.partition(" ")
+    if field in ("scale_per_div", "seconds_per_div"):
+        source = now.channels.get(channel)
+        low, high = _steps(asked, (source and source.probe_ratio) or 1.0)
+        return low * 0.99 <= read <= high * 1.01
+    slack = 1e-5 * abs(asked)
+    if field == "holdoff_s":
+        slack = max(asked / 100, 16e-9)
+    elif field in ("offset", "level", "offset_s"):
+        scale = now.timebase.seconds_per_div
+        if field != "offset_s":
+            source = now.channels.get(
+                now.trigger.source if field == "level" else channel
+            )
+            scale = source and source.scale_per_div
+        slack = 1.001 * (scale or 0.0) / codes_per_div
+    return abs(asked - read) <= slack
 
 
 @equipment_class
@@ -326,6 +356,10 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
     """The scopes that have no count of their records. See the module docstring."""
 
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
+    # The only ones that it takes. A wrong one that it rounds has moved other settings by
+    # the time that it's read back, so it's refused first.
+    probe_ratios: ClassVar[tuple[float, ...]]
+    codes_per_div: ClassVar[int]  # of the screen's points
 
     @classmethod
     def check_class(cls) -> None:
@@ -357,12 +391,6 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         self, ctx: SequenceContext, trigger: TriggerSettings
     ) -> ScopeDetails:
         """The rest of the settings, asking only what applies to this ``trigger``."""
-
-    @abstractmethod
-    def problem(self, args: SettingsIn, now: ScreenStatus | None) -> str | None:
-        """Why the scope can't take the request, with the nearest values that it can.
-        None: it can, or that can't be told yet. ``now`` is None before anything is read.
-        No I/O."""
 
     # The class's own methods
 
@@ -467,16 +495,25 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         """Change the scope's settings, let it run (true) or stop it (false).
         A channel's scale_per_div and offset, and the trigger level, are in the channel's
         own unit: see <instrument>_status. Probe ratio is 10 for a 10X probe, and
-        changing it moves the scale, offset and level. Scales go in steps of 1, 2 and 5
-        times the probe ratio, unless the fine scale was switched on at the panel. A
+        changing it may move the scale, offset and level. Scales go in steps of 1, 2 and
+        5 times the probe ratio, unless the fine scale was switched on at the panel. A
         longer record_length needs fewer channels on. A positive offset_s shows what
         comes later after the trigger. A source, slope or level selects the edge trigger.
-        A value that the scope can't take is refused with the nearest that it can.
-        settings has each value asked for and the one read back, and also_changed every
-        other setting that changed with them."""
+        settings has each value asked for and the one that the scope took, which can be
+        the next one on its own grid. also_changed has every other setting that changed
+        with them. After an error, look at what it says was changed."""
 
         def check(row: ScopeModelRow | None) -> None:
-            self._refuse(self.problem(args, None))
+            for ch, asked in args.channels.items():
+                ratio, ratios = asked.probe_ratio, self.probe_ratios
+                if ratio is not None and ratio not in ratios:
+                    near = [r for r in ratios if r < ratio][-1:]
+                    near += [r for r in ratios if r > ratio][:1]
+                    raise ToolError(
+                        f"{ch}'s probe ratio can't be {ratio!r}. The nearest it can be:"
+                        f" {listed(f'{r:g}' for r in near)}",
+                        unit=self.unit.name,
+                    )
 
         out = await self._configure(
             call,
@@ -486,14 +523,15 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         )
         return SettingsOut() if isinstance(out, ConfigureOut) else out
 
-    def _refuse(self, problem: str | None) -> None:
-        if problem is not None:
-            raise ToolError(problem, unit=self.unit.name)
-
     def _change(self, ctx: SequenceContext, args: SettingsIn) -> SettingsOut:
         before = self._status(ctx)
-        self._refuse(self.problem(args, before))
         time, trigger = args.timebase, args.trigger
+        if args.run and (trigger.mode or before.trigger.mode) == "single":
+            raise ToolError(
+                "in the single mode the scope takes one recording and stops. To let it"
+                " run, set the trigger mode to auto or normal too",
+                unit=self.unit.name,
+            )
         if trigger.mode is not None:
             self.trigger_set(ctx, TriggerChange(mode=trigger.mode))
         if args.run:
@@ -519,13 +557,6 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                     record_length_nominal=time.record_length,
                 ),
             )
-        if time.offset_s is not None or trigger.level is not None:
-            # Their ranges hang on what was just sent, as the scope took it.
-            last = SettingsIn(
-                timebase=TimebaseIn(offset_s=time.offset_s),
-                trigger=TriggerIn(source=trigger.source, level=trigger.level),
-            )
-            self._refuse(self.problem(last, self._status(ctx)))
         if time.offset_s is not None:
             self.timebase_set(ctx, TimebaseChange(delay_s=time.offset_s))
         if args.acquisition.mode is not None:
@@ -555,29 +586,37 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         self, asked: dict[str, Value], before: ScreenStatus, after: ScreenStatus
     ) -> SettingsOut:
         was, now = before.flat(), after.flat()
+
+        def differs(name: str) -> str:
+            wanted = f"{name}: {amount(asked[name], after.unit_of(name))} was asked for"
+            if now[name] is None:
+                return f"{wanted}, and it can't be read"
+            return (
+                f"{wanted}, and the scope took {amount(now[name], after.unit_of(name))}"
+            )
+
         wrong = [
-            f"{name} reads {amount(now[name], after.unit_of(name))}, and"
-            f" {amount(value, after.unit_of(name))} was asked for"
-            for name, value in asked.items()
-            if not _took(name, value, now[name])
+            n
+            for n, value in asked.items()
+            if not _took(n, value, after, self.codes_per_div)
         ]
         changed = {
             name: Changed(before=_value(was[name]), after=_value(value))
             for name, value in now.items()
-            if name not in asked and value != was[name]
+            if value != was[name]
         }
         if wrong:
             also = [f"{n} from {c.before} to {c.after}" for n, c in changed.items()]
-            late = "timebase record_length" in asked and before.running is False
+            late = "timebase record_length" in wrong and before.running is False
             raise ToolError(
-                f"the scope didn't take every setting: {'; '.join(wrong)}."
-                + (f" Changed with them: {', '.join(also)}." if also else ""),
+                f"the scope didn't take every setting. {'; '.join(map(differs, wrong))}."
+                + (f" This call changed {', '.join(also)}." if also else ""),
                 unit=self.unit.name,
                 next_step=(
                     "a stopped scope may take a new record length only as it starts:"
                     " call again with run true"
                     if late
-                    else f"look at {self.unit.name}_status before the next change"
+                    else "ask for a value that this scope has, or put back what changed"
                 ),
             )
         result = SettingsOut(
@@ -585,11 +624,17 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                 name: Setting(requested=value, accepted=_value(now[name]))
                 for name, value in asked.items()
             },
-            also_changed=changed,
+            also_changed={n: c for n, c in changed.items() if n not in asked},
             notes=in_words(
                 {c: after.channels[c] for c in after.channels if c in _named(asked)}
             ),
         )
+        result.notes += [
+            f"{differs(name)}."
+            for name, value in asked.items()
+            if isinstance(value, float)
+            and not math.isclose(value, now[name], rel_tol=1e-5)
+        ]
         if after.running is False:
             result.notes += [
                 f"The scope is stopped, so {name.split()[0]} isn't in the recording that"

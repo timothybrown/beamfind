@@ -235,8 +235,9 @@ change of settings, the lease's rules, and how a recording's channels are kept. 
   Tektronix takes, its record lengths and holdoff included.
 - **`UncountedScope`** (`src/beamfind/scope/uncounted.py`) if it has none. Its capture only reads the screen, and
   says that the age and the trigger of what's there aren't known. Its channels can be in amps or watts, and
-  inverted. The family says in `problem` what the scope can't take, and `waveform_read` raises `Turned` if the
-  numbers that scale the points changed while they were read. **Never make up a count:** one that isn't the
+  inverted. Settings are read back in place of being checked first, so the family only gives the ratios that
+  a probe can have. `waveform_read` raises `Turned` if the numbers that scale the points changed while they
+  were read. **Never make up a count:** one that isn't the
   scope's own satisfies every check, and an old recording passes as a new one.
 - **`ScopeDriver`** itself if neither fits. The family then has no capture, and declares a configure tool with
   arguments of its own, which runs through `_configure`.

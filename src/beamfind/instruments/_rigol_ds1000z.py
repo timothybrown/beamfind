@@ -7,9 +7,8 @@ import math
 import re
 import time
 import zlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from fractions import Fraction
 from typing import Any
 
 from beamfind.config import UnitConfig
@@ -38,13 +37,9 @@ from beamfind.scope.types import (
 )
 from beamfind.scope.uncounted import (
     ChannelDetails,
-    ChannelIn,
     ScopeDetails,
-    ScreenStatus,
-    SettingsIn,
     Turned,
     UncountedScope,
-    amount,
 )
 from beamfind.scope.waveform import Waveform, validity
 from beamfind.transports.base import ContractViolation
@@ -86,12 +81,8 @@ _WHOLE = re.compile(r"[+-]?\d+")
 _ERROR = re.compile(r'([+-]?\d+)\s*,\s*"?(.*?)"?')
 _MOST_ERRORS = 30  # the guide doesn't say how many there can be
 
+# P. 2-14.
 PROBES = tuple(float(f"{s}e{p}") for p in range(-2, 3) for s in (1, 2, 5)) + (1000.0,)
-TIMES = tuple(float(f"{s}e{p}") for p in range(-9, 2) for s in (1, 2, 5))[2:]
-SCALES = tuple(float(f"{s}e{p}") for p in range(-3, 2) for s in (1, 2, 5))[:13]  # at 1X
-LENGTHS = (12_000, 120_000)  # with one channel on, and no more than one read can take
-SLOW_S = 0.2  # s/div, from where the time offset has other limits, p. 2-161
-CODES_PER_DIV = 25  # p. 2-228
 SCREEN_POINTS = 1200
 
 ABSENT_NEXT_STEP = (
@@ -131,8 +122,9 @@ def _row(model: str, megahertz: int, refused: str | None = None) -> RigolScopeRo
         profile="ds1000z",
         analog_channels=4,
         bandwidth_hz=megahertz * 1e6,
-        record_lengths=LENGTHS,
-        seconds_per_div=(TIMES[0], TIMES[-1]),
+        # With one channel on, p. 2-5. Two take half of each, and more a quarter.
+        record_lengths=(12_000, 120_000, 1_200_000, 12_000_000, 24_000_000),
+        seconds_per_div=(5e-9, 50.0),  # p. 2-162
         refused=refused,
     )
 
@@ -151,34 +143,6 @@ _ROWS = (
 def _plain(model: str) -> str:
     """The guide doesn't say how *IDN? writes "Plus"."""
     return re.sub("[ -]+", " ", model).upper()
-
-
-def _off_step(
-    what: str, value: float | None, choices: tuple[float, ...], unit: str | None
-) -> str | None:
-    """Both of these name the nearest values that work. None as a value isn't asked."""
-    if value is None or any(math.isclose(c, value, rel_tol=1e-6) for c in choices):
-        return None
-    near = [
-        *[c for c in choices if c < value][-1:],
-        *[c for c in choices if c > value][:1],
-    ]
-    nearest = " and ".join(amount(c, unit) for c in near)
-    return f"{what} can't be {amount(value, unit)}. The nearest it can be: {nearest}"
-
-
-def _outside(
-    what: str,
-    value: float | None,
-    ends: tuple[float, float],
-    unit: str | None,
-    why: str,
-) -> str | None:
-    slack = 1e-9 * max(map(abs, ends))
-    if value is None or ends[0] - slack <= value <= ends[1] + slack:
-        return None
-    low, high = (amount(end, unit) for end in ends)
-    return f"{what} can't be {amount(value, unit)}. {why}, it goes from {low} to {high}"
 
 
 def _whole_png(data: bytes) -> bool:
@@ -206,6 +170,8 @@ class RigolDS1000Z(UncountedScope):
         "Compare what it reads with the scope's screen before you rely on it."
     )
     identity_sequence = IdentitySequence()
+    probe_ratios = PROBES
+    codes_per_div = 25  # p. 2-228
     absent_next_step = ABSENT_NEXT_STEP
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to a DS1000Z, since nobody has seen"
@@ -509,137 +475,6 @@ class RigolDS1000Z(UncountedScope):
             return None
         return "sequence" if sweep == "single" else "runstop"
 
-    # What the scope can take
-
-    def problem(self, args: SettingsIn, now: ScreenStatus | None) -> str | None:
-        """The guide has the ranges for 1X and 10X alone. For other ratios they're worked
-        out, by the way that those two go (pp. 2-11, 2-14)."""
-        return next(filter(None, self._problems(args, now)), None)
-
-    def _problems(
-        self, args: SettingsIn, now: ScreenStatus | None
-    ) -> Iterator[str | None]:
-        time, trigger = args.timebase, args.trigger
-        for ch, asked in args.channels.items():
-            yield _off_step(f"{ch}'s probe ratio", asked.probe_ratio, PROBES, None)
-        yield _off_step("seconds_per_div", time.seconds_per_div, TIMES, "s")
-        yield _outside("holdoff_s", trigger.holdoff_s, (16e-9, 10.0), "s", "Here")
-        if trigger.source == "line" and trigger.level is not None:
-            yield "a trigger level needs a channel as its source, not the mains"
-        if time.record_length not in (None, AUTO):
-            yield self._length_problem(args, now)
-        if now is None:
-            return
-        if args.run and (trigger.mode or now.trigger.mode) == "single":
-            yield (
-                "in the single mode the scope takes one recording and stops. To let it"
-                " run, set the trigger mode to auto or normal too"
-            )
-        for ch in args.channels:
-            yield from self._channel_problems(args, now, ch)
-        if trigger.level is not None:
-            yield self._level_problem(args, now)
-        if time.offset_s is not None:
-            yield self._offset_problem(args, now)
-
-    def _length_problem(self, args: SettingsIn, now: ScreenStatus | None) -> str | None:
-        length, shares = args.timebase.record_length, (1, 2, 4)
-        if now is not None:
-            on = {ch: channel.enabled for ch, channel in now.channels.items()}
-            on |= {
-                c: a.enabled for c, a in args.channels.items() if a.enabled is not None
-            }
-            count = sum(state is not False for state in on.values())
-            shares = ({0: 1, 1: 1, 2: 2}.get(count, 4),)
-        if length in [n // share for share in shares for n in LENGTHS]:
-            return None
-        named = {1: "one channel", 2: "two channels", 4: "three or four"}
-        choices = "; ".join(
-            f"{LENGTHS[0] // share} or {LENGTHS[1] // share} with {named[share]} on"
-            for share in shares
-        )
-        return (
-            f"record_length can't be {length}. It can be auto, or {choices}. The larger is"
-            " the longest that Beamfind takes, since a recording is read in one piece"
-        )
-
-    @staticmethod
-    def _basis(
-        args: SettingsIn, now: ScreenStatus, ch: str
-    ) -> tuple[float | None, float | None, float | None]:
-        """A channel's probe ratio, scale and offset after the call. None: that can't be
-        told before it."""
-        was, asked = now.channels[ch], args.channels.get(ch, ChannelIn())
-        ratio, scale, offset = asked.probe_ratio, asked.scale_per_div, asked.offset
-        if offset is None and ratio is None and scale is None:
-            offset = was.offset
-        if scale is None and was.scale_per_div and was.probe_ratio:
-            scale = was.scale_per_div * (ratio or was.probe_ratio) / was.probe_ratio
-        return ratio or was.probe_ratio, scale, offset
-
-    def _channel_problems(
-        self, args: SettingsIn, now: ScreenStatus, ch: str
-    ) -> Iterator[str | None]:
-        asked, was, unit = args.channels[ch], now.channels[ch], now.channels[ch].unit
-        if asked.scale_per_div is None and asked.offset is None:
-            return
-        ratio, scale, _ = self._basis(args, now, ch)
-        if ratio is None or scale is None:
-            yield f"{ch}'s probe ratio or scale couldn't be read to check the request"
-            return
-        steps = tuple(float(f"{step * ratio:.6g}") for step in SCALES)
-        name, probe = f"{ch}'s scale_per_div", f"With a {ratio:g}X probe"
-        ends = (steps[0], steps[-1])
-        yield _outside(name, asked.scale_per_div, ends, unit, probe)
-        if not was.fine_scale and (
-            off := _off_step(name, asked.scale_per_div, steps, unit)
-        ):
-            yield f"{off}. For one between them, switch the fine scale on at the scope"
-        input_scale = Fraction(str(scale)) / Fraction(str(ratio))
-        most = float(self.capabilities.offset_limit(input_scale)) * ratio
-        why = f"{probe} and {amount(scale, unit)} per division"
-        yield _outside(f"{ch}'s offset", asked.offset, (-most, most), unit, why)
-
-    def _level_problem(self, args: SettingsIn, now: ScreenStatus) -> str | None:
-        """It follows from its source's scale and offset (p. 2-168)."""
-        source = args.trigger.source or now.trigger.source
-        if source not in now.channels:
-            return "a trigger level needs a channel as its source, so name one"
-        _, scale, offset = self._basis(args, now, source)
-        if scale is None or offset is None:
-            return None  # what this call sets decides it, so it's checked again after
-        ends = (-5 * scale - offset, 5 * scale - offset)
-        why = f"With {source}'s scale and offset"
-        unit = now.channels[source].unit
-        return _outside("the trigger level", args.trigger.level, ends, unit, why)
-
-    def _offset_problem(self, args: SettingsIn, now: ScreenStatus) -> str | None:
-        """The time offset (p. 2-161)."""
-        time, read = args.timebase, now.timebase
-        switched = [asked.enabled for asked in args.channels.values()]
-        if (time.seconds_per_div, time.record_length, args.run) != (None,) * 3 or any(
-            state is not None for state in switched
-        ):
-            return None  # each moves the range, so it's checked again after
-        scale = read.seconds_per_div
-        if scale is None or now.running is None:
-            return "the time per division or the run state couldn't be read"
-        screen = self.capabilities.record_divisions * scale
-        length = screen  # points / rate, p. 2-5
-        if isinstance(read.record_length, int) and read.sample_rate_hz:
-            length = read.record_length / read.sample_rate_hz
-        if read.mode == "roll" and now.running:
-            return "offset_s can't be set in roll mode while the scope runs"
-        if read.mode == "roll":
-            ends = (-screen, 0.0)
-        elif now.running:
-            ends = (-length / 2, 10 * scale if scale >= SLOW_S else 1.0)
-        else:
-            ends = (-length, 1 + length / 2)
-        state = "running" if now.running else "stopped"
-        why = f"At {scale:g} s per division and {state}"
-        return _outside("offset_s", time.offset_s, ends, "s", why)
-
     # The screen's points
 
     def channel_on(self, ctx: SequenceContext, ch: str) -> bool:
@@ -703,7 +538,7 @@ class RigolDS1000Z(UncountedScope):
             raise Turned("somebody was changing it while it was read")
         step, origin, reference = numbers[7:]
         fits = scale is not None and math.isclose(
-            step, scale / CODES_PER_DIV, rel_tol=1e-3
+            step, scale / self.codes_per_div, rel_tol=1e-3
         )
         if not fits or not math.isfinite(origin + reference + numbers[4] + numbers[5]):
             raise Turned(

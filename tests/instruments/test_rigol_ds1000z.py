@@ -126,9 +126,8 @@ async def test_an_amps_channel_and_an_inverted_one_say_so_everywhere(bench):
         assert "CH1's numbers are in A, not in volts." in status["notices"]
         assert any("CH1 is inverted" in notice for notice in status["notices"])
         assert "triggered" not in json.dumps(status) and status["scope_says"] == "TD"
-        assert "CH1's scale_per_div can't be 3 A" in await call(
-            "scope_configure", fails=True, channels={"CH1": {"scale_per_div": 3.0}}
-        )
+        out = await call("scope_configure", channels={"CH1": {"scale_per_div": 3.0}})
+        assert "3 A was asked for, and the scope took 2 A" in str(out["notes"])
         out = await call("scope_configure", channels={"CH1": {"offset": 0.5}})
         assert out["settings"]["CH1 offset"]["accepted"] == 0.5
         assert "CH1's numbers are in A, not in volts." in out["notes"]
@@ -146,7 +145,7 @@ async def test_an_amps_channel_and_an_inverted_one_say_so_everywhere(bench):
             assert (said["unit"], said["inverted"]) == ("A", True)
         assert window["unit"] == "A" and "opposite sign" in window["notes"][0]
         # What a read of the store works out is what the read itself gave.
-        assert (numbers["min"], numbers["max"]) == pytest.approx((-2, 0), abs=0.05)
+        assert (numbers["min"], numbers["max"]) == pytest.approx((-2, 0), abs=0.1)
         assert min(window["buckets"]["min"]) == pytest.approx(numbers["min"])
         assert all(kept["summary"][n] == numbers[n] for n in ("min", "max", "clipped"))
         shown = json.dumps([status["channels"]["CH1"], numbers, out, window])
@@ -158,21 +157,25 @@ def channel(**settings):
     return {"channels": {"CH1": settings}}
 
 
-# What is so before, what is asked, and what the refusal says or what else changes.
+# What is so before, what is asked, and what the refusal says, or in a list what a note
+# says, or what else changes.
 @pytest.mark.parametrize(
     "before,asked,found",
     [
         ({}, channel(probe_ratio=3.0), "nearest it can be: 2 and 5"),
-        ({}, channel(scale_per_div=0.3), "nearest it can be: 0.2 V and 0.5 V"),
+        ({}, channel(probe_ratio=10.000005), "can't be 10.000005"),
+        ({}, channel(scale_per_div=0.3), ["0.3 V was asked for, and the scope took 0.2 V"]),
+        ({}, channel(scale_per_div=0.5), {}),
         ({"fine": True}, channel(scale_per_div=0.3), {}),
-        ({}, channel(scale_per_div=200.0), "10X probe, it goes from 0.01 V to 100 V"),
+        ({}, channel(scale_per_div=200.0), "200 V was asked for, and the scope took 1 V"),
         ({}, channel(scale_per_div=100.0), {}),
-        ({}, channel(probe_ratio=1.0, scale_per_div=0.01), {}),
-        ({}, channel(probe_ratio=1.0, scale_per_div=20.0), "from 0.001 V to 10 V"),
+        ({}, channel(probe_ratio=2.0, scale_per_div=0.4), {}),
+        ({}, channel(probe_ratio=1.0, scale_per_div=20.0), "the scope took 0.1 V"),
         ({}, channel(offset=20.0), {"trigger level": (0.0, -15.0)}),
-        ({}, channel(offset=20.5), "1 V per division, it goes from -20 V to 20 V"),
+        ({}, channel(offset=20.5), "20.5 V was asked for, and the scope took 0 V"),
         ({}, channel(offset=1000.0, scale_per_div=5.0), None),
-        ({}, channel(offset=20.0, probe_ratio=1.0), "0.1 V per division, it goes from -2 V"),
+        ({"reads": 0.32}, channel(offset=0.33), ["0.33 V was asked for, and the scope took"]),
+        ({"reads": 0.32}, channel(offset=0.37), "0.37 V was asked for, and the scope took"),
         (
             {"offset": 10.0, "level": -9.0},
             channel(probe_ratio=1.0),
@@ -182,35 +185,24 @@ def channel(**settings):
                 "trigger level": (-9.0, -0.9),
             },
         ),
-        ({}, {"timebase": {"seconds_per_div": 3e-3}}, "0.002 s and 0.005 s"),
+        ({}, {"timebase": {"seconds_per_div": 3e-3}}, ["scope took 0.002 s"]),
         ({}, {"timebase": {"seconds_per_div": 5e-9}}, None),
-        ({}, {"timebase": {"record_length": 120_000}}, None),
-        ({}, {"timebase": {"record_length": 1_200_000}}, "120000 with one channel on"),
-        (
-            {},
-            channel(enabled=True)
-            | {"timebase": {"record_length": 60_000}},
-            "12000 or 120000 with one channel on",
-        ),
+        ({}, {"timebase": {"record_length": 1_200_000}}, None),
+        ({}, {"timebase": {"record_length": 60_000}}, "and the scope took auto"),
         (
             {},
             {"channels": {"CH2": {"enabled": True}}, "timebase": {"record_length": 60_000}},
             None,
         ),
-        ({}, {"timebase": {"offset_s": 1.5}}, "running, it goes from -0.006 s to 1 s"),
+        ({}, {"timebase": {"offset_s": 1.5}}, "1.5 s was asked for, and the scope took 0 s"),
         ({}, {"timebase": {"offset_s": 1.5, "seconds_per_div": 0.2}}, None),
         ({"stopped": True}, {"timebase": {"offset_s": 1.005}}, {}),
-        ({"offset": 1.0}, {"trigger": {"level": 4.5}}, "from -6 V to 4 V"),
+        ({"offset": 1.0}, {"trigger": {"level": 4.5}}, "4.5 V was asked for"),
         ({"offset": 1.0}, {"trigger": {"level": -6.0}}, {}),
         ({}, {"trigger": {"level": 8.0}} | channel(scale_per_div=2.0), {}),
-        ({}, {"trigger": {"source": "line", "level": 1.0}}, "a channel as its source"),
-        ({}, {"trigger": {"holdoff_s": 1e-9}}, "1.6e-08 s to 10 s"),
-        ({"type": "PULS"}, {"trigger": {"level": 1.0}}, "so name one"),
-        (
-            {"type": "PULS"},
-            {"trigger": {"source": "CH1", "slope": "either", "level": 1.0}},
-            None,
-        ),
+        ({}, {"trigger": {"source": "line", "level": 1.0}}, "and it can't be read"),
+        ({}, {"trigger": {"holdoff_s": 1e-9}}, "below the minimum"),
+        ({"type": "PULS"}, {"trigger": {"slope": "either", "level": 1.0}}, None),
         ({"stopped": True}, {"trigger": {"mode": "normal"}}, {"running": (False, True)}),
         ({"stopped": True}, {"run": True}, {}),
         ({}, {"run": False}, {}),
@@ -232,16 +224,25 @@ async def test_a_setting_is_checked_read_back_and_what_it_drags_along(
             sim.panel_set(trigger_type=before["type"])
         if before.get("stopped"):
             sim.panel_run_stop()
+        if "reads" in before:  # its own grid
+            tap.rewrite = lambda message: (
+                (lambda reply: b"%.6e\n" % before["reads"])
+                if message == ":CHANnel1:OFFSet?"
+                else None
+            )
         clock.sleep(2)
         if isinstance(found, str):
             assert found in await call("scope_configure", fails=True, **asked)
-            assert all("?" in message for message in tap.received)
             return
         out = await call("scope_configure", **asked)
+        if isinstance(found, list):
+            assert found[0] in str(out["notes"])
+            return
         assert out["settings"] and all(
             setting["requested"] == pytest.approx(setting["accepted"])
             for setting in out["settings"].values()
         )
+        assert "was asked for" not in str(out["notes"])
         if found is not None:
             assert {
                 name: (change["before"], change["after"])
@@ -256,22 +257,22 @@ async def test_a_set_that_the_scope_didnt_take_is_an_error_with_both_values(benc
         said = await call(
             "scope_configure", fails=True, channels={"CH1": {"scale_per_div": 0.5}}
         )
-        assert "CH1 scale_per_div reads 1 V, and 0.5 V was asked for" in said
+        assert "CH1 scale_per_div: 0.5 V was asked for, and the scope took 1 V" in said
         tap.drop = None
         sim.panel_run_stop()  # and then a new record length waits for the next start
         clock.sleep(2)
         length = {"timebase": {"record_length": 12_000}}
         said = await call("scope_configure", fails=True, **length)
-        assert "reads auto, and 12000 was asked for" in said and "run true" in said
+        assert (
+            "12000 was asked for, and the scope took auto" in said
+            and "run true" in said
+        )
         out = await call("scope_configure", run=True, **length)
         assert out["settings"]["timebase record_length"]["accepted"] == 12_000
-        # What the first of these sets decides the range of the second.
-        later = {"timebase": {"seconds_per_div": 1e-3, "offset_s": 1.5}}
-        said = await call("scope_configure", fails=True, **later)
-        assert (
-            "it goes from -0.006 s to 1 s" in said and "sent before the failure" in said
-        )
-        assert not any(m.startswith(":TIMebase:OFFSet ") for m in tap.received)
+        # One bad value leaves the others set, and the error says so.
+        both = {"timebase": {"seconds_per_div": 1e-3, "offset_s": 1.5}}
+        said = await call("scope_configure", fails=True, **both)
+        assert "changed timebase seconds_per_div from 1e-06 to 0.001" in said
         # A level only goes with a channel, and may get no answer without one.
         await call("scope_configure", trigger={"source": "line"})
         mark = len(tap.received)
