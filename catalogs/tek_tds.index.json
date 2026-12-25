@@ -1,0 +1,2262 @@
+[
+  {
+    "header": "ACQuire?",
+    "group": "Acquisition",
+    "page": "2-47"
+  },
+  {
+    "header": "ACQuire:AUTOSAve",
+    "group": "Acquisition",
+    "page": "2-47"
+  },
+  {
+    "header": "ACQuire:MODe",
+    "group": "Acquisition",
+    "page": "2-48"
+  },
+  {
+    "header": "ACQuire:NUMACq?",
+    "group": "Acquisition",
+    "page": "2-50"
+  },
+  {
+    "header": "ACQuire:NUMAVg",
+    "group": "Acquisition",
+    "page": "2-51"
+  },
+  {
+    "header": "ACQuire:NUMEnv",
+    "group": "Acquisition",
+    "page": "2-52"
+  },
+  {
+    "header": "ACQuire:REPEt",
+    "group": "Acquisition",
+    "page": "2-53"
+  },
+  {
+    "header": "ACQuire:STATE",
+    "group": "Acquisition",
+    "page": "2-54"
+  },
+  {
+    "header": "ACQuire:STOPAfter",
+    "group": "Acquisition",
+    "page": "2-55"
+  },
+  {
+    "header": "ALIas",
+    "group": "Alias",
+    "page": "2-56"
+  },
+  {
+    "header": "ALIas:CATalog?",
+    "group": "Alias",
+    "page": "2-57"
+  },
+  {
+    "header": "ALIas:DEFIne",
+    "group": "Alias",
+    "page": "2-57"
+  },
+  {
+    "header": "ALIas:DELEte",
+    "group": "Alias",
+    "page": "2-58"
+  },
+  {
+    "header": "ALIas:DELEte:ALL",
+    "group": "Alias",
+    "page": "2-59"
+  },
+  {
+    "header": "ALIas:DELEte:NAMe",
+    "group": "Alias",
+    "page": "2-59"
+  },
+  {
+    "header": "ALIas:STATE",
+    "group": "Alias",
+    "page": "2-59"
+  },
+  {
+    "header": "ALLEv?",
+    "group": "Status and Error",
+    "page": "2-60"
+  },
+  {
+    "header": "ALLOcate?",
+    "group": "Save and Recall",
+    "page": "2-61"
+  },
+  {
+    "header": "ALLOcate:WAVEform?",
+    "group": "Save and Recall",
+    "page": "2-61"
+  },
+  {
+    "header": "ALLOcate:WAVEform:FREE?",
+    "group": "Save and Recall",
+    "page": "2-62"
+  },
+  {
+    "header": "ALLOcate:WAVEform:REF<x>",
+    "group": "Save and Recall",
+    "page": "2-62"
+  },
+  {
+    "header": "APPMenu",
+    "group": "Application Menu",
+    "page": "2-63"
+  },
+  {
+    "header": "APPMenu:LABel",
+    "group": "Application Menu",
+    "page": "2-64"
+  },
+  {
+    "header": "APPMenu:LABel:BOTTOM<x>",
+    "group": "Application Menu",
+    "page": "2-65"
+  },
+  {
+    "header": "APPMenu:LABel:RIGHT<x>",
+    "group": "Application Menu",
+    "page": "2-66"
+  },
+  {
+    "header": "APPMenu:TITLe",
+    "group": "Application Menu",
+    "page": "2-66"
+  },
+  {
+    "header": "AUTOSet",
+    "group": "Miscellaneous",
+    "page": "2-67"
+  },
+  {
+    "header": "BELl",
+    "group": "Miscellaneous",
+    "page": "2-68"
+  },
+  {
+    "header": "BUSY?",
+    "group": "Status and Error",
+    "page": "2-68"
+  },
+  {
+    "header": "*CAL?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-69"
+  },
+  {
+    "header": "CH<x>?",
+    "group": "Vertical",
+    "page": "2-69"
+  },
+  {
+    "header": "CH<x>:BANdwidth",
+    "group": "Vertical",
+    "page": "2-70"
+  },
+  {
+    "header": "CH<x>:COUPling",
+    "group": "Vertical",
+    "page": "2-71"
+  },
+  {
+    "header": "CH<x>:DESKew",
+    "group": "Vertical",
+    "page": "2-72"
+  },
+  {
+    "header": "CH<x>:IMPedance",
+    "group": "Vertical",
+    "page": "2-72"
+  },
+  {
+    "header": "CH<x>:OFFSet",
+    "group": "Vertical",
+    "page": "2-73"
+  },
+  {
+    "header": "CH<x>:POSition",
+    "group": "Vertical",
+    "page": "2-74"
+  },
+  {
+    "header": "CH<x>:PROBE?",
+    "group": "Vertical",
+    "page": "2-75"
+  },
+  {
+    "header": "CH<x>:PROBECal?",
+    "group": "Vertical",
+    "page": "2-75"
+  },
+  {
+    "header": "CH<x>:PROBEFunc:EXTAtten:",
+    "group": "Vertical",
+    "page": "2-76"
+  },
+  {
+    "header": "CH<x>:PROBEFunc:EXTDBatten:",
+    "group": "Vertical",
+    "page": "2-76"
+  },
+  {
+    "header": "CH<x>:SCAle",
+    "group": "Vertical",
+    "page": "2-77"
+  },
+  {
+    "header": "CH<x>:VOLts",
+    "group": "Vertical",
+    "page": "2-78"
+  },
+  {
+    "header": "CLEARMenu",
+    "group": "Display",
+    "page": "2-78"
+  },
+  {
+    "header": "*CLS",
+    "group": "Status and Error",
+    "page": "2-79"
+  },
+  {
+    "header": "CURSor?",
+    "group": "Cursor",
+    "page": "2-79"
+  },
+  {
+    "header": "CURSor:FUNCtion",
+    "group": "Cursor",
+    "page": "2-80"
+  },
+  {
+    "header": "CURSor:HBArs?",
+    "group": "Cursor",
+    "page": "2-80"
+  },
+  {
+    "header": "CURSor:HBArs:DELTa?",
+    "group": "Cursor",
+    "page": "2-81"
+  },
+  {
+    "header": "CURSor:HBArs:POSITION<x>",
+    "group": "Cursor",
+    "page": "2-81"
+  },
+  {
+    "header": "CURSor:HBArs:POSITION<x>Pcnt",
+    "group": "Cursor",
+    "page": "2-82"
+  },
+  {
+    "header": "CURSor:HBArs:SELect",
+    "group": "Cursor",
+    "page": "2-83"
+  },
+  {
+    "header": "CURSor:HBArs:UNITS",
+    "group": "Cursor",
+    "page": "2-83"
+  },
+  {
+    "header": "CURSor:MODe",
+    "group": "Cursor",
+    "page": "2-84"
+  },
+  {
+    "header": "CURSor:PAIred",
+    "group": "Cursor",
+    "page": "2-85"
+  },
+  {
+    "header": "CURSor:PAIred:HDELTA",
+    "group": "Cursor",
+    "page": "2-85"
+  },
+  {
+    "header": "CURSor:PAIred:HPOS1",
+    "group": "Cursor",
+    "page": "2-86"
+  },
+  {
+    "header": "CURSor:PAIred:HPOS2",
+    "group": "Cursor",
+    "page": "2-86"
+  },
+  {
+    "header": "CURSor:PAIred:POSITION<x>",
+    "group": "Cursor",
+    "page": "2-87"
+  },
+  {
+    "header": "CURSor:PAIred:POSITION<x>Pcnt",
+    "group": "Cursor",
+    "page": "2-87"
+  },
+  {
+    "header": "CURSor:PAIred:SELect",
+    "group": "Cursor",
+    "page": "2-88"
+  },
+  {
+    "header": "CURSor:PAIred:UNITS",
+    "group": "Cursor",
+    "page": "2-89"
+  },
+  {
+    "header": "CURSor:PAIred:VDELTA",
+    "group": "Cursor",
+    "page": "2-89"
+  },
+  {
+    "header": "CURSor:VBArs",
+    "group": "Cursor",
+    "page": "2-90"
+  },
+  {
+    "header": "CURSor:VBArs:DELTa?",
+    "group": "Cursor",
+    "page": "2-91"
+  },
+  {
+    "header": "CURSor:VBArs:POSITION<x>",
+    "group": "Cursor",
+    "page": "2-91"
+  },
+  {
+    "header": "CURSor:VBArs:POSITION<x>Pcnt",
+    "group": "Cursor",
+    "page": "2-92"
+  },
+  {
+    "header": "CURSor:VBArs:SELect",
+    "group": "Cursor",
+    "page": "2-93"
+  },
+  {
+    "header": "CURSor:VBArs:UNITS",
+    "group": "Cursor",
+    "page": "2-94"
+  },
+  {
+    "header": "CURSor:VBArs:UNITSTring?",
+    "group": "Cursor",
+    "page": "2-95"
+  },
+  {
+    "header": "CURVe",
+    "group": "Waveform",
+    "page": "2-96"
+  },
+  {
+    "header": "DATa",
+    "group": "Waveform",
+    "page": "2-97"
+  },
+  {
+    "header": "DATa:DESTination",
+    "group": "Waveform",
+    "page": "2-99"
+  },
+  {
+    "header": "DATa:ENCdg",
+    "group": "Waveform",
+    "page": "2-99"
+  },
+  {
+    "header": "DATa:SOUrce",
+    "group": "Waveform",
+    "page": "2-101"
+  },
+  {
+    "header": "DATa:STARt",
+    "group": "Waveform",
+    "page": "2-102"
+  },
+  {
+    "header": "DATa:STOP",
+    "group": "Waveform",
+    "page": "2-103"
+  },
+  {
+    "header": "DATa:TARget",
+    "group": "Waveform",
+    "page": "2-104"
+  },
+  {
+    "header": "DATa:WIDth",
+    "group": "Waveform",
+    "page": "2-104"
+  },
+  {
+    "header": "DATE",
+    "group": "Miscellaneous",
+    "page": "2-105"
+  },
+  {
+    "header": "*DDT",
+    "group": "Miscellaneous",
+    "page": "2-106"
+  },
+  {
+    "header": "DELEte:SETUp",
+    "group": "Save and Recall",
+    "page": "2-106"
+  },
+  {
+    "header": "DELEte:WAVEform",
+    "group": "Save and Recall",
+    "page": "2-107"
+  },
+  {
+    "header": "DESE",
+    "group": "Status and Error",
+    "page": "2-108"
+  },
+  {
+    "header": "DIAg:RESUlt:FLAg?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-109"
+  },
+  {
+    "header": "DIAg:RESUlt:LOG?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-109"
+  },
+  {
+    "header": "DIAg:SELect:ACQUISition",
+    "group": "Calibration and Diagnostic",
+    "page": "2-110"
+  },
+  {
+    "header": "DIAg:SELect:ALL",
+    "group": "Calibration and Diagnostic",
+    "page": "2-110"
+  },
+  {
+    "header": "DIAg:SELect:CPU",
+    "group": "Calibration and Diagnostic",
+    "page": "2-111"
+  },
+  {
+    "header": "DIAg:SELect:DISplay",
+    "group": "Calibration and Diagnostic",
+    "page": "2-111"
+  },
+  {
+    "header": "DIAg:SELect:FPAnel",
+    "group": "Calibration and Diagnostic",
+    "page": "2-111"
+  },
+  {
+    "header": "DIAg:STATE",
+    "group": "Calibration and Diagnostic",
+    "page": "2-112"
+  },
+  {
+    "header": "DISplay?",
+    "group": "Display",
+    "page": "2-113"
+  },
+  {
+    "header": "DISplay:CLOCk",
+    "group": "Display",
+    "page": "2-113"
+  },
+  {
+    "header": "DISplay:COLOr:CONTRast",
+    "group": "Display",
+    "page": "2-114"
+  },
+  {
+    "header": "DISplay:COLOr:MAP:<item name>: BYCONTents",
+    "group": "Display",
+    "page": "2-115"
+  },
+  {
+    "header": "DISplay:COLOr:MAP:<item name>: TO",
+    "group": "Display",
+    "page": "2-116"
+  },
+  {
+    "header": "DISplay:COLOr:PALEtte:PERSistence",
+    "group": "Display",
+    "page": "2-117"
+  },
+  {
+    "header": "DISplay:COLOr:PALEtte:REGular",
+    "group": "Display",
+    "page": "2-117"
+  },
+  {
+    "header": "DISplay:COLOr:PALEtte:RESETALL",
+    "group": "Display",
+    "page": "2-118"
+  },
+  {
+    "header": "DISplay:COLOr:PALEtte:<palette name>:RESET",
+    "group": "Display",
+    "page": "2-118"
+  },
+  {
+    "header": "DISplay:COLOr:PALEtte:<palette name>:<item name>",
+    "group": "Display",
+    "page": "2-119"
+  },
+  {
+    "header": "DISplay:FILTer",
+    "group": "Display",
+    "page": "2-121"
+  },
+  {
+    "header": "DISplay:FORMat",
+    "group": "Display",
+    "page": "2-122"
+  },
+  {
+    "header": "DISplay:GRAticule",
+    "group": "Display",
+    "page": "2-123"
+  },
+  {
+    "header": "DISplay:INStavu:PERSistence",
+    "group": "Display",
+    "page": "2-124"
+  },
+  {
+    "header": "DISplay:INStavu:STYle",
+    "group": "Display",
+    "page": "2-125"
+  },
+  {
+    "header": "DISplay:INStavu:VARpersist",
+    "group": "Display",
+    "page": "2-125"
+  },
+  {
+    "header": "DISplay:INTENSITy?",
+    "group": "Display",
+    "page": "2-126"
+  },
+  {
+    "header": "DISplay:INTENSITy:CONTRast",
+    "group": "Display",
+    "page": "2-126"
+  },
+  {
+    "header": "DISplay:INTENSITy:OVERAll",
+    "group": "Display",
+    "page": "2-127"
+  },
+  {
+    "header": "DISplay:INTENSITy:TEXt",
+    "group": "Display",
+    "page": "2-128"
+  },
+  {
+    "header": "DISplay:INTENSITy:WAVEform",
+    "group": "Display",
+    "page": "2-128"
+  },
+  {
+    "header": "DISplay:MODe",
+    "group": "Display",
+    "page": "2-129"
+  },
+  {
+    "header": "DISplay:PERSistence",
+    "group": "Display",
+    "page": "2-129"
+  },
+  {
+    "header": "DISplay:STYle",
+    "group": "Display",
+    "page": "2-130"
+  },
+  {
+    "header": "DISplay:TRIGBar",
+    "group": "Display",
+    "page": "2-131"
+  },
+  {
+    "header": "DISplay:TRIGT",
+    "group": "Display",
+    "page": "2-132"
+  },
+  {
+    "header": "*ESE",
+    "group": "Status and Error",
+    "page": "2-132"
+  },
+  {
+    "header": "*ESR?",
+    "group": "Status and Error",
+    "page": "2-133"
+  },
+  {
+    "header": "EVENT?",
+    "group": "Status and Error",
+    "page": "2-134"
+  },
+  {
+    "header": "EVMsg?",
+    "group": "Status and Error",
+    "page": "2-134"
+  },
+  {
+    "header": "EVQty?",
+    "group": "Status and Error",
+    "page": "2-135"
+  },
+  {
+    "header": "FACtory",
+    "group": "Miscellaneous",
+    "page": "2-136"
+  },
+  {
+    "header": "FILESystem:COPy",
+    "group": "File system",
+    "page": "2-137"
+  },
+  {
+    "header": "FILESystem:CWD",
+    "group": "File system",
+    "page": "2-138"
+  },
+  {
+    "header": "FILESystem:DELEte",
+    "group": "File system",
+    "page": "2-138"
+  },
+  {
+    "header": "FILESystem:DELWarn",
+    "group": "File system",
+    "page": "2-139"
+  },
+  {
+    "header": "FILESystem:DIR",
+    "group": "File system",
+    "page": "2-140"
+  },
+  {
+    "header": "FILESystem:FORMat",
+    "group": "File system",
+    "page": "2-140"
+  },
+  {
+    "header": "FILESystem:FREESpace",
+    "group": "File system",
+    "page": "2-141"
+  },
+  {
+    "header": "FILESystem:MKDir",
+    "group": "File system",
+    "page": "2-141"
+  },
+  {
+    "header": "FILESystem:OVERWrite",
+    "group": "File system",
+    "page": "2-142"
+  },
+  {
+    "header": "FILESystem:PRInt",
+    "group": "File system",
+    "page": "2-142"
+  },
+  {
+    "header": "FILESystem:READFile",
+    "group": "File system",
+    "page": "2-143"
+  },
+  {
+    "header": "FILESystem:REName",
+    "group": "File system",
+    "page": "2-144"
+  },
+  {
+    "header": "FILESystem:RMDir",
+    "group": "File system",
+    "page": "2-144"
+  },
+  {
+    "header": "FILESystem:WRITEFile",
+    "group": "File system",
+    "page": "2-145"
+  },
+  {
+    "header": "HARDCopy",
+    "group": "Hardcopy",
+    "page": "2-146"
+  },
+  {
+    "header": "HARDCopy:FILEName",
+    "group": "Hardcopy",
+    "page": "2-147"
+  },
+  {
+    "header": "HARDCopy:FORMat",
+    "group": "Hardcopy",
+    "page": "2-148"
+  },
+  {
+    "header": "HARDCopy:LAYout",
+    "group": "Hardcopy",
+    "page": "2-151"
+  },
+  {
+    "header": "HARDCopy:PALEtte",
+    "group": "Hardcopy",
+    "page": "2-151"
+  },
+  {
+    "header": "HARDCopy:PORT",
+    "group": "Hardcopy",
+    "page": "2-152"
+  },
+  {
+    "header": "HDR",
+    "group": "Miscellaneous",
+    "page": "2-153"
+  },
+  {
+    "header": "HEADer",
+    "group": "Miscellaneous",
+    "page": "2-153"
+  },
+  {
+    "header": "HIStogram?",
+    "group": "Histogram",
+    "page": "2-154"
+  },
+  {
+    "header": "HIStogram:BOX",
+    "group": "Histogram",
+    "page": "2-155"
+  },
+  {
+    "header": "HIStogram:BOXPcnt",
+    "group": "Histogram",
+    "page": "2-156"
+  },
+  {
+    "header": "HIStogram:COUNt",
+    "group": "Histogram",
+    "page": "2-157"
+  },
+  {
+    "header": "HIStogram:DISplay",
+    "group": "Histogram",
+    "page": "2-157"
+  },
+  {
+    "header": "HIStogram:MODe",
+    "group": "Histogram",
+    "page": "2-158"
+  },
+  {
+    "header": "HIStogram:SIZe",
+    "group": "Histogram",
+    "page": "2-159"
+  },
+  {
+    "header": "HIStogram:SOUrce",
+    "group": "Histogram",
+    "page": "2-159"
+  },
+  {
+    "header": "HORizontal?",
+    "group": "Horizontal",
+    "page": "2-160"
+  },
+  {
+    "header": "HORizontal:ACQDURATION?",
+    "group": "Horizontal",
+    "page": "2-160"
+  },
+  {
+    "header": "HORizontal:ACQLENGTH?",
+    "group": "Horizontal",
+    "page": "2-161"
+  },
+  {
+    "header": "HORizontal:CLOCk",
+    "group": "Horizontal",
+    "page": "2-161"
+  },
+  {
+    "header": "HORizontal:CLOCk:MAXRate",
+    "group": "Horizontal",
+    "page": "2-162"
+  },
+  {
+    "header": "HORizontal:DELay?",
+    "group": "Horizontal",
+    "page": "2-163"
+  },
+  {
+    "header": "HORizontal:DELay:MODe",
+    "group": "Horizontal",
+    "page": "2-163"
+  },
+  {
+    "header": "HORizontal:DELay:SCAle",
+    "group": "Horizontal",
+    "page": "2-164"
+  },
+  {
+    "header": "HORizontal:DELay:SECdiv",
+    "group": "Horizontal",
+    "page": "2-165"
+  },
+  {
+    "header": "HORizontal:DELay:TIMe",
+    "group": "Horizontal",
+    "page": "2-165"
+  },
+  {
+    "header": "HORizontal:DELay:TIMe?",
+    "group": "Horizontal",
+    "page": "2-166"
+  },
+  {
+    "header": "HORizontal:DELay:TIMe:RUNSAfter",
+    "group": "Horizontal",
+    "page": "2-166"
+  },
+  {
+    "header": "HORizontal:DELay:TIMe:TRIGAfter",
+    "group": "Horizontal",
+    "page": "2-167"
+  },
+  {
+    "header": "HORizontal:EXTDACQ",
+    "group": "Horizontal",
+    "page": "2-168"
+  },
+  {
+    "header": "HORizontal:FASTframe:COUNt",
+    "group": "Horizontal",
+    "page": "2-168"
+  },
+  {
+    "header": "HORizontal:FASTframe:LENgth",
+    "group": "Horizontal",
+    "page": "2-169"
+  },
+  {
+    "header": "HORizontal:FASTframe:POSition",
+    "group": "Horizontal",
+    "page": "2-169"
+  },
+  {
+    "header": "HORizontal:FASTframe:STATE",
+    "group": "Horizontal",
+    "page": "2-170"
+  },
+  {
+    "header": "HORizontal:FITtoscreen",
+    "group": "Horizontal",
+    "page": "2-171"
+  },
+  {
+    "header": "HORizontal:MAIn?",
+    "group": "Horizontal",
+    "page": "2-172"
+  },
+  {
+    "header": "HORizontal:MAIn:SCAle",
+    "group": "Horizontal",
+    "page": "2-172"
+  },
+  {
+    "header": "HORizontal:MAIn:SECdiv",
+    "group": "Horizontal",
+    "page": "2-173"
+  },
+  {
+    "header": "HORizontal:MODe",
+    "group": "Horizontal",
+    "page": "2-173"
+  },
+  {
+    "header": "HORizontal:POSition",
+    "group": "Horizontal",
+    "page": "2-174"
+  },
+  {
+    "header": "HORizontal:RECORDLength",
+    "group": "Horizontal",
+    "page": "2-175"
+  },
+  {
+    "header": "HORizontal:RECORDSTART",
+    "group": "Horizontal",
+    "page": "2-176"
+  },
+  {
+    "header": "HORizontal:ROLL",
+    "group": "Horizontal",
+    "page": "2-177"
+  },
+  {
+    "header": "HORizontal:SCAle",
+    "group": "Horizontal",
+    "page": "2-178"
+  },
+  {
+    "header": "HORizontal:SECdiv",
+    "group": "Horizontal",
+    "page": "2-178"
+  },
+  {
+    "header": "HORizontal:TRIGger?",
+    "group": "Horizontal",
+    "page": "2-178"
+  },
+  {
+    "header": "HORizontal:TRIGger:POSition",
+    "group": "Horizontal",
+    "page": "2-179"
+  },
+  {
+    "header": "ID?",
+    "group": "Status and Error",
+    "page": "2-180"
+  },
+  {
+    "header": "*IDN?",
+    "group": "Miscellaneous",
+    "page": "2-180"
+  },
+  {
+    "header": "LIMit:BELl",
+    "group": "Limit Test",
+    "page": "2-181"
+  },
+  {
+    "header": "LIMit:COMPARE:CH<x>",
+    "group": "Limit Test",
+    "page": "2-181"
+  },
+  {
+    "header": "LIMit:COMPARE:MATH<x>",
+    "group": "Limit Test",
+    "page": "2-182"
+  },
+  {
+    "header": "LIMit:HARDCopy",
+    "group": "Limit Test",
+    "page": "2-183"
+  },
+  {
+    "header": "LIMit:STATE",
+    "group": "Limit Test",
+    "page": "2-184"
+  },
+  {
+    "header": "LIMit:TEMPLate",
+    "group": "Limit Test",
+    "page": "2-185"
+  },
+  {
+    "header": "LIMit:TEMPLate:DESTination",
+    "group": "Limit Test",
+    "page": "2-185"
+  },
+  {
+    "header": "LIMit:TEMPLate:SOUrce",
+    "group": "Limit Test",
+    "page": "2-186"
+  },
+  {
+    "header": "LIMit:TEMPLate:TOLerance:HORizontal",
+    "group": "Limit Test",
+    "page": "2-187"
+  },
+  {
+    "header": "LIMit:TEMPLate:TOLerance:VERTical",
+    "group": "Limit Test",
+    "page": "2-188"
+  },
+  {
+    "header": "LOCk",
+    "group": "Miscellaneous",
+    "page": "2-188"
+  },
+  {
+    "header": "*LRN?",
+    "group": "Miscellaneous",
+    "page": "2-189"
+  },
+  {
+    "header": "MASK?",
+    "group": "Mask",
+    "page": "2-190"
+  },
+  {
+    "header": "MASK:AUTOSet:MODe",
+    "group": "Mask",
+    "page": "2-191"
+  },
+  {
+    "header": "MASK:AUTOSet:OFFSETAdj",
+    "group": "Mask",
+    "page": "2-191"
+  },
+  {
+    "header": "MASK:COUNt",
+    "group": "Mask",
+    "page": "2-192"
+  },
+  {
+    "header": "MASK:COUNt:STATE",
+    "group": "Mask",
+    "page": "2-193"
+  },
+  {
+    "header": "MASK:COUNt:TOTal?",
+    "group": "Mask",
+    "page": "2-193"
+  },
+  {
+    "header": "MASK:COUNt:WAVEFORMS?",
+    "group": "Mask",
+    "page": "2-194"
+  },
+  {
+    "header": "MASK:DISplay",
+    "group": "Mask",
+    "page": "2-194"
+  },
+  {
+    "header": "MASK:FILTer",
+    "group": "Mask",
+    "page": "2-195"
+  },
+  {
+    "header": "MASK:MASK<n>?",
+    "group": "Mask",
+    "page": "2-196"
+  },
+  {
+    "header": "MASK:MASK<n>",
+    "group": "Mask",
+    "page": "2-196"
+  },
+  {
+    "header": "MASK:MASK<n>:COUNt?",
+    "group": "Mask",
+    "page": "2-197"
+  },
+  {
+    "header": "MASK:MASK<n>:NR_Pt?",
+    "group": "Mask",
+    "page": "2-197"
+  },
+  {
+    "header": "MASK:MASK<n>:POINTS",
+    "group": "Mask",
+    "page": "2-198"
+  },
+  {
+    "header": "MASK:MASK<n>:POINTSPcnt",
+    "group": "Mask",
+    "page": "2-199"
+  },
+  {
+    "header": "MASK:SOUrce",
+    "group": "Mask",
+    "page": "2-200"
+  },
+  {
+    "header": "MASK:STANdard",
+    "group": "Mask",
+    "page": "2-200"
+  },
+  {
+    "header": "MASK:TBPosition",
+    "group": "Mask",
+    "page": "2-204"
+  },
+  {
+    "header": "MATH<x>?",
+    "group": "Vertical",
+    "page": "2-204"
+  },
+  {
+    "header": "MATH<x>:DEFINE",
+    "group": "Vertical",
+    "page": "2-205"
+  },
+  {
+    "header": "MATH<x>:NUMAVg",
+    "group": "Vertical",
+    "page": "2-206"
+  },
+  {
+    "header": "MATH<x>:PROCessing",
+    "group": "Vertical",
+    "page": "2-207"
+  },
+  {
+    "header": "MEASUrement?",
+    "group": "Measurement",
+    "page": "2-208"
+  },
+  {
+    "header": "MEASUrement:CLEARSNapshot",
+    "group": "Measurement",
+    "page": "2-208"
+  },
+  {
+    "header": "MEASUrement:GATing",
+    "group": "Measurement",
+    "page": "2-209"
+  },
+  {
+    "header": "MEASUrement:IMMed?",
+    "group": "Measurement",
+    "page": "2-210"
+  },
+  {
+    "header": "MEASUrement:IMMed:DELay?",
+    "group": "Measurement",
+    "page": "2-210"
+  },
+  {
+    "header": "MEASUrement:IMMed:DELay:DIREction",
+    "group": "Measurement",
+    "page": "2-210"
+  },
+  {
+    "header": "MEASUrement:IMMed:DELay:EDGE1",
+    "group": "Measurement",
+    "page": "2-211"
+  },
+  {
+    "header": "MEASUrement:IMMed:DELay:EDGE2",
+    "group": "Measurement",
+    "page": "2-212"
+  },
+  {
+    "header": "MEASUrement:IMMed:SOURCE[1]",
+    "group": "Measurement",
+    "page": "2-213"
+  },
+  {
+    "header": "MEASUrement:IMMed:SOURCE2",
+    "group": "Measurement",
+    "page": "2-214"
+  },
+  {
+    "header": "MEASUrement:IMMed:TYPe",
+    "group": "Measurement",
+    "page": "2-214"
+  },
+  {
+    "header": "MEASUrement:IMMed:UNITS?",
+    "group": "Measurement",
+    "page": "2-218"
+  },
+  {
+    "header": "MEASUrement:IMMed:VALue?",
+    "group": "Measurement",
+    "page": "2-218"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>?",
+    "group": "Measurement",
+    "page": "2-219"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:COUNt?",
+    "group": "Measurement",
+    "page": "2-219"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:DELay?",
+    "group": "Measurement",
+    "page": "2-219"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:DELay:DIREction",
+    "group": "Measurement",
+    "page": "2-220"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:DELay:EDGE1",
+    "group": "Measurement",
+    "page": "2-221"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:DELay:EDGE2",
+    "group": "Measurement",
+    "page": "2-221"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:MAXimum?",
+    "group": "Measurement",
+    "page": "2-222"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:MEAN?",
+    "group": "Measurement",
+    "page": "2-223"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:MINImum?",
+    "group": "Measurement",
+    "page": "2-223"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:SOURCE[1]",
+    "group": "Measurement",
+    "page": "2-224"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:SOURCE2",
+    "group": "Measurement",
+    "page": "2-224"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:STATE",
+    "group": "Measurement",
+    "page": "2-225"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:STDdev?",
+    "group": "Measurement",
+    "page": "2-226"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:TYPe",
+    "group": "Measurement",
+    "page": "2-226"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:UNITS?",
+    "group": "Measurement",
+    "page": "2-230"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:VALue?",
+    "group": "Measurement",
+    "page": "2-230"
+  },
+  {
+    "header": "MEASUrement:METHod",
+    "group": "Measurement",
+    "page": "2-231"
+  },
+  {
+    "header": "MEASUrement:REFLevel?",
+    "group": "Measurement",
+    "page": "2-231"
+  },
+  {
+    "header": "MEASUrement:REFLevel:ABSolute:HIGH",
+    "group": "Measurement",
+    "page": "2-232"
+  },
+  {
+    "header": "MEASUrement:REFLevel:ABSolute:LOW",
+    "group": "Measurement",
+    "page": "2-232"
+  },
+  {
+    "header": "MEASUrement:REFLevel:ABSolute:MID",
+    "group": "Measurement",
+    "page": "2-233"
+  },
+  {
+    "header": "MEASUrement:REFLevel:ABSolute:MID2",
+    "group": "Measurement",
+    "page": "2-234"
+  },
+  {
+    "header": "MEASUrement:REFLevel:METHod",
+    "group": "Measurement",
+    "page": "2-234"
+  },
+  {
+    "header": "MEASUrement:REFLevel:PERCent:HIGH",
+    "group": "Measurement",
+    "page": "2-235"
+  },
+  {
+    "header": "MEASUrement:REFLevel:PERCent:LOW",
+    "group": "Measurement",
+    "page": "2-236"
+  },
+  {
+    "header": "MEASUrement:REFLevel:PERCent:MID",
+    "group": "Measurement",
+    "page": "2-236"
+  },
+  {
+    "header": "MEASUrement:REFLevel:PERCent:MID2",
+    "group": "Measurement",
+    "page": "2-237"
+  },
+  {
+    "header": "MEASUrement:SNAPShot",
+    "group": "Measurement",
+    "page": "2-238"
+  },
+  {
+    "header": "MEASUrement:STATIstics:MODE",
+    "group": "Measurement",
+    "page": "2-238"
+  },
+  {
+    "header": "MEASUrement:STATIstics:WEIghting",
+    "group": "Measurement",
+    "page": "2-239"
+  },
+  {
+    "header": "MESSage",
+    "group": "Display",
+    "page": "2-239"
+  },
+  {
+    "header": "MESSage:BOX",
+    "group": "Display",
+    "page": "2-240"
+  },
+  {
+    "header": "MESSage:SHOW",
+    "group": "Display",
+    "page": "2-241"
+  },
+  {
+    "header": "MESSage:STATE",
+    "group": "Display",
+    "page": "2-242"
+  },
+  {
+    "header": "NEWpass",
+    "group": "Miscellaneous",
+    "page": "2-243"
+  },
+  {
+    "header": "*OPC",
+    "group": "Status and Error",
+    "page": "2-243"
+  },
+  {
+    "header": "*OPT?",
+    "group": "Status and Error",
+    "page": "2-244"
+  },
+  {
+    "header": "PASSWord",
+    "group": "Miscellaneous",
+    "page": "2-245"
+  },
+  {
+    "header": "*PSC",
+    "group": "Status and Error",
+    "page": "2-246"
+  },
+  {
+    "header": "*PUD",
+    "group": "Miscellaneous",
+    "page": "2-246"
+  },
+  {
+    "header": "*RCL",
+    "group": "Save and Recall",
+    "page": "2-247"
+  },
+  {
+    "header": "RECAll:ACQDATA",
+    "group": "Save and Recall",
+    "page": "2-248"
+  },
+  {
+    "header": "RECAll:SETUp",
+    "group": "Save and Recall",
+    "page": "2-248"
+  },
+  {
+    "header": "RECAll:WAVEform",
+    "group": "Save and Recall",
+    "page": "2-249"
+  },
+  {
+    "header": "REM",
+    "group": "Miscellaneous",
+    "page": "2-250"
+  },
+  {
+    "header": "*RST",
+    "group": "Status and Error",
+    "page": "2-250"
+  },
+  {
+    "header": "RS232:BAUd",
+    "group": "RS232",
+    "page": "2-251"
+  },
+  {
+    "header": "RS232:HARDFlagging",
+    "group": "RS232",
+    "page": "2-252"
+  },
+  {
+    "header": "RS232:PARity",
+    "group": "RS232",
+    "page": "2-253"
+  },
+  {
+    "header": "RS232:SOFTFlagging",
+    "group": "RS232",
+    "page": "2-253"
+  },
+  {
+    "header": "RS232:STOPBits",
+    "group": "RS232",
+    "page": "2-254"
+  },
+  {
+    "header": "RS232?",
+    "group": "RS232",
+    "page": "2-255"
+  },
+  {
+    "header": "*SAV",
+    "group": "Save and Recall",
+    "page": "2-255"
+  },
+  {
+    "header": "SAVe:ACQDATA",
+    "group": "Save and Recall",
+    "page": "2-256"
+  },
+  {
+    "header": "SAVe:SETUp",
+    "group": "Save and Recall",
+    "page": "2-256"
+  },
+  {
+    "header": "SAVe:WAVEform",
+    "group": "Save and Recall",
+    "page": "2-257"
+  },
+  {
+    "header": "SAVe:WAVEform:FILEFormat",
+    "group": "Save and Recall",
+    "page": "2-258"
+  },
+  {
+    "header": "SELect?",
+    "group": "Vertical",
+    "page": "2-260"
+  },
+  {
+    "header": "SELect:<wfm>",
+    "group": "Vertical",
+    "page": "2-260"
+  },
+  {
+    "header": "SELect:CONTROl",
+    "group": "Vertical",
+    "page": "2-261"
+  },
+  {
+    "header": "SET?",
+    "group": "Miscellaneous",
+    "page": "2-261"
+  },
+  {
+    "header": "*SRE",
+    "group": "Status and Error",
+    "page": "2-262"
+  },
+  {
+    "header": "*STB?",
+    "group": "Status and Error",
+    "page": "2-263"
+  },
+  {
+    "header": "TEKSecure",
+    "group": "Miscellaneous",
+    "page": "2-263"
+  },
+  {
+    "header": "TIMe",
+    "group": "Miscellaneous",
+    "page": "2-264"
+  },
+  {
+    "header": "TRIGger",
+    "group": "Trigger",
+    "page": "2-264"
+  },
+  {
+    "header": "TRIGger:DELay",
+    "group": "Trigger",
+    "page": "2-265"
+  },
+  {
+    "header": "TRIGger:DELay:BY",
+    "group": "Trigger",
+    "page": "2-266"
+  },
+  {
+    "header": "TRIGger:DELay:EDGE?",
+    "group": "Trigger",
+    "page": "2-267"
+  },
+  {
+    "header": "TRIGger:DELay:EDGE:COUPling",
+    "group": "Trigger",
+    "page": "2-267"
+  },
+  {
+    "header": "TRIGger:DELay:EDGE:SLOpe",
+    "group": "Trigger",
+    "page": "2-268"
+  },
+  {
+    "header": "TRIGger:DELay:EDGE:SOUrce",
+    "group": "Trigger",
+    "page": "2-269"
+  },
+  {
+    "header": "TRIGger:DELay:EVENTS?",
+    "group": "Trigger",
+    "page": "2-270"
+  },
+  {
+    "header": "TRIGger:DELay:EVENTS:COUNt",
+    "group": "Trigger",
+    "page": "2-270"
+  },
+  {
+    "header": "TRIGger:DELay:LEVel",
+    "group": "Trigger",
+    "page": "2-271"
+  },
+  {
+    "header": "TRIGger:DELay:TIMe",
+    "group": "Trigger",
+    "page": "2-271"
+  },
+  {
+    "header": "TRIGger:DELay:TYPe",
+    "group": "Trigger",
+    "page": "2-272"
+  },
+  {
+    "header": "TRIGger:MAIn",
+    "group": "Trigger",
+    "page": "2-273"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:AMI:PULSEForm",
+    "group": "Trigger",
+    "page": "2-273"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:AMI:THReshold:HIGH",
+    "group": "Trigger",
+    "page": "2-274"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:AMI:THReshold:LOW",
+    "group": "Trigger",
+    "page": "2-275"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:BITRate",
+    "group": "Trigger",
+    "page": "2-275"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:CMI:PULSEForm",
+    "group": "Trigger",
+    "page": "2-276"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:CODe",
+    "group": "Trigger",
+    "page": "2-277"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:NRZ:PULSEForm",
+    "group": "Trigger",
+    "page": "2-277"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:SOUrce",
+    "group": "Trigger",
+    "page": "2-279"
+  },
+  {
+    "header": "TRIGger:MAIn:COMMunication:STANdard",
+    "group": "Trigger",
+    "page": "2-280"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE?",
+    "group": "Trigger",
+    "page": "2-282"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE:COUPling",
+    "group": "Trigger",
+    "page": "2-283"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE:SLOpe",
+    "group": "Trigger",
+    "page": "2-284"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE:SOUrce",
+    "group": "Trigger",
+    "page": "2-284"
+  },
+  {
+    "header": "TRIGger:MAIn:HOLDOff?",
+    "group": "Trigger",
+    "page": "2-285"
+  },
+  {
+    "header": "TRIGger:MAIn:HOLDOff:ACTUal?",
+    "group": "Trigger",
+    "page": "2-286"
+  },
+  {
+    "header": "TRIGger:MAIn:HOLDOff:BY",
+    "group": "Trigger",
+    "page": "2-286"
+  },
+  {
+    "header": "TRIGger:MAIn:HOLDOff:TIMe",
+    "group": "Trigger",
+    "page": "2-287"
+  },
+  {
+    "header": "TRIGger:MAIn:HOLDOff:VALue",
+    "group": "Trigger",
+    "page": "2-287"
+  },
+  {
+    "header": "TRIGger:MAIn:LEVel",
+    "group": "Trigger",
+    "page": "2-288"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc?",
+    "group": "Trigger",
+    "page": "2-289"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:CLAss",
+    "group": "Trigger",
+    "page": "2-289"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:FUNCtion",
+    "group": "Trigger",
+    "page": "2-290"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:INPut?",
+    "group": "Trigger",
+    "page": "2-291"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:INPut:CH<x>",
+    "group": "Trigger",
+    "page": "2-292"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:PATtern:INPut:CH4",
+    "group": "Trigger",
+    "page": "2-292"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:PATtern:WHEn",
+    "group": "Trigger",
+    "page": "2-293"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:PATtern:WHEn:LESSLimit",
+    "group": "Trigger",
+    "page": "2-294"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:PATtern:WHEn:MORELimit",
+    "group": "Trigger",
+    "page": "2-295"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:SETHold:CLOCk:EDGE",
+    "group": "Trigger",
+    "page": "2-295"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:SETHold:CLOCk:LEVel",
+    "group": "Trigger",
+    "page": "2-296"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:SETHold:CLOCk:SOUrce",
+    "group": "Trigger",
+    "page": "2-297"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:SETHold:DATa:LEVel",
+    "group": "Trigger",
+    "page": "2-297"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:SETHold:DATa:SOUrce",
+    "group": "Trigger",
+    "page": "2-298"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:SETHold:HOLDTime",
+    "group": "Trigger",
+    "page": "2-299"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:SETHold:SETTime",
+    "group": "Trigger",
+    "page": "2-299"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:STATE:INPut:CH4",
+    "group": "Trigger",
+    "page": "2-300"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:STATE:WHEn",
+    "group": "Trigger",
+    "page": "2-301"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:THReshold?",
+    "group": "Trigger",
+    "page": "2-301"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:THReshold:CH<x>",
+    "group": "Trigger",
+    "page": "2-302"
+  },
+  {
+    "header": "TRIGger:MAIn:LOGIc:WHEn",
+    "group": "Trigger",
+    "page": "2-302"
+  },
+  {
+    "header": "TRIGger:MAIn:MODe",
+    "group": "Trigger",
+    "page": "2-303"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse?",
+    "group": "Trigger",
+    "page": "2-303"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:CLAss",
+    "group": "Trigger",
+    "page": "2-304"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:GLItch?",
+    "group": "Trigger",
+    "page": "2-305"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:GLItch:FILTer",
+    "group": "Trigger",
+    "page": "2-305"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:GLItch:POLarity",
+    "group": "Trigger",
+    "page": "2-306"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:GLItch:WIDth",
+    "group": "Trigger",
+    "page": "2-307"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT?",
+    "group": "Trigger",
+    "page": "2-307"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT:POLarity",
+    "group": "Trigger",
+    "page": "2-308"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT:THReshold?",
+    "group": "Trigger",
+    "page": "2-309"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT:THReshold:BOTh",
+    "group": "Trigger",
+    "page": "2-309"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT:THReshold:HIGH",
+    "group": "Trigger",
+    "page": "2-310"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT:THReshold:LOW",
+    "group": "Trigger",
+    "page": "2-310"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT:WHEn",
+    "group": "Trigger",
+    "page": "2-311"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:RUNT:WIDth",
+    "group": "Trigger",
+    "page": "2-312"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SLEWRate:DELTATime",
+    "group": "Trigger",
+    "page": "2-312"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SLEWRate:POLarity",
+    "group": "Trigger",
+    "page": "2-313"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SLEWRate:SLEWRate?",
+    "group": "Trigger",
+    "page": "2-314"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SLEWRate:THReshold:BOTh",
+    "group": "Trigger",
+    "page": "2-314"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SLEWRate:THReshold:HIGH",
+    "group": "Trigger",
+    "page": "2-315"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SLEWRate:THReshold:LOW",
+    "group": "Trigger",
+    "page": "2-315"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SLEWRate:WHEn",
+    "group": "Trigger",
+    "page": "2-316"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SOUrce",
+    "group": "Trigger",
+    "page": "2-317"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:TIMEOut:POLarity",
+    "group": "Trigger",
+    "page": "2-317"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:TIMEOut:TIMe",
+    "group": "Trigger",
+    "page": "2-318"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth?",
+    "group": "Trigger",
+    "page": "2-319"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth:HIGHLimit",
+    "group": "Trigger",
+    "page": "2-319"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth:LOWLimit",
+    "group": "Trigger",
+    "page": "2-320"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth:POLarity",
+    "group": "Trigger",
+    "page": "2-320"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth:WHEn",
+    "group": "Trigger",
+    "page": "2-321"
+  },
+  {
+    "header": "TRIGger:MAIn:TYPe",
+    "group": "Trigger",
+    "page": "2-321"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo?",
+    "group": "Trigger",
+    "page": "2-323"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:BY",
+    "group": "Trigger",
+    "page": "2-323"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FIELD",
+    "group": "Trigger",
+    "page": "2-325"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FIELDType",
+    "group": "Trigger",
+    "page": "2-326"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat?",
+    "group": "Trigger",
+    "page": "2-326"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:FIELDRATE",
+    "group": "Trigger",
+    "page": "2-327"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:FIELDS",
+    "group": "Trigger",
+    "page": "2-327"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:LINES",
+    "group": "Trigger",
+    "page": "2-328"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:NEGSyncwidth",
+    "group": "Trigger",
+    "page": "2-329"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:V1STArttime",
+    "group": "Trigger",
+    "page": "2-329"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:V1STOptime",
+    "group": "Trigger",
+    "page": "2-330"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:V2STArttime",
+    "group": "Trigger",
+    "page": "2-331"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:FLEXformat:V2STOptime",
+    "group": "Trigger",
+    "page": "2-331"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:HDTv",
+    "group": "Trigger",
+    "page": "2-332"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:HOLdoff?",
+    "group": "Trigger",
+    "page": "2-333"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:HOLdoff:VALue",
+    "group": "Trigger",
+    "page": "2-333"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:INTERLAce",
+    "group": "Trigger",
+    "page": "2-334"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:LINE",
+    "group": "Trigger",
+    "page": "2-334"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:LINES",
+    "group": "Trigger",
+    "page": "2-335"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:NTSc",
+    "group": "Trigger",
+    "page": "2-335"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:PAL",
+    "group": "Trigger",
+    "page": "2-336"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:SCAN",
+    "group": "Trigger",
+    "page": "2-337"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:SCANPeriod",
+    "group": "Trigger",
+    "page": "2-337"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:SOUrce",
+    "group": "Trigger",
+    "page": "2-338"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:STANdard",
+    "group": "Trigger",
+    "page": "2-338"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:SYNc",
+    "group": "Trigger",
+    "page": "2-339"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:SYStem",
+    "group": "Trigger",
+    "page": "2-340"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:TIMe",
+    "group": "Trigger",
+    "page": "2-341"
+  },
+  {
+    "header": "TRIGger:STATE?",
+    "group": "Trigger",
+    "page": "2-341"
+  },
+  {
+    "header": "*TRG",
+    "group": "Miscellaneous",
+    "page": "2-342"
+  },
+  {
+    "header": "*TST?",
+    "group": "Miscellaneous",
+    "page": "2-343"
+  },
+  {
+    "header": "UNLock",
+    "group": "Miscellaneous",
+    "page": "2-343"
+  },
+  {
+    "header": "VERBose",
+    "group": "Miscellaneous",
+    "page": "2-344"
+  },
+  {
+    "header": "*WAI",
+    "group": "Status and Error",
+    "page": "2-344"
+  },
+  {
+    "header": "WAVFrm?",
+    "group": "Waveform",
+    "page": "2-345"
+  },
+  {
+    "header": "WFMPre?",
+    "group": "Waveform",
+    "page": "2-345"
+  },
+  {
+    "header": "WFMPre:BIT_Nr",
+    "group": "Waveform",
+    "page": "2-346"
+  },
+  {
+    "header": "WFMPre:BN_Fmt",
+    "group": "Waveform",
+    "page": "2-347"
+  },
+  {
+    "header": "WFMPre:BYT_Nr",
+    "group": "Waveform",
+    "page": "2-347"
+  },
+  {
+    "header": "WFMPre:BYT_Or",
+    "group": "Waveform",
+    "page": "2-348"
+  },
+  {
+    "header": "WFMPre:ENCdg",
+    "group": "Waveform",
+    "page": "2-349"
+  },
+  {
+    "header": "WFMPre:PT_Fmt",
+    "group": "Waveform",
+    "page": "2-349"
+  },
+  {
+    "header": "WFMPre:PT_Off",
+    "group": "Waveform",
+    "page": "2-350"
+  },
+  {
+    "header": "WFMPre:XINcr",
+    "group": "Waveform",
+    "page": "2-351"
+  },
+  {
+    "header": "WFMPre:YMUlt",
+    "group": "Waveform",
+    "page": "2-351"
+  },
+  {
+    "header": "WFMPre:YOFf",
+    "group": "Waveform",
+    "page": "2-351"
+  },
+  {
+    "header": "WFMPre:YZEro",
+    "group": "Waveform",
+    "page": "2-352"
+  },
+  {
+    "header": "WFMPre:<wfm>?",
+    "group": "Waveform",
+    "page": "2-353"
+  },
+  {
+    "header": "WFMPre:<wfm>:NR_Pt",
+    "group": "Waveform",
+    "page": "2-354"
+  },
+  {
+    "header": "WFMPre:<wfm>:PT_Fmt",
+    "group": "Waveform",
+    "page": "2-354"
+  },
+  {
+    "header": "WFMPre:<wfm>:PT_Off",
+    "group": "Waveform",
+    "page": "2-355"
+  },
+  {
+    "header": "WFMPre:<wfm>:WFId",
+    "group": "Waveform",
+    "page": "2-356"
+  },
+  {
+    "header": "WFMPre:<wfm>:XINcr",
+    "group": "Waveform",
+    "page": "2-356"
+  },
+  {
+    "header": "WFMPre:<wfm>:XUNit",
+    "group": "Waveform",
+    "page": "2-357"
+  },
+  {
+    "header": "WFMPre:<wfm>:XZEro",
+    "group": "Waveform",
+    "page": "2-358"
+  },
+  {
+    "header": "WFMPre:<wfm>:YMUlt",
+    "group": "Waveform",
+    "page": "2-358"
+  },
+  {
+    "header": "WFMPre:<wfm>:YOFf",
+    "group": "Waveform",
+    "page": "2-359"
+  },
+  {
+    "header": "WFMPre:<wfm>:YUNit",
+    "group": "Waveform",
+    "page": "2-359"
+  },
+  {
+    "header": "WFMPre:<wfm>:YZEro",
+    "group": "Waveform",
+    "page": "2-360"
+  },
+  {
+    "header": "ZOOm",
+    "group": "Zoom",
+    "page": "2-360"
+  },
+  {
+    "header": "ZOOm:DUAl",
+    "group": "Zoom",
+    "page": "2-361"
+  },
+  {
+    "header": "ZOOm:DUAl:OFFSet",
+    "group": "Zoom",
+    "page": "2-361"
+  },
+  {
+    "header": "ZOOm:GRAticule",
+    "group": "Zoom",
+    "page": "2-362"
+  },
+  {
+    "header": "ZOOm:HORizontal:LOCk",
+    "group": "Zoom",
+    "page": "2-363"
+  },
+  {
+    "header": "ZOOm:HORizontal:POSition",
+    "group": "Zoom",
+    "page": "2-363"
+  },
+  {
+    "header": "ZOOm:HORizontal:SCAle",
+    "group": "Zoom",
+    "page": "2-364"
+  },
+  {
+    "header": "ZOOm:STATE",
+    "group": "Zoom",
+    "page": "2-365"
+  },
+  {
+    "header": "ZOOm:VERTical:POSition",
+    "group": "Zoom",
+    "page": "2-366"
+  },
+  {
+    "header": "ZOOm:VERTical:SCAle",
+    "group": "Zoom",
+    "page": "2-366"
+  }
+]
