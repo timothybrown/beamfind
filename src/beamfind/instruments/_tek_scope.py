@@ -15,10 +15,12 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any, ClassVar
 
+from beamfind.catalog.model import WIRE_INFIX
+from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.numbers import Sentinel, parse_nr3
-from beamfind.scope.configure import check_averages, check_offset
+from beamfind.scope.configure import check_averages, check_models, check_offset
 from beamfind.scope.counting import CountingScope
 from beamfind.scope.driver import (
     PanelLock,
@@ -40,7 +42,7 @@ from beamfind.scope.types import (
     TriggerSettings,
     TriggerState,
 )
-from beamfind.transports.base import ContractViolation
+from beamfind.transports.base import ContractViolation, ReplyKind
 from beamfind.workers import SequenceContext, UnitState
 
 SENTINELS: Mapping[float, str] = {9.9e37: "infinite", 9.91e37: "not a number"}
@@ -69,6 +71,10 @@ _TRIGGER_STATES: dict[str, TriggerState] = {
     "AUTO": "auto",
     "SAV": "saved",
     "SAVE": "saved",
+    "INS": "instavu",
+    "INSTAVU": "instavu",
+    "FAST": "fastframe",
+    "FASTFRAME": "fastframe",
 }
 # The headers TRIGger:STATE? may carry if headers are on, short and long.
 _STATE_HEADERS = ("TRIGGER:STATE ", ":TRIGGER:STATE ", "TRIG:STATE ", ":TRIG:STATE ")
@@ -315,6 +321,8 @@ class TekScope(CountingScope):
     # The scope's words for the kinds of trigger, and the catalog's value for edge.
     trigger_types: ClassVar[Mapping[str, str]]
     set_edge: ClassVar[str] = "EDGE"
+    # And for its acquisition modes, those that Beamfind only reads included.
+    acquisition_modes: ClassVar[Mapping[str, str]] = _ACQ_MODES
 
     @classmethod
     def parse_firmware(cls, field: str) -> str | None:
@@ -618,7 +626,7 @@ class TekScope(CountingScope):
         # Even under a panel trigger such as video, the stored edge source
         # decides which level to set when switching back to edge.
         source = self._source(ctx, ctx.query("trigger.source"))
-        if source is None or source == "line":
+        if source in (None, "line", "aux"):
             raise ToolError(
                 f"the trigger level needs a channel source. The source is"
                 f" {source or 'not read'}",
@@ -715,7 +723,7 @@ class TekScope(CountingScope):
     def acquisition_get(self, ctx: SequenceContext) -> AcquisitionSettings:
         averages = _count(ctx.query("acquire.numavg"))
         return AcquisitionSettings(
-            mode=_word(ctx.query("acquire.mode"), _ACQ_MODES),
+            mode=_word(ctx.query("acquire.mode"), self.acquisition_modes),
             averages=averages if averages in self.capabilities.average_counts else None,
             numacq=_count(ctx.query("acquire.numacq")),
             running=_switch(ctx.query("acquire.state")),
@@ -793,3 +801,56 @@ class TekScope(CountingScope):
                 command=f"SELect:CH{n}?",
                 next_step=f"Turn {ch} on, then read it again.",
             )
+
+    # Direct commands
+
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        """Reject impossible direct settings before a reconnect or a snapshot."""
+        if parsed.kind != "set":
+            return
+        match parsed.entry.id:
+            case "horizontal.scale" | "horizontal.record":
+                self._check_timebase(parsed, None)
+            case "acquire.numavg":
+                check_averages(self, parsed.args["count"])
+            case "channel.gain" | "channel.scale":
+                name = "gain" if parsed.entry.id == "channel.gain" else "volts_per_div"
+                if parsed.args[name] <= 0:
+                    raise ToolError(f"{name} must be positive", unit=self.unit.name)
+
+    def _check_timebase(self, parsed: ParsedCommand, row: ScopeModelRow | None) -> None:
+        if parsed.entry.id == "horizontal.scale":
+            check_models(self, row, seconds_per_div=parsed.args["seconds_per_div"])
+        else:
+            check_models(self, row, record_length=int(parsed.args["points"]))
+
+    def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Direct gain and offset writes need the same live checks as the setters."""
+        super().check_limits(ctx, parsed)
+        if parsed.entry.id == "channel.gain":
+            self.require_probe_ratio(ctx, f"CH{parsed.args['x']}")
+        elif parsed.entry.id == "channel.offset":
+            self._check_live_offset(ctx, f"CH{parsed.args['x']}", parsed.args["volts"])
+
+    def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
+        """The one setting a direct set names, through its own query, if that may be sent:
+        ``{query: reply}``, or ``{}``."""
+        if parsed.kind == "set" and parsed.entry.id in (
+            "horizontal.scale",
+            "horizontal.record",
+        ):
+            self._check_timebase(parsed, self._row(ctx))
+        query = parsed.entry.query
+        if (
+            query is None
+            or query.reply is not ReplyKind.LINE
+            or (query.verified_on_bench is None and not query.manual_by_profile)
+        ):
+            return {}
+        infixes = {
+            name: parsed.args[name]
+            for name in WIRE_INFIX.findall(query.wire)
+            if name in parsed.args
+        }
+        text = render(query, infixes)
+        return {text: ctx.query(parsed.entry.id, infixes or None).strip(_REPLY_SPACE)}

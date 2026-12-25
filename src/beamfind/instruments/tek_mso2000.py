@@ -79,7 +79,7 @@ from typing import Any, ClassVar, Literal, NoReturn
 import numpy as np
 
 from beamfind.catalog.model import WIRE_INFIX, Form
-from beamfind.catalog.scpi import ParsedCommand, render
+from beamfind.catalog.scpi import ParsedCommand
 from beamfind.instruments._tek_scope import (
     _ACQ_MODES,
     _PREAMBLE_NUMBERS,
@@ -106,7 +106,7 @@ from beamfind.instruments._tek_scope import (
 )
 from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.numbers import parse_nr3
-from beamfind.scope.configure import check_averages, check_models
+from beamfind.scope.configure import check_models
 from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeModelRow,
@@ -136,7 +136,6 @@ from beamfind.sim.tek_mso2000 import simulator as _simulator
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
-    ReplyKind,
     TransportError,
 )
 from beamfind.transports.open import Usbtmc
@@ -1626,34 +1625,6 @@ class TekMSO2000Family(TekScope):
                     f"{model} has no verified digital inputs", unit=self.unit.name
                 )
 
-    def check_parsed(self, parsed: ParsedCommand) -> None:
-        """Reject impossible direct settings before a reconnect or a snapshot."""
-        if parsed.kind != "set":
-            return
-        match parsed.entry.id:
-            case "horizontal.scale" | "horizontal.record":
-                self._check_timebase(parsed, None)
-            case "acquire.numavg":
-                check_averages(self, parsed.args["count"])
-            case "channel.gain" | "channel.scale":
-                name = "gain" if parsed.entry.id == "channel.gain" else "volts_per_div"
-                if parsed.args[name] <= 0:
-                    raise ToolError(f"{name} must be positive", unit=self.unit.name)
-
-    def _check_timebase(self, parsed: ParsedCommand, row: ScopeModelRow | None) -> None:
-        if parsed.entry.id == "horizontal.scale":
-            check_models(self, row, seconds_per_div=parsed.args["seconds_per_div"])
-        else:
-            check_models(self, row, record_length=int(parsed.args["points"]))
-
-    def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """Direct gain and offset writes need the same live checks as the setters."""
-        super().check_limits(ctx, parsed)
-        if parsed.entry.id == "channel.gain":
-            self.require_probe_ratio(ctx, f"CH{parsed.args['x']}")
-        elif parsed.entry.id == "channel.offset":
-            self._check_live_offset(ctx, f"CH{parsed.args['x']}", parsed.args["volts"])
-
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """Refuse a direct query naming a channel this model lacks, before it is
         sent."""
@@ -1696,34 +1667,14 @@ class TekMSO2000Family(TekScope):
             )
 
     def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
-        """The one setting a direct set names, through its own query, if the bench
-        has verified it: ``{query: reply}``. ``{}`` (nothing sent) for an entry
-        with no line query, or one not verified. A set naming a channel this model
-        lacks is refused first, nothing sent, so the set isn't sent either."""
+        """A set naming a channel this model lacks is refused first, nothing sent, so the
+        set isn't sent either."""
         self._direct_channels(ctx, parsed)
-        if parsed.kind == "set" and parsed.entry.id in (
-            "horizontal.scale",
-            "horizontal.record",
-        ):
-            self._check_timebase(parsed, self._row(ctx))
         # A DPO has no readable logic settings, even on a valid CH input.
         # Leave the snapshot empty. check_wire refuses the command itself.
         if parsed.entry.id.startswith("logic.") and not self._row(ctx).digital_channels:
             return {}
-        query = parsed.entry.query
-        if (
-            query is None
-            or query.reply is not ReplyKind.LINE
-            or query.verified_on_bench is None
-        ):
-            return {}
-        infixes = {
-            name: parsed.args[name]
-            for name in WIRE_INFIX.findall(query.wire)
-            if name in parsed.args
-        }
-        text = render(query, infixes)
-        return {text: ctx.query(parsed.entry.id, infixes or None).strip(_REPLY_SPACE)}
+        return super().direct_snapshot(ctx, parsed)
 
     # Outputs
 

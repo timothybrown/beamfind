@@ -109,14 +109,17 @@ from beamfind.scope.types import (
     ChannelChange,
     ChannelSettings,
     DigitalSettings,
+    HeldTrigger,
     Line,
     LineSettings,
     LogicChange,
     LogicSettings,
+    PlacedTimebase,
     RawWaveform,
     SampleMeaning,
     ScreenImage,
     Source,
+    TerminatedChannel,
     Timebase,
     TimebaseChange,
     TriggerChange,
@@ -260,6 +263,7 @@ class ScopeModelRow(ModelRow):
 _CHOICES: dict[str, tuple[str, ...]] = {
     "header_mode": ("off_command", "none"),
     "probe_convention": ("gain", "attenuation"),
+    "trigger_place": ("delay", "percent"),
 }
 
 
@@ -280,6 +284,10 @@ class ScopeCapabilities:
       ``"full"``.
     - ``record_divisions``: how many horizontal divisions a record covers. Every wait
       for a recording goes by it.
+    - ``trigger_place``: how a program says where the trigger lies in the record: with
+      the ``"delay"`` from it to the record's centre in seconds, or as a ``"percent"`` of
+      the record.
+    - ``holdoff_s``: the least and the most holdoff in seconds.
     """
 
     header_mode: Literal["off_command", "none"]
@@ -289,6 +297,8 @@ class ScopeCapabilities:
     average_counts: tuple[int, ...]
     bw_limits: tuple[str, ...]
     record_divisions: int
+    trigger_place: Literal["delay", "percent"] = "delay"
+    holdoff_s: tuple[float, float] = (20e-9, 8.0)
 
     def __post_init__(self) -> None:
         for name, choices in _CHOICES.items():
@@ -1236,12 +1246,12 @@ class ScopeStatus(ToolResult):
     notices: list[str]
     running: bool | None
     trigger_state: TriggerState
-    channels: dict[str, ChannelSettings]
+    channels: dict[str, ChannelSettings | TerminatedChannel]
     digital: DigitalSettings | None = Field(
         None, exclude_if=lambda value: value is None
     )
-    timebase: Timebase
-    trigger: TriggerSettings | LogicSettings
+    timebase: Timebase | PlacedTimebase
+    trigger: TriggerSettings | HeldTrigger | LogicSettings
     acquisition: AcquisitionSettings
     last_capture_id: str | None
     saved_setup_id: str | None

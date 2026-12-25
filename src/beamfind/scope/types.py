@@ -17,8 +17,9 @@ import math
 from collections.abc import Iterator, Mapping
 from dataclasses import InitVar, dataclass, fields
 from fractions import Fraction
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
+from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
 Channel = Literal["CH1", "CH2", "CH3", "CH4"]
@@ -46,8 +47,11 @@ AcquisitionMode = Literal["sample", "average"]
 
 # What the class makes of a trigger state reply: on the Tek, ARMED (filling
 # pre-trigger data), READY, TRIGGER, AUTO and SAVE (not acquiring) (Prog 2-347);
-# "unknown" for a reply in none of the family's known forms.
-TriggerState = Literal["armed", "ready", "triggered", "auto", "saved", "unknown"]
+# "unknown" for a reply in none of the family's known forms. In InstaVu and FastFrame a
+# TDS says that in place of its trigger's state (TDS PM p. 2-342).
+TriggerState = Literal[
+    "armed", "ready", "triggered", "auto", "saved", "instavu", "fastframe", "unknown"
+]
 TRIGGER_STATES: tuple[str, ...] = get_args(TriggerState)
 
 AUTO = "auto"
@@ -125,6 +129,7 @@ _CHANNEL = {
     "probe_ratio": "positive",
     "probe_type": "word",
     "bandwidth_limit": "word_or_frequency",
+    "input_ohms": "positive",
 }
 
 
@@ -249,6 +254,15 @@ class ChannelSettings:
 
 
 @dataclass(frozen=True)
+class TerminatedChannel(ChannelSettings):
+    """A channel of a scope whose input can be 50 ohms, and which has no name for a
+    probe."""
+
+    input_ohms: float | None = None
+    probe_type: Annotated[str | None, Field(exclude=True)] = None
+
+
+@dataclass(frozen=True)
 class ChannelChange:
     """A change to a channel: the fields of ``ChannelSettings``, each None to leave
     it as it is."""
@@ -293,6 +307,7 @@ _TIMEBASE = {
     "delay_on": "flag",
     "record_length_nominal": "points_or_auto",
     "record_length_actual": "points",
+    "trigger_percent": "number",
 }
 
 
@@ -318,6 +333,16 @@ class Timebase:
     @property
     def reported_scale(self) -> Bounds | None:
         return self._scale_bounds
+
+
+@dataclass(frozen=True)
+class PlacedTimebase(Timebase):
+    """The timebase of a scope without a delay, which gives the trigger's place in the
+    record instead: 0 percent is its first point."""
+
+    trigger_percent: float | None = None
+    delay_s: Annotated[float | None, Field(exclude=True)] = None
+    delay_on: Annotated[bool | None, Field(exclude=True)] = None
 
 
 @dataclass(frozen=True)
@@ -350,6 +375,7 @@ class TimebaseChange:
     delay_s: float | None = None
     delay_on: bool | None = None
     record_length_nominal: int | Literal["auto"] | None = None
+    trigger_percent: float | None = None
 
     def __post_init__(self) -> None:
         _check(self, _TIMEBASE)
@@ -362,6 +388,7 @@ _TRIGGER = {
     "slope": "word",
     "level_v": "number",
     "holdoff_s": "duration",
+    "holdoff_by": "word",
     "expected_source": "word",
     "pattern": "word",
     "when": "word",
@@ -392,6 +419,14 @@ class TriggerSettings:
     @property
     def reported_level(self) -> Bounds | None:
         return self._level_bounds
+
+
+@dataclass(frozen=True)
+class HeldTrigger(TriggerSettings):
+    """The trigger of a scope that can choose its holdoff by itself: ``holdoff_by`` is
+    "time" or "default", and ``holdoff_s`` counts only by time."""
+
+    holdoff_by: str | None = None
 
 
 @dataclass(frozen=True)
