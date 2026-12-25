@@ -968,10 +968,25 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         **how: Any,
     ) -> Any:
         """Run a tool's sequence, a writing one unless ``how`` says, and raise the
-        failure if it returned one."""
+        failure if it returned one. One that raises gives the panel back as well."""
         unit = self.unit.name
+
+        def framed(ctx: SequenceContext) -> Any:
+            try:
+                return sequence(ctx)
+            except BaseException as error:
+                ctx.skip_error_collection()  # the worker's query would take the panel
+                link = ctx.transport
+                if ctx.unit.remote != "local" and link and not link.poisoned:
+                    try:
+                        with ctx.cleanup(), ctx.framing():
+                            self._give_back(ctx)
+                    except Exception as failure:  # noqa: BLE001 - a note on the error
+                        error.add_note(f"{self._in_remote()} {failure}")
+                raise
+
         result = await call.app.workers[unit].submit(
-            sequence,
+            framed,
             label=f"{unit}_{name}",
             authority=call.authority,
             deadline_s=READ_S,
