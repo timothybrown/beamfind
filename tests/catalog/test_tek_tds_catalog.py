@@ -20,6 +20,7 @@ CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 OPEN = {
     "ACQuire:MODe",
     "ACQuire:NUMAVg",
+    "ACQuire:NUMEnv",
     "ACQuire:REPEt",
     "DISplay:MODe",
     "HORizontal:EXTDACQ",
@@ -31,6 +32,7 @@ OPEN = {
     "TRIGger:MAIn:EDGE:COUPling",
     "TRIGger:MAIn:EDGE:SLOpe",
     "TRIGger:MAIn:EDGE:SOUrce",
+    "TRIGger:MAIn:HOLDOff:BY",
     "TRIGger:MAIn:HOLDOff:TIMe",
     "TRIGger:MAIn:LEVel",
     "TRIGger:MAIn:MODe",
@@ -55,6 +57,7 @@ REFUSED = {
     'PASSWord "abc"': "password",
     "*WAI": "no trigger",
     "*OPC": "no trigger",
+    "*TST?": "GPIB port",
     "SAVe:SETUp 1": "writes over",
     "FILESystem:DELEte": "disks",
     "RS232:BAUd 9600": "link",
@@ -68,6 +71,7 @@ INTERNAL = {
     "WAVFrm?": "scope_capture",
     "SET?": "scope_setup_snapshot",
     "HARDCopy STARt": "scope_screenshot",
+    "HARDCopy:FORMat EPSCOLImg": "scope_screenshot",
     "ALLEv?": "worker",
 }
 

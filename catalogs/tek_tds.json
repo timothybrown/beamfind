@@ -17,7 +17,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "*IDN?"
@@ -37,7 +37,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "*OPT?"
@@ -57,7 +57,7 @@
         "effect": "CONFIGURE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
           "tds700c": [
@@ -78,7 +78,7 @@
         "effect": "CONFIGURE",
         "reply": "line",
         "max_bytes": 65536,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
           "tds700c": [
@@ -118,7 +118,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
           "tds700c": [
@@ -139,7 +139,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
           "tds700c": [
@@ -174,7 +174,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
           "tds700c": [
@@ -227,14 +227,14 @@
             "max_len": 100
           }
         ],
-        "refused": "never sent because it takes the scope's password. Write the text at a program of your own"
+        "refused": "never sent because it takes the scope's password. Write the text with a program of your own"
       },
       "query": {
         "wire": "*PUD?",
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 512,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "*PUD?"
@@ -274,7 +274,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
           "tds700c": [
@@ -315,7 +315,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
           "tds700c": [
@@ -358,7 +358,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "ACQuire:MODe?"
@@ -395,10 +395,47 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "ACQuire:NUMAVg?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.numenv",
+      "header": "ACQuire:NUMEnv",
+      "page": "2-52",
+      "group": "Acquisition",
+      "description": "How many acquisitions make an envelope, from 1 to 2,000. 0 goes on for ever, or to 2,001 in a Single.",
+      "pattern": "ACQuire:NUMEnv",
+      "set": {
+        "wire": "ACQuire:NUMEnv",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "count",
+            "type": "int",
+            "min": 0,
+            "max": 2000
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:NUMEnv"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:NUMEnv?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:NUMEnv?"
           ]
         }
       }
@@ -415,7 +452,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
           "tds700c": [
@@ -455,7 +492,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "ACQuire:REPEt?"
@@ -468,7 +505,7 @@
       "header": "DISplay:MODe",
       "page": "2-129",
       "group": "Display",
-      "description": "Whether InstaVu is on. While it is, the scope ignores a Single and its records have 500 points.",
+      "description": "Whether InstaVu is on. While it is, the scope ignores a Single, its records have 500 points, and zoom, math, the limit test and FastFrame are off.",
       "pattern": "DISplay:MODe",
       "set": {
         "wire": "DISplay:MODe",
@@ -494,7 +531,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "DISplay:MODe?"
@@ -514,7 +551,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
           "tds700c": [
@@ -580,7 +617,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "TRIGger:MAIn:TYPe?"
@@ -619,7 +656,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "TRIGger:MAIn:MODe?"
@@ -662,7 +699,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "TRIGger:MAIn:EDGE:SOUrce?"
@@ -701,7 +738,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "TRIGger:MAIn:EDGE:SLOpe?"
@@ -743,7 +780,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "TRIGger:MAIn:EDGE:COUPling?"
@@ -780,10 +817,49 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "TRIGger:MAIn:LEVel?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.holdoff_by",
+      "header": "TRIGger:MAIn:HOLDOff:BY",
+      "page": "2-286",
+      "group": "Trigger",
+      "description": "Whether the holdoff is the scope's own default, about five divisions, or the time that's set.",
+      "pattern": "TRIGger:MAIn:HOLDOff:BY",
+      "set": {
+        "wire": "TRIGger:MAIn:HOLDOff:BY",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "by",
+            "type": "enum",
+            "values": [
+              "DEFAult",
+              "TIMe"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:HOLDOff:BY"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:HOLDOff:BY?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:HOLDOff:BY?"
           ]
         }
       }
@@ -793,7 +869,7 @@
       "header": "TRIGger:MAIn:HOLDOff:TIMe",
       "page": "2-287",
       "group": "Trigger",
-      "description": "How long the scope ignores triggers after one, from 250 ns to 12 s.",
+      "description": "How long the scope ignores triggers after one, from 250 ns to 12 s. It counts only while TRIGger:MAIn:HOLDOff:BY is TIMe.",
       "pattern": "TRIGger:MAIn:HOLDOff:TIMe",
       "set": {
         "wire": "TRIGger:MAIn:HOLDOff:TIMe",
@@ -819,7 +895,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "TRIGger:MAIn:HOLDOff:TIMe?"
@@ -867,7 +943,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "SELect:CH1?",
@@ -916,7 +992,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "CH1:SCAle?",
@@ -965,7 +1041,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "CH1:OFFSet?",
@@ -1015,7 +1091,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "CH1:POSition?",
@@ -1067,7 +1143,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "CH1:COUPling?",
@@ -1111,7 +1187,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "CH1:IMPedance?",
@@ -1140,7 +1216,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "CH1:PROBE?",
@@ -1192,7 +1268,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "CH1:BANdwidth?",
@@ -1232,7 +1308,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "HORizontal:MAIn:SCAle?"
@@ -1270,7 +1346,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "HORizontal:MODe?"
@@ -1318,7 +1394,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "HORizontal:RECORDLength?"
@@ -1355,7 +1431,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "HORizontal:TRIGger:POSition?"
@@ -1393,7 +1469,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "HORizontal:FASTframe:STATE?"
@@ -1431,7 +1507,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "manual_by_profile": {
           "tds700c": [
             "HORizontal:EXTDACQ?"
@@ -1473,7 +1549,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
           "tds700c": [
@@ -1513,7 +1589,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
           "tds700c": [
@@ -1554,7 +1630,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
           "tds700c": [
@@ -1593,7 +1669,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
           "tds700c": [
@@ -1632,7 +1708,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
           "tds700c": [
@@ -1698,7 +1774,25 @@
             "name": "format",
             "type": "enum",
             "values": [
-              "BMPCOLOR"
+              "BMP",
+              "BMPCOLOR",
+              "DESKJET",
+              "DESKJETC",
+              "DPU411",
+              "DPU412",
+              "EPSCOLImg",
+              "EPSColor",
+              "EPSImage",
+              "EPSMono",
+              "EPSOn",
+              "HPGl",
+              "INTERLeaf",
+              "LASERJet",
+              "PCX",
+              "PCXCOLOR",
+              "RLE",
+              "THInkjet",
+              "TIFf"
             ]
           }
         ],
@@ -1714,7 +1808,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
           "tds700c": [
@@ -1755,7 +1849,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
           "tds700c": [
@@ -1796,7 +1890,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
           "tds700c": [
@@ -1839,7 +1933,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 5.0,
+        "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
           "tds700c": [
@@ -1948,7 +2042,7 @@
       "group": "Miscellaneous",
       "description": "Asks for the self-test's result.",
       "pattern": "*TST",
-      "refused": "never sent because Beamfind runs no self-test"
+      "refused": "never sent because it only tests the GPIB port and always answers 0"
     },
     {
       "refused": "never sent because a new name for commands could hide what a message does",
@@ -1998,7 +2092,7 @@
       ]
     },
     {
-      "refused": "never sent because it changes the files on the scope's disks. Do it at the scope",
+      "refused": "never sent because Beamfind leaves the scope's disks to the user. Look at them and change them at the scope",
       "commands": [
         "FILESystem:COPy",
         "FILESystem:CWD",
@@ -2040,7 +2134,7 @@
       ]
     },
     {
-      "refused": "never sent because it stops the scope from answering until something has finished, and with no trigger that's never",
+      "refused": "never sent because it waits for something to finish, and with no trigger that's never",
       "commands": [
         "*WAI",
         "*OPC"
@@ -2081,7 +2175,7 @@
       ]
     },
     {
-      "refused": "never sent because it writes a waveform into the scope, or changes how one is read. Use <unit>_capture",
+      "refused": "never sent because it writes a waveform into the scope, or reads one without checking first that it's new and whole. Use <unit>_capture",
       "commands": [
         "CURVe",
         "WFMPre?",

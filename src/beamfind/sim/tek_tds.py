@@ -32,13 +32,16 @@ CODES = 25  # a division
 POINTS = 50  # a division, whatever the record's length
 LENGTHS = (500, 1000, 2500, 5000, 15000, 50000, 75000, 100000, 130000, 250000, 500000)
 MOST = {"SAMPLE": 250_000}  # the record it can have, else 50,000 (500,000 isn't taken)
-SCALES = tuple(
-    m * 10.0**p for p in range(-10, 2) for m in (1, 2, 5) if m * 10.0**p <= 10
+# 1-2-5, but for 12.5 and 25 ns.
+SCALES = (200e-12, 500e-12, 1e-9, 2e-9, 5e-9, 12.5e-9, 25e-9, 50e-9) + tuple(
+    m * 10.0**p for p in range(-7, 2) for m in (1, 2, 5) if m * 10.0**p <= 10
 )
 # From here on, with 1, 2, 3 and 4 channels shown, one acquisition fills a record.
 REAL_TIME_FROM = (12.5e-9, 25e-9, 50e-9, 50e-9)
 
 REPLY_S = 0.01
+RUN_S = (0.0, 0.25)  # what passes between a RUN and the next command of its message
+SELECT_S = 5.3  # the most that a reply took after a channel was turned on or off
 SETUP_S = 2.2
 PICTURE_S = 6.2
 BYTES_PER_S = 300e3
@@ -53,6 +56,7 @@ EVENTS = {
     220: "Parameter error",
     222: "Data out of range",
     224: "Illegal parameter value",
+    401: "Power on",
     410: "Query INTERRUPTED",
     420: "Query UNTERMINATED",
     531: "Curve data too long, Curve truncated",
@@ -69,13 +73,14 @@ class Answers:
       they are now, though its samples don't change.
     - ``late_channel``: a channel turned on after the record gives an ``older`` record of
       its own, or ``nothing``, as one that's off.
-    - ``cut_counts``: a STOP while the record fills after its trigger leaves a count of 1.
+    - ``cut_counts``: a STOP while the record fills after its trigger leaves a count of 1,
+      as a whole record would.
     - ``setting_restarts``: a setting changed while it acquires starts it over.
     """
 
     scale_follows: bool = True
     late_channel: Literal["older", "nothing"] = "older"
-    cut_counts: bool = False
+    cut_counts: bool = True
     setting_restarts: bool = False
 
 
@@ -148,6 +153,7 @@ SETTINGS: dict[str, Setting] = {
             "SAMPLE",
             ("SAMple", "AVErage", "HIRes", "PEAKdetect", "ENVelope"),
         ),
+        Setting("ACQuire:NUMEnv", 10, low=0, high=2000, whole=True),
         Setting("ACQuire:NUMAVg", 16, low=2, high=10000, whole=True),
         Setting("ACQuire:REPEt", "ON", SWITCH),
         Setting("HEADer", "OFF", SWITCH),
@@ -157,7 +163,19 @@ SETTINGS: dict[str, Setting] = {
         Setting(
             "HARDCopy:FORMat",
             "EPSCOLIMG",
-            ("BMP", "BMPCOLOR", "EPSCOLImg", "PCX", "TIFf"),
+            (
+                *("BMP", "BMPCOLOR", "DESKJET", "DESKJETC", "DPU411", "DPU412"),
+                *("EPSCOLImg", "EPSColor", "EPSImage", "EPSMono", "EPSOn", "HPGl"),
+                *(
+                    "INTERLeaf",
+                    "LASERJet",
+                    "PCX",
+                    "PCXCOLOR",
+                    "RLE",
+                    "THInkjet",
+                    "TIFf",
+                ),
+            ),
         ),
         Setting("HARDCopy:PORT", "RS232", ("GPIb", "RS232", "CENtronics", "FILE")),
         Setting("HARDCopy:LAYout", "LANDSCAPE", ("LANdscape", "PORTRait")),
@@ -184,6 +202,7 @@ SETTINGS: dict[str, Setting] = {
         Setting("TRIGger:MAIn:TYPe", "EDGE", ("EDGE", "LOGIc", "PULse")),
         Setting("TRIGger:MAIn:LEVel", 0.0, low=-1000, high=1000),
         Setting("TRIGger:MAIn:HOLDOff:TIMe", 250e-9, low=250e-9, high=12),
+        Setting("TRIGger:MAIn:HOLDOff:BY", "DEFAULT", ("DEFAult", "TIMe")),
         Setting("TRIGger:MAIn:EDGE:SOUrce", "CH1", (*CHANNELS, "AUXiliary", "LINE")),
         Setting(
             "TRIGger:MAIn:EDGE:COUPling",
@@ -206,6 +225,7 @@ ACTIONS = {
     "ALLEv": "_allev",
     "UNLock": "_unlock",
     "ACQuire:STATE": "_state",
+    "APPMenu:TITLe": "_title",
     "ACQuire:NUMACq": "_numacq",
     "TRIGger": "_force",
     "TRIGger:STATE": "_trigger_state",
@@ -264,7 +284,6 @@ class _Run:
     single: bool
     phase: str  # ARMED, READY, TRIGGER or SAVE
     until: float  # when the phase ends, or inf
-    old_word: str
     done: int = 0
     triggered_at: float = 0.0
     forced: bool = False
@@ -291,19 +310,30 @@ class SimTekTDS:
         self.records: list[Record] = []
         self.shown: dict[str, Record] = {}  # what CURVe? gives for each channel
         self.received: list[str] = []
+        # What has happened, and what ALLEv? gives since the last *ESR?.
         self.events: list[int] = []
+        self.told: list[int] = []
+        self.title = '"Application\nMenu"'
+        self.run_s = RUN_S
+        self.select_s = SELECT_S
         self.off = False
         self.reply_s = REPLY_S
         self._clock = clock
+        self._time = clock()  # the scope's own, which a RUN can put ahead
+        self._runs = 0
+        self._slow_until = 0.0
         self._lock = threading.RLock()
         self._count = 0
         self._late: list[tuple[float, int]] = []  # counts still to come
-        self._word = "SAVE"
         self._run: _Run | None = None
         self._message = b""
         self._reply: bytes | None = None
         self._ready_at = 0.0
-        self._start(old="SAVE")
+        self._start()
+
+    def _now(self) -> float:
+        self._time = max(self._time, self._clock())
+        return self._time
 
     # The panel
 
@@ -372,34 +402,36 @@ class SimTekTDS:
             assert isinstance(number, int)
             return number
         if mode == "ENVELOPE":
-            return 10
+            number = self.settings["ACQuire:NUMEnv"]
+            assert isinstance(number, int)
+            return number or 2001
         if self.settings["HORizontal:FASTframe:STATE"] == "ON":
             return 5
         assert isinstance(scale, float)
         limit = REAL_TIME_FROM[max(len(self._shown), 1) - 1]
-        if self.settings["ACQuire:REPEt"] == "OFF" or scale > limit * 0.999:
+        if self.settings["ACQuire:REPEt"] == "OFF" or scale >= limit:
             return 1
         return math.ceil(8 * limit / scale)
 
-    def _start(self, old: str | None = None) -> None:
-        now = self._clock()
+    def _start(self) -> None:
+        now = self._now()
         before, _ = self._spans()
         single = self.settings["ACQuire:STOPAfter"] == "SEQUENCE"
-        self._run = _Run(now, single, "ARMED", now + before, old or self._word)
+        self._run = _Run(now, single, "ARMED", now + before)
         self._count, self._late = 0, []
 
     def _stop(self) -> None:
         run = self._run
         if run is None:
             return
-        now = self._clock()
+        now = self._now()
         if run.phase == "TRIGGER" and self.answers.cut_counts:
             self._count += 1
             self._keep(run, whole=False)
         elif run.done and run.single:  # an Average or the like, cut short
             self._keep(run, whole=False)
         self._late = [(min(at, now), n) for at, n in self._late]
-        self._run, self._word = None, "SAVE"
+        self._run = None
 
     def _edge_after(self, at: float) -> float:
         """When the trigger's source next crosses the level, or inf."""
@@ -418,7 +450,7 @@ class SimTekTDS:
 
     def _advance(self) -> None:
         """Let everything happen that is due by now."""
-        now = self._clock()
+        now = self._now()
         while (run := self._run) is not None:
             if run.phase == "READY":
                 edge = self._edge_after(run.until)
@@ -437,7 +469,7 @@ class SimTekTDS:
             elif run.phase == "TRIGGER":
                 self._acquired(run)
             elif run.phase == "SAVE":
-                self._run, self._word = None, "SAVE"
+                self._run = None
         due = [(at, n) for at, n in self._late if at <= now]
         if due:
             self._count = due[-1][1]
@@ -537,9 +569,8 @@ class SimTekTDS:
                 replies.append(reply)
         if replies:
             self._reply = b";".join(replies) + b"\n"
-            self._ready_at = (
-                self._clock() + self._takes + len(self._reply) / BYTES_PER_S
-            )
+            ready = self._now() + self._takes + len(self._reply) / BYTES_PER_S
+            self._ready_at = max(ready, self._slow_until)
 
     def _unit(self, words: list[str], value: str, *, query: bool) -> bytes | None:
         for pattern, nodes in _NODES.items():
@@ -568,7 +599,6 @@ class SimTekTDS:
         if name == "HORizontal:MAIn:SCAle":
             assert isinstance(value, float)
             value = min(SCALES, key=lambda s: abs(math.log(s / value)))
-            value = 12.5e-9 if math.isclose(value, 10e-9) else value
         elif name in ("HORizontal:RECORDLength", "ACQuire:MODe"):
             mode = value if name.startswith("ACQ") else self.settings["ACQuire:MODe"]
             most = MOST.get(str(mode), 50_000)
@@ -584,6 +614,20 @@ class SimTekTDS:
             assert isinstance(scale, float) and isinstance(value, float)
             most = 1 if scale < 0.1 else 10 if scale < 1 else 100
             value = min(max(value, -most), most)
+        elif name.endswith("POSition") and name[:2] == "CH":
+            assert isinstance(value, float)
+            value = round(value * 50) / 50
+        elif (
+            name.endswith("SCAle")
+            and name[:3] == self.settings["TRIGger:MAIn:EDGE:SOUrce"]
+        ):
+            # The level goes a little way with its channel's scale.
+            level = self.settings["TRIGger:MAIn:LEVel"]
+            assert isinstance(level, int | float) and isinstance(value, float)
+            if level and value != self.settings[name]:
+                self.settings["TRIGger:MAIn:LEVel"] = round(level * 0.96, 6)
+        elif name.startswith("SELect"):
+            self._slow_until = self._now() + self.select_s
         self.settings[name] = value
         if self._run is None:
             if name[:2] == "CH" and name.endswith(("POSition", "OFFSet")):
@@ -610,13 +654,24 @@ class SimTekTDS:
         return "#10"
 
     def _esr(self, *_: object) -> str:
-        return "32" if any(code < 200 for code in self.events) else "0"
+        """The kinds of event since the last time, which ALLEv? then gives."""
+        self.told, self.events = self.events, []
+        kinds = {32 if n < 200 else 16 if n < 300 or n > 500 else 4 for n in self.told}
+        return str(sum(kinds))
 
     def _allev(self, *_: object) -> str:
-        events, self.events = self.events, []
-        if not events:
-            return '0,"No events to report - queue empty"'
-        return ",".join(f'{code},"{EVENTS[code]}; "' for code in events)
+        told, self.told = self.told, []
+        if told:
+            return ",".join(f'{code},"{EVENTS[code]}; "' for code in told)
+        if self.events:
+            return '1,"No events to report - new events pending *ESR?"'
+        return '0,"No events to report - queue empty"'
+
+    def _title(self, _name: str, value: str, query: bool) -> str | None:
+        if query:
+            return self.title
+        self.title = value
+        return None
 
     def _busy(self, *_: object) -> str:
         return "1" if self._run is not None and self._run.single else "0"
@@ -630,6 +685,8 @@ class SimTekTDS:
         word = value.upper()
         if word in ("RUN", "ON") or word.isdigit() and int(word):
             self._start()
+            self._time += self.run_s[self._runs % len(self.run_s)]
+            self._runs += 1
             self._advance()
         elif word in ("STOP", "OFF", "0"):
             self._stop()
@@ -646,11 +703,10 @@ class SimTekTDS:
             return "INSTAVU"
         if run is None:
             return "SAVE"
-        if self._clock() < run.started + OLD_WORD_S and run.old_word == "TRIGGER":
+        if self.settings["HORizontal:FASTframe:STATE"] == "ON":
+            return "FASTFRAME"
+        if self._now() < run.started + OLD_WORD_S:
             return "TRIGGER"
-        self._word = run.phase
-        if run.phase == "READY" and self.settings["TRIGger:MAIn:MODe"] == "AUTO":
-            return "AUTO"
         return run.phase
 
     def _force(self, _name: str, value: str, query: bool) -> None:
@@ -658,7 +714,7 @@ class SimTekTDS:
             raise Refused(224, EVENTS[224])
         if self._run is not None and self._run.phase in ("ARMED", "READY"):
             if self._run.phase == "READY":
-                self._run.until = self._clock()
+                self._run.until = self._now()
             self._run.forced = True
             self._advance()
 
@@ -702,6 +758,7 @@ class SimTekTDS:
         assert isinstance(scale, float) and isinstance(offset, int | float)
         assert isinstance(position, int | float) and isinstance(width, int)
         finer = 256 if width == 2 else 1
+        first, last = self._part(record)
         mode = {"SAMPLE": "Sample", "AVERAGE": "Average", "HIRES": "Hi Res"}.get(
             str(made["ACQuire:MODe"]), str(made["ACQuire:MODe"]).capitalize()
         )
@@ -712,12 +769,12 @@ class SimTekTDS:
         return [
             *fields,
             ("WFID", f'"{about}"'),
-            ("NR_PT", str(record.points)),
+            ("NR_PT", str(last - first + 1)),
             ("PT_FMT", "ENV" if made["ACQuire:MODe"] == "ENVELOPE" else "Y"),
             ("XUNIT", '"s"'),
             ("XINCR", _nr3(record.step_s)),
             ("XZERO", _nr3(record.fine_s)),
-            ("PT_OFF", str(record.before)),
+            ("PT_OFF", str(record.before - (first - 1))),
             ("YUNIT", '"Volts"'),
             ("YMULT", f"{scale / CODES / finer:.10E}"),
             ("YOFF", _nr3(position * CODES * finer)),
@@ -729,14 +786,19 @@ class SimTekTDS:
             raise Refused(224, EVENTS[224])
         return ";".join(value for _, value in self._preamble())
 
+    def _part(self, record: Record) -> tuple[int, int]:
+        """The first and the last point of a transfer, from 1."""
+        first, last = self.settings["DATa:STARt"], self.settings["DATa:STOP"]
+        assert isinstance(first, int) and isinstance(last, int)
+        return first, min(last, record.points)
+
     def _curve(self, _name: str, _value: str, query: bool) -> bytes:
         found = self._source()
         if not query or found is None:
             raise Refused(2241, EVENTS[2241])
         ch, record = found
-        first, last = self.settings["DATa:STARt"], self.settings["DATa:STOP"]
-        assert isinstance(first, int) and isinstance(last, int)
-        if last > record.points:
+        first, last = self._part(record)
+        if self.settings["DATa:STOP"] != last:
             self.events.append(531)
         codes = self.codes(record, ch)[first - 1 : last]
         if self.settings["DATa:WIDth"] == 1:
@@ -782,6 +844,11 @@ class SimTekTDS:
             text = f"{last.upper()} {setting.show(self.settings[name])}"
             path = f":{head.upper()}:" if head else ":"
             parts.append(text if head == group and head else path + text)
+            if name == "ACQuire:STOPAfter":
+                parts.append(f"STATE {'0' if self._run is None else '1'}")
+            if name == "ACQuire:REPEt":
+                parts.append(f":APPMENU:TITLE {self.title}")
+                head = "APPMenu"
             group = head
         return ";".join(parts)
 
