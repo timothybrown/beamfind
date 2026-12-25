@@ -190,6 +190,8 @@ through the tests, limits and pull request.
 
 **Instrument documentation.** The catalogs' facts (command headers, syntax, ranges, page numbers and error codes) come from Keithley's *Series 2200 Programming Technical Reference* (2220S-907-01 Rev B), Tektronix's *MSO2000B and DPO2000B Series Programmer Manual* (077-0738-00), the *AFG2021 Programmer Manual* (077-0587-01), the *DMM4020 Users Manual* (077-0364-02), the *Fluke 45 Users Manual* (PN 855981 Rev 4) and tests on a 2230, MSO2024B, AFG2021 and DMM4020. The repository doesn't copy the manual's prose: the catalog's descriptions, the comments and the test fixtures paraphrase it in the project's own words, citing the page, and `tools/build_index.py` builds the supply, scope and generator indexes from your own manuals. The [meter index](DRIVERS.md#5-write-the-catalog-and-verify-the-queries) was checked by hand. Command syntax and headers, the instrument's error messages and the manual's title appear as they are.
 
+The Rigol catalog's facts come from Rigol's *DP800 Programming Guide* (PGH03109-1110) and *DP800 User's Guide* (UGH04109-1110). No DP800 has been tested. Its index was built from the programming guide's contents and checked against its pages.
+
 The load catalog's facts come from OWON's *OEL15/30/60 Series Programming Manual* (V1.0.2), *OEL15/30/60 Series User Manual* (V1.0.5) and *OEL85 Series User Manual* (V1.1.0), and from tests on an OEL1520. Its index was checked by hand.
 
 **Acknowledgments.** Beamfind is built on the official [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) and [Pydantic](https://docs.pydantic.dev/), managed with [uv](https://docs.astral.sh/uv/), and tested with [pytest](https://pytest.org/) and [Hypothesis](https://hypothesis.readthedocs.io/).

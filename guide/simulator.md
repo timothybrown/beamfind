@@ -63,6 +63,8 @@ claude
 
 **6. Ask Claude:** "Use beamfind-sim to read the supply's status." Claude Code asks its ordinary permission, as for any new tool: allow `supply_status`. It worked if Claude says CH1, CH2 and CH3 are off, each set to 1 V and 0.1 A.
 
+**A simulated Rigol DP832 works the same way.** In step 2, keep the two lines at the top and put the tables of [this example](../deploy/examples/supply-rigol.toml) below them. The simulator follows Rigol's manuals, and nobody has compared it with a real supply. In step 6 its outputs are off, each set to 0 V and 3 A.
+
 **7. Remove it.** Leave Claude Code with `/exit`, and press Ctrl-C in the first terminal. In the second:
 
 ```sh
