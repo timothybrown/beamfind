@@ -70,6 +70,11 @@ class SupplyHooks(ABC):
         can say off while the output still gives power, as during a delay, ask what else
         tells: off means that each of them says off."""
 
+    def why_unknown(self, output: str) -> tuple[str, str] | None:
+        """Why the last read of this output came out unknown, and what a person does then,
+        if the family can tell. No I/O."""
+        return None
+
     @abstractmethod
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
         """Send OFF for all of these outputs, and nothing else."""

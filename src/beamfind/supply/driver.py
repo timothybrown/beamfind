@@ -190,7 +190,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             raise TypeError("models must contain SupplyModelRow entries")
         if inherits(cls, Driver, "check_wire"):
             raise TypeError("implement check_wire, to refuse what a model lacks")
-        optional = ("restarters", "read_trips", "write_trip", "clear_trip")
+        optional = "restarters", "read_trips", "write_trip", "clear_trip", "why_unknown"
         check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, *optional))
         check_kept(
             cls,
@@ -343,7 +343,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     def _in_remote(self) -> str:
         if self.keys_return is not None:
-            return f"{self.unit.name}'s keys may not work now. {self.keys_return}"
+            return f"{self.unit.name}: {self.keys_return}"
         return (
             f"{self.unit.name} may still be in remote. Press {self.local_key} there to"
             " use its keys."
@@ -442,6 +442,16 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if voltages:
             ctx.unit.snapshot = {**ctx.unit.snapshot, "voltage_lines": dict(voltages)}
 
+    def _unsure(self, readings: Mapping[str, OutputState]) -> list[str]:
+        """What the family knows of why these came out unknown."""
+        unknown = (output for output, live in readings.items() if live == "unknown")
+        return [" ".join(why) for why in map(self.why_unknown, unknown) if why]
+
+    def _or_why(self, output: str, live: OutputState, step: str) -> tuple[str, str]:
+        """This way out, or the family's reason and its way, where OFF might not help."""
+        why = self.why_unknown(output) if live == "unknown" else None
+        return (f" {why[0]}", why[1]) if why else ("", step)
+
     def _withdraw(self, ctx: SequenceContext) -> None:
         """Take back what they read, by name, or an off would count if the link goes."""
         self._record(ctx, dict.fromkeys(self.unit.limits, "unknown"))
@@ -530,6 +540,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             and (line := voltage_line(output, found.volts, found.volts_set))
         }
         self._record(ctx, {o: found.output for o, found in outputs.items()}, left)
+        unsure = self._unsure({o: found.output for o, found in outputs.items()})
         frozen = [ctx.frozen_notice] if ctx.frozen_notice else []
         return SupplyStatus(
             model=identity.row.idn_model,
@@ -542,7 +553,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             movers=movers,
             setup=setup,
             errors=errors,
-            notes=[*tripped, *left.values(), *self._doubt()],
+            notes=[*tripped, *left.values(), *unsure, *self._doubt()],
         )
 
     def _found_tripped(
@@ -681,11 +692,13 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             change = (
                 f"Change it with {unit}_set_live, or turn" if live == "on" else "Turn"
             )
+            way = f"{change} it off with {unit}_output_off first."
+            why, way = self._or_why(output, live, way)
             raise ToolError(
                 f"Nothing was changed: {output} reads {live}, and only an output that"
-                " reads off can be set.",
+                f" reads off can be set.{why}",
                 unit=unit,
-                next_step=f"{change} it off with {unit}_output_off first.",
+                next_step=way,
             )
 
     # Turning on
@@ -756,11 +769,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             self._refuse_tripped(output, trips, live)
         if live != "off":
             way = f"{unit}_set_live changes an output that's on."
-            raise ToolError(
-                f"{output} reads {live}, and only an output that reads off is turned on.",
-                unit=unit,
-                next_step=way if live == "on" else f"Use {unit}_output_off first.",
-            )
+            off = f"Use {unit}_output_off first."
+            why, way = self._or_why(output, live, way if live == "on" else off)
+            what = f"{output} reads {live}, and only an output that reads off is turned on."
+            raise ToolError(f"{what}{why}", unit=unit, next_step=way)
         one = self._read_ready(ctx, output)
         if self.no_clear is not None:
             self._refuse_tripped(output, one.trips, live)
@@ -1063,7 +1075,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             measured=measured,
             timer_s=change.plan.timer_s,
             deadline=None if wall is None else _clock_text(wall),
-            notes=[*notes, *wrong],
+            notes=[*notes, *wrong, *self._unsure(readings)],
         )
 
     async def _submit(
@@ -1445,6 +1457,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 ctx.poison(self._odd)
         elif all(live == "off" for live in readings.values()):
             ctx.unit.off_verified = True
+        else:
+            for text in self._unsure(readings):
+                ctx.note(text)
         self._record(ctx, readings, voltages)
         for output, mark in marks.items():
             if readings[output] == "off":
@@ -1513,7 +1528,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             report = self._turn_off(ctx, named)
             if left := [o for o in named if report.outputs[o] != "off"]:
                 read = ", ".join(f"{o} reads {report.outputs[o]}" for o in left)
-                report.notes.append(f"{read} after this turn-off. {self.stop_failed()}")
+                why = self._unsure(
+                    {o: report.outputs[o] for o in left}
+                )  # with a way out
+                way = "" if len(why) == len(left) else f" {self.stop_failed()}"
+                report.notes.append(f"{read} after this turn-off.{way}")
             return report
 
         return await self.own_stop(

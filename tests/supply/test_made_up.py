@@ -132,7 +132,7 @@ async def test_a_supply_turns_on_and_says_what_beamfind_cannot_set(
         lines = [line.format(why=why) for line in lines]
         if family is Unreadable:  # its last look can't ask for more
             monkeypatch.setattr(supply_check, "LOOK", supply_check.LOOK[:3])
-            keys = f"psu's keys may not work now. {family.keys_return}"
+            keys = f"psu: {family.keys_return}"
             assert keys in (await r.stop()).data["notes"]
             notices = (await r.call("psu_status")).data["notices"]
             assert keys not in notices and {*lines} <= {*notices}
