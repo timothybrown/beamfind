@@ -241,7 +241,8 @@ change of settings, the lease's rules, and how a recording's channels are kept. 
 and whether the scope inverted the channel. Nothing there has a default, since a wrong guess gives wrong
 data without an error. `capture_info` and `capture_window` read a recording's scaling under the names `XZERO`,
 `XINCR`, `YMULT`, `YOFF` and `YZERO` in its preamble, and its samples as signed. For a scope that sends
-unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes.
+unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes. A channel that
+wouldn't read back with the numbers it has in the capture isn't kept.
 
 A driver written before there were two types subclasses `CountingScope` now, and needs `record_divisions` in
 its `ScopeCapabilities` and `sample_meaning`.

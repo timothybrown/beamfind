@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 import test_server as srv
 from scope.bench import read, scope_bench  # noqa: F401 - the bench fixture
-from scope.made_up import Clamp, Confirmed, Manual, Plain
+from scope.made_up import Clamp, Confirmed, Manual, Plain, Unsigned
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import tool_effects
@@ -60,6 +60,20 @@ async def test_a_recording_goes_by_what_its_family_says(bench):
         await client.call_tool("scope_configure", slow)
         out = await client.call_tool("scope_capture", {"channels": ["CH1"]})
         assert "61.5 s pre-trigger + 60 s fill" in srv.text(out)
+
+
+@pytest.mark.parametrize("forgets", [None, "samples", "offset", "clipping"])
+async def test_a_recording_is_kept_only_if_it_reads_back_the_same(bench, forgets):
+    """A family that forgets the 128 somewhere has right numbers in the capture's own
+    result and wrong ones in what's kept."""
+    family = type("Forgets", (Unsigned,), {"forgets": forgets, "__module__": __name__})
+    async with bench(family=family) as (client, sim, _, app, _):
+        sim.signals["CH1"] = Signal("sine", 0.5, 3000)
+        out = await client.call_tool("scope_capture", {"channels": ["CH1"]})
+        assert out.is_error is (forgets is not None), srv.text(out)
+        if forgets:
+            assert "wouldn't read back" in srv.text(out)
+        assert len(app.capture_store.list()) == (0 if forgets else 1)
 
 
 @pytest.mark.parametrize("family", [Manual, Confirmed])
