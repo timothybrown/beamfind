@@ -533,7 +533,7 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - Set `from_manual=True` for a model whose commands you could only take from its manual. See
   [below](#a-model-from-its-manual).
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
-  analog channel count, bandwidth and record lengths.
+  analog channel count, bandwidth and record lengths, and a `profile` if the model needs one.
 - Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
   leaves it out of the supported models.
 - Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.

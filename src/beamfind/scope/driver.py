@@ -74,7 +74,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from types import MappingProxyType
-from typing import ClassVar, Literal, Self, get_args
+from typing import Annotated, ClassVar, Literal, Self, get_args
 
 import anyio
 from pydantic import Field, PrivateAttr, field_serializer
@@ -183,13 +183,16 @@ class ScopeModelRow(ModelRow):
     model's analog channels, its bandwidth in Hz, its nominal record lengths in
     points (ascending), its digital channels (0 for none) and its seconds per
     division as (fastest, slowest). The scope's own read-back decides what the
-    table can't, such as which time/div settings a model really takes."""
+    table can't, such as which time/div settings a model really takes. ``profile``
+    is the name under which the catalog cites the model's manual, which a model from
+    its manual needs (``ModelRow.from_manual``)."""
 
     analog_channels: int
     bandwidth_hz: float
     record_lengths: tuple[int, ...]
     digital_channels: int = 0
     seconds_per_div: tuple[float, float]
+    profile: Annotated[str | None, Field(exclude_if=lambda name: name is None)] = None
 
     def __post_init__(self) -> None:
         if not (_whole(self.analog_channels) and self.analog_channels >= 1):
