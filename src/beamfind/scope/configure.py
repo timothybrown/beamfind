@@ -627,6 +627,6 @@ def apply_changes(
             result.notes.append("The scope didn't confirm continuous mode.")
         running = driver.running(ctx)
         result.run = _setting(True, running)
-        if after == "runstop" and running and driver.stopped_single_wall is not None:
-            driver.count_restarted()
+        if after == "runstop" and running:
+            driver.run_confirmed()
     return result

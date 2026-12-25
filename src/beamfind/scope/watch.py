@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from beamfind.scope.capture import ReadyResult, _Plan
-    from beamfind.scope.driver import ScopeDriver
+    from beamfind.scope.counting import CountingScope
     from beamfind.workers import SequenceContext
 
 # The watch's schedule (Task 23): a poll every quarter second, each pair of state
@@ -166,7 +166,7 @@ class ArmView(BaseModel):
         )
 
 
-def start_watch(driver: ScopeDriver, unit: str, arm: PendingArm) -> None:
+def start_watch(driver: CountingScope, unit: str, arm: PendingArm) -> None:
     """Watch ``arm`` from the worker's queue (``schedule_background``, key
     ``arm-watch:<unit>``): every ``WATCH_INTERVAL_S`` the lease check, with no
     I/O, then the state queries (``_poll``). A schedule the worker drops
@@ -190,7 +190,7 @@ def start_watch(driver: ScopeDriver, unit: str, arm: PendingArm) -> None:
     )
 
 
-def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
+def _poll(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> bool:
     """One watch poll; False ends the schedule. An arm already ended sends
     nothing. Then the lease check: an arm whose session no longer holds the
     lease, or whose lease epoch changed, ends here and is cleaned up. Otherwise
@@ -262,7 +262,7 @@ def _running(reply: str) -> bool | None:
     return {"0": False, "1": True}.get(text)
 
 
-def _acquiring(driver: ScopeDriver, ctx: SequenceContext) -> bool:
+def _acquiring(driver: CountingScope, ctx: SequenceContext) -> bool:
     """One ``ACQuire:STATE?``, its header tolerated: a reply in neither form is
     ambiguous I/O (``ctx.poison``), so nothing more is sent before recovery."""
     reply = driver._poll_read(ctx, lambda: ctx.query("acquire.state"), "run state")
@@ -275,7 +275,7 @@ def _acquiring(driver: ScopeDriver, ctx: SequenceContext) -> bool:
     return running
 
 
-def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> None:
+def _lease_end(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> None:
     """The lease-end clean-up, under the ``cleanup`` permit: STOP unless the
     watch saw the Single done and not started again, then the arm's trigger
     mode put back, each sent once with nothing read (Design 5.4's exact

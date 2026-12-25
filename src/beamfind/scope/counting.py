@@ -49,6 +49,7 @@ from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
+    DriverServices,
     Identity,
     ToolError,
     ToolInput,
@@ -86,9 +87,11 @@ from beamfind.scope.driver import (
     STATUS_SEQUENCE_S,
     ScopeDriver,
     ScopeStatus,
+    StatusArgs,
     StopAfter,
     Unsupported,
     _whole,
+    check_record_hooks,
     unchanged,
 )
 from beamfind.scope.setups import (
@@ -104,7 +107,7 @@ from beamfind.scope.types import (
     TriggerChange,
     TriggerState,
 )
-from beamfind.scope.watch import PendingArm, start_watch
+from beamfind.scope.watch import ArmView, PendingArm, start_watch
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.workers import Health, SequenceContext
@@ -199,9 +202,24 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
             _COUNTING_LAYER,
             "the scope class's own policy, which a family doesn't change",
         )
+        check_record_hooks(cls)
         check_hooks(cls, CountingScope, _COUNTING_HOOKS)
 
     # The class's own methods
+
+    def attach(self, services: DriverServices) -> None:
+        """Keep the App's services, and make the unit's setup store (``setups``) from
+        them, with no I/O."""
+        super().attach(services)
+        # Made here, once, before any sequence or tool can ask for it; it writes
+        # nothing until a setup is saved.
+        root = services.state_dir / "scope" / self.unit.name / "setups"
+        self._setups = SetupStore(root, clock=services.wall)
+
+    def _before_call(self, ctx: SequenceContext) -> None:
+        notice = self._take_arm_notice()
+        if notice is not None:
+            ctx.note(notice)
 
     def poll_acquisition_counter(self, ctx: SequenceContext) -> int:
         """``acquisition_counter`` for a wait loop: a reply in none of the known
@@ -230,22 +248,15 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
     ) -> list[str]:
-        """A write sequence's start (``write_sequence``): on a unit taken back (the
-        user's, or treated as such since the lease file was set aside at start-up)
-        a write is refused before any I/O, until the user approves
-        ``bench_reclaim``. A scope has no remote mode to enter and nothing to turn
-        off, so it finds nothing otherwise.
-
-        While an arm is pending (Task 22), a write sequence without an arm permit
-        (``arm_permit``) is refused before any I/O too: every scope tool's but the
-        fetch's, the screenshot's, the exact cancel's and the lease-end
-        clean-up's, and ``command_set``'s, which never has one. A turn-off is
+        """As for every scope. While an arm is pending (Task 22), a write sequence
+        without an arm permit (``arm_permit``) is refused before any I/O too: every
+        scope tool's but the fetch's, the screenshot's, the exact cancel's and the
+        lease-end clean-up's, and ``command_set``'s, which never has one. A turn-off is
         never refused. An arm from an earlier connection (reconnected, or
         quarantined and recovered) never blocks: the first write but a fetch or
         a cancel, which clean it up as the owner asked, ends it unsent and goes
         ahead, its result saying so. An arm whose lease ended still refuses."""
-        if not turning_off and ctx.remote_hold() == "taken_back":
-            raise self._taken_back(ctx)
+        found = super().begin_write(ctx, turning_off=turning_off)
         arm = self._pending_arm
         if (
             not turning_off
@@ -258,7 +269,7 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
             arm = None
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
-        return []
+        return found
 
     def _armed(self, ctx: SequenceContext, arm: PendingArm) -> ToolError:
         """A write's refusal while an arm is pending, sent nothing (the error queue
@@ -448,10 +459,7 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
             self._stopping.wall = self.services.wall()
             self._stopping.at = ctx.clock()
             self._stop_sent = True
-        # A direct command, a tool or a clean-up can change what bench_status
-        # shows. Drop the old readings before the send, even if it later times out.
-        ctx.unit.snapshot = None
-        ctx.unit.snapshot_at = None
+        self._forget_readings(ctx)
 
     def _observe_stop(
         self, ctx: SequenceContext, observation: _StopObservation
@@ -588,6 +596,93 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
         """Send a setup ``learn_check`` passed."""
 
+    # Status and settings
+
+    def _arm_view(self, ctx: SequenceContext) -> ArmView | None:
+        # Shown, never ended here: only a fetch or a cancel puts its trigger
+        # mode back.
+        arm = self._pending_arm
+        if arm is None:
+            return None
+        lost = self._arm_lost(ctx, arm)
+        return ArmView.of(arm, lost and f"{lost}. {MAY_BE_ARMED}")
+
+    async def _saved_setup(self, call: CallContext, notices: list[str]) -> str | None:
+        return await anyio.to_thread.run_sync(
+            self._lease_setup, call, notices, limiter=call.app.disk_read_limiter
+        )
+
+    @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
+    async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
+        """Check the scope's settings and status without changing them.
+        Read the channels, digital lines where fitted, timebase, trigger and
+        acquisition without interrupting a pending arm. The trigger fields
+        source, slope and level_v are omitted unless the trigger type reads
+        as edge. Pattern shows when, state shows
+        the clock, and logic means the active conditions can't be described.
+        A null reading is unavailable or inapplicable. An unread trigger state
+        is "unknown". See notices for what the trigger reply can establish.
+        Includes fixed outputs, the last capture ID and the live lease's
+        automatic pre-change setup ID."""
+        return await super().status(call, args)
+
+    @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
+    async def configure(self, call: CallContext, args: ConfigureIn) -> ConfigureOut:
+        """Change the scope's settings, start recording or stop recording.
+        Set channels, digital lines, timebase, trigger and acquisition, then
+        optionally run continuously (true) or stop (false). An edge source,
+        slope or level selects edge. Mode and holdoff alone keep the type.
+        With a digital source, level_v sets the threshold for all eight lines in
+        its group, D0-D7 or D8-D15.
+        For pattern or state, give type and a pattern of high or low D lines.
+        Lines left out are ignored. Pattern takes when: "true" (the default),
+        {"longer_than_s": 1e-6} or {"shorter_than_s": 1e-6}, from 2 ns to 4 s.
+        "true" triggers as the pattern starts. The others trigger as it
+        ends, if it lasted longer or shorter than the limit, kept to 1 ns.
+        State takes a clock with a separate line and rising or falling edge.
+        Use digital.lines to turn lines on or off and label them, and
+        digital.thresholds for each group (±20 V, ttl = 1.4 V or ecl = -1.3 V).
+        In one call, set a group's threshold there or with level_v, not both.
+        Probe ratio is attenuation (10 for a 10× probe). position_div moves a
+        trace up (to 4 divisions) or down (to -4), so that channels don't
+        overlap. A new recording has less room on that side before it's cut off.
+        The first change in a lease saves the setup. Compare requested with accepted, the read-back or "not read".
+        Run reports acquisition state, stop_after the continuous mode setting.
+        Use <instrument>_status for trigger state and its limitations."""
+        # The exact cancel (Task 22): run false and nothing else, from the
+        # parsed input alone.
+        cancel = (
+            args.run is False
+            and not args.channels
+            and args.digital is None
+            and not any(
+                section.model_dump(exclude_none=True)
+                for section in (args.timebase, args.trigger, args.acquisition)
+            )
+        )
+
+        def change(ctx: SequenceContext) -> ConfigureOut:
+            arm = self._pending_arm if cancel else None
+            if arm is not None and arm.generation != ctx.unit.generation:
+                # An arm from an earlier connection: lost, so the cancel
+                # ends it and sends only the stop it asks for.
+                lost = self.end_arm("reconnected", expected=arm) is arm
+                result = apply_changes(self, ctx, args)
+                if lost:
+                    result.notes.append(
+                        f"The pending arm was ended unsent: {RECONNECTED}."
+                        " Only the stop asked for was sent; the arm's"
+                        " trigger mode wasn't put back."
+                    )
+                return result
+            if arm is None:
+                return apply_changes(self, ctx, args)
+            return self._cancel(ctx, args, arm)
+
+        return await self._configure(
+            call, args, change, arm_permit="cancel" if cancel else None
+        )
+
     def _lease_setup(self, call: CallContext, notices: list[str]) -> str | None:
         """Check the file outside the lease lock. A lease can end during the read."""
         unit = self.unit.name
@@ -678,6 +773,10 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
         can't be read."""
         self.stopped_single_wall = wall
         self._kept_count = 0
+
+    def run_confirmed(self) -> None:
+        if self.stopped_single_wall is not None:
+            self.count_restarted()
 
     def stop_and_check(
         self, ctx: SequenceContext, *, count: int | None = None
@@ -1284,9 +1383,7 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
 # The type's own methods: its policy, which a family doesn't override.
 _COUNTING_LAYER = (
     "poll_acquisition_counter",
-    "begin_write",
     "_armed",
-    "before_write",
     "_observe_stop",
     "_prepare_write",
     "pending_arm",

@@ -1,4 +1,9 @@
-"""The scope equipment class, ``ScopeDriver`` (Design 6).
+"""What every scope is held to and what they share: ``ScopeDriver`` (Design 6).
+
+    ScopeDriver                  status, settings, the screenshot, how a recording's
+                                 channels are kept
+    └─ CountingScope             one whose acquisition counter shows that a record is
+                                 new: capture, arm, fetch and saved setups (``counting``)
 
 Built on Plan 1 Redux's names, as merged: ``beamfind.instruments.base.ModelRow``
 (``idn_maker``, ``idn_model``, ``pid``, ``name_seen``, ``bench_checked``; frozen,
@@ -19,10 +24,12 @@ implements the hooks.
   needs them.
 - **Read-backs never guess.** A hook returns None (or ``"unknown"``) for a reply in
   none of the family's known forms: "not read". Where a wait loop reads the run
-  state, the trigger state or the acquisition counter (``poll_running``,
-  ``poll_trigger_state``, ``poll_acquisition_counter``), such a reply is ambiguous
-  I/O instead: the class poisons the transport, so nothing more is sent before
-  recovery.
+  state or the trigger state (``poll_running``, ``poll_trigger_state``), such a reply
+  is ambiguous I/O instead: the class poisons the transport, so nothing more is sent
+  before recovery.
+- **Recordings.** A type that takes them needs the hooks in ``RECORD_HOOKS`` too, and
+  asks for them with ``check_record_hooks``. A family of ``ScopeDriver`` itself has
+  no capture, and doesn't.
 - **Never clear.** A USBTMC clear sent while the MSO2024B was busy hung its USB link
   until a power cycle (bench), so the class never clears a scope, and
   refuses a family that would poll the status byte (READ_STB is a class control
@@ -50,12 +57,12 @@ implements the hooks.
   ``waveform_read`` ``DATa`` settings, a direct set), before any save. Reads go
   on, with the connection's set-up and the sequence's ``HEADer OFF``, which
   frame them and change nothing of the user's setup. The call's ``arm_permit`` stands on the
-  driver for the sequence's length (``arm_permit``), for ``begin_write`` to read
-  (Task 22); ``command_set`` never passes through it, so it never has one.
-- **The class's own methods** (``attach``, the polls,
-  ``before_write``, the sequence wrapper, status, configure, capture, the arm and
-  fetch, the screenshot and the setup tools) are the class's policy: a family
-  doesn't override them.
+  driver for the sequence's length (``arm_permit``), for the ``begin_write`` of a type
+  that can leave the scope waiting (Task 22); ``command_set`` never passes through it,
+  so it never has one.
+- **The class's own methods** (``attach``, the polls, ``before_write``, the sequence
+  wrapper and the tools) are the class's policy. A type may change them, as
+  ``CountingScope`` does, and a family doesn't.
 """
 
 import dataclasses
@@ -72,6 +79,7 @@ from typing import ClassVar, Literal, Self, get_args
 import anyio
 from pydantic import Field, PrivateAttr, field_serializer
 
+from beamfind.catalog.model import Form
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
@@ -85,10 +93,11 @@ from beamfind.instruments.base import (
     check_hooks,
     check_kept,
     equipment_class,
+    equipment_type,
+    inherits,
     tool,
 )
 from beamfind.numbers import Sentinel
-from beamfind.scope.capture import MAY_BE_ARMED, RECONNECTED
 from beamfind.scope.captures import CaptureStore
 from beamfind.scope.configure import (
     ConfigureIn,
@@ -96,7 +105,6 @@ from beamfind.scope.configure import (
     apply_changes,
     check_request,
 )
-from beamfind.scope.setups import SetupStore
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -138,14 +146,18 @@ StopAfter = Literal["sequence", "runstop"]
 ArmPermit = Literal["cancel", "fetch", "screenshot", "cleanup"]
 ARM_PERMITS: tuple[str, ...] = get_args(ArmPermit)
 # Builder's number: a sequence that reads the setup (SET?: 3.22 s on the bench,
-# its read deadline 15 s) and stores it.
+# its read deadline 15 s) and stores it, as a type may do before the first change.
 SETUP_SEQUENCE_S = 30.0
 # Allow for a full set of channel readings on a four-channel model.
 STATUS_SEQUENCE_S = 30.0
 
 
 class Unsupported(Exception):
-    """A digital hook, on a family with no digital lines."""
+    """A digital hook, on a family with no digital lines, or one of ``RECORD_HOOKS``, on
+    a family that Beamfind takes no recordings of."""
+
+
+NO_RECORDINGS = "Beamfind takes no recordings of this scope"
 
 
 def _real(value: object) -> bool:
@@ -353,11 +365,19 @@ _CLASS_LAYER = (
     "_poll_read",
     "poll_running",
     "poll_trigger_state",
+    "begin_write",
+    "before_write",
+    "stop_and_check",
+    "run_confirmed",
     "arm_permit",
+    "_before_call",
     "sequence_call",
     "in_sequence",
     "snapshot",
+    "_arm_view",
+    "_saved_setup",
     "status",
+    "_configure",
     "configure",
     "screenshot",
     "_channels_check",
@@ -437,7 +457,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         check_kept(
             cls,
-            ScopeDriver,
+            equipment_type(cls),
             _CLASS_LAYER,
             "the scope class's own policy, which a family doesn't change",
         )
@@ -446,8 +466,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     # The class's own methods
 
     def attach(self, services: DriverServices) -> None:
-        """Keep the App's services (``Driver.attach``), once, and make the unit's
-        setup store (``setups``) from them, with no I/O."""
+        """Keep the App's services (``Driver.attach``), once, with no I/O."""
         if not isinstance(services, DriverServices):
             raise TypeError(f"attach takes DriverServices, not {services!r}")
         if self._services is not None:
@@ -456,10 +475,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 " attached once"
             )
         self._services = services
-        # Made here, once, before any sequence or tool can ask for it; it writes
-        # nothing until a setup is saved.
-        root = services.state_dir / "scope" / self.unit.name / "setups"
-        self._setups = SetupStore(root, clock=services.wall)
 
     @property
     def services(self) -> DriverServices:
@@ -509,7 +524,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return state
 
-    # Sequences and setups
+    # Sequences
 
     @property
     def arm_permit(self) -> ArmPermit | None:
@@ -537,9 +552,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         worker = call.app.workers[self.unit.name]
 
         def sequence(ctx: SequenceContext) -> T:
-            notice = self._take_arm_notice()
-            if notice is not None:
-                ctx.note(notice)
+            self._before_call(ctx)
             if before_framing is not None:
                 # A local validation failure sends nothing, including error reads.
                 ctx.skip_error_collection()
@@ -589,6 +602,35 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if self.capabilities.header_mode == "off_command":
             with ctx.framing():
                 ctx.send("header", {"state": "OFF"})
+
+    def _before_call(self, ctx: SequenceContext) -> None:
+        """What a type has to say first in the next call's result, such as how a
+        recording that was waiting has ended. No I/O. The class has nothing."""
+
+    def begin_write(
+        self, ctx: SequenceContext, *, turning_off: bool = False
+    ) -> list[str]:
+        """A write sequence's start (``write_sequence``): on a unit taken back (the
+        user's, or treated as such since the lease file was set aside at start-up)
+        a write is refused before any I/O, until the user approves
+        ``bench_reclaim``. A scope has no remote mode to enter and nothing to turn
+        off, so it finds nothing otherwise."""
+        if not turning_off and ctx.remote_hold() == "taken_back":
+            raise self._taken_back(ctx)
+        return []
+
+    def before_write(self, ctx: SequenceContext, form: Form) -> None:
+        """Just before each write of the caller's goes out: none on a unit taken back,
+        a clean-up's included, and none once the call is known cancelled but a
+        clean-up's put-backs (``ctx.cleaning``)."""
+        self._check_held(ctx)
+        self._forget_readings(ctx)
+
+    def _forget_readings(self, ctx: SequenceContext) -> None:
+        # A direct command, a tool or a clean-up can change what bench_status
+        # shows. Drop the old readings before the send, even if it later times out.
+        ctx.unit.snapshot = None
+        ctx.unit.snapshot_at = None
 
     def _taken_back(self, ctx: SequenceContext) -> ToolError:
         """A write's refusal on a unit taken back: nothing further is changed
@@ -782,22 +824,24 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     # Waveform
 
-    @abstractmethod
+    # These are ``RECORD_HOOKS``.
+
     def channel_on(self, ctx: SequenceContext, ch: str) -> bool:
         """Whether ``ch`` is on (displayed): the precondition for every query about
         its record. A reply it can't read raises a ToolError, never False: unknown
         is never reported as off."""
+        raise Unsupported(NO_RECORDINGS)
 
-    @abstractmethod
     def waveform_read(
         self, ctx: SequenceContext, ch: str, *, width: Literal[1, 2]
     ) -> RawWaveform:
         """Transfer ``ch``'s whole record, ``width`` bytes a sample, checking the
         family's preconditions first: the one transfer path."""
+        raise Unsupported(NO_RECORDINGS)
 
-    @abstractmethod
     def to_waveform(self, raw: RawWaveform) -> Waveform:
         """Turn a transferred record into the calibrated waveform. No I/O."""
+        raise Unsupported(NO_RECORDINGS)
 
     # Screen
 
@@ -865,19 +909,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         snap = self._compact(channels, acquisition.running, state)
         ctx.unit.snapshot = snap
         ctx.unit.snapshot_at = snap["observed_at"]
-        # Shown, never ended here: only a fetch or a cancel puts its trigger
-        # mode back.
-        arm = self._pending_arm
-        lost = None if arm is None else self._arm_lost(ctx, arm)
-        if lost is not None:
-            lost = f"{lost}. {MAY_BE_ARMED}"
-        view = None if arm is None else ArmView.of(arm, lost)
         notices = list(ctx.unit.notices)
         frozen = ctx.frozen_notice
         if frozen is not None:
             notices.append(frozen)
         result = ScopeStatus(
-            pending_arm=view,
+            pending_arm=self._arm_view(ctx),
             model=identity.row.idn_model,
             firmware=identity.firmware,
             health=ctx.unit.health,
@@ -896,18 +933,24 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         result._generation = ctx.unit.generation
         return result
 
+    def _arm_view(self, ctx: SequenceContext) -> ArmView | None:
+        """The recording that waits for its trigger, on a type that can arm one."""
+        return None
+
+    async def _saved_setup(self, call: CallContext, notices: list[str]) -> str | None:
+        """The setup saved before the live lease's first change, on a type that saves
+        one. It's read off the worker, and what can't be read goes to ``notices``."""
+        return None
+
     @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
         """Check the scope's settings and status without changing them.
         Read the channels, digital lines where fitted, timebase, trigger and
-        acquisition without interrupting a pending arm. The trigger fields
-        source, slope and level_v are omitted unless the trigger type reads
-        as edge. Pattern shows when, state shows
-        the clock, and logic means the active conditions can't be described.
-        A null reading is unavailable or inapplicable. An unread trigger state
-        is "unknown". See notices for what the trigger reply can establish.
-        Includes fixed outputs, the last capture ID and the live lease's
-        automatic pre-change setup ID."""
+        acquisition. The trigger fields source, slope and level_v are omitted
+        unless the trigger type reads as edge. A null reading is unavailable or
+        inapplicable. An unread trigger state is "unknown". See notices for
+        what the trigger reply can establish. Includes fixed outputs and the
+        last capture ID."""
         result = await self.sequence_call(
             call,
             self._status,
@@ -930,9 +973,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     result.last_capture_id = captures[0].id
             except (StoreRefused, OSError) as e:
                 result.notices.append(f"Couldn't list {unit}'s captures ({e})")
-        result.saved_setup_id = await anyio.to_thread.run_sync(
-            self._lease_setup, call, result.notices, limiter=call.app.disk_read_limiter
-        )
+        result.saved_setup_id = await self._saved_setup(call, result.notices)
         # Error collection can close and reopen the link after _status, and
         # another call can reconnect while we read the stores. Check generation
         # last, with no more waits before delivery. Preserve the worker's notes.
@@ -956,61 +997,36 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
     async def configure(self, call: CallContext, args: ConfigureIn) -> ConfigureOut:
         """Change the scope's settings, start recording or stop recording.
-        Set channels, digital lines, timebase, trigger and acquisition, then
-        optionally run continuously (true) or stop (false). An edge source,
-        slope or level selects edge. Mode and holdoff alone keep the type.
-        With a digital source, level_v sets the threshold for all eight lines in
-        its group, D0-D7 or D8-D15.
-        For pattern or state, give type and a pattern of high or low D lines.
-        Lines left out are ignored. Pattern takes when: "true" (the default),
-        {"longer_than_s": 1e-6} or {"shorter_than_s": 1e-6}, from 2 ns to 4 s.
-        "true" triggers as the pattern starts. The others trigger as it
-        ends, if it lasted longer or shorter than the limit, kept to 1 ns.
-        State takes a clock with a separate line and rising or falling edge.
-        Use digital.lines to turn lines on or off and label them, and
-        digital.thresholds for each group (±20 V, ttl = 1.4 V or ecl = -1.3 V).
-        In one call, set a group's threshold there or with level_v, not both.
-        Probe ratio is attenuation (10 for a 10× probe). position_div moves a
-        trace up (to 4 divisions) or down (to -4), so that channels don't
-        overlap. A new recording has less room on that side before it's cut off.
-        The first change in a lease saves the setup. Compare requested with accepted, the read-back or "not read".
-        Run reports acquisition state, stop_after the continuous mode setting.
-        Use <instrument>_status for trigger state and its limitations."""
+        Set channels, digital lines where fitted, timebase, trigger and
+        acquisition, then optionally run continuously (true) or stop (false).
+        An edge source, slope or level selects edge. Mode and holdoff alone keep
+        the type. Probe ratio is attenuation (10 for a 10× probe). position_div
+        moves a trace up (to 4 divisions) or down (to -4). Compare requested
+        with accepted, the read-back or "not read". Run reports acquisition
+        state, stop_after the continuous mode setting. Use <instrument>_status
+        for trigger state and its limitations."""
+        return await self._configure(
+            call, args, lambda ctx: apply_changes(self, ctx, args)
+        )
+
+    async def _configure(
+        self,
+        call: CallContext,
+        args: ConfigureIn,
+        change: Callable[[SequenceContext], ConfigureOut],
+        *,
+        arm_permit: ArmPermit | None = None,
+    ) -> ConfigureOut:
+        """Check the request, then make the ``change`` in one write sequence."""
         worker = call.app.workers[self.unit.name]
         identity = worker.state.identity
         check_request(self, args, None if identity is None else identity.row)
         if args.empty():
             return ConfigureOut()
-        # The exact cancel (Task 22): run false and nothing else, from the
-        # parsed input alone.
-        cancel = (
-            args.run is False
-            and not args.channels
-            and args.digital is None
-            and not any(
-                section.model_dump(exclude_none=True)
-                for section in (args.timebase, args.trigger, args.acquisition)
-            )
-        )
 
-        def change(ctx: SequenceContext) -> ConfigureOut:
+        def make(ctx: SequenceContext) -> ConfigureOut:
             with ctx.report_writes_on_error():
-                arm = self._pending_arm if cancel else None
-                if arm is not None and arm.generation != ctx.unit.generation:
-                    # An arm from an earlier connection: lost, so the cancel
-                    # ends it and sends only the stop it asks for.
-                    lost = self.end_arm("reconnected", expected=arm) is arm
-                    result = apply_changes(self, ctx, args)
-                    if lost:
-                        result.notes.append(
-                            f"The pending arm was ended unsent: {RECONNECTED}."
-                            " Only the stop asked for was sent; the arm's"
-                            " trigger mode wasn't put back."
-                        )
-                    return result
-                if arm is None:
-                    return apply_changes(self, ctx, args)
-                return self._cancel(ctx, args, arm)
+                return change(ctx)
 
         def check_model(ctx: SequenceContext) -> None:
             # Identification may have changed while the request waited.
@@ -1024,11 +1040,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
         result = await self.sequence_call(
             call,
-            change,
+            make,
             label="configure",
             deadline_s=SETUP_SEQUENCE_S + STATUS_SEQUENCE_S,
             writes=True,
-            arm_permit="cancel" if cancel else None,
+            arm_permit=arm_permit,
             before_framing=check_model,
         )
         # A recovery during error collection can change what is now running.
@@ -1038,6 +1054,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 f" {self.unit.name}_status for the current settings."
             )
         return result
+
+    def stop_and_check(self, ctx: SequenceContext) -> tuple[bool | None, bool | None]:
+        """Return whether the scope was running immediately before and after STOP."""
+        before = self.running(ctx)
+        self.stop(ctx)
+        return before, self.running(ctx)
+
+    def run_confirmed(self) -> None:
+        """Continuous acquisition was started, and read back so."""
 
     def _channels_check(self, channels: list[str]) -> Callable[[SequenceContext], None]:
         """A ``before_framing`` check that the identified model has ``channels``."""
@@ -1104,10 +1129,22 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         )
 
 
+# What a type that takes recordings needs of a family beside the abstract hooks.
+RECORD_HOOKS = ("channel_on", "waveform_read", "to_waveform")
+
+
+def check_record_hooks(cls: type[ScopeDriver]) -> None:
+    """Refuse a family that leaves one of ``RECORD_HOOKS`` out, for its type's
+    ``check_class``."""
+    if missing := [hook for hook in RECORD_HOOKS if inherits(cls, ScopeDriver, hook)]:
+        raise TypeError(f"{cls.__qualname__} must implement {', '.join(missing)}")
+
+
 # The hooks a family gives or may override, each declared in the class.
 _SCOPE_HOOKS = frozenset(
     {
         *ScopeDriver.__abstractmethods__,
+        *RECORD_HOOKS,
         "level_channel",
         "require_probe_ratio",
         "scale_for_offset",

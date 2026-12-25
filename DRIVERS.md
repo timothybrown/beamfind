@@ -156,16 +156,13 @@ It can serve many instruments and models.
 ### Reuse the equipment class
 
 Put shared tools and rules in a `Driver` subclass decorated with `@equipment_class`. Leave `model`
-unset there. For a scope, subclass the existing `ScopeDriver` in `src/beamfind/scope/driver.py`.
-It owns the tools and their sequencing. The family supplies the operations they call, such as
-`channel_get`, `channel_set`, `arm_single` and `waveform_read`.
+unset there. For a scope, subclass one of the [scope types](#scope-families). It owns the tools and
+their sequencing. The family supplies the operations they call, such as `channel_get`, `channel_set`,
+`arm_single` and `waveform_read`.
 
 Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges,
-average counts and bandwidth limits. Implement every required hook. They include an acquisition
-counter, which the capture code in `src/beamfind/scope/capture.py` reads on every poll, the setup
-hooks and `screen_image`, so a family without one of those has to extend the class first, with tests.
-Leave the digital hooks raising `Unsupported` for a family with no digital lines.
-`ScopeDriver.check_class` checks the class.
+average counts and bandwidth limits. Implement every required hook. Leave the digital hooks raising
+`Unsupported` for a family with no digital lines. `check_class` checks the class, and each type's its own.
 
 An older driver may still give `ScopeCapabilities` the fields
 `clear_safe_when_busy`, `error_model`, `single_style`, `done_check`, `acq_counter`,
@@ -186,7 +183,7 @@ For other names the bench file can use, declare a tuple of unique driver names i
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
-- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
+- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(CountingScope)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
@@ -213,6 +210,20 @@ a meter called `my_meter`, use:
 The service needs access to an instrument on `usbtmc` that Beamfind didn't know before. Restart Beamfind so
 that it loads the driver, then run `beamfind doctor`. The udev rule it gives covers the USB IDs of every
 loaded driver, private ones too.
+
+### Scope families
+
+Every scope is a `ScopeDriver` (`src/beamfind/scope/driver.py`): the status, settings and screenshot tools,
+the lease's rules, and how a recording's channels are kept. Pick what to subclass:
+
+- **`CountingScope`** (`src/beamfind/scope/counting.py`) if the scope has an acquisition counter that a new
+  recording restarts. Its capture code (`src/beamfind/scope/capture.py`) reads the counter on every poll,
+  since that's its proof that a recording is new. It has the capture, arm, fetch and setup tools, so the
+  family needs their hooks too.
+- **`ScopeDriver`** itself if it has none. The family then has no capture. **Never make up a count:** one
+  that isn't the scope's own satisfies every check, and an old recording passes as a new one.
+
+A driver written before there were two types subclasses `CountingScope` now.
 
 ### Meter families
 
@@ -652,7 +663,7 @@ default deadline, and that the first speed, at 8N1, is the factory setting.
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
-`ScopeDriver.check_class` refuses an override. A load family likewise inherits every connection, write,
+`check_class` refuses an override. A load family likewise inherits every connection, write,
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for

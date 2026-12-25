@@ -1,4 +1,5 @@
-"""One stopped record, new or on screen. All poll times use the worker clock."""
+"""One stopped record, new or on screen, of a scope that counts its records
+(``CountingScope``). All poll times use the worker clock."""
 
 import time
 from collections.abc import Callable, Sequence
@@ -37,7 +38,7 @@ from beamfind.scope.watch import PendingArm, WatchRecord, verdict
 from beamfind.transports.base import ContractViolation
 
 if TYPE_CHECKING:
-    from beamfind.scope.driver import ScopeDriver
+    from beamfind.scope.counting import CountingScope
     from beamfind.scope.waveform import Waveform
     from beamfind.workers import SequenceContext
 
@@ -244,7 +245,7 @@ class CaptureSequence:
     record. Trigger state alone says nothing once stopped (bench 2026-12-13).
     """
 
-    driver: ScopeDriver
+    driver: CountingScope
     ctx: SequenceContext
     started: float
     pretrigger_s: float = 0.0
@@ -660,7 +661,7 @@ class _Asked:
         return tuple(name for name in self.names if name not in _LINES)
 
 
-def _is_on(driver: ScopeDriver, ctx: SequenceContext, name: str) -> bool:
+def _is_on(driver: CountingScope, ctx: SequenceContext, name: str) -> bool:
     """Refuse a reply that says neither. Unknown is never taken as off."""
     if name not in _LINES:
         return driver.channel_on(ctx, name)
@@ -670,7 +671,7 @@ def _is_on(driver: ScopeDriver, ctx: SequenceContext, name: str) -> bool:
     return on
 
 
-def _asked(driver: ScopeDriver, ctx: SequenceContext, names: list[Source]) -> _Asked:
+def _asked(driver: CountingScope, ctx: SequenceContext, names: list[Source]) -> _Asked:
     """Settle what the call asked for as it starts. "digital" is the lines on now."""
     if "digital" not in names:
         return _Asked(tuple(names))
@@ -902,7 +903,7 @@ class _Plan(_Transfer):
         return self.allowed_s(seconds)
 
 
-def _acquisitions_per_record(driver: ScopeDriver, ctx: SequenceContext) -> int:
+def _acquisitions_per_record(driver: CountingScope, ctx: SequenceContext) -> int:
     unit = driver.unit.name
     # Unlike acquisition_get, these two queries don't read a pre-RUN count.
     # Preserve the actual mode word in a refusal, including panel-only modes.
@@ -926,7 +927,7 @@ def _acquisitions_per_record(driver: ScopeDriver, ctx: SequenceContext) -> int:
 
 
 def _preflight(
-    driver: ScopeDriver, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
+    driver: CountingScope, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
 ) -> _Plan:
     unit = driver.unit.name
     asked = _asked(driver, ctx, args.channels)
@@ -1131,7 +1132,7 @@ def _wait(
     return waited
 
 
-def _check_record(driver: ScopeDriver, ctx: SequenceContext, expected: int) -> None:
+def _check_record(driver: CountingScope, ctx: SequenceContext, expected: int) -> None:
     ctx.check_cancelled()
     running = driver.poll_running(ctx)
     count = driver.poll_acquisition_counter(ctx)
@@ -1169,7 +1170,7 @@ def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
 
 
 def _line_settings(
-    driver: ScopeDriver,
+    driver: CountingScope,
     ctx: SequenceContext,
     asked: _Asked,
     *,
@@ -1282,7 +1283,7 @@ class _Waves:
 
 
 def _fetch(
-    driver: ScopeDriver,
+    driver: CountingScope,
     ctx: SequenceContext,
     plan: _Transfer,
     stage: CaptureStaging,
@@ -1380,7 +1381,7 @@ def _fetch(
     return waves
 
 
-def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
+def _run_state(driver: CountingScope, ctx: SequenceContext) -> str | None:
     running = driver.running(ctx)
     if running is None:
         return None
@@ -1388,7 +1389,7 @@ def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
 
 
 def _stop(
-    driver: ScopeDriver, ctx: SequenceContext, seq: CaptureSequence | None = None
+    driver: CountingScope, ctx: SequenceContext, seq: CaptureSequence | None = None
 ) -> bool | None:
     """Confirm STOP and return the run state observed at the write."""
     # An unfinished Sample can't have added to the count after its reset. An
@@ -1401,7 +1402,7 @@ def _stop(
 
 
 def _cleanup(
-    driver: ScopeDriver,
+    driver: CountingScope,
     ctx: SequenceContext,
     restore: str | None,
     seq: CaptureSequence | None,
@@ -1427,7 +1428,7 @@ def _cleanup(
                     driver.count_restarted()
 
 
-def _turn_on(driver: ScopeDriver, ctx: SequenceContext, names: list[str]) -> None:
+def _turn_on(driver: CountingScope, ctx: SequenceContext, names: list[str]) -> None:
     for name in names:
         if name in _LINES:
             read = driver.line_set(ctx, name, enabled=True)
@@ -1438,7 +1439,7 @@ def _turn_on(driver: ScopeDriver, ctx: SequenceContext, names: list[str]) -> Non
 
 
 def capture_new(
-    driver: ScopeDriver,
+    driver: CountingScope,
     ctx: SequenceContext,
     args: CaptureIn,
     store: CaptureStore,
@@ -1512,7 +1513,7 @@ def capture_new(
         )
 
 
-def _partial(driver: ScopeDriver, count: int, target: int) -> ToolError:
+def _partial(driver: CountingScope, count: int, target: int) -> ToolError:
     # NUMAVG can change without clearing a completed record's count.
     readings = f"the acquisition count is {count}, NUMAVG is {target}"
     if count < min(driver.capabilities.average_counts):
@@ -1526,7 +1527,7 @@ def _partial(driver: ScopeDriver, count: int, target: int) -> ToolError:
 
 
 def capture_on_screen(
-    driver: ScopeDriver,
+    driver: CountingScope,
     ctx: SequenceContext,
     args: CaptureIn,
     store: CaptureStore,
@@ -1747,7 +1748,7 @@ def _publish(
 
 
 def _arm_plan(
-    driver: ScopeDriver, ctx: SequenceContext, args: ArmIn, store: CaptureStore
+    driver: CountingScope, ctx: SequenceContext, args: ArmIn, store: CaptureStore
 ) -> tuple[_Plan, str, Timebase]:
     """The arm's checks before any write: Sample only, then the fetch's record
     size and time (at its default timeout) as ``_preflight`` checks a capture's."""
@@ -1824,7 +1825,7 @@ def _hold_ready(seq: CaptureSequence, unit: str) -> None:
 
 
 def arm_new(
-    driver: ScopeDriver,
+    driver: CountingScope,
     ctx: SequenceContext,
     args: ArmIn,
     store: CaptureStore,
@@ -2013,7 +2014,7 @@ def _check_lines_unchanged(
 
 
 def fetch_new(
-    driver: ScopeDriver,
+    driver: CountingScope,
     ctx: SequenceContext,
     arm: PendingArm,
     args: FetchIn,
