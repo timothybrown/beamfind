@@ -789,7 +789,7 @@ def test_untested_notice_takes_a_model_name():
             "a PSU-1 on firmware 2.0",
             "has been checked only with a PSU-1 on firmware 2.0",
         ),
-        (None, "hasn't been checked on any instrument yet"),
+        (None, "hasn't been confirmed on any instrument yet"),
     ):
         kwargs = {
             "family": "Acme PSU",
@@ -811,7 +811,7 @@ def test_untested_notice_takes_a_model_name():
 def test_untested_notice_for_a_family_with_no_checked_row(unit_config):
     identity = Identity(UncheckedFam.models[1], "1234567", "9.9")
     assert make_fam(unit_config, UncheckedFam).untested(identity) == (
-        "Not yet checked on a bench: Beamfind's Acme PSU driver hasn't been checked on"
+        "Not yet checked on a bench: Beamfind's Acme PSU driver hasn't been confirmed on"
         " any instrument yet; this instrument is model PSU-1G on firmware 9.9. It should work,"
         " but check its first readings. If it works, or if you hit a bug, please say"
         " so at github.com/timothybrown/beamfind/issues."
@@ -919,7 +919,7 @@ async def test_a_made_up_family_opens_through_its_own_open_transport(
     worker = await identified(OverSerial(unit_config(driver="testserial")), tmp_path)
     assert worker.state.identity == Identity(SERIAL_ROWS[1], "1234567", "3.1")
     notice = (
-        "Not yet checked on a bench: Beamfind's Acme serial driver hasn't been checked"
+        "Not yet checked on a bench: Beamfind's Acme serial driver hasn't been confirmed"
         " on any instrument yet; this instrument is model SER-2 on firmware 3.1. Watch its"
         " first readings. If it works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."

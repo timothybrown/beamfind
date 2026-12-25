@@ -5,32 +5,45 @@
 # is marked as a guess.
 
 A reading: a sign, seven digits with a point, E, a sign and one digit, then CR and LF with
-the end of the message (p. 3-25). Not yet settled on the bench.
+the end of the message (p. 3-25). On the 10 V range the point comes one digit later.
+Settled on the bench (2026-12-25) for one meter, in DC volts.
 
 An overload: 1999999.E9 with either sign (p. 3-25). Not yet settled on the bench.
 
 Several readings for one trigger come as one message, with commas between them (p. 3-25).
 Not yet settled on the bench.
 
-Triggers: from power-on the meter measures again and again by itself (p. 3-8). In Hold it
-begins nothing more. Guess: Hold chosen at the panel also ends the measurement under way.
-Chosen by a message it doesn't, which is the stricter guess for one that follows with an
-order of its own. Not yet settled on the bench.
+Triggers by a message: with T1 the meter measures again and again by itself, one reading in
+0.344 s at 10 power line cycles. With T4 (Hold) it begins nothing more. T3 at the end of the
+settings gives one reading: after 0.04 s at 1 power line cycle, 0.34 s at 10 and 3.39 s at
+100. Settled on the bench (2026-12-25) for one meter.
 
-A single trigger begins a measurement at once, and one under way starts anew (p. 3-8 for the
-key). Guess: the code T3 does the same, as the examples of the program memory show it
-(p. 3-28). The pretend meter can also ignore it then, as p. 3-8 has it of an external one. Not yet settled on the bench.
+From power-on it measures by itself too (p. 3-8). Guess: Hold chosen at the panel also ends
+the measurement under way. Chosen by a message it doesn't, which is the stricter guess for
+one that follows with an order of its own. Not yet settled on the bench.
+
+A single trigger starts a measurement under way anew (p. 3-8 for the key). Guess: the code
+T3 does the same, as the examples of the program memory show it (p. 3-28). The pretend meter
+can also ignore it then, as p. 3-8 has it of an external one. Not yet settled on the bench.
 
 A finished reading waits until somebody reads it, for any time, and later ones are lost
 meanwhile. The manual says only that readings can be lost if they aren't fetched in time
 (p. 3-27). Guess, the stricter one: the oldest stays. Not yet settled on the bench.
 
-A message to the meter doesn't drop a finished reading that nobody has fetched. The manual
-doesn't say. Guess, the stricter one: it goes out before anything newer. Not yet settled on
-the bench.
+A message to the meter doesn't drop a finished reading that nobody has fetched: it goes out
+before anything newer. It can come spoilt then, with one or two wrong characters: 3 of 61
+did, one with a NUL and one with > and #, and the meter itself sent them so. With no message
+in between, 5,108 readings were all in order. Settled on the bench (2026-12-25) for one meter.
 
-A reading goes out once. Whoever asks again waits for the next one to be finished. Guess:
-the manual doesn't say. "Fresh" rests on this. Not yet settled on the bench.
+The strict guess on such a reading: it always comes spoilt here, with one digit turned into
+another, which looks right. Only other characters have been seen. Not yet settled on the
+bench.
+
+While it measures by itself, a reading goes out once, and whoever asks again waits for the
+next one to be finished. Settled on the bench (2026-12-25) for one meter: ten in 11 s.
+
+After settings with Hold and no trigger it sends its last reading once more, 96 ms later: 29
+times out of 29. With T3 or T1 it never did. Settled on the bench (2026-12-25) for one meter.
 
 Being read leaves the panel to the user: only a message to the meter puts it in remote.
 Guess, from IEEE 488.1. Not yet settled on the bench.
@@ -39,12 +52,17 @@ Its adapter answers *IDN? at inst0 with four fields, the serial number third. On
 VXI-11 adapter did. Settled on the bench (2026-12-24) for that adapter.
 
 Program codes take effect one after the other in the order of the message, with nothing
-between them, and W, spaces, CR, LF and small letters but e mean nothing (pp. 3-23 and 3-29). Guess:
-a code takes no time. Not yet settled on the bench.
+between them. The settings and the trigger that Beamfind sends are taken as one message, and
+the range, the power line cycles and the digits took effect. Settled on the bench (2026-12-25)
+for one meter.
 
-A code that the meter refuses, or a range that the function lacks, puts an error on the
-display (p. 3-4). Guess: the rest of that message isn't carried out, and no reading comes
-until a message that's valid. If a real one ignored the code and measured all the same, the
+W, spaces, CR, LF and small letters but e mean nothing (pp. 3-23 and 3-29). Guess: a code
+takes no time. Not yet settled on the bench.
+
+A code that the meter refuses, a range that the function lacks, the filter in ohms, or
+autozero off in a shifted function puts an error on the display (p. 3-4). Guess: the rest of that message isn't carried out, and nothing
+is measured until a message that's valid. If Hold came before it, the last reading comes once
+more. If a real one ignored the code and measured all the same, the
 reading would be in other settings than asked. Not yet settled on the bench.
 
 A number stored in a register holds until another is stored: power line cycles, digits,
