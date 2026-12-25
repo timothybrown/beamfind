@@ -242,6 +242,13 @@ class Rig:
         changed = None if reply is None else lambda _: reply.encode("ascii") + b"\n"
         self.tap.rewrite = lambda text: changed if text == query else None
 
+    def answer_once(self, query, reply):
+        """The same, only the first time."""
+        left = [reply.encode() + b"\n"]
+        self.tap.rewrite = lambda text: (
+            (lambda _: left.pop()) if text == query and left else None
+        )
+
     def kill(self):
         """Let the service end as if it was killed: it sends nothing more, and whatever
         reply it waited for is still there to be read."""
@@ -792,7 +799,12 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
     found = await r.stop("CH2")
     assert "CH1 came on again" in found.text and not any(r.live().values())
     a.leave_volts(r.sim, "CH3", 3.7)
-    for tool in ("psu_output_off", "bench_safe"):  # it comes on as the stop still reads
+    # It comes on as the stop still reads. The last one got no right answer to its first
+    # *IDN?, and cleared the link.
+    for tool, clears in (("psu_output_off", 0), ("bench_safe", 0), ("bench_safe", 1)):
+        if clears:
+            r.replug()
+            r.answer_once("*IDN?", "OFF")
         a.ends_on(r.sim)
         found = await r.call(tool)
         said = f"{found.text}{found.data}"
