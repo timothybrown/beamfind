@@ -199,6 +199,7 @@ class TekTDS(TekScope):
     vid = None
     catalog_file = "tek_tds.json"
     family_label = "Tek TDS 500C/700C"
+    bench_sheet = "scope-tds"
     checked_text = None
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."

@@ -98,6 +98,20 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 **The scope guide has [the details and the surprises](guide/scope.md#what-the-bench-has-shown),** such as when a Single leaves no recording, how a restore can cut an offset short, and the one time the scope hung.
 
+### Tektronix TDS 540C, 754C and 784C (`tek_tds` driver)
+
+| Model | Analog channels | Bandwidth | Connects by | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `TDS 540C` | 4 | 500 MHz | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | — |
+| `TDS 754C` | 4 | 500 MHz | The same | — |
+| `TDS 784C` | 4 | 1 GHz | The same | — |
+
+**Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's manual, and what it relies on was measured on one TDS 784C with firmware v5.0e (2026-12-25). Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds.md) would confirm it.
+
+- **The TDS 540C is black and white,** so its screenshot comes in another format. Nobody has seen one come through yet.
+- **An input at 50 Ω is shown and never switched.** It takes 5 V rms and no more.
+- **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, setting any trigger but edge, and every other TDS model.
+
 ## Meters
 
 ### Fluke 45 family (`fluke45` driver)
