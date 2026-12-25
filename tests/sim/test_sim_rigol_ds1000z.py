@@ -495,21 +495,40 @@ def test_both_answers_to_an_open_question(ask, normally, answers, otherwise):
 
 
 def test_the_judge_finds_each_wrong_word():
-    scope = Scope().ready(":CHAN2:DISP 1", ":ACQ:MDEP 6000", ":SING")
-    sim = scope.sim
-    sim.put("CHAN2", Signal("level", 1.0, noise=2))
+    scope = Scope(stopped_memory="overwritten").ready(":CHAN2:DISP 1", ":ACQ:MDEP 6000")
+    sim, both = scope.sim, ("CHAN1", "CHAN2")
+    sim.put("CHAN2", Signal("level", 1.0))  # clean, so all its records look alike
+    calls = []
+
+    def taken(channels=both):
+        for name in channels:
+            scope.raw(name, 1, 6000)
+        return sim.memory
+
     old = scope.record(3.0)
-    call = scope.clock.now
+    taken()
+    calls.append(scope.clock.now)
+    one = scope.record(3.0)
+    taken(["CHAN1"])
+    two = scope.record(3.0)
+    taken(["CHAN2"])
+    calls.append(scope.clock.now)
     new = scope.record(3.0)
+    taken()
+    scope.write(":WAV:SOUR CHAN1", ":WAV:MODE NORM", ":WAV:STAR 1", ":WAV:STOP 1200")
+    sim.panel_set(time_scale=5e-5)
+    scope.block()
     sim.panel_set(time_scale=0.5)
-    forced_from = scope.clock.now
+    calls.append(scope.clock.now)
     scope.write(":SING")
     scope.clock.sleep(3.5)
     scope.write(":TFOR")
     scope.clock.sleep(1)
-    sim.panel_run_stop()
-    cut = sim.memory
-    assert cut.pieces[-1].source is old or cut.pieces[-1].source is new
+    sim.panel_run_stop()  # 2 s before the end
+    cut = taken()
+    assert [p.source for p in cut.pieces] == [cut, new]  # its end is the older one's
+    sim.answers.missing_channel = "noise"
+    noise = (scope.raw("CHAN3", 1, 100) - 249.0) * 7.76
 
     def says(record, **changes):
         true = record.settings
@@ -517,56 +536,76 @@ def test_the_judge_finds_each_wrong_word():
             name: ClaimedChannel(
                 record.volts(name), true.start_s, 1 / true.rate, {"scale": 1.0}
             )
-            for name in ("CHAN1", "CHAN2")
+            for name in both
         }
-        claim = Claim(
-            channels, True, "trigger or key", True, {"time_scale": true.time_scale}
-        )
+        settings = {"time_scale": true.time_scale, "depth": "6000"}
+        claim = Claim(both, channels, True, "trigger or key", 0.0, settings)
         return replace(claim, **changes)
 
     def channel(claim, name="CHAN1", **changes):
         changed = {name: replace(claim.channels[name], **changes)}
         return replace(claim, channels=dict(claim.channels) | changed)
 
+    first, call, last = calls
     right, volts = says(new), new.volts("CHAN1")
-    start = new.settings.start_s
+    start, step = new.settings.start_s, 2e-7
     swapped = volts.copy()
     swapped[[0, 5000]] = volts[[5000, 0]]
-    vague = {"new": False, "triggered": None, "whole": False}
-    forced = {"triggered": "forced by Beamfind", "whole": False}
+    vague = {"new": False, "triggered": None, "ran_to_s": None}
+    forced = {"triggered": "forced by Beamfind"}
+    window = {"volts": volts[1000:2000], "first": 1001}
+    beyond = {"volts": volts[[-1, -1]], "first": 6000, "start_s": start + 5999 * step}
+    mixed = channel(says(two), volts=one.volts("CHAN1"))
+    shown = ClaimedChannel(
+        (sim.reads[-4].codes - 127.0) * 0.04, -3e-4, 5e-7, {"scale": "1.0", "on": "1"}
+    )
+    screen = Claim(("CHAN1",), {"CHAN1": shown}, True, screen=True)
     rows = [
         (right, call, []),
-        (says(cut, **forced), forced_from, []),
-        (says(old, new=False), call, []),
-        (says(old), call, ["new"]),
-        (says(new, triggered="forced by Beamfind"), call, ["triggered"]),
-        (says(cut, whole=False), forced_from, ["triggered"]),
-        (says(cut, triggered="forced by Beamfind"), forced_from, ["whole"]),
-        (says(cut, triggered=None, open_s=2.1), forced_from, []),  # 2 s were missing
-        (says(cut, triggered=None, open_s=1.9), forced_from, ["whole"]),
-        (channel(right, volts=volts[:-1]), call, ["whole"]),
-        (says(new, settings={"time_scale": 2e-4}), call, ["settings"]),
-        (channel(right, settings={"scale": 2.0}), call, ["settings"]),
+        (channel(right, **window, start_s=start + 1000 * step), call, []),
+        (channel(right, settings={"on": "1", "invert": 0, "unit": "VOLT"}), call, []),
+        (screen, call, []),
+        (says(new, ran_to_s=None), call, []),
+        (says(cut, **forced, ran_to_s=2.1), last, []),
+        (says(cut, **forced, ran_to_s=1.9), last, ["ran"]),
+        (says(cut, **forced), last, ["ran"]),
+        (says(cut, ran_to_s=None), last, ["triggered"]),
+        (says(old, new=False), 0, []),
+        (says(old), first, ["samples"]),  # it was read before the call
+        (says(new), new.began + 1e-3, ["new"]),
+        (says(new, **forced), call, ["triggered"]),
+        # From two records, though CHAN2 looks the same in both.
+        (mixed, first, ["samples"]),
+        (says(new, **vague, settings={"time_scale": 2e-4}), call, ["settings"]),
+        (channel(says(new, **vague), settings={"scale": 2.0}), call, ["settings"]),
         (channel(right, start_s=start + 1e-6), call, ["times"]),
+        (channel(right, **window), call, ["times"]),
         (channel(right, step_s=2.001e-7), call, ["times"]),
-        (channel(right, start_s=start + 1e-6, step_s=2e-7 - 1e-6 / 5999), call, ["times"]),
+        (channel(right, start_s=start + 1e-6, step_s=step - 1e-6 / 5999), call, ["times"]),
         (channel(right, volts=volts * 1.1), call, ["samples"]),
         (channel(right, volts=swapped), call, ["samples"]),
-        (channel(right, volts=old.volts("CHAN1")), call, ["samples"]),
+        (channel(right, volts=volts[1:]), call, ["samples"]),
+        (channel(right, **beyond), call, ["samples"]),
         (channel(says(new, **vague), volts=old.volts("CHAN1")), call, ["samples"]),
-        (says(new, channels={}), call, ["samples"]),
-        (says(new, channels={}, **vague), call, []),
+        (Claim(("CHAN3",), {"CHAN3": ClaimedChannel(noise, 0, 1e-3)}), last, ["samples"]),
+        (replace(screen, screen=False), call, ["samples"]),
+        (replace(screen, channels={"CHAN1": replace(shown, step_s=1e-6)}), call, ["times"]),
+        (channel(right, volts=volts[:0]), call, ["channels"]),
+        (replace(right, channels={"CHAN2": right.channels["CHAN2"]}), call, ["channels"]),
+        (Claim((), {}, settings={"rate": 7.0}), call, ["channels"]),
+        (Claim((), {}, new=True), call, ["channels"]),
+        (Claim(()), call, []),
     ]  # fmt: skip
     for row, (claim, began, wrong) in enumerate(rows):
-        found = Judge().judge(sim.acquisitions, began, claim)
-        assert [text.split(":")[0] for text in found] == wrong, row
+        found = Judge().judge(sim, began, claim)
+        assert [text.split(":")[0] for text in found] == wrong, (row, found)
 
     judge = Judge()
-    for claim in (right, says(old, **vague), says(old, new=False)):
-        judge.judge(sim.acquisitions, call, claim, signal="noise", sequence="plain")
+    for claim in (right, says(new, **vague), says(new, new=False)):
+        judge.judge(sim, call, claim, signal="noise", sequence="plain")
     assert judge.claims == {("noise", "plain"): 3}
     assert judge.not_known == {
         ("noise", "plain", "new"): 2,
         ("noise", "plain", "triggered"): 1,
-        ("noise", "plain", "whole"): 1,
+        ("noise", "plain", "ran_to_s"): 1,
     }
