@@ -555,6 +555,7 @@ def capture_tool_specs() -> list[ToolSpec]:
                     " statistics. For the shape of the signal, preview=true adds the lowest"
                     " and highest volts in each of up to 100 equal parts of the record, null"
                     " where a part has no valid reading."
+                    " If a channel isn't in volts, its entry says what its numbers are in."
                     " For digital records, show the requested lines' statistics, the first 16"
                     " changes and file paths on the machine running Beamfind."
                 ),
@@ -569,6 +570,8 @@ def capture_tool_specs() -> list[ToolSpec]:
                     "Read part of one channel from a saved scope capture."
                     " Give the time range in seconds relative to the trigger, including both endpoints."
                     " For analog channels, return sample times and volts up to max_points (at most 2,000)."
+                    " If the scope showed the channel in amps, watts or an unknown quantity,"
+                    " values replaces volts, and the result says which."
                     " Longer windows return min/max pairs and their times, with one"
                     " bucket per two points (at least one bucket)."
                     " Invalid readings are null."
