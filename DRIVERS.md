@@ -153,6 +153,17 @@ including the one inside the identity reply. Keep reports made with `--keep-seri
 Start in `src/beamfind/instruments/base.py`. Write one `Driver` subclass per family.
 It can serve many instruments and models.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/driver-tree-dark.svg">
+  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators and loads. Supplies split by how they switch their outputs, and meters by whether they measure current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
+</picture>
+
+A family goes as far right as it can: whatever a class above it does already, it doesn't do again. The
+connection isn't part of the tree, since each family names its transport.
+
+The picture comes from the code. After you add a family or a class, draw it again with
+`uv run python tools/driver_tree.py`. A new class also needs its words in that file's `CLASSES`.
+
 ### Reuse the equipment class
 
 Put shared tools and rules in a `Driver` subclass decorated with `@equipment_class`. Leave `model`
