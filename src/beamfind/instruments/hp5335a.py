@@ -5,7 +5,7 @@ are those printed in it, and "add. p." is a page of its addendum for firmware 1.
 option lets a program set the inputs (p. 3-30), and the counter can't say whether it has it.
 
 It has no ``*IDN?``, so its adapter is asked who it is, and the bench file says that a 5335A
-is at that address (``Driver.transport_kind``).
+is at that address (``Driver.reached_by``).
 
 **A reading is one letter, a number and CR LF, with no end signal** (p. 3-32; bench
 2026-12-23). The letter gives the unit (p. 3-33), but not the input. So every reply is read

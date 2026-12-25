@@ -15,6 +15,7 @@ from beamfind.instruments.hp3456a import HP3456A, NO_UNIT, SHOULD_BE_NEW
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.transports.base import ReplyContract, ReplyKind
+from beamfind.transports.open import Vxi11
 from beamfind.workers import Health
 from tests.conftest import FakeClock
 from tests.instruments.test_base import Framed
@@ -543,6 +544,7 @@ def test_a_driver_with_outputs_cant_be_known_by_its_adapter():
         (HP3456A, {"identity_sequence": IdentitySequence()}, "one model"),
         (HP3456A, {}, "must declare first_listen"),
     ):
-        attributes = {"model": "bad", "transport_kind": "vxi11", **attributes}
+        links = (Vxi11(behind_adapter=True),)
+        attributes = {"model": "bad", "reached_by": links, **attributes}
         with pytest.raises(TypeError, match=says):
             check_driver(type("Bad", (base,), attributes))
