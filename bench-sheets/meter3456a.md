@@ -18,7 +18,7 @@ Make one call at a time, and ask the question before you go on. A reading has no
 
 ## Before the first call
 
-Ask the person to check that no other program is using the adapter, and to press **RESET** on the meter. That gives DC volts, autorange and the internal trigger (p. 3-1).
+Ask the person to check that no other program is using the adapter, and to press **LOCAL**, then **RESET** on the meter. While its REMOTE light is on, no other key works (p. 3-19). RESET gives DC volts, autorange and the internal trigger (p. 3-1). For about a second the display then shows `Add`, the meter's address and a 0, such as `Add 001 0` (p. 3-3). The address has to be the one in the bench file's `link`. A 1 at the end means Talk-Only, which has to be off.
 
 ## Part 1: readings without a unit
 
