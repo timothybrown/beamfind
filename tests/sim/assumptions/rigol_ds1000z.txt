@@ -1,0 +1,248 @@
+# What the simulator in src/beamfind/sim/rigol_ds1000z.py assumes. Its comments call
+# this list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once
+# whether the bench has settled it. A line break reads as a space. The pages are those
+# of the MSO1000Z/DS1000Z Programming Guide of May 2019, PGA19110-1110, as it prints
+# them (DS1000Z PG). An older edition counts differently. What the guide doesn't say is
+# marked as a guess. It's the one that's harder for a driver, except where the entry
+# says otherwise. A name in brackets, such as (stale_s), is the field of Answers that
+# plays the other side, and a driver's tests run each way.
+
+Identity: *IDN? gives RIGOL TECHNOLOGIES, the model, the serial number and the software
+version, with commas between (DS1000Z PG p. 2-80). Guess: the model reads as in the
+guide's table, "DS1104Z Plus" for a Plus (p. II), and the version like the one that the
+guide was written for, 00.04.03.SP2 (p. I). Not yet settled on the bench.
+
+Other models: one with a generator (-S) or an MSO answers *IDN? and nothing else. That's
+the simulator's limit, so that a driver can be seen to refuse them. The guide covers
+them too (DS1000Z PG pp. II, 2-1). Not yet settled on the bench.
+
+Spelling: any case will do, and a shortened word needs all its capitals (DS1000Z PG p.
+1-6). A space comes before the first parameter and commas between them (p. 1-5). A
+number carries no unit (p. 2-1). Guess: a word is exactly its long or its short form,
+and nothing looser is taken. Two commands joined by a semicolon, which the guide never
+shows, are refused whole. Not yet settled on the bench.
+
+Unknown commands: the guide prints one error, -113 (DS1000Z PG p. 2-150). Guess: every
+command that isn't known gets it and does nothing, and a query that is refused, for this
+or any other reason, gets no reply. Not yet settled on the bench.
+
+Left out, so unknown here: *RST, *OPC? and the status registers (DS1000Z PG pp. 2-79 to
+2-81), :AUToscale, :DISPlay:CLEar, :CHANnel<n>:RANGe and :TCAL, the delayed sweep, every
+trigger but the edge, digital lines, math, masks, measurements, references, storage and
+calibration. The simulator can't show what these would do. Not yet settled on the bench.
+
+Reply time: guess: 0.05 s, and a million bytes a second after that. The guide only asks
+for a longer timeout when a picture is large (DS1000Z PG p. 2-63). A reply tells how
+things stood when the query came. Commands act at once, which is the easier guess. Not
+yet settled on the bench.
+
+A read with nothing to read: guess: it wedges the link, as on the simulated DP800. Every
+write then fails, also through a new descriptor, until a clear, a replug or a power
+cycle (recovers_by). Not yet settled on the bench.
+
+Unread replies: guess: a command that arrives before the last reply was read still acts,
+and the old reply stays in front, so the next read gets it in place of its own. Not yet
+settled on the bench.
+
+Clears: guess: a USBTMC clear drops unread replies and ends a wedge, which is the easier
+guess, and leaves the acquisition and the settings alone (recovers_by). Asking for the
+status byte by a USB request fails. Not yet settled on the bench.
+
+Error queue: :SYSTem:ERRor? gives the last error and removes it (DS1000Z PG p. 2-150),
+and *CLS empties the queue (p. 2-79). Guess: the last one is the newest, there's room
+for 20, and an empty queue gives 0,"No error". The guide gives no codes but -113, so the
+others are SCPI's own. Not yet settled on the bench.
+
+End of a reply: guess: one line feed, all in one transfer. A picture has one after its
+data (DS1000Z PG p. 2-63), and so do the points read by the guide's demos (pp. 3-7,
+3-10). Guess: so does a setup (line_feed). Not yet settled on the bench.
+
+Voltage scale: 1 mV to 10 V a division, times the probe's ratio, and only in steps of 1,
+2 and 5 unless the fine adjustment is on (DS1000Z PG p. 2-14). Guess: a value between
+two steps becomes the nearer one with no error, as the guide says of another setting (p.
+2-13). One outside the range is refused with -222, and nothing changes. Not yet settled
+on the bench.
+
+Offset: 100 V either way from 500 mV a division up and 2 V below, times the probe's
+ratio (DS1000Z PG p. 2-11). A positive one moves the trace up: that follows from the
+trigger level's limits (p. 2-168) and from how codes become volts (p. 2-228). Guess: a
+new scale pulls an offset inside its new limits with no error. Not yet settled on the
+bench.
+
+Probe ratio: one of sixteen values, 10 from the factory (DS1000Z PG p. 2-14). Guess: a
+new one multiplies the channel's scale, its offset and a trigger level on it, so the
+picture stays. Not yet settled on the bench.
+
+Channel settings that only show: the unit, watts or amps too (DS1000Z PG p. 2-15), is
+only a name for the numbers. The bandwidth limit (p. 2-9) changes no sample. Coupling
+and invert do: AC takes the middle between a signal's two levels away, and GND
+everything (pp. 2-10, 2-11). Not yet settled on the bench.
+
+Time scale: 5 ns to 50 s a division in steps of 1, 2 and 5 (DS1000Z PG p. 2-162). Guess:
+a value between two steps becomes the nearer one. XY and roll can be set and read, and
+records are made as in the ordinary mode, which is the simulator's limit. Not yet
+settled on the bench.
+
+Time offset: its limits depend on the record's length, and on whether the scope runs
+(DS1000Z PG p. 2-161). A positive one means that the record starts later. Guess: a start
+pulls one inside the running limits. Not yet settled on the bench.
+
+A slow sweep that ends: from 200 ms a division, the time settings can't be changed while
+the scope is on its way to the stop (DS1000Z PG pp. 2-161, 2-162). Guess: that's from a
+Single's trigger to its record's end, and neither a command nor a knob gets an error.
+Not yet settled on the bench.
+
+Memory depth: AUTO or one of five, by how many channels are on (DS1000Z PG p. 2-5).
+Guess: another channel on halves the points and leaves the choice as it was. Not yet
+settled on the bench.
+
+Sample rate: the depth divided by twelve divisions (DS1000Z PG pp. 2-5, 2-7). Guess: at
+most 1 GSa/s with one channel on, half of it with two and a quarter with more, since the
+guide gives no limit. A record at a fast time scale is then longer than the screen. Not
+yet settled on the bench.
+
+Depth AUTO: the scope picks one by its sample rate (DS1000Z PG p. 2-5). Guess: the
+highest rate whose record fits the memory, so most are too long for one read. The query
+gives the word and not the number. Not yet settled on the bench.
+
+A new depth on a stopped scope: guess: it waits for the next start, and until then the
+depth and the rate read as before (depth_waits). The guide doesn't say. Not yet settled
+on the bench.
+
+Single: :SINGle does what the key does, and so does a sweep of SINGle. The scope waits
+for one trigger and stops (DS1000Z PG p. 2-3). Guess: the sweep then reads SING, also
+after the stop, and :RUN starts another Single. Not yet settled on the bench.
+
+Stages of a record: guess: it fills the part before the trigger, then waits, then fills
+the rest, each for exactly the time its points take. A trigger before the first part is
+full doesn't count. A real scope may take longer, and that would be easier. Not yet
+settled on the bench.
+
+A run: with AUTO there's always a picture, and NORMal keeps the old one until the next
+trigger (DS1000Z PG p. 2-164). Guess: AUTO triggers itself after a wait of 0.1 s, and
+0.05 s pass between two records. Not yet settled on the bench.
+
+Trigger: an edge on a channel or the mains, rising, falling or both, at a level of up to
+five divisions from the middle (DS1000Z PG pp. 2-167, 2-168). Guess: it looks at the
+signal without its noise. Trigger coupling, noise rejection and holdoff (pp. 2-164,
+2-165) can be set and read, and do nothing. Any other trigger type can be set (p. 2-163)
+and never triggers. Not yet settled on the bench.
+
+Force: it triggers in a normal or a single sweep, by the key or by :TFORce (DS1000Z PG
+p. 2-3). Guess: only once the scope waits. Before that, or with nothing to trigger, it's
+lost and there's no error. Not yet settled on the bench.
+
+Status words: TD, WAIT, RUN, AUTO and STOP, which the guide lists and doesn't explain
+(DS1000Z PG p. 2-164). Guess: RUN is the part before the trigger, WAIT or AUTO the wait
+in that sweep, and TD everything after the trigger. Not yet settled on the bench.
+
+A status that's late: guess: after a stopped scope starts, it still reads STOP for 1.4 s
+(stale_s), the time that a Tektronix showed its old state for. The position isn't late.
+Not yet settled on the bench.
+
+Trigger position: -2 when there's no trigger, -1 when it lies outside the memory, and
+otherwise its place there (DS1000Z PG p. 2-166). Guess: a place is a point's number as a
+read counts them, so the first is 1. Not yet settled on the bench.
+
+Position during a wait: -2, by the plain reading of DS1000Z PG p. 2-166. It could still
+be that of the record in memory (waiting_position). Not yet settled on the bench.
+
+Position after the trigger: guess: from the trigger on it's the new record's, though
+that isn't full yet, since the scope has triggered by then (DS1000Z PG p. 2-166). It
+could also change only at the end (filling_position). Not yet settled on the bench.
+
+Position without a trigger: -2 for a record that the AUTO sweep made by itself, by the
+plain reading of DS1000Z PG p. 2-166. It could be a place like any other
+(auto_position). A forced record has a place, since a force makes a trigger (p. 2-3).
+Not yet settled on the bench.
+
+Position on a stopped scope: it's the record's own, by the plain reading of DS1000Z PG
+p. 2-166. It could follow the time settings of now instead (position_follows). Not yet
+settled on the bench.
+
+Stop while a Single waits: guess: the old record stays, with its old position. The other
+sides are that record with -2 (stopped_position), one that the wait has overwritten as
+far as it got, or nothing (stopped_memory). The wait fills the memory round and round
+from point 1, so an overwritten one can join two laps. In a run, a Stop during the wait
+leaves the last whole record. Not yet settled on the bench.
+
+Stop after the trigger: guess: the memory holds the new points as far as they came, and
+behind them what was there before. The position is the new one, and the status reads
+STOP, as after a whole record. Not yet settled on the bench.
+
+Settings during an acquisition: guess: before the trigger, a new depth, time or channel
+setting starts the attempt again, and a trigger setting counts at once. After the
+trigger, the record keeps the settings it has, and every query gives the new ones. Not
+yet settled on the bench.
+
+A sweep written to a stopped scope: guess: AUTO or NORMal starts it (sweep_starts). The
+guide only says that SINGle does (DS1000Z PG p. 2-3). Not yet settled on the bench.
+
+Clear: :CLEar takes the picture off the screen, as the key does, and a scope that runs
+draws a new one (DS1000Z PG p. 2-2). Guess: on a stopped scope the memory keeps the
+record (clear_empties). Not yet settled on the bench.
+
+Waveform recording: while it's on, :RUN, :STOP and :SINGle do nothing (DS1000Z PG pp.
+2-2, 2-3). It takes the ordinary time mode, faster than 200 ms a division (p. 2-73).
+Guess: there's no error, the keys do nothing either, and a sweep of SINGle is as invalid
+as :SINGle. The recording itself isn't modelled. Not yet settled on the bench.
+
+Reading the memory: RAW takes the points from :WAVeform:STARt to :STOP, both counted,
+from 1, and works only on a stopped scope (DS1000Z PG pp. 2-223, 2-225, 2-229). MAXimum does
+the same once stopped. At most 250,000 points go in a read as BYTE and 125,000 as WORD
+(p. 2-224). Guess: a WORD has its low byte first. Voltages as text aren't modelled. Not
+yet settled on the bench.
+
+Points that aren't there: guess: a RAW read beyond the record, of too many points, on a
+running scope or with nothing in the memory gets no reply and queues an error. It could
+get an empty block (missing_points). Not yet settled on the bench.
+
+A channel that wasn't on: guess: a RAW read of one that the record doesn't have gets no
+reply. It could get an empty block, or the points of an older record that has it
+(missing_channel). One that was switched off since then can still be read. Not yet
+settled on the bench.
+
+Codes and volts: a volt is (code - YORigin - YREFerence) x YINCrement (DS1000Z PG p.
+2-226), with 25 codes a division and 127 in the middle of the screen (pp. 2-228, 2-229).
+Guess: a signal off that range stops at 0 or 255. Not yet settled on the bench.
+
+Reference in RAW: page 2-229 of the DS1000Z PG says that it's always 127, and the
+example on p. 2-230 has 122. Guess: it varies with the scale, 122 for a 1, 125 for a 2
+and 127 for a 5, and the codes with it (reference_varies). Not yet settled on the bench.
+
+Numbers after a change: in RAW, the voltage step and origin depend on the record's scale
+and on the one of now (DS1000Z PG p. 2-228). Guess: they and the times go by the
+settings of now, while the codes stay as they were. So a knob turned after the record
+gives wrong volts or times with no error (numbers_follow). The preamble's count of
+points follows the depth, too. Not yet settled on the bench.
+
+The screen: a NORMal read gives 1200 points, a hundred a division, by the settings of
+now (DS1000Z PG pp. 2-227 to 2-229). Guess: each is the nearest point of the record, and
+0 where the record has none. A read of it goes on working while the scope runs. Not yet
+settled on the bench.
+
+Keys during a read: the guide says that the scope can't be operated while the memory is
+read (DS1000Z PG p. 2-223). Guess: that's within one read, and between two of them the
+panel works. In the other answer it's dead from the first until a command outside the
+:WAVeform group (keys_while_reading). Not yet settled on the bench.
+
+Key lock: :SYSTem:LOCKed locks the keyboard (DS1000Z PG p. 2-151). Guess: the knobs too,
+until it's unlocked or the power goes. Not yet settled on the bench.
+
+Screenshot: a block with the picture, 800 by 480, in BMP24 unless PNG is asked for
+(DS1000Z PG p. 2-63). The two settings for stored pictures answer in the words ON and
+OFF (pp. 2-147, 2-148), and every other switch in 1 and 0 (p. 1-5). Guess: it can be
+asked while the scope runs. It's black here, whatever is asked, and the other formats
+aren't modelled. Not yet settled on the bench.
+
+Setup: :SYSTem:SETup? gives a block of binary data, 2077 bytes in the guide's example
+(DS1000Z PG p. 2-152). Here its bytes only change when a setting does. Sending one back
+isn't modelled. Not yet settled on the bench.
+
+Power cycle: the settings come back unless the scope is set to its defaults (DS1000Z PG
+p. 2-151). Guess: the memory is empty, the scope runs in the sweep it had, and the key
+lock, waveform recording, queued errors and :WAVeform settings are gone. It answers at
+once, which is the easier guess. Not yet settled on the bench.
+
+Replug: guess: the acquisition and every setting go on as they were. A wedge and unread
+replies are gone, and a read that was waiting fails. Not yet settled on the bench.
