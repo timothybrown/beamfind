@@ -1023,14 +1023,10 @@
       "refused": "never sent because a preset replaces levels and trips at once. To set levels, use <unit>_configure"
     },
     {
-      "id": "preset.key",
-      "header": ":PRESet:KEY",
-      "page": "2-69",
-      "group": ":PRESet Commands",
-      "description": "Which preset the panel's Preset key loads.",
-      "pattern": "PRESet:KEY",
-      "set": {"wire": ":PRESet:KEY", "effect": "CONFIGURE"},
-      "refused": "never sent because it changes what the panel's Preset key does. Set it at the panel"
+      "refused": "never sent because it changes what the panel's Preset key does. Set it at the panel",
+      "commands": [
+        ":PRESet:KEY"
+      ]
     },
     {
       "id": "apply",
@@ -1043,23 +1039,10 @@
       "refused": "never sent because it can change the selected channel or depend on it. To set levels, use <unit>_configure or <unit>_set_live"
     },
     {
-      "id": "instrument.sele",
-      "header": ":INSTrument[:SELEct]",
-      "page": "2-32",
-      "group": ":INSTrument Commands",
-      "description": "Selects a channel by name. The guide has it in two spellings on one page.",
-      "pattern": "INSTrument[:SELEct]",
-      "set": {"wire": ":INSTrument:SELEct", "effect": "CONFIGURE"},
-      "refused": "never sent because Beamfind selects a channel only by number, to read its timer and delayer. INSTrument:NSELect? reads which one is selected"
-    },
-    {
-      "id": "instrument.sel",
-      "header": ":INSTrument[:SELect]",
-      "page": "2-32",
-      "group": ":INSTrument Commands",
-      "description": "Selects a channel by name. The other spelling of the same command.",
-      "pattern": "INSTrument[:SELect]",
-      "refused": "never sent because Beamfind selects a channel only by number, to read its timer and delayer. INSTrument:NSELect? reads which one is selected"
+      "refused": "never sent because Beamfind selects a channel only by number, to read its timer and delayer. INSTrument:NSELect? reads which one is selected",
+      "commands": [
+        ":INSTrument[:SELEct]", ":INSTrument[:SELect]"
+      ]
     },
     {
       "id": "system.keys",
@@ -1112,64 +1095,12 @@
       "refused": "never sent. An option is set at the panel"
     },
     {
-      "id": "interface.gpib.address",
-      "header": ":SYSTem:COMMunicate:GPIB:ADDRess",
-      "page": "2-109",
-      "group": ":SYSTem Commands",
-      "description": "The GPIB address.",
-      "pattern": "SYSTem:COMMunicate:GPIB:ADDRess",
-      "set": {"wire": ":SYSTem:COMMunicate:GPIB:ADDRess", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.lan.apply",
-      "header": ":SYSTem:COMMunicate:LAN:APPLy",
-      "page": "2-109",
-      "group": ":SYSTem Commands",
-      "description": "Puts new network settings to use.",
-      "pattern": "SYSTem:COMMunicate:LAN:APPLy",
-      "set": {"wire": ":SYSTem:COMMunicate:LAN:APPLy", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.lan.autoip",
-      "header": ":SYSTem:COMMunicate:LAN:AUTOip[:STATe]",
-      "page": "2-110",
-      "group": ":SYSTem Commands",
-      "description": "Whether the supply picks its own network address.",
-      "pattern": "SYSTem:COMMunicate:LAN:AUTOip[:STATe]",
-      "set": {"wire": ":SYSTem:COMMunicate:LAN:AUTOip", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.lan.dhcp",
-      "header": ":SYSTem:COMMunicate:LAN:DHCP[:STATe]",
-      "page": "2-111",
-      "group": ":SYSTem Commands",
-      "description": "Whether the network gives the address.",
-      "pattern": "SYSTem:COMMunicate:LAN:DHCP[:STATe]",
-      "set": {"wire": ":SYSTem:COMMunicate:LAN:DHCP", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.lan.dns",
-      "header": ":SYSTem:COMMunicate:LAN:DNS",
-      "page": "2-112",
-      "group": ":SYSTem Commands",
-      "description": "The name server's address.",
-      "pattern": "SYSTem:COMMunicate:LAN:DNS",
-      "set": {"wire": ":SYSTem:COMMunicate:LAN:DNS", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.lan.gateway",
-      "header": ":SYSTem:COMMunicate:LAN:GATEway",
-      "page": "2-113",
-      "group": ":SYSTem Commands",
-      "description": "The gateway's address.",
-      "pattern": "SYSTem:COMMunicate:LAN:GATEway",
-      "set": {"wire": ":SYSTem:COMMunicate:LAN:GATEway", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
+      "refused": "never sent because it can cut the link. An interface is set at the panel",
+      "commands": [
+        ":SYSTem:COMMunicate:GPIB:ADDRess", ":SYSTem:COMMunicate:LAN:APPLy",
+        ":SYSTem:COMMunicate:LAN:AUTOip[:STATe]", ":SYSTem:COMMunicate:LAN:DHCP[:STATe]",
+        ":SYSTem:COMMunicate:LAN:DNS", ":SYSTem:COMMunicate:LAN:GATEway"
+      ]
     },
     {
       "id": "interface.lan.address",
@@ -1182,79 +1113,15 @@
       "refused": "never sent because it can cut the link. An interface is set at the panel"
     },
     {
-      "id": "interface.lan.manual",
-      "header": ":SYSTem:COMMunicate:LAN:MANualip[:STATe]",
-      "page": "2-115",
-      "group": ":SYSTem Commands",
-      "description": "Whether the network address is typed in.",
-      "pattern": "SYSTem:COMMunicate:LAN:MANualip[:STATe]",
-      "set": {"wire": ":SYSTem:COMMunicate:LAN:MANualip", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.lan.mask",
-      "header": ":SYSTem:COMMunicate:LAN:SMASK",
-      "page": "2-116",
-      "group": ":SYSTem Commands",
-      "description": "The subnet mask.",
-      "pattern": "SYSTem:COMMunicate:LAN:SMASK",
-      "set": {"wire": ":SYSTem:COMMunicate:LAN:SMASK", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.rs232.baud",
-      "header": ":SYSTem:COMMunicate:RS232:BAUD",
-      "page": "2-116",
-      "group": ":SYSTem Commands",
-      "description": "The RS-232 speed. In the pattern 232 is the only number that fits.",
-      "pattern": "SYSTem:COMMunicate:RS<n>:BAUD",
-      "infixes": {"n": [232, 232]},
-      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:BAUD", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.rs232.bits",
-      "header": ":SYSTem:COMMunicate:RS232:DATABit",
-      "page": "2-117",
-      "group": ":SYSTem Commands",
-      "description": "The RS-232 data bits. In the pattern 232 is the only number that fits.",
-      "pattern": "SYSTem:COMMunicate:RS<n>:DATABit",
-      "infixes": {"n": [232, 232]},
-      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:DATABit", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.rs232.flow",
-      "header": ":SYSTem:COMMunicate:RS232:FLOWCrl",
-      "page": "2-117",
-      "group": ":SYSTem Commands",
-      "description": "The RS-232 flow control. In the pattern 232 is the only number that fits.",
-      "pattern": "SYSTem:COMMunicate:RS<n>:FLOWCrl",
-      "infixes": {"n": [232, 232]},
-      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:FLOWCrl", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.rs232.parity",
-      "header": ":SYSTem:COMMunicate:RS232:PARItybit",
-      "page": "2-117",
-      "group": ":SYSTem Commands",
-      "description": "The RS-232 parity. In the pattern 232 is the only number that fits.",
-      "pattern": "SYSTem:COMMunicate:RS<n>:PARItybit",
-      "infixes": {"n": [232, 232]},
-      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:PARItybit", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
-    },
-    {
-      "id": "interface.rs232.stop",
-      "header": ":SYSTem:COMMunicate:RS232:STOPBit",
-      "page": "2-118",
-      "group": ":SYSTem Commands",
-      "description": "The RS-232 stop bits. In the pattern 232 is the only number that fits.",
-      "pattern": "SYSTem:COMMunicate:RS<n>:STOPBit",
-      "infixes": {"n": [232, 232]},
-      "set": {"wire": ":SYSTem:COMMunicate:RS{n}:STOPBit", "effect": "FORBIDDEN"},
-      "refused": "never sent because it can cut the link. An interface is set at the panel"
+      "refused": "never sent because it can cut the link. An interface is set at the panel",
+      "commands": [
+        ":SYSTem:COMMunicate:LAN:MANualip[:STATe]", ":SYSTem:COMMunicate:LAN:SMASK",
+        {":SYSTem:COMMunicate:RS232:BAUD": ["SYSTem:COMMunicate:RS<n>:BAUD"]},
+        {":SYSTem:COMMunicate:RS232:DATABit": ["SYSTem:COMMunicate:RS<n>:DATABit"]},
+        {":SYSTem:COMMunicate:RS232:FLOWCrl": ["SYSTem:COMMunicate:RS<n>:FLOWCrl"]},
+        {":SYSTem:COMMunicate:RS232:PARItybit": ["SYSTem:COMMunicate:RS<n>:PARItybit"]},
+        {":SYSTem:COMMunicate:RS232:STOPBit": ["SYSTem:COMMunicate:RS<n>:STOPBit"]}
+      ]
     }
   ]
 }

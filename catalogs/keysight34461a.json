@@ -1634,328 +1634,38 @@
       }
     },
     {
-      "id": "refused.configure",
-      "header": "CONFigure?",
-      "page": "241",
-      "group": "CONFigure",
-      "description": "Gives the function, its range and its resolution.",
-      "pattern": "CONFigure",
-      "refused": "never sent because <unit>_status gives the function and the range"
+      "refused": "never sent because <unit>_status gives the function and the range",
+      "commands": [
+        "CONFigure?"
+      ]
     },
     {
-      "id": "refused.configure.capacitance",
-      "header": "CONFigure:CAPacitance",
-      "page": "241",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:CAPacitance",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure",
+      "commands": [
+        "CONFigure:CAPacitance", "CONFigure:CONTinuity", "CONFigure:CURRent:AC",
+        "CONFigure:CURRent:DC", "CONFigure:DIODe", "CONFigure:FREQuency", "CONFigure:PERiod",
+        "CONFigure:RESistance", "CONFigure:FRESistance", "CONFigure:TEMPerature",
+        "CONFigure[:VOLTage]:AC", "CONFigure[:VOLTage]:DC", "CONFigure[:VOLTage][:DC]:RATio"
+      ]
     },
     {
-      "id": "refused.configure.continuity",
-      "header": "CONFigure:CONTinuity",
-      "page": "242",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:CONTinuity",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read",
+      "commands": [
+        "MEASure:CAPacitance?", "MEASure:CONTinuity?", "MEASure:CURRent:AC?", "MEASure:CURRent:DC?",
+        "MEASure:DIODe?", "MEASure:FREQuency?", "MEASure:PERiod?", "MEASure:RESistance?",
+        "MEASure:FRESistance?", "MEASure:TEMPerature?", "MEASure[:VOLTage]:AC?",
+        "MEASure[:VOLTage]:DC?", "MEASure[:VOLTage][:DC]:RATio?"
+      ]
     },
     {
-      "id": "refused.configure.current.ac",
-      "header": "CONFigure:CURRent:AC",
-      "page": "243",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:CURRent:AC",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.current.dc",
-      "header": "CONFigure:CURRent:DC",
-      "page": "243",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:CURRent:DC",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.diode",
-      "header": "CONFigure:DIODe",
-      "page": "244",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:DIODe",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.frequency",
-      "header": "CONFigure:FREQuency",
-      "page": "245",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:FREQuency",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.period",
-      "header": "CONFigure:PERiod",
-      "page": "245",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:PERiod",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.resistance",
-      "header": "CONFigure:RESistance",
-      "page": "246",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:RESistance",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.fresistance",
-      "header": "CONFigure:FRESistance",
-      "page": "246",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:FRESistance",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.temperature",
-      "header": "CONFigure:TEMPerature",
-      "page": "247",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure:TEMPerature",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.voltage.ac",
-      "header": "CONFigure[:VOLTage]:AC",
-      "page": "248",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure[:VOLTage]:AC",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.voltage.dc",
-      "header": "CONFigure[:VOLTage]:DC",
-      "page": "248",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure[:VOLTage]:DC",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.configure.voltage.dc.ratio",
-      "header": "CONFigure[:VOLTage][:DC]:RATio",
-      "page": "250",
-      "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
-      "pattern": "CONFigure[:VOLTage][:DC]:RATio",
-      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
-    },
-    {
-      "id": "refused.measure.capacitance",
-      "header": "MEASure:CAPacitance?",
-      "page": "278",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:CAPacitance",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.continuity",
-      "header": "MEASure:CONTinuity?",
-      "page": "279",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:CONTinuity",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.current.ac",
-      "header": "MEASure:CURRent:AC?",
-      "page": "280",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:CURRent:AC",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.current.dc",
-      "header": "MEASure:CURRent:DC?",
-      "page": "280",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:CURRent:DC",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.diode",
-      "header": "MEASure:DIODe?",
-      "page": "281",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:DIODe",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.frequency",
-      "header": "MEASure:FREQuency?",
-      "page": "282",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:FREQuency",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.period",
-      "header": "MEASure:PERiod?",
-      "page": "282",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:PERiod",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.resistance",
-      "header": "MEASure:RESistance?",
-      "page": "283",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:RESistance",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.fresistance",
-      "header": "MEASure:FRESistance?",
-      "page": "283",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:FRESistance",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.temperature",
-      "header": "MEASure:TEMPerature?",
-      "page": "284",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure:TEMPerature",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.voltage.ac",
-      "header": "MEASure[:VOLTage]:AC?",
-      "page": "285",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure[:VOLTage]:AC",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.voltage.dc",
-      "header": "MEASure[:VOLTage]:DC?",
-      "page": "285",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure[:VOLTage]:DC",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.measure.voltage.dc.ratio",
-      "header": "MEASure[:VOLTage][:DC]:RATio?",
-      "page": "286",
-      "group": "MEASure",
-      "description": "Configures and measures in one step.",
-      "pattern": "MEASure[:VOLTage][:DC]:RATio",
-      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
-    },
-    {
-      "id": "refused.current.ac.bandwidth",
-      "header": "[SENSe:]CURRent:AC:BANDwidth",
-      "page": "316",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent:AC:BANDwidth",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.ac.secondary",
-      "header": "[SENSe:]CURRent:AC:SECondary",
-      "page": "323",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent:AC:SECondary",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.dc.aperture",
-      "header": "[SENSe:]CURRent[:DC]:APERture",
-      "page": "323",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent[:DC]:APERture",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.dc.aperture.enabled",
-      "header": "[SENSe:]CURRent[:DC]:APERture:ENABled",
-      "page": "324",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent[:DC]:APERture:ENABled",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.dc.nplc",
-      "header": "[SENSe:]CURRent[:DC]:NPLC",
-      "page": "325",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent[:DC]:NPLC",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.dc.resolution",
-      "header": "[SENSe:]CURRent[:DC]:RESolution",
-      "page": "326",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent[:DC]:RESolution",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.dc.secondary",
-      "header": "[SENSe:]CURRent[:DC]:SECondary",
-      "page": "327",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent[:DC]:SECondary",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.dc.zero.auto",
-      "header": "[SENSe:]CURRent[:DC]:ZERO:AUTO",
-      "page": "328",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent[:DC]:ZERO:AUTO",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
-    },
-    {
-      "id": "refused.current.switch.mode",
-      "header": "[SENSe:]CURRent:SWITch:MODE",
-      "page": "329",
-      "group": "SENSe:CURRent",
-      "description": "Sets a current measurement.",
-      "pattern": "[SENSe:]CURRent:SWITch:MODE",
-      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack",
+      "commands": [
+        "[SENSe:]CURRent:AC:BANDwidth", "[SENSe:]CURRent:AC:SECondary",
+        "[SENSe:]CURRent[:DC]:APERture", "[SENSe:]CURRent[:DC]:APERture:ENABled",
+        "[SENSe:]CURRent[:DC]:NPLC", "[SENSe:]CURRent[:DC]:RESolution",
+        "[SENSe:]CURRent[:DC]:SECondary", "[SENSe:]CURRent[:DC]:ZERO:AUTO",
+        "[SENSe:]CURRent:SWITch:MODE"
+      ]
     },
     {
       "id": "refused.initiate.immediate",
@@ -2021,40 +1731,11 @@
       "refused": "never sent because Beamfind doesn't calibrate instruments"
     },
     {
-      "id": "refused.calibration.count",
-      "header": "CALibration:COUNt?",
-      "page": "234",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:COUNt",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.calibration.date",
-      "header": "CALibration:DATE?",
-      "page": "235",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:DATE",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.calibration.secure.code",
-      "header": "CALibration:SECure:CODE",
-      "page": "235",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:SECure:CODE",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.calibration.secure.state",
-      "header": "CALibration:SECure:STATe",
-      "page": "236",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:SECure:STATe",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
+      "refused": "never sent because Beamfind doesn't calibrate instruments",
+      "commands": [
+        "CALibration:COUNt?", "CALibration:DATE?", "CALibration:SECure:CODE",
+        "CALibration:SECure:STATe"
+      ]
     },
     {
       "id": "refused.calibration.store",
@@ -2066,67 +1747,12 @@
       "refused": "never sent because Beamfind doesn't calibrate instruments"
     },
     {
-      "id": "refused.calibration.string",
-      "header": "CALibration:STRing",
-      "page": "237",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:STRing",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.calibration.temperature",
-      "header": "CALibration:TEMPerature?",
-      "page": "237",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:TEMPerature",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.calibration.time",
-      "header": "CALibration:TIME?",
-      "page": "237",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:TIME",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.calibration.value",
-      "header": "CALibration:VALue",
-      "page": "238",
-      "group": "CALibration",
-      "description": "Belongs to calibration.",
-      "pattern": "CALibration:VALue",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.system.acalibration.date",
-      "header": "SYSTem:ACALibration:DATE?",
-      "page": "390",
-      "group": "SYSTem",
-      "description": "Belongs to calibration.",
-      "pattern": "SYSTem:ACALibration:DATE",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.system.acalibration.temperature",
-      "header": "SYSTem:ACALibration:TEMPerature?",
-      "page": "390",
-      "group": "SYSTem",
-      "description": "Belongs to calibration.",
-      "pattern": "SYSTem:ACALibration:TEMPerature",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
-    },
-    {
-      "id": "refused.system.acalibration.time",
-      "header": "SYSTem:ACALibration:TIME?",
-      "page": "391",
-      "group": "SYSTem",
-      "description": "Belongs to calibration.",
-      "pattern": "SYSTem:ACALibration:TIME",
-      "refused": "never sent because Beamfind doesn't calibrate instruments"
+      "refused": "never sent because Beamfind doesn't calibrate instruments",
+      "commands": [
+        "CALibration:STRing", "CALibration:TEMPerature?", "CALibration:TIME?", "CALibration:VALue",
+        "SYSTem:ACALibration:DATE?", "SYSTem:ACALibration:TEMPerature?",
+        "SYSTem:ACALibration:TIME?"
+      ]
     },
     {
       "id": "refused.mmemory.load.preferences",
@@ -2147,13 +1773,10 @@
       "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
     },
     {
-      "id": "refused.mmemory.store.preferences",
-      "header": "MMEMory:STORe:PREFerences",
-      "page": "294",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:STORe:PREFerences",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files",
+      "commands": [
+        "MMEMory:STORe:PREFerences"
+      ]
     },
     {
       "id": "refused.mmemory.store.state",
@@ -2183,13 +1806,10 @@
       "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
     },
     {
-      "id": "refused.mmemory.state.valid",
-      "header": "MMEMory:STATe:VALid?",
-      "page": "296",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:STATe:VALid",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files",
+      "commands": [
+        "MMEMory:STATe:VALid?"
+      ]
     },
     {
       "id": "refused.rcl",
@@ -2210,31 +1830,10 @@
       "refused": "never sent because Beamfind doesn't manage the meter's stored states"
     },
     {
-      "id": "refused.mmemory.catalog.all",
-      "header": "MMEMory:CATalog[:ALL]?",
-      "page": "289",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:CATalog[:ALL]",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.cdirectory",
-      "header": "MMEMory:CDIRectory",
-      "page": "290",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:CDIRectory",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.copy",
-      "header": "MMEMory:COPY",
-      "page": "290",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:COPY",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files",
+      "commands": [
+        "MMEMory:CATalog[:ALL]?", "MMEMory:CDIRectory", "MMEMory:COPY"
+      ]
     },
     {
       "id": "refused.mmemory.delete",
@@ -2246,22 +1845,10 @@
       "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
     },
     {
-      "id": "refused.mmemory.mdirectory",
-      "header": "MMEMory:MDIRectory",
-      "page": "290",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:MDIRectory",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.move",
-      "header": "MMEMory:MOVE",
-      "page": "291",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:MOVE",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files",
+      "commands": [
+        "MMEMory:MDIRectory", "MMEMory:MOVE"
+      ]
     },
     {
       "id": "refused.mmemory.rdirectory",
@@ -2273,67 +1860,12 @@
       "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
     },
     {
-      "id": "refused.mmemory.download.data",
-      "header": "MMEMory:DOWNload:DATA",
-      "page": "299",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:DOWNload:DATA",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.download.fname",
-      "header": "MMEMory:DOWNload:FNAMe",
-      "page": "299",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:DOWNload:FNAMe",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.format.reading.cseparator",
-      "header": "MMEMory:FORMat:READing:CSEParator",
-      "page": "299",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:FORMat:READing:CSEParator",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.format.reading.information",
-      "header": "MMEMory:FORMat:READing:INFormation",
-      "page": "300",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:FORMat:READing:INFormation",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.format.reading.rlimit",
-      "header": "MMEMory:FORMat:READing:RLIMit",
-      "page": "300",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:FORMat:READing:RLIMit",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.store.data",
-      "header": "MMEMory:STORe:DATA",
-      "page": "301",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:STORe:DATA",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
-    },
-    {
-      "id": "refused.mmemory.upload",
-      "header": "MMEMory:UPLoad?",
-      "page": "301",
-      "group": "MMEMory",
-      "description": "Manages files, stored states or preferences.",
-      "pattern": "MMEMory:UPLoad",
-      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files"
+      "refused": "never sent because stored states and preferences can change the measuring function, also at power-on, and Beamfind doesn't manage the meter's files",
+      "commands": [
+        "MMEMory:DOWNload:DATA", "MMEMory:DOWNload:FNAMe", "MMEMory:FORMat:READing:CSEParator",
+        "MMEMory:FORMat:READing:INFormation", "MMEMory:FORMat:READing:RLIMit", "MMEMory:STORe:DATA",
+        "MMEMory:UPLoad?"
+      ]
     },
     {
       "id": "refused.rst",
@@ -2354,49 +1886,11 @@
       "refused": "never sent because Beamfind runs no self-test"
     },
     {
-      "id": "refused.lxi.identify.state",
-      "header": "LXI:IDENtify[:STATe]",
-      "page": "273",
-      "group": "LXI",
-      "description": "Belongs to the network functions.",
-      "pattern": "LXI:IDENtify[:STATe]",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.lxi.mdns.enable",
-      "header": "LXI:MDNS:ENABle",
-      "page": "273",
-      "group": "LXI",
-      "description": "Belongs to the network functions.",
-      "pattern": "LXI:MDNS:ENABle",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.lxi.mdns.hname.resolved",
-      "header": "LXI:MDNS:HNAMe[:RESolved]?",
-      "page": "274",
-      "group": "LXI",
-      "description": "Belongs to the network functions.",
-      "pattern": "LXI:MDNS:HNAMe[:RESolved]",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.lxi.mdns.sname.desired",
-      "header": "LXI:MDNS:SNAMe:DESired",
-      "page": "274",
-      "group": "LXI",
-      "description": "Belongs to the network functions.",
-      "pattern": "LXI:MDNS:SNAMe:DESired",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.lxi.mdns.sname.resolved",
-      "header": "LXI:MDNS:SNAMe[:RESolved]?",
-      "page": "274",
-      "group": "LXI",
-      "description": "Belongs to the network functions.",
-      "pattern": "LXI:MDNS:SNAMe[:RESolved]",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+      "refused": "never sent because Beamfind doesn't change how the meter is reached",
+      "commands": [
+        "LXI:IDENtify[:STATe]", "LXI:MDNS:ENABle", "LXI:MDNS:HNAMe[:RESolved]?",
+        "LXI:MDNS:SNAMe:DESired", "LXI:MDNS:SNAMe[:RESolved]?"
+      ]
     },
     {
       "id": "refused.lxi.reset",
@@ -2408,22 +1902,16 @@
       "refused": "never sent because Beamfind doesn't change how the meter is reached"
     },
     {
-      "id": "refused.lxi.restart",
-      "header": "LXI:RESTart",
-      "page": "275",
-      "group": "LXI",
-      "description": "Belongs to the network functions.",
-      "pattern": "LXI:RESTart",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+      "refused": "never sent because Beamfind doesn't change how the meter is reached",
+      "commands": [
+        "LXI:RESTart"
+      ]
     },
     {
-      "id": "refused.system.identify",
-      "header": "SYSTem:IDENtify",
-      "page": "396",
-      "group": "SYSTem",
-      "description": "Chooses the maker and model in the *IDN? reply.",
-      "pattern": "SYSTem:IDENtify",
-      "refused": "never sent because it changes the name that the meter gives"
+      "refused": "never sent because it changes the name that the meter gives",
+      "commands": [
+        "SYSTem:IDENtify"
+      ]
     },
     {
       "id": "refused.system.preset",
@@ -2435,13 +1923,10 @@
       "refused": "never sent because it chooses another measuring function and sets most settings to their defaults"
     },
     {
-      "id": "refused.system.security.count",
-      "header": "SYSTem:SECurity:COUNt?",
-      "page": "398",
-      "group": "SYSTem",
-      "description": "Belongs to the security functions.",
-      "pattern": "SYSTem:SECurity:COUNt",
-      "refused": "never sent because Beamfind doesn't manage the meter's security"
+      "refused": "never sent because Beamfind doesn't manage the meter's security",
+      "commands": [
+        "SYSTem:SECurity:COUNt?"
+      ]
     },
     {
       "id": "refused.system.security.immediate",
@@ -2453,13 +1938,10 @@
       "refused": "never sent because it erases the meter's memory"
     },
     {
-      "id": "refused.system.usb.host.enable",
-      "header": "SYSTem:USB:HOST:ENABle",
-      "page": "415",
-      "group": "SYSTem",
-      "description": "Switches the front USB port.",
-      "pattern": "SYSTem:USB:HOST:ENABle",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+      "refused": "never sent because Beamfind doesn't change how the meter is reached",
+      "commands": [
+        "SYSTem:USB:HOST:ENABle"
+      ]
     },
     {
       "id": "refused.test.all",
@@ -2471,31 +1953,10 @@
       "refused": "never sent because a self-test needs every lead off the meter, and the full one drives its current shunts"
     },
     {
-      "id": "refused.system.lock.name",
-      "header": "SYSTem:LOCK:NAME?",
-      "page": "417",
-      "group": "SYSTem",
-      "description": "Manages the interface lock, which takes the panel too.",
-      "pattern": "SYSTem:LOCK:NAME",
-      "refused": "never sent because Beamfind never locks the panel, so it has no use for this"
-    },
-    {
-      "id": "refused.system.lock.owner",
-      "header": "SYSTem:LOCK:OWNer?",
-      "page": "417",
-      "group": "SYSTem",
-      "description": "Manages the interface lock, which takes the panel too.",
-      "pattern": "SYSTem:LOCK:OWNer",
-      "refused": "never sent because Beamfind never locks the panel, so it has no use for this"
-    },
-    {
-      "id": "refused.system.lock.release",
-      "header": "SYSTem:LOCK:RELease",
-      "page": "417",
-      "group": "SYSTem",
-      "description": "Manages the interface lock, which takes the panel too.",
-      "pattern": "SYSTem:LOCK:RELease",
-      "refused": "never sent because Beamfind never locks the panel, so it has no use for this"
+      "refused": "never sent because Beamfind never locks the panel, so it has no use for this",
+      "commands": [
+        "SYSTem:LOCK:NAME?", "SYSTem:LOCK:OWNer?", "SYSTem:LOCK:RELease"
+      ]
     },
     {
       "id": "refused.system.lock.request",
@@ -2507,13 +1968,10 @@
       "refused": "never sent because it can lock the panel, even as a query"
     },
     {
-      "id": "refused.system.license.catalog",
-      "header": "SYSTem:LICense:CATalog?",
-      "page": "419",
-      "group": "SYSTem",
-      "description": "Manages licenses.",
-      "pattern": "SYSTem:LICense:CATalog",
-      "refused": "never sent because Beamfind doesn't manage licenses"
+      "refused": "never sent because Beamfind doesn't manage licenses",
+      "commands": [
+        "SYSTem:LICense:CATalog?"
+      ]
     },
     {
       "id": "refused.system.license.delete",
@@ -2534,157 +1992,23 @@
       "refused": "never sent because Beamfind doesn't manage licenses"
     },
     {
-      "id": "refused.system.license.description",
-      "header": "SYSTem:LICense:DESCription?",
-      "page": "420",
-      "group": "SYSTem",
-      "description": "Manages licenses.",
-      "pattern": "SYSTem:LICense:DESCription",
-      "refused": "never sent because Beamfind doesn't manage licenses"
+      "refused": "never sent because Beamfind doesn't manage licenses",
+      "commands": [
+        "SYSTem:LICense:DESCription?", "SYSTem:LICense:ERRor?", "SYSTem:LICense:ERRor:COUNt?",
+        "SYSTem:LICense:INSTall"
+      ]
     },
     {
-      "id": "refused.system.license.error",
-      "header": "SYSTem:LICense:ERRor?",
-      "page": "421",
-      "group": "SYSTem",
-      "description": "Manages licenses.",
-      "pattern": "SYSTem:LICense:ERRor",
-      "refused": "never sent because Beamfind doesn't manage licenses"
-    },
-    {
-      "id": "refused.system.license.error.count",
-      "header": "SYSTem:LICense:ERRor:COUNt?",
-      "page": "421",
-      "group": "SYSTem",
-      "description": "Manages licenses.",
-      "pattern": "SYSTem:LICense:ERRor:COUNt",
-      "refused": "never sent because Beamfind doesn't manage licenses"
-    },
-    {
-      "id": "refused.system.license.install",
-      "header": "SYSTem:LICense:INSTall",
-      "page": "422",
-      "group": "SYSTem",
-      "description": "Manages licenses.",
-      "pattern": "SYSTem:LICense:INSTall",
-      "refused": "never sent because Beamfind doesn't manage licenses"
-    },
-    {
-      "id": "refused.system.communicate.enable",
-      "header": "SYSTem:COMMunicate:ENABle",
-      "page": "403",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:ENABle",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.gpib.address",
-      "header": "SYSTem:COMMunicate:GPIB:ADDRess",
-      "page": "404",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:GPIB:ADDRess",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.control",
-      "header": "SYSTem:COMMunicate:LAN:CONTrol?",
-      "page": "405",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:CONTrol",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.dhcp",
-      "header": "SYSTem:COMMunicate:LAN:DHCP",
-      "page": "405",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:DHCP",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.domain",
-      "header": "SYSTem:COMMunicate:LAN:DOMain?",
-      "page": "406",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:DOMain",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.gateway",
-      "header": "SYSTem:COMMunicate:LAN:GATeway",
-      "page": "407",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:GATeway",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.hostname",
-      "header": "SYSTem:COMMunicate:LAN:HOSTname",
-      "page": "408",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:HOSTname",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.ipaddress",
-      "header": "SYSTem:COMMunicate:LAN:IPADdress",
-      "page": "409",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:IPADdress",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.mac",
-      "header": "SYSTem:COMMunicate:LAN:MAC?",
-      "page": "409",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:MAC",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.smask",
-      "header": "SYSTem:COMMunicate:LAN:SMASk",
-      "page": "410",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:SMASk",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.telnet.prompt",
-      "header": "SYSTem:COMMunicate:LAN:TELNet:PROMpt",
-      "page": "411",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:TELNet:PROMpt",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.telnet.wmessage",
-      "header": "SYSTem:COMMunicate:LAN:TELNet:WMESsage",
-      "page": "412",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:TELNet:WMESsage",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
-    },
-    {
-      "id": "refused.system.communicate.lan.update",
-      "header": "SYSTem:COMMunicate:LAN:UPDate",
-      "page": "412",
-      "group": "SYSTem",
-      "description": "Sets or reads an interface.",
-      "pattern": "SYSTem:COMMunicate:LAN:UPDate",
-      "refused": "never sent because Beamfind doesn't change how the meter is reached"
+      "refused": "never sent because Beamfind doesn't change how the meter is reached",
+      "commands": [
+        "SYSTem:COMMunicate:ENABle", "SYSTem:COMMunicate:GPIB:ADDRess",
+        "SYSTem:COMMunicate:LAN:CONTrol?", "SYSTem:COMMunicate:LAN:DHCP",
+        "SYSTem:COMMunicate:LAN:DOMain?", "SYSTem:COMMunicate:LAN:GATeway",
+        "SYSTem:COMMunicate:LAN:HOSTname", "SYSTem:COMMunicate:LAN:IPADdress",
+        "SYSTem:COMMunicate:LAN:MAC?", "SYSTem:COMMunicate:LAN:SMASk",
+        "SYSTem:COMMunicate:LAN:TELNet:PROMpt", "SYSTem:COMMunicate:LAN:TELNet:WMESsage",
+        "SYSTem:COMMunicate:LAN:UPDate"
+      ]
     }
   ]
 }

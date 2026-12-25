@@ -19,6 +19,7 @@ hit from the catalog (Task 13b's fix round).
 import itertools
 import json
 import re
+from dataclasses import asdict
 from enum import StrEnum, auto
 from functools import cache
 from pathlib import Path
@@ -39,6 +40,7 @@ from pydantic import (
     model_validator,
 )
 
+from beamfind.catalog.index import load_index
 from beamfind.config import ConfigError
 from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.transports.base import ReplyKind
@@ -798,6 +800,57 @@ def _infix_samples(infixes: dict[str, tuple[int, int]]) -> list[dict[str, int]]:
     return [dict(zip(names, values)) for values in itertools.product(*ends)]
 
 
+def _letters(command: str) -> str:
+    return re.sub("<[a-z]+>|[^A-Za-z]", "", command).upper()
+
+
+class _RefusedList(_Model):
+    refused: Reason
+    commands: Annotated[list[str | dict[str, list[str]]], Field(min_length=1)]
+
+
+def _each_refused(data: Any, path: Path) -> Any:
+    """The catalog with an entry for each command of a list like this, in its place:
+
+        {"refused": "never sent because …", "commands": ["LXI:RESet", {"[:A[<n>]]:B": ["A<n>:B", "[A:]B"]}]}
+
+    A command is its printed header, or that header with the patterns that spell it,
+    where it isn't a pattern itself. Its page and its group are the index's."""
+    entries = data.get("entries") if isinstance(data, dict) else None
+    lists = [e for e in entries or () if isinstance(e, dict) and "commands" in e]
+    if not lists:
+        return data
+    index = {e.header: e for e in load_index(path.with_name(f"{path.stem}.index.json"))}
+    taken = {e.get("header") for e in entries if isinstance(e, dict)}
+    found = []
+    for entry in entries:
+        if entry not in lists:
+            found.append(entry)
+            continue
+        listed = _RefusedList.model_validate(entry)
+        for command in listed.commands:
+            if isinstance(command, str):
+                command = {command: [command.removeprefix(":").removesuffix("?")]}
+            for header, patterns in command.items():
+                spelt = set(map(_letters, patterns)) == {_letters(header)}
+                if header not in index or header in taken or not spelt:
+                    raise ConfigError(
+                        f"{path}: the refused command {header!r} isn't in the index, is"
+                        f" there twice or its patterns have other letters: {patterns}"
+                    )
+                taken.add(header)
+                for pattern in patterns:
+                    names = re.findall("<([a-z]+)>", pattern)
+                    found.append(
+                        asdict(index[header])
+                        | {"id": f"refused {pattern}", "pattern": pattern}
+                        | {"refused": listed.refused, "description": ""}
+                        # Any number: the refusal comes before a look at its range
+                        | {"infixes": dict.fromkeys(names, (0, 999))}
+                    )
+    return data | {"entries": found}
+
+
 def load_catalog(path: Path) -> Catalog:
     """Read and check a catalog file (JSON)."""
     try:
@@ -811,6 +864,7 @@ def load_catalog(path: Path) -> Catalog:
     except ValueError as e:  # not UTF-8, or a key given twice
         raise ConfigError(f"{path}: {e}") from e
     try:
+        data = _each_refused(data, path)
         return Catalog.model_validate(data)
     except ValidationError as e:
         raise ConfigError(f"{path}: {_describe(e, data)}") from e

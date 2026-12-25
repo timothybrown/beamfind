@@ -216,34 +216,10 @@
       }
     },
     {
-      "id": "voltage.slew",
-      "header": "[SOURce:]VOLTage:SLEW[:BOTH]",
-      "page": "19",
-      "group": "Voltage Command",
-      "description": "Voltage rise and fall rate in constant voltage mode.",
-      "pattern": "[SOURce:]VOLTage:SLEW[:BOTH]",
-      "set": {"wire": "VOLTAGE:SLEW", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
-    },
-    {
-      "id": "voltage.slew.rise",
-      "header": "[SOURce:]VOLTage:SLEW:RISE",
-      "page": "20",
-      "group": "Voltage Command",
-      "description": "Voltage rise rate in constant voltage mode.",
-      "pattern": "[SOURce:]VOLTage:SLEW:RISE",
-      "set": {"wire": "VOLTAGE:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
-    },
-    {
-      "id": "voltage.slew.fall",
-      "header": "[SOURce:]VOLTage:SLEW:FALL",
-      "page": "20",
-      "group": "Voltage Command",
-      "description": "Voltage fall rate in constant voltage mode.",
-      "pattern": "[SOURce:]VOLTage:SLEW:FALL",
-      "set": {"wire": "VOLTAGE:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting",
+      "commands": [
+        "[SOURce:]VOLTage:SLEW[:BOTH]", "[SOURce:]VOLTage:SLEW:RISE", "[SOURce:]VOLTage:SLEW:FALL"
+      ]
     },
     {
       "id": "voltage.protection",
@@ -343,24 +319,10 @@
       "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
-      "id": "current.slew.rise",
-      "header": "[SOURce:]CURRent:SLEW:RISE",
-      "page": "24",
-      "group": "Current Command",
-      "description": "Current rise rate in constant current mode.",
-      "pattern": "[SOURce:]CURRent:SLEW:RISE",
-      "set": {"wire": "CURRENT:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
-    },
-    {
-      "id": "current.slew.fall",
-      "header": "[SOURce:]CURRent:SLEW:FALL",
-      "page": "24",
-      "group": "Current Command",
-      "description": "Current fall rate in constant current mode.",
-      "pattern": "[SOURce:]CURRent:SLEW:FALL",
-      "set": {"wire": "CURRENT:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting",
+      "commands": [
+        "[SOURce:]CURRent:SLEW:RISE", "[SOURce:]CURRent:SLEW:FALL"
+      ]
     },
     {
       "id": "current.protection",
@@ -466,24 +428,10 @@
       }
     },
     {
-      "id": "resistance.slew.rise",
-      "header": "[SOURce:]RESistance:SLEW:RISE",
-      "page": "27",
-      "group": "Resistance Command",
-      "description": "Current rise rate in constant resistance mode (pp. 27–28).",
-      "pattern": "[SOURce:]RESistance:SLEW:RISE",
-      "set": {"wire": "RESISTANCE:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
-    },
-    {
-      "id": "resistance.slew.fall",
-      "header": "[SOURce:]RESistance:SLEW:FALL",
-      "page": "28",
-      "group": "Resistance Command",
-      "description": "Current fall rate in constant resistance mode.",
-      "pattern": "[SOURce:]RESistance:SLEW:FALL",
-      "set": {"wire": "RESISTANCE:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting",
+      "commands": [
+        "[SOURce:]RESistance:SLEW:RISE", "[SOURce:]RESistance:SLEW:FALL"
+      ]
     },
     {
       "id": "power.protection",
@@ -538,94 +486,18 @@
       }
     },
     {
-      "id": "power.slew.rise",
-      "header": "[SOURce:]POWer:SLEW:RISE",
-      "page": "30",
-      "group": "Power Command",
-      "description": "Current rise rate in constant power mode.",
-      "pattern": "[SOURce:]POWer:SLEW:RISE",
-      "set": {"wire": "POWER:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting",
+      "commands": [
+        "[SOURce:]POWer:SLEW:RISE", "[SOURce:]POWer:SLEW:FALL"
+      ]
     },
     {
-      "id": "power.slew.fall",
-      "header": "[SOURce:]POWer:SLEW:FALL",
-      "page": "31",
-      "group": "Power Command",
-      "description": "Current fall rate in constant power mode.",
-      "pattern": "[SOURce:]POWer:SLEW:FALL",
-      "set": {"wire": "POWER:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
-    },
-    {
-      "id": "dynamic.high",
-      "header": "[SOURce:]DYNamic:HIGH[:LEVel]",
-      "page": "32",
-      "group": "Dynamic Command",
-      "description": "High current in amps.",
-      "pattern": "[SOURce:]DYNamic:HIGH[:LEVel]",
-      "set": {"wire": "DYNAMIC:HIGH", "effect": "FORBIDDEN"},
-      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
-    },
-    {
-      "id": "dynamic.high.dwell",
-      "header": "[SOURce:]DYNamic:HIGH:DWELl",
-      "page": "32",
-      "group": "Dynamic Command",
-      "description": "Time at the high current in seconds.",
-      "pattern": "[SOURce:]DYNamic:HIGH:DWELl",
-      "set": {"wire": "DYNAMIC:HIGH:DWELL", "effect": "FORBIDDEN"},
-      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
-    },
-    {
-      "id": "dynamic.low",
-      "header": "[SOURce:]DYNamic:LOW[:LEVel]",
-      "page": "33",
-      "group": "Dynamic Command",
-      "description": "Low current in amps.",
-      "pattern": "[SOURce:]DYNamic:LOW[:LEVel]",
-      "set": {"wire": "DYNAMIC:LOW", "effect": "FORBIDDEN"},
-      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
-    },
-    {
-      "id": "dynamic.low.dwell",
-      "header": "[SOURce:]DYNamic:LOW:DWELl",
-      "page": "33",
-      "group": "Dynamic Command",
-      "description": "Time at the low current in seconds (pp. 33–34).",
-      "pattern": "[SOURce:]DYNamic:LOW:DWELl",
-      "set": {"wire": "DYNAMIC:LOW:DWELL", "effect": "FORBIDDEN"},
-      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
-    },
-    {
-      "id": "dynamic.slew",
-      "header": "[SOURce:]DYNamic:SLEW",
-      "page": "34",
-      "group": "Dynamic Command",
-      "description": "Current slew rate in amps per microsecond.",
-      "pattern": "[SOURce:]DYNamic:SLEW",
-      "set": {"wire": "DYNAMIC:SLEW", "effect": "FORBIDDEN"},
-      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
-    },
-    {
-      "id": "dynamic.slew.rise",
-      "header": "[SOURce:]DYNamic:SLEW:RISE",
-      "page": "34",
-      "group": "Dynamic Command",
-      "description": "Current rise rate in amps per microsecond (pp. 34–35).",
-      "pattern": "[SOURce:]DYNamic:SLEW:RISE",
-      "set": {"wire": "DYNAMIC:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
-    },
-    {
-      "id": "dynamic.slew.fall",
-      "header": "[SOURce:]DYNamic:SLEW:FALL",
-      "page": "35",
-      "group": "Dynamic Command",
-      "description": "Current fall rate in amps per microsecond.",
-      "pattern": "[SOURce:]DYNamic:SLEW:FALL",
-      "set": {"wire": "DYNAMIC:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode",
+      "commands": [
+        "[SOURce:]DYNamic:HIGH[:LEVel]", "[SOURce:]DYNamic:HIGH:DWELl",
+        "[SOURce:]DYNamic:LOW[:LEVel]", "[SOURce:]DYNamic:LOW:DWELl", "[SOURce:]DYNamic:SLEW",
+        "[SOURce:]DYNamic:SLEW:RISE", "[SOURce:]DYNamic:SLEW:FALL"
+      ]
     },
     {
       "id": "dynamic.mode",
@@ -658,149 +530,23 @@
       "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
     },
     {
-      "id": "battery.capacity.stop",
-      "header": ":[:SOURce]:BATtery:CSTop",
-      "page": "38",
-      "group": "Battery Test Mode Command",
-      "description": "Capacity threshold in ampere-hours.",
-      "pattern": "[SOURce:]BATtery:CSTop",
-      "set": {"wire": "BATTERY:CSTOP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.time.stop",
-      "header": ":[:SOURce]:BATtery:TIMestop",
-      "page": "39",
-      "group": "Battery Test Mode Command",
-      "description": "Time limit in seconds.",
-      "pattern": "[SOURce:]BATtery:TIMestop",
-      "set": {"wire": "BATTERY:TIMESTOP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.voltage.enable",
-      "header": ":[:SOURce]:BATtery:VENabstop",
-      "page": "39",
-      "group": "Battery Test Mode Command",
-      "description": "Enables the voltage cutoff.",
-      "pattern": "[SOURce:]BATtery:VENabstop",
-      "set": {"wire": "BATTERY:VENABSTOP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.capacity.enable",
-      "header": ":[:SOURce]:BATtery:CENabstop",
-      "page": "40",
-      "group": "Battery Test Mode Command",
-      "description": "Enables the capacity cutoff.",
-      "pattern": "[SOURce:]BATtery:CENabstop",
-      "set": {"wire": "BATTERY:CENABSTOP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.time.enable",
-      "header": ":[:SOURce]:BATtery:TENabstop",
-      "page": "40",
-      "group": "Battery Test Mode Command",
-      "description": "Enables the time limit (pp. 40–41).",
-      "pattern": "[SOURce:]BATtery:TENabstop",
-      "set": {"wire": "BATTERY:TENABSTOP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.capacity",
-      "header": ":[SOURce]:BATtery:CAPAcity[:REAL]?",
-      "page": "41",
-      "group": "Battery Test Mode Command",
-      "description": "Reads the measured capacity in ampere-hours.",
-      "pattern": "[SOURce:]BATtery:CAPAcity[:REAL]",
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.energy",
-      "header": ":[SOURce]:BATtery:ENERGY[:REAL]?",
-      "page": "42",
-      "group": "Battery Test Mode Command",
-      "description": "Reads the measured energy in watt-hours.",
-      "pattern": "[SOURce:]BATtery:ENERGY[:REAL]",
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.time",
-      "header": ":[SOURce]:BATtery:TIME[:ELAPsed]?",
-      "page": "42",
-      "group": "Battery Test Mode Command",
-      "description": "Reads elapsed test time in seconds.",
-      "pattern": "[SOURce:]BATtery:TIME[:ELAPsed]",
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.state",
-      "header": ":[SOURce]:BATtery:STATe?",
-      "page": "43",
-      "group": "Battery Test Mode Command",
-      "description": "Reports whether the test is pending, running, complete or failed.",
-      "pattern": "[SOURce:]BATtery:STATe",
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "battery.all",
-      "header": ":[SOURce]:BATtery:ALL?",
-      "page": "43",
-      "group": "Battery Test Mode Command",
-      "description": "Reads voltage, current, capacity, energy and elapsed time.",
-      "pattern": "[SOURce:]BATtery:ALL",
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "ocp.von",
-      "header": "[SOURce:]OCP:VON",
-      "page": "45",
-      "group": "OCP Test Mode Command",
-      "description": "Starting voltage in volts.",
-      "pattern": "[SOURce:]OCP:VON",
-      "set": {"wire": "OCP:VON", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "ocp.iset",
-      "header": ":[:SOURce]:OCP:ISET",
-      "page": "45",
-      "group": "OCP Test Mode Command",
-      "description": "Initial current in amps.",
-      "pattern": "[SOURce:]OCP:ISET",
-      "set": {"wire": "OCP:ISET", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "ocp.istep",
-      "header": ":[:SOURce]:OCP:ISTep",
-      "page": "46",
-      "group": "OCP Test Mode Command",
-      "description": "Current increment in amps.",
-      "pattern": "[SOURce:]OCP:ISTep",
-      "set": {"wire": "OCP:ISTEP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "ocp.idelaystep",
-      "header": ":[:SOURce]:OCP:IDELaystep",
-      "page": "46",
-      "group": "OCP Test Mode Command",
-      "description": "Delay per step in milliseconds.",
-      "pattern": "[SOURce:]OCP:IDELaystep",
-      "set": {"wire": "OCP:IDELAYSTEP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "ocp.vocp",
-      "header": ":[:SOURce]:OCP:VOCP",
-      "page": "47",
-      "group": "OCP Test Mode Command",
-      "description": "Protection voltage in volts.",
-      "pattern": "[SOURce:]OCP:VOCP",
-      "set": {"wire": "OCP:VOCP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure",
+      "commands": [
+        {":[:SOURce]:BATtery:CSTop": ["[SOURce:]BATtery:CSTop"]},
+        {":[:SOURce]:BATtery:TIMestop": ["[SOURce:]BATtery:TIMestop"]},
+        {":[:SOURce]:BATtery:VENabstop": ["[SOURce:]BATtery:VENabstop"]},
+        {":[:SOURce]:BATtery:CENabstop": ["[SOURce:]BATtery:CENabstop"]},
+        {":[:SOURce]:BATtery:TENabstop": ["[SOURce:]BATtery:TENabstop"]},
+        {":[SOURce]:BATtery:CAPAcity[:REAL]?": ["[SOURce:]BATtery:CAPAcity[:REAL]"]},
+        {":[SOURce]:BATtery:ENERGY[:REAL]?": ["[SOURce:]BATtery:ENERGY[:REAL]"]},
+        {":[SOURce]:BATtery:TIME[:ELAPsed]?": ["[SOURce:]BATtery:TIME[:ELAPsed]"]},
+        {":[SOURce]:BATtery:STATe?": ["[SOURce:]BATtery:STATe"]},
+        {":[SOURce]:BATtery:ALL?": ["[SOURce:]BATtery:ALL"]}, "[SOURce:]OCP:VON",
+        {":[:SOURce]:OCP:ISET": ["[SOURce:]OCP:ISET"]},
+        {":[:SOURce]:OCP:ISTep": ["[SOURce:]OCP:ISTep"]},
+        {":[:SOURce]:OCP:IDELaystep": ["[SOURce:]OCP:IDELaystep"]},
+        {":[:SOURce]:OCP:VOCP": ["[SOURce:]OCP:VOCP"]}
+      ]
     },
     {
       "id": "ocp.imax",
@@ -813,54 +559,13 @@
       "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
     },
     {
-      "id": "opp.von",
-      "header": "[SOURce:]OPP:VON",
-      "page": "49",
-      "group": "OPP Test Mode Command",
-      "description": "Starting voltage in volts.",
-      "pattern": "[SOURce:]OPP:VON",
-      "set": {"wire": "OPP:VON", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "opp.pset",
-      "header": ":[:SOURce]:OPP:PSET",
-      "page": "49",
-      "group": "OPP Test Mode Command",
-      "description": "Initial power in watts.",
-      "pattern": "[SOURce:]OPP:PSET",
-      "set": {"wire": "OPP:PSET", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "opp.pstep",
-      "header": ":[:SOURce]:OPP:PSTep",
-      "page": "50",
-      "group": "OPP Test Mode Command",
-      "description": "Power step in watts (see the example on p. 50).",
-      "pattern": "[SOURce:]OPP:PSTep",
-      "set": {"wire": "OPP:PSTEP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "opp.idelaystep",
-      "header": ":[:SOURce]:OPP:IDELaystep",
-      "page": "50",
-      "group": "OPP Test Mode Command",
-      "description": "Delay per step in milliseconds.",
-      "pattern": "[SOURce:]OPP:IDELaystep",
-      "set": {"wire": "OPP:IDELAYSTEP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
-    },
-    {
-      "id": "opp.vopp",
-      "header": ":[:SOURce]:OPP:VOPP",
-      "page": "51",
-      "group": "OPP Test Mode Command",
-      "description": "Protection voltage in volts.",
-      "pattern": "[SOURce:]OPP:VOPP",
-      "set": {"wire": "OPP:VOPP", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure",
+      "commands": [
+        "[SOURce:]OPP:VON", {":[:SOURce]:OPP:PSET": ["[SOURce:]OPP:PSET"]},
+        {":[:SOURce]:OPP:PSTep": ["[SOURce:]OPP:PSTep"]},
+        {":[:SOURce]:OPP:IDELaystep": ["[SOURce:]OPP:IDELaystep"]},
+        {":[:SOURce]:OPP:VOPP": ["[SOURce:]OPP:VOPP"]}
+      ]
     },
     {
       "id": "opp.pmax",
@@ -873,14 +578,10 @@
       "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
     },
     {
-      "id": "opp.pmin",
-      "header": ":[:SOURce]:OPP:PMIN",
-      "page": "52",
-      "group": "OPP Test Mode Command",
-      "description": "Minimum test power in watts.",
-      "pattern": "[SOURce:]OPP:PMIN",
-      "set": {"wire": "OPP:PMIN", "effect": "FORBIDDEN"},
-      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure",
+      "commands": [
+        {":[:SOURce]:OPP:PMIN": ["[SOURce:]OPP:PMIN"]}
+      ]
     },
     {
       "id": "measure.voltage",
@@ -963,31 +664,10 @@
       }
     },
     {
-      "id": "parallel.state",
-      "header": ":PARallel[:STATe]?",
-      "page": "57",
-      "group": "Parallel Command",
-      "description": "Reads whether parallel operation is enabled.",
-      "pattern": "PARallel[:STATe]",
-      "refused": "parallel operation is not supported yet. Use <unit>_status for one load"
-    },
-    {
-      "id": "parallel.identity",
-      "header": ":PARallel:Identity?",
-      "page": "57",
-      "group": "Parallel Command",
-      "description": "Reads the role of this load in a parallel group.",
-      "pattern": "PARallel:IDentity",
-      "refused": "parallel operation is not supported yet. Use <unit>_status for one load"
-    },
-    {
-      "id": "parallel.number",
-      "header": ":PARallel:NUMber?",
-      "page": "57",
-      "group": "Parallel Command",
-      "description": "Reads the number of loads in parallel.",
-      "pattern": "PARallel:NUMber",
-      "refused": "parallel operation is not supported yet. Use <unit>_status for one load"
+      "refused": "parallel operation is not supported yet. Use <unit>_status for one load",
+      "commands": [
+        ":PARallel[:STATe]?", {":PARallel:Identity?": ["PARallel:IDentity"]}, ":PARallel:NUMber?"
+      ]
     },
     {
       "id": "common.opc",

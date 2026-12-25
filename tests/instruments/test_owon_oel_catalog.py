@@ -71,9 +71,11 @@ def test_every_form_has_its_effect_class_whatever_its_internal_flag(catalog):
             else:
                 assert form.effect is Effect.FORBIDDEN
                 assert not form.internal and (form.refused or entry.refused)
-        else:
+        elif entry.description:
             assert entry.header.endswith("?")
             assert entry.query or entry.refused
+        else:  # one of a list, which only says why it's never sent
+            assert entry.refused and not entry.query
         if form := entry.query:
             assert form.effect is Effect.PASSIVE
             assert form.reply is ReplyKind.LINE and not form.args

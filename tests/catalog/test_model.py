@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from beamfind.catalog.model import Argument, Catalog, is_request
 from beamfind.catalog.scpi import CommandRefused, parse, render
+from beamfind.config import ConfigError
 from beamfind.instruments.loader import load_drivers
 
 MINI = Path(__file__).with_name("mini.json")
@@ -535,6 +536,53 @@ def test_only_a_listed_text_takes_its_entrys_page(texts, change, problem):
             assert cat.backing(form, text, profile) == page, (text, profile)
             refused = cat.unverified(form, text, profile, manual=True)
             assert (refused is None) is (profile in on), (text, profile)
+
+
+LISTED = ["LXI:RESet", {"[:SOURce[<n>]]:MOD?": ["SOURce<n>:MOD", "[SOURce:]MOD"]}]
+
+
+@pytest.mark.parametrize(
+    "commands,problem",
+    [
+        (LISTED, None),
+        (["LXI:RESet", "LXI:RESTart"], "LXI:RESTart' isn't in the index"),
+        ([*LISTED, "LXI:RESet"], "LXI:RESet' isn't in the index, is there twice"),
+        (["SYSTem:KEY"], "SYSTem:KEY' isn't in the index, is there twice"),
+        ([], "at least 1 item"),
+        *(
+            ([{"LXI:RESet": wrong}], "its patterns have other letters")
+            for wrong in ([], ["LXI:RESte"], ["LXI:RESTart"], ["LXI:RESet", "LXI:RES"])
+        ),
+        ([{"[:SOURce]:OUTPut": ["[SOURce:]OUTPut"]}], "also matches refused [SOURce:]"),
+    ],
+)
+def test_each_command_of_a_refused_list_stands_as_an_entry(tmp_path, commands, problem):
+    """In the list's place and with its reason, in every spelling. One that couldn't be
+    told from another command doesn't load."""
+    from beamfind.catalog.model import load_catalog
+
+    data = json.loads(MINI.read_text(encoding="utf-8"))
+    index = [{k: e[k] for k in ("header", "page", "group")} for e in data["entries"]]
+    index += [
+        {"header": header, "page": "7", "group": "Rest"}
+        for header in ("LXI:RESet", "[:SOURce[<n>]]:MOD?", "[:SOURce]:OUTPut")
+    ]
+    data["entries"].insert(1, {"refused": "never sent", "commands": commands})
+    path = tmp_path / "listed.json"
+    path.write_text(json.dumps(data))
+    path.with_name("listed.index.json").write_text(json.dumps(index))
+    if problem is not None:
+        with pytest.raises(ConfigError, match=re.escape(problem)):
+            load_catalog(path)
+        return
+    cat = load_catalog(path)
+    patterns = ["LXI:RESet", "SOURce<n>:MOD", "[SOURce:]MOD"]
+    assert [e.pattern for e in cat.entries[1:4]] == patterns
+    assert {(e.page, e.group) for e in cat.entries[1:4]} == {("7", "Rest")}
+    for text in ("lxi:reset", ":LXI:RES 1", "SOUR2:MOD?", "source9:mod ON", "MOD?"):
+        with pytest.raises(CommandRefused, match="^never sent$") as refused:
+            parse(cat, text)
+        assert refused.value.catalog, text
 
 
 def test_coverage_lists_verification_per_profile():
