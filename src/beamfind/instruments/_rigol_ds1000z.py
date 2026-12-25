@@ -624,13 +624,14 @@ class RigolDS1000Z(UncountedScope):
         scale = read.seconds_per_div
         if scale is None or now.running is None:
             return "the time per division or the run state couldn't be read"
-        length = 12 * scale  # points / rate, p. 2-5
+        screen = self.capabilities.record_divisions * scale
+        length = screen  # points / rate, p. 2-5
         if isinstance(read.record_length, int) and read.sample_rate_hz:
             length = read.record_length / read.sample_rate_hz
         if read.mode == "roll" and now.running:
             return "offset_s can't be set in roll mode while the scope runs"
         if read.mode == "roll":
-            ends = (-12 * scale, 0.0)
+            ends = (-screen, 0.0)
         elif now.running:
             ends = (-length / 2, 10 * scale if scale >= SLOW_S else 1.0)
         else:
