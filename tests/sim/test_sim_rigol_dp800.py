@@ -515,6 +515,7 @@ PAGES = {"1": 13, "2": 158, "3": 6, "4": 18, "5": 12}
     [
         ("rigol_dp800", PAGES),
         ("tek_afg3000", {"1": 6, "2": 104, "3": 20, "4": 4}),
+        ("rigol_ds1000z", {"1": 6, "2": 230, "3": 18}),
     ],
 )
 def test_every_assumption_cites_a_page_or_says_it_is_a_guess(simulator, pages):
