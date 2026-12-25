@@ -2263,10 +2263,13 @@ class ScopeWithHangs(ScopeBench):
     """The same bench with link faults, including a failed recovery."""
 
     def _wedge(self):
-        # The recovery runs the clock on by up to a minute in one go. A timer whose
-        # turn-off failed tries again before that, as it would beside a real clock.
-        soon = self.clock.monotonic() + RETRY_S
-        if any(wake is not None and wake <= soon for wake in self._wakes()):
+        # Beamfind needs up to a minute to get a wedged scope back, and the fake clock
+        # jumps over that minute at once. A real service would go on turning outputs off
+        # meanwhile. So if the DP800's timer is past due, its turn-off has failed, and it
+        # gets its next try, up to 10 s later, before the scope is wedged. That leaves out
+        # one case: a scope that wedges while the DP800 waits for that next try.
+        now, owed = self.clock.monotonic(), self.dp800_book.obligations
+        if any(one.deadline <= now for name in DP800_HELD for one in owed(name)):
             self._advance(RETRY_S, poll_scope=True)
         self.sim.on_unanswered_read()
 
