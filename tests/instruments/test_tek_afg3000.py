@@ -232,6 +232,7 @@ async def test_a_stop_sends_another_model_on_its_usb_id_only_the_question(tmp_pa
     async with generator_rig(ADAPTER, tmp_path) as r:
         cleared = []
         r.sim.name, r.sim.clear = "TEKTRONIX,AFG3102", lambda: cleared.append(1)
+        r.sim.serial = "7654321"
         report = await r.bench_safe()
         assert report.outputs == {"CH1": "unknown"}
         with pytest.raises(ToolError) as refused:
@@ -241,12 +242,18 @@ async def test_a_stop_sends_another_model_on_its_usb_id_only_the_question(tmp_pa
             assert r.driver.panel_stop() in said
         assert set(r.tap.received) == {"*IDN?"} and not cleared
 
-    # A late list of stored waveforms has four fields too, but it's no other model.
-    late = [b'"USER1","USER2","USER3","EMEM1"\n']
-    async with generator_rig(ADAPTER, tmp_path) as r:
-        r.adapter.turn_on(r.sim)
-        r.tap.rewrite = lambda _: (lambda reply: late.pop()) if late else None
-        assert (await r.bench_safe()).outputs == {"CH1": "off"}
+    # Four fields alone don't make another model, or CH1 would stay on: a late answer to
+    # another question, and its own answer cut short. The stop clears and asks again.
+    for late in (
+        b'"USER1","USER2","USER3","EMEM1"\n',
+        b"1,2,3,4\n",
+        b"TEKTRONIX,AFG3021B,1234567,\n",
+    ):
+        answers = [late]
+        async with generator_rig(ADAPTER, tmp_path) as r:
+            r.adapter.turn_on(r.sim)
+            r.tap.rewrite = lambda _, a=answers: (lambda _: a.pop()) if a else None
+            assert (await r.bench_safe()).outputs == {"CH1": "off"}, late
 
 
 async def test_a_name_it_doesnt_drive_is_refused_in_words_that_help(

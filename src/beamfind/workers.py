@@ -3433,11 +3433,24 @@ class InstrumentWorker:
                 " more when it's due. Another turn-off that reads off ends it before that"
             )
 
+    def _names_another(self, reply: str) -> bool:
+        """Whether ``reply`` can only be another instrument's whole ``*IDN?`` answer: four
+        fields, a maker that the driver lists and a serial that isn't this unit's. A late
+        answer to another question may look like less, and this unit's own is no other."""
+        fields = [field.strip() for field in reply.split(",")]
+        makers = {row.idn_maker.casefold() for row in type(self._driver).models}
+        return (
+            len(fields) == 4
+            and fields[0].casefold() in makers
+            and fields[2] != self.unit.instrument_serial
+        )
+
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
         """As a stop begins, ask who it is. Without the right answer, clear the link
         once, the last resort, and ask once more. If that fails too, the way to stop it is
         its panel or its power switch. The clear's own time comes on top of the stop's.
-        Another instrument's whole answer isn't a link in trouble, so it gets no clear."""
+        Another instrument's whole answer (``_names_another``) isn't a link in trouble, so
+        it gets no clear."""
         tried, said = "", "still didn't say who it is"
         while True:
             self._refused_reply = ""
@@ -3451,9 +3464,7 @@ class InstrumentWorker:
                 ):
                     raise
                 failed = error
-            # Four fields and no quotes: a late list of names can have four, too.
-            fields = self._refused_reply.split(",")
-            if len(fields) == 4 and all(f.strip() and '"' not in f for f in fields):
+            if self._names_another(self._refused_reply):
                 said = "says that it's another instrument"
                 break
             clear = getattr(self._transport, "clear_for_stop", None)

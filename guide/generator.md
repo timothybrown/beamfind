@@ -13,7 +13,27 @@ The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User 
 
 ### The AFG3021B
 
-**Nobody has confirmed the AFG3021B's driver on a real one yet.** It was written from Tektronix's manuals, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it, and no grant covers it. The rest of this page applies too, with these differences. A sine goes up to 25 MHz, a square wave, a pulse or a stored waveform to 12.5 MHz, and the other shapes to 250 kHz. In a burst, a sine goes up to 12.5 MHz and a stored waveform to 6.25 MHz (Tektronix *AFG3000 Series Specifications and Performance Verification*, 077-0691-01, pp. 6 to 8). Phase goes from −180° to +180° (*AFG3000 Series Programmer Manual*, 077-0743-02, p. 2-61). A sweep, FSK and PM take only a sine, a square, a ramp or a stored waveform (pp. 2-53, 2-58 and 2-65). Beamfind checks the ranges in the manuals before it sends a setting, but not the limits you've set on the generator itself. **As a modulating wave, only the start of a stored waveform counts:** 4,096 points for AM, and 2,048 for FM, PM and PWM (*Specifications and Performance Verification*, p. 16). **To stop it at the panel,** press **Cancel** twice if the panel is locked, then press the channel's **On** key, but only if it's lit (*AFG3000 Series Quick Start User Manual*, 077-0957-02, pp. 25 and 38). The manuals don't say whether Trigger Out stops with CH1, so treat it as live. They call it TTL and give no highest voltage, so connect it only to an input that can take 5 V. The other AFG3000 models aren't supported yet.
+**Nobody has confirmed the AFG3021B's driver on a real one yet.** It was written from Tektronix's manuals, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it, and no grant covers it. The other AFG3000 models aren't supported yet.
+
+**To stop it at the panel:**
+
+**1.** Press **Cancel** twice if the panel is locked.<br>
+**2.** Press the channel's **On** key, but only if it's lit (Tektronix *AFG3000 Series Quick Start User Manual*, 077-0957-02, pp. 25 and 38).<br>
+**Treat Trigger Out as live, even with CH1 off.** The manuals don't say whether it stops. They call it TTL and give no highest voltage, so connect it only to an input that can take 5 V.
+
+The rest of this page applies too, with these ranges. Beamfind checks them before it sends a setting, but not the limits you've set on the generator itself.
+
+| | Range | Source |
+|---|---|---|
+| Sine | up to 25 MHz, in a burst 12.5 MHz | *Specifications*, pp. 6 and 8 |
+| Square, pulse | up to 12.5 MHz | *Specifications*, pp. 6 and 7 |
+| Stored waveform | up to 12.5 MHz, in a burst 6.25 MHz | *Specifications*, pp. 7 and 8 |
+| Other shapes | up to 250 kHz | *Specifications*, p. 7 |
+| Phase | −180° to +180° | *Programmer Manual*, p. 2-61 |
+| Sweep, FSK, PM | only a sine, a square, a ramp or a stored waveform | *Programmer Manual*, pp. 2-53, 2-58 and 2-65 |
+| A stored waveform that modulates | only its first 4,096 points count for AM, and 2,048 for FM, PM and PWM | *Specifications*, p. 16 |
+
+*Specifications* is Tektronix's *AFG3000 Series Specifications and Performance Verification*, 077-0691-01. *Programmer Manual* is the *AFG3000 Series Programmer Manual*, 077-0743-02.
 
 ## Set up a signal and turn it on
 
