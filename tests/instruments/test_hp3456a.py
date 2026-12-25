@@ -10,7 +10,7 @@ import pytest
 from beamfind import daemon
 from beamfind.config import ConfigError
 from beamfind.instruments.base import IdentitySequence, check_driver
-from beamfind.instruments.hp3456a import HP3456A, NO_UNIT
+from beamfind.instruments.hp3456a import HP3456A, NO_UNIT, SHOULD_BE_NEW
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.transports.base import ReplyContract, ReplyKind
@@ -155,8 +155,10 @@ async def test_the_meters_link_waits_for_the_adapters_serial(
         else:
             line = ReplyContract(ReplyKind.LINE)
             monkeypatch.setattr(HP3456A, "identify", lambda _, ctx: ctx.listen(line))
-        b.server.hang_up()
         start = len(b.server.calls)
+        if what == "another adapter":  # still connected: status asks again
+            assert says in text(await b.call("dvm_status"))
+        b.server.hang_up()
         for name in ("dvm_read", "dvm_status"):
             refused = await b.call(name)
             assert refused.is_error and says in text(refused)
@@ -208,7 +210,9 @@ async def test_fresh_was_finished_after_the_call_began_and_hold_is_no_fault(tmp_
             result = await b.read(mode)
             assert value(result) == expected
             [reading] = result.structured_content["readings"]
-            assert reading["may_be_arbitrarily_old"] is (mode == "latest")
+            # Nobody has seen on a real one that it sends each reading only once.
+            assert reading["may_be_arbitrarily_old"]
+            assert (SHOULD_BE_NEW in text(result)) is (mode == "fresh")
         # Hold, pressed in the middle of a burst: what came before it stands.
         say, left = b.meter.say, iter([True] * 3)
 

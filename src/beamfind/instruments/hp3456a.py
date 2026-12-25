@@ -13,10 +13,11 @@ has checked that yet.
 its range, or that its math has changed the number, and no command asks for them. So a
 result has no unit, and says to ask the user.
 
-**How old a reading is.** The manual doesn't say how long a finished one waits. So "fresh"
-drops the first one that it hears and gives the second, which was finished after the call
-began. That takes a meter that goes on measuring by itself, as it does from power-on
-(p. 3-8).
+**How old a reading is.** The manual doesn't say how long a finished one waits, nor that
+the meter sends each only once. "Fresh" drops the first one that it hears and gives the
+second, which should have been finished after the call began. That takes a meter that goes
+on measuring by itself, as it does from power-on (p. 3-8). Until somebody has seen it on a
+real one, every reading is marked as one that may be old.
 """
 
 import re
@@ -45,9 +46,10 @@ from beamfind.meter.types import (
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.transports.base import NothingHeard, ReplyContract, ReplyKind
-from beamfind.workers import SequenceContext
+from beamfind.workers import IDN_ENTRY, SequenceContext
 
-# Builder's number: the slowest reading takes about 3.4 s, at 100 power line cycles.
+# Builder's number, for each reading: at 100 power line cycles one takes some 3.4 s. A
+# settling delay can be longer than any wait (p. 3-11).
 WAIT_S = 10.0
 _READING = ReplyContract(ReplyKind.LINE, deadline_s=WAIT_S)
 # Seven digits with a point after any of them, the first 0 or 1, then the exponent. The
@@ -56,6 +58,10 @@ _NUMBER = re.compile(rb"([+-](?=[\d.]{8}E)[01]\d*\.\d*E[+-]\d)\r")
 _OVERLOAD = re.compile(rb"[+-]1999999\.E\+?9\r")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
+SHOULD_BE_NEW = (
+    "Beamfind dropped the reading that waited in the meter, so this one should be new. No one"
+    " has checked that on a real 3456A yet: compare it with the display."
+)
 WHAT_TO_PRESS = (
     "It's probably in Hold, or waits for a single or external trigger. Have the user press"
     " INT in the trigger keys at its panel, then call again. A long settling delay looks"
@@ -131,7 +137,7 @@ class HP3456A(MeterDriver):
 
     def _standing(self) -> str:
         return (
-            "Beamfind checked the adapter. It takes your word that the HP 3456A is at"
+            "Beamfind can only check the adapter. It takes your word that the HP 3456A is at"
             f" {self.unit.link}."
         )
 
@@ -163,13 +169,13 @@ class HP3456A(MeterDriver):
         else:
             why = "Something else may be at that address."
             step = (
-                "have the user check the meter's address and the bench file's link. After"
-                " a program has used the meter, switching it off and on puts its output"
-                " format back"
+                "have the user check the meter's address and the bench file's link. If"
+                " another program changed its output format, switching the meter off and on"
+                " puts that back, and clears its stored readings and program"
             )
         what = f"What {self.unit.link} sent isn't one reading of a 3456A. {why}"
         if index > 1:  # those before it stand
-            raise ConfigurationChanged(what)
+            raise ConfigurationChanged(f"{what} Next, {step}.")
         raise ToolError(
             what, unit=self.unit.name, next_step=f"{step}. bench_log has it"
         )
@@ -194,7 +200,7 @@ class HP3456A(MeterDriver):
             validity="overload" if value is None else "ok",
             read_at=wall(),
             acquisition="latest" if latest else "fresh",
-            may_be_arbitrarily_old=latest,
+            may_be_arbitrarily_old=True,  # see the module docstring
             sample_index=index,
         )
         return [reading], before
@@ -211,6 +217,7 @@ class HP3456A(MeterDriver):
         return await self._passive(call, "status", self._status)
 
     def _status(self, ctx: SequenceContext) -> StatusResult:
+        ctx.query(IDN_ENTRY)  # on a connection from before, the adapter may be gone
         unit, identity = self.unit, ctx.unit.identity
         assert unit.address is not None and unit.link is not None
         locked = getattr(ctx.transport, "locked", None)
@@ -239,11 +246,13 @@ class HP3456A(MeterDriver):
         A reading is a number without a unit: volts, ohms, a ratio or the result of the
         meter's math. Ask the user what the panel shows, and never guess.
         "fresh" drops the reading that waits in the meter and gives the next one, so it
-        takes two measurements: about 7 s at 100 power line cycles. "latest" gives the one
-        that waits, of unknown age. "burst" takes count fresh readings, with statistics,
-        within timeout_s. "settled" doesn't work, since the meter doesn't say its range.
-        In Hold, or with a single or external trigger, no reading comes: the call ends
-        after 10 s and says what to press. Nothing is sent to the meter.
+        takes two measurements: 7 s or more at 100 power line cycles. "latest" gives the
+        one that waits, of unknown age. "burst" takes count fresh readings, with
+        statistics, and begins none after timeout_s. "settled" doesn't work, since the
+        meter doesn't say its range.
+        In Hold, or while the meter waits for a single or external trigger, no reading
+        comes: the call ends after 10 to 20 s and says what to press. Nothing is sent to
+        the meter.
         Check validity, partial, reason and notes before using a value."""
         if args.mode == "settled":
             raise ToolError(
@@ -262,4 +271,6 @@ class HP3456A(MeterDriver):
         result = take_readings(self, ctx, args, wall)
         if any(reading.value is not None for reading in result.readings):
             result.notes.append(NO_UNIT)
+            if args.mode != "latest":
+                result.notes.append(SHOULD_BE_NEW)
         return result
