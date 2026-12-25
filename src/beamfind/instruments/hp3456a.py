@@ -415,7 +415,7 @@ class HP3456A(MeterDriver):
             self._hold(ctx, settings)
             ctx.send_codes(codes(chosen, *_SPEEDS[0.01], "T3"))
             try:
-                ctx.listen(replace(_READING, deadline_s=FIRST_S))  # whatever it is
+                ctx.listen(_READING)  # whatever it is, a slow old one too
             except NothingHeard as silent:
                 raise NothingHeard(
                     f"{self.unit.name} gave no reading in these settings. {LOOK_AT_IT}"
