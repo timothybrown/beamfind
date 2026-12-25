@@ -192,6 +192,7 @@ PGH03109-1110.
 
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
   to 3.5 V even with CH1 off.** Connect it only to an input that can take 3.5 V.
+  For an AFG3021B, one that can take 5 V: its manuals say TTL and give no highest voltage.
 - Use `load="high_z"` unless the user confirms a 50 Ω termination at the receiving end.
   Then use `load=50`. **Declaring 50 Ω with a high-impedance input doubles the actual
   voltage relative to the display.**
@@ -330,6 +331,6 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
 
 Point the user to
 [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml).
-Give them the scan's `support_request` to check and send, or help them write the USB IDs
-and names, with no serial number, not even in an `*IDN?` reply. Never share the full
-scan.
+Give them the scan's `support_request` to fill in, check and send, or help them write the
+USB IDs and names, with no serial number, not even in an `*IDN?` reply. Never share the
+full scan.

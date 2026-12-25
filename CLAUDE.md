@@ -1,11 +1,11 @@
 # Beamfind
 
-Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 and Rigol DP800 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, Tektronix AFG2021 generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, then `guide/safety.md`: the safety model and the bench safety rules.
+Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 and Rigol DP800 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, Tektronix AFG2021 and AFG3021B generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, then `guide/safety.md`: the safety model and the bench safety rules.
 
 ## Layout
 
 - `src/beamfind/`: the service (`daemon.py`, `app.py`, `server.py`, `registry.py`, `workers.py`, `leases.py`, `arming.py`, `journal.py`, `connection.py`), the bench and direct-command tools (`bench_tools.py`, `command_tools.py`), the bench file (`config.py`), effect classes (`effects.py`), the bridge (`bridge.py`, standard library only) and the `beamfind` CLI (`cli.py`, `client.py`, and `doctor.py`, which checks the install and writes the udev rule).
-- `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py`.
+- `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py` and `tek_afg3000.py`, which is the AFG3021B's, from its manuals.
 - `src/beamfind/generator/` holds `GeneratorDriver`, the family hooks, signed limits and live changes.
 - `src/beamfind/output/`: what the classes with outputs share: what each output last read (`readings.py`) and the frame of an approved change (`approved.py`).
 - `src/beamfind/supply/`: the base of every supply (`SupplyDriver` in `base.py`) and its two types. `MainSwitchSupply` (`main_switch.py`) is for one switch that lights every enabled output, as on the Keithley. `SeparateSwitchSupply` (`driver.py`, with its hooks in `hooks.py`) is for a switch for each output. `instruments/rigol_dp800.py` is its first family, and `sim/rigol_dp800.py` the simulator.
@@ -13,7 +13,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 and Rig
 - `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). `instruments/owon_oel.py` is its family, `transports/owon_oel.py` its serial link and `sim/owon_oel.py` its simulator.
 - `src/beamfind/service_timer.py`, `cover.py` and `limit_changes.py`: what the generator and load classes share, which is the timer Beamfind runs, a session's approval to make live changes, and the steps of a limits change.
 - `src/beamfind/transports/`: USBTMC through the kernel driver, RS-232 through a USB-serial cable (`serial.py`), and finding devices and cables in sysfs.
-- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021 and Fluke 45 family meter over a simulated serial port). What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
+- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021, AFG3021B and Fluke 45 family meter over a simulated serial port). What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
 - `src/beamfind/demo.py` and `demo/`: `beamfind demo`, a simulated bench that Claude Code starts from the `demo` folder.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
@@ -69,7 +69,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
   - AFG2021: the link's bounded resync, `*IDN?` once, then the error-list read every connection makes.
   - Fluke 45 family: on one opening of the port, one Ctrl-C at each approved speed in the order shown, with a wait for `=>` after each. `*IDN?` goes only at the first speed that gave `=>`, and nothing at any other speed after it. No `=>` at any speed means close.
   - OWON OEL: `*IDN?`, once more only if a fault message spoiled the reply.
-  - Rigol DP800, and any other model from its manual: `*IDN?` once, with no clear and no status request. A new family is added here by name when it's built.
+  - Rigol DP800, AFG3021B, and any other model from its manual: `*IDN?` once, with no clear and no status request. A new family is added here by name when it's built.
 
   The device is checked to be the one named before the first byte. A USB instrument that doesn't answer isn't asked again until it's replugged or power-cycled. A new driver takes part only once it declares its sequence, and a built-in one is added to this list.
 - **Only verified commands.** What is sent is the catalog form's own wire text with its arguments rendered, and a query only once the bench has verified its exact text. After ambiguous I/O, nothing more is sent on that descriptor until it is cleared or reopened.

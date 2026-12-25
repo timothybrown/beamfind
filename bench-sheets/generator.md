@@ -4,7 +4,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
 
-**For:** the Tektronix AFG2021, the one generator [listed as supported](../INSTRUMENTS.md#function-generators). Every step uses CH1 at 0.8 Vpp or less, centered on 0 V.
+**For:** the Tektronix generators [listed as supported](../INSTRUMENTS.md#function-generators): the AFG2021, and the AFG3021B, whose driver was written from its manuals. On an AFG3021B, **Channel On/Off** below is the channel's On key, which is lit while CH1 is on. Every step uses CH1 at 0.8 Vpp or less, centered on 0 V.
 
 **What it proves:** Beamfind reads your generator correctly, turns CH1 on only after you approve, keeps live changes inside the range you approved, and turns CH1 off by tool, by timer and with `bench_safe`. The full sheet also covers the panel, a pulled cable and a power cycle.
 
@@ -24,7 +24,7 @@ The short version is worth sending by itself.
 ## Wiring
 
 - **CH1:** nothing, or one high-impedance input (a scope at 1 MΩ, or a voltmeter). No 50 Ω terminator: with `high_z` declared, the figures here assume there isn't one.
-- **Trigger Out:** nothing, or an input that can take 3.5 V. **It's live whenever the generator is on, even with CH1 off,** and Beamfind can't turn it off.
+- **Trigger Out:** nothing, or an input that can take 3.5 V (5 V on an AFG3021B). **It's live whenever the generator is on, even with CH1 off,** and Beamfind can't turn it off.
 
 ## How to stop
 

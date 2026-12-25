@@ -1,0 +1,722 @@
+[
+  {
+    "header": "ABORt",
+    "group": "Trigger",
+    "page": "2-19"
+  },
+  {
+    "header": "AFGControl:CSCopy",
+    "group": "AFG Control",
+    "page": "2-19"
+  },
+  {
+    "header": "*CAL?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-20"
+  },
+  {
+    "header": "CALibration[:ALL]",
+    "group": "Calibration and Diagnostic",
+    "page": "2-20"
+  },
+  {
+    "header": "*CLS",
+    "group": "Status",
+    "page": "2-21"
+  },
+  {
+    "header": "DIAGnostic[:ALL]",
+    "group": "Calibration and Diagnostic",
+    "page": "2-22"
+  },
+  {
+    "header": "DISPlay:BRIGHtness",
+    "group": "Display",
+    "page": "2-22"
+  },
+  {
+    "header": "DISPlay:CONTrast",
+    "group": "Display",
+    "page": "2-23"
+  },
+  {
+    "header": "DISPlay:SAVer:IMMediate",
+    "group": "Display",
+    "page": "2-24"
+  },
+  {
+    "header": "DISPlay:SAVer[:STATe]",
+    "group": "Display",
+    "page": "2-24"
+  },
+  {
+    "header": "DISPlay[:WINDow]:TEXT[:DATA]",
+    "group": "Display",
+    "page": "2-25"
+  },
+  {
+    "header": "DISPlay[:WINDow]:TEXT:CLEar",
+    "group": "Display",
+    "page": "2-25"
+  },
+  {
+    "header": "*ESE",
+    "group": "Status",
+    "page": "2-26"
+  },
+  {
+    "header": "*ESR?",
+    "group": "Status",
+    "page": "2-27"
+  },
+  {
+    "header": "HCOPy:SDUMp[:IMMediate]",
+    "group": "Screen copy",
+    "page": "2-27"
+  },
+  {
+    "header": "*IDN?",
+    "group": "System",
+    "page": "2-28"
+  },
+  {
+    "header": "MEMory:STATe:DELete",
+    "group": "Memory",
+    "page": "2-28"
+  },
+  {
+    "header": "MEMory:STATe:LOCK",
+    "group": "Memory",
+    "page": "2-29"
+  },
+  {
+    "header": "MEMory:STATe:RECall:AUTo",
+    "group": "Memory",
+    "page": "2-29"
+  },
+  {
+    "header": "MEMory:STATe:VALid?",
+    "group": "Memory",
+    "page": "2-30"
+  },
+  {
+    "header": "MMEMory:CATalog?",
+    "group": "Mass Memory",
+    "page": "2-30"
+  },
+  {
+    "header": "MMEMory:CDIRectory",
+    "group": "Mass Memory",
+    "page": "2-31"
+  },
+  {
+    "header": "MMEMory:DELete",
+    "group": "Mass Memory",
+    "page": "2-32"
+  },
+  {
+    "header": "MMEMory:LOAD:STATe",
+    "group": "Mass Memory",
+    "page": "2-32"
+  },
+  {
+    "header": "MMEMory:LOAD:TRACe",
+    "group": "Mass Memory",
+    "page": "2-33"
+  },
+  {
+    "header": "MMEMory:LOCK[:STATe]",
+    "group": "Mass Memory",
+    "page": "2-33"
+  },
+  {
+    "header": "MMEMory:MDIRectory",
+    "group": "Mass Memory",
+    "page": "2-34"
+  },
+  {
+    "header": "MMEMory:STORe:STATe",
+    "group": "Mass Memory",
+    "page": "2-34"
+  },
+  {
+    "header": "MMEMory:STORe:TRACe",
+    "group": "Mass Memory",
+    "page": "2-35"
+  },
+  {
+    "header": "*OPC",
+    "group": "Synchronization",
+    "page": "2-35"
+  },
+  {
+    "header": "*OPT?",
+    "group": "System",
+    "page": "2-36"
+  },
+  {
+    "header": "OUTPut[1|2]:IMPedance",
+    "group": "Output",
+    "page": "2-36"
+  },
+  {
+    "header": "OUTPut[1|2]:POLarity",
+    "group": "Output",
+    "page": "2-37"
+  },
+  {
+    "header": "OUTPut[1|2][:STATe]",
+    "group": "Output",
+    "page": "2-37"
+  },
+  {
+    "header": "OUTPut:TRIGger:MODE",
+    "group": "Output",
+    "page": "2-38"
+  },
+  {
+    "header": "*PSC",
+    "group": "Status",
+    "page": "2-39"
+  },
+  {
+    "header": "*RCL",
+    "group": "Memory",
+    "page": "2-39"
+  },
+  {
+    "header": "*RST",
+    "group": "System",
+    "page": "2-40"
+  },
+  {
+    "header": "*SAV",
+    "group": "Memory",
+    "page": "2-40"
+  },
+  {
+    "header": "[SOURce[1|2]]:AM[:DEPTh]",
+    "group": "Source",
+    "page": "2-41"
+  },
+  {
+    "header": "[SOURce[1|2]]:AM:INTernal:FREQuency",
+    "group": "Source",
+    "page": "2-41"
+  },
+  {
+    "header": "[SOURce[1|2]]:AM:INTernal:FUNCtion",
+    "group": "Source",
+    "page": "2-42"
+  },
+  {
+    "header": "[SOURce[1|2]]:AM:INTernal:FUNCtion:EFILe",
+    "group": "Source",
+    "page": "2-43"
+  },
+  {
+    "header": "[SOURce[1|2]]:AM:SOURce",
+    "group": "Source",
+    "page": "2-43"
+  },
+  {
+    "header": "[SOURce[1|2]]:AM:STATe",
+    "group": "Source",
+    "page": "2-44"
+  },
+  {
+    "header": "[SOURce[1|2]]:BURSt:MODE",
+    "group": "Source",
+    "page": "2-44"
+  },
+  {
+    "header": "[SOURce[1|2]]:BURSt:NCYCles",
+    "group": "Source",
+    "page": "2-45"
+  },
+  {
+    "header": "[SOURce[1|2]]:BURSt[:STATe]",
+    "group": "Source",
+    "page": "2-46"
+  },
+  {
+    "header": "[SOURce[1|2]]:BURSt:TDELay",
+    "group": "Source",
+    "page": "2-46"
+  },
+  {
+    "header": "[SOURce[1|2]]:COMBine:FEED",
+    "group": "Source",
+    "page": "2-47"
+  },
+  {
+    "header": "[SOURce[1|2]]:FM[:DEViation]",
+    "group": "Source",
+    "page": "2-48"
+  },
+  {
+    "header": "[SOURce[1|2]]:FM:INTernal:FREQuency",
+    "group": "Source",
+    "page": "2-48"
+  },
+  {
+    "header": "[SOURce[1|2]]:FM:INTernal:FUNCtion",
+    "group": "Source",
+    "page": "2-49"
+  },
+  {
+    "header": "[SOURce[1|2]]:FM:INTernal:FUNCtion:EFILe",
+    "group": "Source",
+    "page": "2-50"
+  },
+  {
+    "header": "[SOURce[1|2]]:FM:SOURce",
+    "group": "Source",
+    "page": "2-50"
+  },
+  {
+    "header": "[SOURce[1|2]]:FM:STATe",
+    "group": "Source",
+    "page": "2-51"
+  },
+  {
+    "header": "[SOURce[1|2]]:FREQuency:CENTer",
+    "group": "Source",
+    "page": "2-51"
+  },
+  {
+    "header": "[SOURce[1|2]]:FREQuency:CONCurrent[:STATe]",
+    "group": "Source",
+    "page": "2-52"
+  },
+  {
+    "header": "[SOURce[1|2]]:FREQuency[:CW|:FIXed]",
+    "group": "Source",
+    "page": "2-53"
+  },
+  {
+    "header": "[SOURce[1|2]]:FREQuency:MODE",
+    "group": "Source",
+    "page": "2-53"
+  },
+  {
+    "header": "[SOURce[1|2]]:FREQuency:SPAN",
+    "group": "Source",
+    "page": "2-54"
+  },
+  {
+    "header": "[SOURce[1|2]]:FREQuency:STARt",
+    "group": "Source",
+    "page": "2-55"
+  },
+  {
+    "header": "[SOURce[1|2]]:FREQuency:STOP",
+    "group": "Source",
+    "page": "2-55"
+  },
+  {
+    "header": "[SOURce[1|2]]:FSKey[:FREQuency]",
+    "group": "Source",
+    "page": "2-56"
+  },
+  {
+    "header": "[SOURce[1|2]]:FSKey:INTernal:RATE",
+    "group": "Source",
+    "page": "2-57"
+  },
+  {
+    "header": "[SOURce[1|2]]:FSKey:SOURce",
+    "group": "Source",
+    "page": "2-57"
+  },
+  {
+    "header": "[SOURce[1|2]]:FSKey:STATe",
+    "group": "Source",
+    "page": "2-58"
+  },
+  {
+    "header": "[SOURce[1|2]]:FUNCtion:EFILe",
+    "group": "Source",
+    "page": "2-58"
+  },
+  {
+    "header": "[SOURce[1|2]]:FUNCtion:RAMP:SYMMetry",
+    "group": "Source",
+    "page": "2-59"
+  },
+  {
+    "header": "[SOURce[1|2]]:FUNCtion[:SHAPe]",
+    "group": "Source",
+    "page": "2-59"
+  },
+  {
+    "header": "[SOURce[1|2]]:PHASe[:ADJust]",
+    "group": "Source",
+    "page": "2-60"
+  },
+  {
+    "header": "[SOURce[1|2]]:PHASe:INITiate",
+    "group": "Source",
+    "page": "2-61"
+  },
+  {
+    "header": "[SOURce[1|2]]:PM[:DEViation]",
+    "group": "Source",
+    "page": "2-62"
+  },
+  {
+    "header": "[SOURce[1|2]]:PM:INTernal:FREQuency",
+    "group": "Source",
+    "page": "2-62"
+  },
+  {
+    "header": "[SOURce[1|2]]:PM:INTernal:FUNCtion",
+    "group": "Source",
+    "page": "2-63"
+  },
+  {
+    "header": "[SOURce[1|2]]:PM:INTernal:FUNCtion:EFILe",
+    "group": "Source",
+    "page": "2-64"
+  },
+  {
+    "header": "[SOURce[1|2]]:PM:SOURce",
+    "group": "Source",
+    "page": "2-64"
+  },
+  {
+    "header": "[SOURce[1|2]]:PM:STATe",
+    "group": "Source",
+    "page": "2-65"
+  },
+  {
+    "header": "SOURce<3|4>:POWer[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-65"
+  },
+  {
+    "header": "[SOURce[1|2]]:PULSe:DCYCle",
+    "group": "Source",
+    "page": "2-66"
+  },
+  {
+    "header": "[SOURce[1|2]]:PULSe:DELay",
+    "group": "Source",
+    "page": "2-67"
+  },
+  {
+    "header": "[SOURce[1|2]]:PULSe:HOLD",
+    "group": "Source",
+    "page": "2-68"
+  },
+  {
+    "header": "[SOURce[1|2]]:PULSe:PERiod",
+    "group": "Source",
+    "page": "2-68"
+  },
+  {
+    "header": "[SOURce[1|2]]:PULSe:TRANsition[:LEADing]",
+    "group": "Source",
+    "page": "2-69"
+  },
+  {
+    "header": "[SOURce[1|2]]:PULSe:TRANsition:TRAiling",
+    "group": "Source",
+    "page": "2-69"
+  },
+  {
+    "header": "[SOURce[1|2]]:PULSe:WIDTh",
+    "group": "Source",
+    "page": "2-70"
+  },
+  {
+    "header": "[SOURce[1|2]]:PWM:INTernal:FREQuency",
+    "group": "Source",
+    "page": "2-71"
+  },
+  {
+    "header": "[SOURce[1|2]]:PWM:INTernal:FUNCtion",
+    "group": "Source",
+    "page": "2-71"
+  },
+  {
+    "header": "[SOURce[1|2]]:PWM:INTernal:FUNCtion:EFILe",
+    "group": "Source",
+    "page": "2-72"
+  },
+  {
+    "header": "[SOURce[1|2]]:PWM:SOURce",
+    "group": "Source",
+    "page": "2-73"
+  },
+  {
+    "header": "[SOURce[1|2]]:PWM:STATe",
+    "group": "Source",
+    "page": "2-73"
+  },
+  {
+    "header": "[SOURce[1|2]]:PWM[:DEViation]:DCYCle",
+    "group": "Source",
+    "page": "2-74"
+  },
+  {
+    "header": "[SOURce]:ROSCillator:SOURce",
+    "group": "Source",
+    "page": "2-75"
+  },
+  {
+    "header": "[SOURce[1|2]]:SWEep:HTIMe",
+    "group": "Source",
+    "page": "2-75"
+  },
+  {
+    "header": "[SOURce[1|2]]:SWEep:MODE",
+    "group": "Source",
+    "page": "2-76"
+  },
+  {
+    "header": "[SOURce[1|2]]:SWEep:RTIMe",
+    "group": "Source",
+    "page": "2-76"
+  },
+  {
+    "header": "[SOURce[1|2]]:SWEep:SPACing",
+    "group": "Source",
+    "page": "2-77"
+  },
+  {
+    "header": "[SOURce[1|2]]:SWEep:TIME",
+    "group": "Source",
+    "page": "2-78"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage:CONCurrent[:STATe]",
+    "group": "Source",
+    "page": "2-78"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage[:LEVel][:IMMediate]:HIGH",
+    "group": "Source",
+    "page": "2-79"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage[:LEVel][:IMMediate]:LOW",
+    "group": "Source",
+    "page": "2-80"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
+    "group": "Source",
+    "page": "2-80"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Source",
+    "page": "2-81"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage:LIMit:HIGH",
+    "group": "Source",
+    "page": "2-82"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage:LIMit:LOW",
+    "group": "Source",
+    "page": "2-82"
+  },
+  {
+    "header": "[SOURce[1|2]]:VOLTage:UNIT",
+    "group": "Source",
+    "page": "2-83"
+  },
+  {
+    "header": "*SRE",
+    "group": "Status",
+    "page": "2-84"
+  },
+  {
+    "header": "STATus:OPERation:CONDition?",
+    "group": "Status",
+    "page": "2-85"
+  },
+  {
+    "header": "STATus:OPERation:ENABle",
+    "group": "Status",
+    "page": "2-85"
+  },
+  {
+    "header": "STATus:OPERation[:EVENt]?",
+    "group": "Status",
+    "page": "2-86"
+  },
+  {
+    "header": "STATus:PRESet",
+    "group": "Status",
+    "page": "2-86"
+  },
+  {
+    "header": "STATus:QUEStionable:CONDition?",
+    "group": "Status",
+    "page": "2-86"
+  },
+  {
+    "header": "STATus:QUEStionable:ENABle",
+    "group": "Status",
+    "page": "2-87"
+  },
+  {
+    "header": "STATus:QUEStionable[:EVENt]?",
+    "group": "Status",
+    "page": "2-87"
+  },
+  {
+    "header": "*STB?",
+    "group": "Status",
+    "page": "2-88"
+  },
+  {
+    "header": "SYSTem:BEEPer[:IMMediate]",
+    "group": "System",
+    "page": "2-88"
+  },
+  {
+    "header": "SYSTem:BEEPer:STATe",
+    "group": "System",
+    "page": "2-89"
+  },
+  {
+    "header": "SYSTem:ERRor[:NEXT]?",
+    "group": "System",
+    "page": "2-89"
+  },
+  {
+    "header": "SYSTem:KCLick[:STATe]",
+    "group": "System",
+    "page": "2-90"
+  },
+  {
+    "header": "SYSTem:KLOCk[:STATe]",
+    "group": "System",
+    "page": "2-90"
+  },
+  {
+    "header": "SYSTem:PASSword:CDISable",
+    "group": "System",
+    "page": "2-91"
+  },
+  {
+    "header": "SYSTem:PASSword[:CENable]",
+    "group": "System",
+    "page": "2-91"
+  },
+  {
+    "header": "SYSTem:PASSword[:CENable]:STATe?",
+    "group": "System",
+    "page": "2-92"
+  },
+  {
+    "header": "SYSTem:PASSword:NEW",
+    "group": "System",
+    "page": "2-93"
+  },
+  {
+    "header": "SYSTem:SECurity:IMMediate",
+    "group": "System",
+    "page": "2-93"
+  },
+  {
+    "header": "SYSTem:ULANguage",
+    "group": "System",
+    "page": "2-94"
+  },
+  {
+    "header": "SYSTem:VERSion?",
+    "group": "System",
+    "page": "2-94"
+  },
+  {
+    "header": "TRACe|DATA:CATalog?",
+    "group": "Trace",
+    "page": "2-95"
+  },
+  {
+    "header": "TRACe|DATA:COPY",
+    "group": "Trace",
+    "page": "2-95"
+  },
+  {
+    "header": "TRACe|DATA[:DATA]",
+    "group": "Trace",
+    "page": "2-96"
+  },
+  {
+    "header": "TRACe|DATA[:DATA]:LINE",
+    "group": "Trace",
+    "page": "2-97"
+  },
+  {
+    "header": "TRACe|DATA[:DATA]:VALue",
+    "group": "Trace",
+    "page": "2-97"
+  },
+  {
+    "header": "TRACe|DATA:DEFine",
+    "group": "Trace",
+    "page": "2-98"
+  },
+  {
+    "header": "TRACe|DATA:DELete[:NAME]",
+    "group": "Trace",
+    "page": "2-99"
+  },
+  {
+    "header": "TRACe|DATA:EMEMCOPY",
+    "group": "Trace",
+    "page": "2-100"
+  },
+  {
+    "header": "TRACe|DATA:LOCK[:STATe]",
+    "group": "Trace",
+    "page": "2-100"
+  },
+  {
+    "header": "TRACe|DATA:POINts",
+    "group": "Trace",
+    "page": "2-101"
+  },
+  {
+    "header": "*TRG",
+    "group": "Trigger",
+    "page": "2-101"
+  },
+  {
+    "header": "TRIGger[:SEQuence]:SLOPe",
+    "group": "Trigger",
+    "page": "2-102"
+  },
+  {
+    "header": "TRIGger[:SEQuence]:SOURce",
+    "group": "Trigger",
+    "page": "2-102"
+  },
+  {
+    "header": "TRIGger[:SEQuence]:TIMer",
+    "group": "Trigger",
+    "page": "2-103"
+  },
+  {
+    "header": "TRIGger[:SEQuence][:IMMediate]",
+    "group": "Trigger",
+    "page": "2-103"
+  },
+  {
+    "header": "*TST?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-104"
+  },
+  {
+    "header": "*WAI",
+    "group": "Synchronization",
+    "page": "2-104"
+  }
+]

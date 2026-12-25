@@ -40,10 +40,10 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Supply | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
 | Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
 | Meter | Tektronix DMM4020, Fluke 8808A, Fluke 45 | DMM4020, firmware 2.5 D2.0 |
-| Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |
+| Generator | Tektronix AFG2021 and AFG3021B | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link. The AFG3021B's driver is from its manuals, and nobody has tried it |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.3.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning, and for the AFG3021B only once you accept that its commands come from the manual), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.3.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
