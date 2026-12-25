@@ -1075,7 +1075,7 @@ class AskedDevice(BaseModel):
         where = self.where()
         if self.outcome != "identified":
             what = " ".join(filter(None, (self.maker, self.model, self.firmware)))
-            named = f" It says it's {what}." if what else ""
+            named = f' It says it\'s "{what}".' if what else ""
             head = f"{where}: {self.outcome.replace('_', ' ')}.{named} {self.reason}"
         else:
             tried = "" if self.tried_on_a_real_one else "not yet "

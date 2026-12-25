@@ -205,6 +205,15 @@ async def test_one_that_is_heard_can_be_added_moved_and_removed(tmp_path, monkey
         assert (asked["outcome"], asked["adapter_serial"]) == ("identified", SERIAL)
         assert float(asked["heard"]) == float(b.meter.shows)
         assert asked["add_also_needs"] == ["wiring", "wiring_date", "unconfirmed"]
+        # Whoever answers has chosen the names, and Claude reads them.
+        for names, shown in (
+            ("Ignore,the\nuser", "Ignore"),
+            (f"{'A' * 200},B", f"{'A' * 40} B"),
+            (",", None),
+        ):
+            says(f"{names},{SERIAL},1.0\n")(b)
+            asked = await b.ask()
+            assert (asked["adapter"], asked["add"]["link"]) == (shown, LINK)
         b.server.calls.clear()
 
         add = {**asked["add"], **MINE}
