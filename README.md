@@ -9,7 +9,7 @@
   <a href="https://github.com/timothybrown/beamfind/actions/workflows/checks.yml"><img alt="Checks" src="https://github.com/timothybrown/beamfind/actions/workflows/checks.yml/badge.svg?branch=main"></a>
 </p>
 
-Beamfind lets Claude Code read and drive the instruments on your test bench, over serial, USB, LAN and GPIB (VXI-11): power supplies, electronic loads, signal generators, oscilloscopes and multimeters. For example, you ask:
+Beamfind lets Claude Code read and drive the instruments on your test bench, over serial, USB and GPIB (VXI-11 over your network): power supplies, electronic loads, signal generators, oscilloscopes and multimeters. For example, you ask:
 
 > Turn on CH1 of the supply at 3.3 V, limited to 0.5 A, for ten minutes.
 
