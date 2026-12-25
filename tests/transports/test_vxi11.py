@@ -12,6 +12,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
     DeviceGone,
+    NothingHeard,
     NotSent,
     ReplyContract,
     ReplyKind,
@@ -91,6 +92,35 @@ def test_long_messages_and_replies_go_in_pieces():
     assert [c.procedure for c in gateway.calls].count("device_write") == 3
     with pytest.raises(AmbiguousIO, match="over 100 bytes"):
         ask(transport, clock, long[:-1].decode(), ReplyContract(ReplyKind.LINE, 100))
+
+
+def test_a_reading_that_ends_at_its_line_feed_alone():
+    """For an old instrument that gives no end signal: each line is one message, however
+    many wait and in however many parts it comes. Any other reply is asked for as ever."""
+    lines = [b"F   +1.0E+06\r\n", b"F   +2.0E+06\r\n"]
+    ready = [
+        (lines[0] + lines[1][:5], False),
+        (lines[1][5:], False),
+        (b"no feed", True),
+    ]
+
+    class Counter(SimAnswerer):
+        def say(self, size, wait_s):
+            return (0.0, *ready.pop(0)) if ready else None
+
+    transport, gateway, clock = make({"inst0": Counter({})})
+    transport.open()
+    until_lf = ReplyContract(ReplyKind.LINE, until_lf=True)
+    for expected in (lines[0][:-1], lines[1][:-1], b"no feed"):
+        assert transport.listen(until_lf, clock.monotonic() + 2) == expected
+    with pytest.raises(NothingHeard):
+        transport.listen(until_lf, clock.monotonic() + 2)
+    # The flag and the character (B.6.4), each time.
+    reads = [c.arguments for c in gateway.calls if c.procedure == "device_read"]
+    assert [asked[2:] for asked in reads] == [(10,)] * 5
+    ready.append((lines[0], False))
+    with pytest.raises(AmbiguousIO, match="in time"):
+        transport.listen(LINE, clock.monotonic() + 2)
 
 
 def _results(answer, *words, data=b""):
