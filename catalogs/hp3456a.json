@@ -2,6 +2,7 @@
   "model": "hp3456a",
   "dialect": "scpi",
   "queries_require_verification": true,
+  "guide": "HP 3456A OSM",
   "notes": "<unit>_measure sends these program codes together, in one message for each reading. None goes out by itself as a direct command. <unit>_read takes a reading and sends the meter nothing, and <unit>_status checks its network adapter.",
   "entries": [
     {
@@ -36,11 +37,7 @@
         "wire": "SW1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "SW1": "HP 3456A OSM p. 3-27"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["SW1"]}
       }
     },
     {
@@ -54,11 +51,7 @@
         "wire": "T4",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "T4": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["T4"]}
       }
     },
     {
@@ -72,11 +65,7 @@
         "wire": "T3",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "T3": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["T3"]}
       }
     },
     {
@@ -90,11 +79,7 @@
         "wire": "T1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "T1": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["T1"]}
       }
     },
     {
@@ -108,11 +93,7 @@
         "wire": "F1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "F1": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["F1"]}
       }
     },
     {
@@ -126,11 +107,7 @@
         "wire": "F2",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "F2": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["F2"]}
       }
     },
     {
@@ -144,11 +121,7 @@
         "wire": "F3",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "F3": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["F3"]}
       }
     },
     {
@@ -162,11 +135,7 @@
         "wire": "F4",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "F4": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["F4"]}
       }
     },
     {
@@ -180,11 +149,7 @@
         "wire": "F5",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "F5": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["F5"]}
       }
     },
     {
@@ -198,11 +163,7 @@
         "wire": "S0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "S0": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["S0"]}
       }
     },
     {
@@ -216,11 +177,7 @@
         "wire": "R1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R1": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R1"]}
       }
     },
     {
@@ -234,11 +191,7 @@
         "wire": "R2",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R2": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R2"]}
       }
     },
     {
@@ -252,11 +205,7 @@
         "wire": "R3",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R3": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R3"]}
       }
     },
     {
@@ -270,11 +219,7 @@
         "wire": "R4",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R4": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R4"]}
       }
     },
     {
@@ -288,11 +233,7 @@
         "wire": "R5",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R5": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R5"]}
       }
     },
     {
@@ -306,11 +247,7 @@
         "wire": "R6",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R6": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R6"]}
       }
     },
     {
@@ -324,11 +261,7 @@
         "wire": "R7",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R7": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R7"]}
       }
     },
     {
@@ -342,11 +275,7 @@
         "wire": "R8",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R8": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R8"]}
       }
     },
     {
@@ -360,11 +289,7 @@
         "wire": "R9",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "R9": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["R9"]}
       }
     },
     {
@@ -378,11 +303,7 @@
         "wire": "Z0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "Z0": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["Z0"]}
       }
     },
     {
@@ -396,11 +317,7 @@
         "wire": "Z1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "Z1": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["Z1"]}
       }
     },
     {
@@ -414,11 +331,7 @@
         "wire": "FL0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "FL0": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["FL0"]}
       }
     },
     {
@@ -432,11 +345,7 @@
         "wire": "FL1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "FL1": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["FL1"]}
       }
     },
     {
@@ -450,11 +359,7 @@
         "wire": "M0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "M0": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["M0"]}
       }
     },
     {
@@ -468,11 +373,7 @@
         "wire": "RS0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "RS0": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["RS0"]}
       }
     },
     {
@@ -486,11 +387,7 @@
         "wire": "SO0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "SO0": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["SO0"]}
       }
     },
     {
@@ -504,11 +401,7 @@
         "wire": "P0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "P0": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["P0"]}
       }
     },
     {
@@ -522,11 +415,7 @@
         "wire": "O1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "O1": "HP 3456A OSM p. 3-24"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["O1"]}
       }
     },
     {
@@ -540,11 +429,7 @@
         "wire": "W1STN",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp3456a": {
-            "W1STN": "HP 3456A OSM p. 3-23"
-          }
-        }
+        "manual_by_profile": {"hp3456a": ["W1STN"]}
       }
     },
     {

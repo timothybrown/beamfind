@@ -506,6 +506,37 @@ def test_verification_per_profile_names_exact_rendered_texts():
         catalog_of(ranges)
 
 
+@pytest.mark.parametrize(
+    "texts,change,problem",
+    [
+        ({"a": ["RANGE1?", "RANGE2?"], "b, c": ["RANGE1?"]}, {}, None),
+        ({"a": ["RANGE1?"]}, {"guide": None}, "names its guide"),
+        ({"a": ["RANGE1?"]}, {"page": " "}, "an entry with a page"),
+        ({"a": ["RANGE1?"], "b, a": ["RANGE2?"]}, {}, "a is cited twice"),
+        ({"a": ["RANGE?"]}, {}, "isn't a rendering of RANGE{n}?"),
+    ],
+)
+def test_only_a_listed_text_takes_its_entrys_page(texts, change, problem):
+    """On a model that nobody has confirmed, the texts listed are what may go out, so a
+    page that could be filled in never lets out one that isn't there."""
+    entry = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", {})
+    entry |= {"page": change.get("page", "7")}
+    entry["query"]["manual_by_profile"] = texts
+    top = {"queries_require_verification": True, "guide": change.get("guide", "PG")}
+    if problem is not None:
+        with pytest.raises(ValidationError, match=re.escape(problem)):
+            catalog_of(entry, **top)
+        return
+    cat = catalog_of(entry, **top)
+    form = cat.entry("range.reading").query
+    for text, on in (("RANGE1?", "abc"), ("RANGE2?", "a"), ("RANGE3?", "")):
+        for profile in "abcd":
+            page = "manual, PG p. 7" if profile in on else None
+            assert cat.backing(form, text, profile) == page, (text, profile)
+            refused = cat.unverified(form, text, profile, manual=True)
+            assert (refused is None) is (profile in on), (text, profile)
+
+
 def test_coverage_lists_verification_per_profile():
     """The coverage matrix shows, for a query verified per profile, each profile's
     verified texts, and calls one verified on no profile unverified, as the meter's

@@ -33,6 +33,7 @@ from pydantic import (
     PlainSerializer,
     PrivateAttr,
     ValidationError,
+    ValidationInfo,
     WithJsonSchema,
     field_validator,
     model_validator,
@@ -310,7 +311,8 @@ class Form(_Model):
     # profile, the page each command is on. A query is named by its exact text, and a
     # set by what comes before its arguments, with each infix filled (``OUTPut1``, for
     # on and off alike). It counts only until a bench report confirms the firmware, and
-    # beside either kind of bench record (``Catalog.unverified``).
+    # beside either kind of bench record (``Catalog.unverified``). A catalog's file may
+    # list the texts alone where the page is the entry's own (``_written_out``).
     manual_by_profile: dict[str, dict[str, Citation]] = Field(
         default_factory=dict, exclude_if=lambda pages: not pages
     )
@@ -564,15 +566,55 @@ def for_unit(text: str, unit: str | None) -> str:
     return text if unit is None else text.replace(UNIT_PLACEHOLDER, unit)
 
 
+def _written_out(cited: dict, guide: object, entry: dict) -> dict[str, Any]:
+    """A form's ``manual_by_profile`` with a citation for each text. A list of texts, in
+    place of texts with their pages, stands for the catalog's guide and the entry's own
+    page. Profiles that share their texts are named together, as "dp822, dp821". Only
+    what is listed gets a page, and only for the profiles named."""
+    found: dict[str, Any] = {}
+    for profiles, texts in cited.items():
+        if isinstance(texts, list):
+            page = entry.get("page")
+            if not all(isinstance(t, str) and t.strip() for t in (guide, page, *texts)):
+                raise ValueError(
+                    f"{entry.get('id')}: only a catalog that names its guide and an"
+                    " entry with a page can list texts without their pages"
+                )
+            texts = dict.fromkeys(texts, f"{guide} p. {page}")
+        for profile in profiles.split(", "):
+            if profile in found:
+                raise ValueError(f"{entry.get('id')}: {profile} is cited twice")
+            found[profile] = texts
+    return found
+
+
 class Catalog(_Model):
     model: str
     dialect: Literal["scpi"]
     queries_require_verification: bool = False
     predicates: list[str] = []  # the refuse_when keys the driver can evaluate
     notes: Annotated[Reason, Field(max_length=CATALOG_NOTES_LIMIT)] | None = None
+    # The manual that the page of a text listed without one is in, such as "DP800 PG".
+    guide: Reason | None = None
     entries: list[Entry]
 
     _by_id: dict[str, Entry] = PrivateAttr(default_factory=dict)
+
+    @field_validator("entries", mode="before")
+    @classmethod
+    def _cite_entry_pages(cls, entries: Any, info: ValidationInfo) -> Any:
+        """Without changing the caller's own data. What isn't of the right type is left
+        for its model to refuse."""
+        written = []
+        for entry in entries if isinstance(entries, list) else ():
+            for kind in ("set", "query") if isinstance(entry, dict) else ():
+                form = entry.get(kind)
+                texts = form.get("manual_by_profile") if isinstance(form, dict) else 0
+                if isinstance(texts, dict):
+                    full = _written_out(texts, info.data.get("guide"), entry)
+                    entry = entry | {kind: form | {"manual_by_profile": full}}
+            written.append(entry)
+        return written if isinstance(entries, list) else entries
 
     @model_validator(mode="after")
     def _check_entries(self) -> Self:
