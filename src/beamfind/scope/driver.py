@@ -1,9 +1,10 @@
 """What every scope is held to and what they share: ``ScopeDriver`` (Design 6).
 
-    ScopeDriver                  status, settings, the screenshot, how a recording's
-                                 channels are kept
+    ScopeDriver                  status, the screenshot, the frame of a change of
+                                 settings, how a recording's channels are kept
     └─ CountingScope             one whose acquisition counter shows that a record is
-                                 new: capture, arm, fetch and saved setups (``counting``)
+                                 new: configure, capture, arm, fetch and saved setups
+                                 (``counting``)
 
 Built on Plan 1 Redux's names, as merged: ``beamfind.instruments.base.ModelRow``
 (``idn_maker``, ``idn_model``, ``pid``, ``name_seen``, ``bench_checked``; frozen,
@@ -99,12 +100,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.numbers import Sentinel
 from beamfind.scope.captures import CaptureStaging, CaptureStore
-from beamfind.scope.configure import (
-    ConfigureIn,
-    ConfigureOut,
-    apply_changes,
-    check_request,
-)
+from beamfind.scope.configure import ConfigureOut
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -390,8 +386,6 @@ _CLASS_LAYER = (
     "poll_trigger_state",
     "begin_write",
     "before_write",
-    "stop_and_check",
-    "run_confirmed",
     "arm_permit",
     "_before_call",
     "sequence_call",
@@ -401,7 +395,6 @@ _CLASS_LAYER = (
     "_saved_setup",
     "status",
     "_configure",
-    "configure",
     "screenshot",
     "_channels_check",
     "keep_channel",
@@ -1025,39 +1018,29 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise error
         return result
 
-    @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
-    async def configure(self, call: CallContext, args: ConfigureIn) -> ConfigureOut:
-        """Change the scope's settings, start recording or stop recording.
-        Set channels, digital lines where fitted, timebase, trigger and
-        acquisition, then optionally run continuously (true) or stop (false).
-        An edge source, slope or level selects edge. Mode and holdoff alone keep
-        the type. Probe ratio is attenuation (10 for a 10× probe). position_div
-        moves a trace up (to 4 divisions) or down (to -4). Compare requested
-        with accepted, the read-back or "not read". Run reports acquisition
-        state, stop_after the continuous mode setting. Use <instrument>_status
-        for trigger state and its limitations."""
-        return await self._configure(
-            call, args, lambda ctx: apply_changes(self, ctx, args)
-        )
-
     async def _configure(
         self,
         call: CallContext,
-        args: ConfigureIn,
+        check: Callable[[ScopeModelRow | None], None],
         change: Callable[[SequenceContext], ConfigureOut],
         *,
+        empty: bool,
         arm_permit: ArmPermit | None = None,
     ) -> ConfigureOut:
-        """Check the request, then make the ``change`` in one write sequence."""
+        """The frame of a type's configure tool, whose arguments are its own: ``check``
+        the request against the model's row (None: not identified yet), then make the
+        ``change`` in one write sequence. An ``empty`` request sends nothing."""
         worker = call.app.workers[self.unit.name]
         identity = worker.state.identity
-        check_request(self, args, None if identity is None else identity.row)
-        if args.empty():
+        check(None if identity is None else identity.row)
+        if empty:
             return ConfigureOut()
 
         def make(ctx: SequenceContext) -> ConfigureOut:
             with ctx.report_writes_on_error():
-                return change(ctx)
+                result = change(ctx)
+            result._generation = ctx.unit.generation
+            return result
 
         def check_model(ctx: SequenceContext) -> None:
             # Identification may have changed while the request waited.
@@ -1067,7 +1050,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f"{self.unit.name} hasn't been identified", unit=self.unit.name
                 )
             if current is not identity:
-                check_request(self, args, current.row)
+                check(current.row)
 
         result = await self.sequence_call(
             call,
@@ -1085,15 +1068,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 f" {self.unit.name}_status for the current settings."
             )
         return result
-
-    def stop_and_check(self, ctx: SequenceContext) -> tuple[bool | None, bool | None]:
-        """Return whether the scope was running immediately before and after STOP."""
-        before = self.running(ctx)
-        self.stop(ctx)
-        return before, self.running(ctx)
-
-    def run_confirmed(self) -> None:
-        """Continuous acquisition was started, and read back so."""
 
     def _channels_check(self, channels: list[str]) -> Callable[[SequenceContext], None]:
         """A ``before_framing`` check that the identified model has ``channels``."""

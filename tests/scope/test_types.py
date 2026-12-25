@@ -15,15 +15,17 @@ pytestmark = pytest.mark.anyio
 
 
 async def test_a_scope_that_doesnt_count_has_the_shared_tools(bench):
-    """With no counter hook, it sets up, reads and shows the scope, and a write asks
-    first whether the scope is still Beamfind's to change."""
+    """With no counter hook, it reads and shows the scope, and sets it up through a tool
+    of its own. A write asks first whether the scope is still Beamfind's to change."""
     assert tool_effects(Plain) == {
         "configure": Effect.CONFIGURE,
         "screenshot": Effect.CONFIGURE,
         "status": Effect.PASSIVE,
     }
     async with bench(family=Plain) as (client, sim, tap, app, _):
-        on = {"channels": {"CH2": {"enabled": True}}}
+        wrong = await client.call_tool("scope_configure", {"channels": {"CH5": True}})
+        assert "MSO2024B has no CH5" in srv.text(wrong)
+        on = {"channels": {"CH2": True}}
         out = await client.call_tool("scope_configure", on | {"run": True})
         assert out.structured_content["run"] == {"requested": True, "accepted": True}
         out = await client.call_tool("scope_configure", {"run": False})
@@ -36,7 +38,7 @@ async def test_a_scope_that_doesnt_count_has_the_shared_tools(bench):
         # The user takes it back once the call's sequence has begun.
         driver = app.drivers["scope"]
         driver._services = replace(driver.services, taken_back=lambda unit: True)
-        off = {"channels": {"CH2": {"enabled": False}}}
+        off = {"channels": {"CH2": False}}
         out = await client.call_tool("scope_configure", off)
         assert out.is_error and "bench_reclaim" in srv.text(out)
         assert sim.channels["CH2"].on
