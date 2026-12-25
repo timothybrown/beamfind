@@ -119,8 +119,8 @@ _PATTERN = re.compile(
 )
 _NODE = re.compile(rf"(\[)?:?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
-# A program code from before SCPI, spelled out: F1, or W10STI, which stores a number.
-_CODE = re.compile(r"[A-Z]{1,2}[0-9]|W-?[0-9.]+ST[A-Z]")
+# A program code from before SCPI, spelled out: F1, GA.01, or W10STI, which stores a number.
+_CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]|W-?[0-9.]+ST[A-Z]")
 # Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0") and
 # then parts in capitals and digits after underscores ("COMPOSITE_YT"), which both forms
 # keep; or they are digits alone ("100000") or with one capital after them ("20M").

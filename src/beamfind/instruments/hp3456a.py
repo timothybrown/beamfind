@@ -71,17 +71,16 @@ from beamfind.instruments.base import (
     ToolInput,
     tool,
 )
+from beamfind.meter.adapter import StatusResult, adapter_status, on_trust
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
     MeterConfiguration,
     MeterModelRow,
-    MeterResult,
     ReadArgs,
     Reading,
     ReadResult,
     StatusArgs,
-    _last_reading,
 )
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.vxi11 import SimGateway
@@ -91,7 +90,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
-from beamfind.workers import IDN_ENTRY, SequenceContext
+from beamfind.workers import SequenceContext
 
 # Builder's number, for each reading: at 100 power line cycles one takes some 3.4 s. A
 # settling delay can be longer than any wait (p. 3-11).
@@ -244,31 +243,6 @@ def _instead(reply: bytes) -> str:
     return f"{why} {step[:1].upper()}{step[1:]}. Then call again."
 
 
-class StatusResult(MeterResult):
-    """What Beamfind knows without asking the meter anything."""
-
-    model: str | None
-    adapter_serial: str | None
-    address: str
-    link: str
-    lock: Literal["taken", "none", "unknown"] = Field(
-        description="Whether the last call could keep other programs off the meter"
-    )
-    notice: str | None
-    on_trust: str = Field(description="What Beamfind can't check")
-    last_reading: Reading | None
-
-    def summary(self) -> str:
-        parts = [
-            f"Meter {self.model or 'model unknown'} at {self.address} {self.link}."
-        ]
-        if self.last_reading is not None:
-            parts.append(_last_reading(self.last_reading).strip())
-        said = (self.notice, self.on_trust)
-        parts += [line for line in said if line and line not in self.notes]
-        return self._summary(" ".join(parts))
-
-
 class MeasureArgs(ToolInput):
     function: Literal["VDC", "VAC", "VACDC", "OHMS_2WIRE", "OHMS_4WIRE"]
     range: str = Field(
@@ -375,18 +349,12 @@ class HP3456A(MeterDriver):
 
     # What nobody can check
 
-    def _standing(self) -> str:
-        return (
-            "Beamfind can only check the adapter. It takes your word that the HP 3456A is at"
-            f" {self.unit.link}."
-        )
-
     def limit_notices(self) -> list[str]:
         """It has no limits, but bench_status shows these lines at all times."""
-        return [self._standing()]
+        return [on_trust(self)]
 
     def connection_notes(self, identity: Identity) -> list[str]:
-        return [self._standing()]
+        return [on_trust(self)]
 
     # Readings
 
@@ -666,30 +634,8 @@ class HP3456A(MeterDriver):
         its function, its range or its unit. Ask the user what its panel shows.
         lock says whether other programs on the network were kept off the meter during the
         last call. Between calls they can use it. It's unknown until the first reading."""
-        return await self._passive(call, "status", self._status)
-
-    def _status(self, ctx: SequenceContext) -> StatusResult:
-        ctx.query(IDN_ENTRY)  # on a connection from before, the adapter may be gone
-        unit, identity = self.unit, ctx.unit.identity
-        assert unit.address is not None and unit.link is not None
-        locked = getattr(ctx.transport, "locked", None)
-        if locked is False:
-            ctx.note(
-                "The last call got no lock from the adapter, so other programs could use"
-                " the meter meanwhile."
-            )
-        last = self.last_sample[0] if self.last_sample else None
-        if last is not None and last.value is not None and last.unit is None:
-            ctx.note(NO_UNIT)
-        return StatusResult(
-            model=identity.row.idn_model if identity else None,
-            adapter_serial=identity.serial if identity else None,
-            address=unit.address,
-            link=unit.link,
-            lock="unknown" if locked is None else "taken" if locked else "none",
-            notice=self.untested(identity) if identity else None,
-            on_trust=self._standing(),
-            last_reading=last,
+        return await self._passive(
+            call, "status", lambda ctx: adapter_status(self, ctx, NO_UNIT)
         )
 
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
