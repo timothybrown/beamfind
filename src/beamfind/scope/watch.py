@@ -208,7 +208,8 @@ def _poll(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> bool:
     nothing. Then the lease check: an arm whose session no longer holds the
     lease, or whose lease epoch changed, ends here and is cleaned up. Otherwise
     ``TRIGger:STATE?`` then ``ACQuire:STATE?``. Once done, check only the run
-    state."""
+    state. On a bus that others share nothing is asked, since each poll would take it
+    from them: the trigger then came between the arm and the fetch."""
     unit = driver.unit.name
     services = driver.services
     with driver._arm_lock:
@@ -224,7 +225,7 @@ def _poll(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> bool:
     if over:
         _lease_end(driver, ctx, arm)
         return False
-    if not by_itself(ctx.unit):
+    if not by_itself(ctx.unit) or driver.shares_bus:
         return True
     watch = arm.watch
     if watch.done_wall is not None:

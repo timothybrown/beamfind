@@ -57,6 +57,7 @@ from beamfind.instruments.base import (
     check_hooks,
     check_kept,
     equipment_class,
+    inherits,
     tool,
 )
 from beamfind.journal import public_id
@@ -105,6 +106,8 @@ from beamfind.scope.types import (
     LearnCheck,
     Line,
     RawDigital,
+    RecordPlace,
+    Timebase,
     TriggerChange,
     TriggerState,
 )
@@ -221,6 +224,17 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         notice = self._take_arm_notice()
         if notice is not None:
             ctx.note(notice)
+
+    @property
+    def zeroes_count(self) -> bool:
+        """Whether the family has a ``zero_count``."""
+        return not inherits(type(self), CountingScope, "zero_count")
+
+    @property
+    def shares_bus(self) -> bool:
+        """Whether other instruments and programs use the way to this one: it's behind a
+        network adapter."""
+        return self.unit.link is not None
 
     def poll_acquisition_counter(self, ctx: SequenceContext) -> int:
         """``acquisition_counter`` for a wait loop: a reply in none of the known
@@ -569,6 +583,26 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         """The acquisition count. On a reply in none of the known forms, return None
         (not read) at once, sending nothing more: in a wait loop the class reads it
         with ``poll_acquisition_counter``, which treats that as ambiguous I/O."""
+
+    def zero_count(self, ctx: SequenceContext) -> None:
+        """Set the stopped scope's acquisition count to 0 with a write that changes
+        nothing else, such as a channel's position as it was just read. The class then
+        reads the count until it's 0, and only then starts the acquisition. It's for a
+        scope whose count restarts with RUN, but where a fast record can be over before
+        the first look at it. Left out, the class waits to see the 0 after RUN."""
+        raise Unsupported("This scope's count restarts only as it starts")
+
+    def check_single(self, ctx: SequenceContext, base: Timebase) -> None:
+        """Refuse a capture or an arm, with a ToolError and before anything is written, if
+        the scope wouldn't make its record in one acquisition, or in the average's count of
+        them, at the settings it has. ``base`` is the timebase just read. The base
+        refuses nothing."""
+
+    def record_place(self, ctx: SequenceContext, base: Timebase) -> RecordPlace | None:
+        """How long the record at these settings takes, and how much of it comes before
+        the trigger. None, the default: a record covers ``record_divisions``, and only
+        the delay in ``base`` says where the trigger is."""
+        return None
 
     def may_be_placeholder(self, waveform: Waveform) -> bool:
         """Whether ``waveform``, read with an acquisition count of 0, has all the
@@ -1387,6 +1421,8 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
 # The type's own methods: its policy, which a family doesn't override.
 _COUNTING_LAYER = (
     "poll_acquisition_counter",
+    "zeroes_count",
+    "shares_bus",
     "_armed",
     "_observe_stop",
     "_prepare_write",
@@ -1414,6 +1450,9 @@ _COUNTING_HOOKS = frozenset(
     {
         *(CountingScope.__abstractmethods__ - DigitalScope.__abstractmethods__),
         "may_be_placeholder",
+        "zero_count",
+        "check_single",
+        "record_place",
     }
 )
 

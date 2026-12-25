@@ -30,6 +30,7 @@ from beamfind.scope.types import (
     DigitalSamples,
     Line,
     LineSettings,
+    RecordPlace,
     Source,
     Timebase,
     TriggerChange,
@@ -46,6 +47,7 @@ POLL_S = 0.1
 # Allow a stopped change's delayed zero and a completion's delayed count
 # (up to 1 s and about 0.6 s respectively on the bench, 2026-12-13).
 COUNT_SETTLE_S = 1.0
+ZERO_POLL_S = 0.02  # between two looks at a count that was just set to 0
 # A trigger at a READY's read, or the timeout after it, is seen only by a state
 # read after it: the wait's last read goes out this soon after. A line trigger
 # comes within a mains cycle (20 ms at 50 Hz), so one present as the fill ends
@@ -609,11 +611,16 @@ class _Spans:
     rearm_s: float = REARM_S
 
 
-def _spans(base: Timebase, unit: str, divisions: int) -> _Spans:
-    """With the delay on, the record's centre is the delay after the trigger (Prog
+def _spans(
+    base: Timebase, unit: str, divisions: int, place: RecordPlace | None = None
+) -> _Spans:
+    """As the family places the record (``record_place``). Else, with the delay on, the record's centre is the delay after the trigger (Prog
     2-167, 2-168). With it off, HORizontal:POSition (Prog 2-169), which isn't read,
     can put the trigger anywhere in the record. Unread, the delay mode can be
     either. A record takes its ``divisions`` however it lies."""
+    if place is not None:
+        before, after = place.before_s, place.seconds - place.before_s
+        return _Spans(before, before, after, place.seconds, place.seconds)
     assert base.seconds_per_div is not None
     record = divisions * base.seconds_per_div
     cases = []
@@ -938,19 +945,50 @@ def _preflight(
         raise ToolError(
             "couldn't read the time per division and record length", unit=unit
         )
+    driver.check_single(ctx, base)
     plan = _Plan(
         points,
         1 if count == 1 else 2,
         count,
         10 if args.timeout_s is None else args.timeout_s,
         args.if_no_trigger == "force",
-        _spans(base, unit, driver.capabilities.record_divisions),
+        _placed(driver, ctx, base),
         ctx.deadline,
         asked=asked,
     )
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
     plan.budget(ctx)
     return plan
+
+
+def _placed(driver: CountingScope, ctx: SequenceContext, base: Timebase) -> _Spans:
+    divisions = driver.capabilities.record_divisions
+    return _spans(base, ctx.unit.name, divisions, driver.record_place(ctx, base))
+
+
+def _zero(driver: CountingScope, ctx: SequenceContext) -> bool:
+    """Bring the stopped scope's count to 0 before RUN, if the family can
+    (``zero_count``), and say whether it is. Any count after RUN is then a new record's,
+    also when that was over before the first look at it. It has to read 0 twice, and
+    without that nothing is armed."""
+    if not driver.zeroes_count:
+        return False
+    driver.zero_count(ctx)
+    until = ctx.clock() + COUNT_SETTLE_S
+    zeros = 0
+    while zeros < 2:
+        ctx.check_cancelled()
+        zeros = zeros + 1 if driver.poll_acquisition_counter(ctx) == 0 else 0
+        if ctx.clock() >= until and zeros < 2:
+            raise ToolError(
+                "the scope's acquisition count didn't go to 0 before the start, so a new"
+                " record couldn't be told from the old one. Nothing was started",
+                unit=ctx.unit.name,
+                next_step="call again, and leave the scope's panel alone meanwhile",
+            )
+        driver.sleep(ZERO_POLL_S)
+    driver.count_restarted()
+    return True
 
 
 def _force(seq: CaptureSequence, plan: _Plan) -> None:
@@ -1313,8 +1351,9 @@ def _fetch(
             # The composition follows the live mode (Prog 2-126, B-2).
             # WFID can still describe a record from before a restore. Do
             # not keep a narrow transfer of an Average, or the converse.
+            # A scope that has no word for it leaves it out.
             composition = "SINGULAR_YT" if plan.average else "COMPOSITE_YT"
-            if wf.provenance["composition"] != composition:
+            if wf.provenance.get("composition", composition) != composition:
                 raise ToolError(PANEL, unit=ctx.unit.name)
             description = wf.provenance["wfid"].rsplit(",", 1)[-1].strip()
             other = "Sample" if plan.average else "Average"
@@ -1458,6 +1497,7 @@ def capture_new(
                 raise ToolError(
                     "couldn't confirm Normal trigger mode", unit=ctx.unit.name
                 )
+            zeroed = _zero(driver, ctx)  # after every setting, right before RUN
             driver.arm_single(ctx)
             seq = CaptureSequence(
                 driver,
@@ -1469,6 +1509,7 @@ def capture_new(
                 average=plan.average,
                 expected=plan.expected,
                 normal_set=True,
+                reset_seen=zeroed,
             )
             if driver.stop_after(ctx) != "sequence":
                 raise ToolError(NOT_NEW, unit=ctx.unit.name)
@@ -1754,8 +1795,9 @@ def _arm_plan(
         raise ToolError(
             "couldn't read the time per division and record length", unit=unit
         )
+    driver.check_single(ctx, base)
     asked = _asked(driver, ctx, args.channels)
-    spans = _spans(base, unit, driver.capabilities.record_divisions)
+    spans = _placed(driver, ctx, base)
     plan = _Plan(points, 1, 1, 10, False, spans, ctx.deadline, asked=asked)
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
     plan.check_fetch(unit)
@@ -1849,6 +1891,7 @@ def arm_new(
         conditions = driver.trigger_set(ctx, TriggerChange(mode="normal"))
         if conditions.mode != "normal":
             raise ToolError("couldn't confirm Normal trigger mode", unit=unit)
+        zeroed = _zero(driver, ctx)
         driver.arm_single(ctx)
         seq = CaptureSequence(
             driver,
@@ -1859,6 +1902,7 @@ def arm_new(
             shortest_record_s=plan.spans.shortest,
             average=False,
             normal_set=True,
+            reset_seen=zeroed,
         )
         if driver.stop_after(ctx) != "sequence":
             raise ToolError(
