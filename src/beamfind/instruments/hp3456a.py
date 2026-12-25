@@ -501,9 +501,10 @@ class HP3456A(MeterDriver):
         This overwrites what the user set at the panel, and can't notice what that was. The
         meter then keeps this function, range and speed and measures by itself, with its
         panel locked but for LOCAL. Nobody should use the panel during the call.
-        A reading takes about 1 s at 10 power line cycles and 5 s at 100, and in AC 1 s more.
-        A call takes 1 s more for its start. No new reading begins after 60 s. The meter confirms no setting: ask the user what its
-        display shows. Check validity, partial, reason and notes before using a value."""
+        A reading takes about 1 s at 10 power line cycles and 5 s at 100, and in AC 1 s
+        more. A call takes 1 s more for its start. No new reading begins after 60 s. The
+        meter confirms no setting: ask the user what its display shows. Check validity,
+        partial, reason and notes before using a value."""
         name, ranges = self.unit.name, _FUNCTIONS[args.function][2]
         if args.range not in ("auto", *ranges):
             raise ToolError(
