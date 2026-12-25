@@ -591,8 +591,9 @@ IN_THE_GAP = [(TIMER_LABEL, 0.05)]
         ([], ON, None, INSIDE + "{0}."),
         (IN_THE_GAP, None, OFF, INSIDE + "{0}. {1} followed the trigger."),
         ([(ON, -0.01)], None, None, NO_STIMULUS),
+        ([(ON, 3600)], None, None, NO_STIMULUS),  # before the clock was set back
     ],
-    ids=["timer", "own_call", "and_another_later", "before_the_read"],
+    ids=["timer", "own_call", "and_another_later", "before_the_read", "clock_set_back"],
 )
 async def test_what_is_sent_as_the_arm_ends_counts(
     bench, monkeypatch, setting, returning, then, says

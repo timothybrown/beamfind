@@ -314,6 +314,7 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
 
     def _set_arm(self, arm: PendingArm) -> None:
         with self._arm_lock:
+            arm.set_wall = self.services.wall()
             self._pending_arm = arm
 
     def leave_arm_notice(self, text: str) -> None:
