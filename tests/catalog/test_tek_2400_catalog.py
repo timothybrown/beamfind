@@ -45,7 +45,7 @@ REFUSED = {
     "RECall 3": "replaces the user's settings",
     "SAVe 3": "writes over a setup",
     "LOAdseq": "writes over a setup",
-    "LLSet": "scope_setup_restore",
+    "LLSet?": "scope_setup_snapshot",
     "TESt?": "diagnostic",
     "BALance": "diagnostic",
     "LOCk ON": "panel should stay the user's",

@@ -1766,32 +1766,6 @@
       }
     },
     {
-      "id": "setup.block",
-      "header": "LLSet",
-      "page": "6-17",
-      "group": "System",
-      "description": "Reads the whole setup as a block of bytes.",
-      "pattern": "LLSet",
-      "set": {
-        "wire": "LLSet",
-        "effect": "CONFIGURE",
-        "refused": "never sent because Beamfind puts a setup back with the commands for its settings. Use <unit>_setup_restore"
-      },
-      "query": {
-        "wire": "LLSet?",
-        "effect": "PASSIVE",
-        "reply": "binary",
-        "max_bytes": 1024,
-        "deadline_s": 5.0,
-        "internal": "use <unit>_setup_snapshot",
-        "manual_by_profile": {
-          "tek_2400b": [
-            "LLSet?"
-          ]
-        }
-      }
-    },
-    {
       "id": "measure.value",
       "header": "VALue?",
       "page": "6-30",
@@ -2034,6 +2008,12 @@
       "commands": [
         "LOCk",
         "UNLock"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind keeps a setup as text and puts it back with the commands for its settings. Use <unit>_setup_snapshot and <unit>_setup_restore",
+      "commands": [
+        "LLSet"
       ]
     },
     {
