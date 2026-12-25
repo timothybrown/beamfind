@@ -180,6 +180,7 @@ def channel(**settings):
         ({}, channel(scale_per_div=200.0), "200 V was asked for, and the scope took 1 V"),
         ({}, channel(scale_per_div=100.0), {}),
         ({}, channel(probe_ratio=2.0, scale_per_div=0.4), {}),
+        ({}, channel(probe_ratio=2.0, scale_per_div=0.5), ["0.5 V was asked for, and the"]),
         ({}, channel(probe_ratio=1.0, scale_per_div=20.0), "the scope took 0.1 V"),
         ({}, channel(offset=20.0), {"trigger level": (0.0, -15.0)}),
         ({}, channel(offset=20.5), "20.5 V was asked for, and the scope took 0 V"),
@@ -305,17 +306,27 @@ async def test_a_set_that_the_scope_didnt_take_is_an_error_with_both_values(benc
         said = await call("scope_capture", fails=True, record="on_screen")
         assert "didn't take the waveform's source" in said
         tap.drop = None
-        for wrong, taken in (
-            ((b"1.000000e-05", b"1.000000e-04"), False),  # ten times the time
-            ((b"0,0,1200,", b"0,0,+1200,"), True),
-            ((b"0,0,1200,", b"0,2,1200,"), False),  # the memory's
+        for query, was, reads, left_out in (
+            (":WAVeform:PREamble?", b",1.000000e-05,", b",1.000000e-04,", ["CH1"]),
+            (
+                ":WAVeform:PREamble?",
+                b"0,0,1200,",
+                b"0,2,1200,",
+                ["CH1"],
+            ),  # the memory's
+            (":WAVeform:PREamble?", b"0,0,1200,", b"0,0,+1200,", []),
+            (":WAVeform:STOP?", b"1200", b"+1200", []),
         ):
-            tap.rewrite = lambda message, wrong=wrong: (
-                (lambda reply: reply.replace(*wrong))
-                if message == ":WAVeform:PREamble?"
-                else None
-            )
-            await call("scope_capture", fails=not taken, record="on_screen")
+
+            def rewrite(message, query=query, was=was, reads=reads):
+                sources = [m for m in tap.received if m.startswith(":WAVeform:SOURce ")]
+                if message != query or not sources[-1].endswith("1"):
+                    return None
+                return lambda reply: reply.replace(was, reads)
+
+            tap.rewrite = rewrite
+            out = await call("scope_capture", record="on_screen")
+            assert out["left_out"] == left_out
         done = iter(range(2, 1000))  # an average's count goes on while it's read
         tap.rewrite = lambda message: (
             (lambda reply: reply.replace(b",1200,1,", b",1200,%d," % next(done)))
@@ -458,7 +469,8 @@ async def test_the_screens_points_are_one_record_or_the_result_says_they_may_not
             assert app.capture_store.list() == []
             return
         out = await call("scope_capture", record="on_screen")
-        assert out["notes"][0] == AGE and first in " ".join(out["notes"])
+        assert out["notes"][0] == AGE and "can show an older recording" in AGE
+        assert first in " ".join(out["notes"])
         if not (runs or acts):  # nor that they're of one recording
             assert len(out["notes"]) == 2 and first in out["notes"][1]
         assert not re.search(r"\bnew\b(?! points)|\bcaptured", json.dumps(out))
