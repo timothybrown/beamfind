@@ -27,6 +27,8 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 **Beamfind has no command that selects current on this meter, and it doesn't measure in it.** The manual doesn't say whether a circuit in an amps jack stays closed when the function, the range or the control changes. So if the meter is in current, or its function can't be read, `meter_status` and `meter_read` with `{"mode":"latest"}` still work, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it. The amps jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may conduct whatever the meter shows.
 
+**For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with the display.
+
 - **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts or ohms or `"auto"`, `nplc` and `trigger`. Period, temperature and ratio can be read once you've chosen them at the panel.
 - **The input's limits** (pp. 15 to 20). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak.
@@ -43,7 +45,7 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 ## Take a reading
 
-For a meter named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"VDC","autorange":true}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
+For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"VDC","autorange":true}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
 
 - `fresh` requests a measurement. `latest` reads the display, which may be arbitrarily old in trigger types 2 to 5. Types 4 and 5 allow only `latest`. Set type 1, 2 or 3 to request new readings. Hold or MIN MAX can keep an old value even on a fresh request. Check `may_be_arbitrarily_old` and `validity`. `read_at` records when Beamfind received the reply. For `no_data`, it marks when the read attempt ended or Beamfind skipped the sample.
 - `settled` looks for three successive primary readings within three counts on one range. A range change restarts that window. Both `settled` and `burst` have a 60 s call budget. A timeout, change of settings or error can cut a series short. Check `partial`, `reason` and the sample count.
@@ -80,7 +82,7 @@ Turn off print-only mode and close the meter's menus. Beamfind sends `PRINT 0` d
 
 ## The HP 3456A, behind a network adapter
 
-Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **It has read one real meter,** in DC volts from 0.01 to 100 power line cycles (2026-12-25). Ohms, AC, overload and the panel's part in it haven't been checked yet, so the driver isn't confirmed.
+Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **It has read one real meter,** in DC volts from 0.01 to 100 power line cycles, through an adapter of our own (2026-12-25). Ohms, AC, overload and the panel's part in it haven't been checked yet, so the driver isn't confirmed.
 
 **There are two ways to get a reading:**
 

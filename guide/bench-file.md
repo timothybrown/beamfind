@@ -141,7 +141,7 @@ An old instrument on a GPIB bus can be reached through an adapter that speaks VX
 driver = "hp3456a"
 address = "192.0.2.10"                # the adapter's own IPv4 address, not a name
 link = "gpib0,1"                      # bus 0, and the address set on the instrument
-gateway_serial = "0123456789ABCDEF"   # the third field of the adapter's *IDN? reply
+gateway_serial = "0123456789ABCDEF"   # the adapter's serial number, third in its *IDN? reply
 unconfirmed = true                    # you accept that nobody has confirmed this driver
 wiring_date = 2026-12-24
 
