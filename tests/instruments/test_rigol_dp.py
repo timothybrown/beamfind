@@ -10,7 +10,6 @@ from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
 from tests.supply.conformance import (
-    CAPS,
     CHECKS,
     Adapter,
     run_conformance,
@@ -21,6 +20,7 @@ from tests.test_server import settle
 
 pytestmark = pytest.mark.anyio
 
+CAPS = "supply_volts_cap = true, supply_amps_cap = true"
 BENCH = """
 [units.psu]
 driver = "rigol_dp800"
@@ -115,6 +115,107 @@ def start_delayer(sim):
     sim.panel_set_program("CH1", "delayer", True, steps, cycles=None)
 
 
+ASKED = (
+    ("CH1", "volts", 30.0, "30"),  # "none" is the rating, though 32 V can be set
+    ("CH1", "volts", 30.0004, None),
+    ("CH1", "volts", 31.0, None),
+    ("CH1", "volts", 1e30, None),
+    ("CH2", "volts", 12.005, "12.005"),
+    ("CH2", "volts", 12.0059, None),  # rounded down it would pass
+    ("CH3", "volts", 1.2349, "1.234"),
+    ("CH3", "volts", 5.001, None),  # above its rating, though 9 V is allowed
+    ("CH3", "volts", -1.0, None),
+    ("CH1", "amps", 2.0, "2"),
+    ("CH1", "amps", 2.5, None),  # within its rating
+)
+
+# CH1's and CH2's own shutoffs are asked for at CAPPED's limits.
+PROMPTS = (
+    (  # CH1's own are off, however tight. CH2's were set at the panel, tighter than asked.
+        {
+            "CH1": (5, 0.5, ("volts", 3, False), ("amps", 3, False)),
+            "CH2": (11, 0.2, ("volts", 11.2, True), ("amps", 0.1, True)),
+        },
+        {"channels": ["CH1", "CH2"], "timer_s": 60.0},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and CH2 \
+stay on if Beamfind, the computer or USB fails.
+CH1's over-voltage shutoff goes from off to 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff goes from off to 1 A, give or take 0.51 A.
+CH2's over-voltage shutoff stays at 11.2 V, give or take 0.56 V, tighter than your limit.
+CH2's over-current shutoff stays at 0.1 A, give or take 0.51 A, tighter than your limit.
+CH1 is set to 5 V, so it may shut off at once.
+CH2 is set to 11 V, so it may shut off at once.
+If one doesn't come on, the others stay on without it.
+CH1 comes on at 5 V, limited to 0.5 A. CH2 follows at once, at 11 V, limited to 0.2 A.
+""",
+    ),
+    (  # One is right already, the other is on and looser.
+        {"CH1": (4.9, 0.5, ("volts", 5.5, True), ("amps", 3, True))},
+        {"channels": ["ch1"], "timer_s": "none"},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+No timer. CH1 can stay on for good.
+CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff goes from 3 A to 1 A, give or take 0.51 A.
+CH1 comes on at 4.9 V, limited to 0.5 A.
+""",
+    ),
+    (  # One that tripped, and the bench file's own time.
+        {"CH1": (5, 0.5, ("amps", 1, True), "tripped")},
+        {"channels": ["CH1"]},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+Beamfind tries to turn CH1 off within 3600 s of switching it on. CH1 stays on if \
+Beamfind, the computer or USB fails.
+CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
+CH1's over-current shutoff stays at 1 A, give or take 0.51 A.
+CH1 is set to 5 V, so it may shut off at once.
+CH1's over-voltage shutoff has tripped. Yes clears it. Do you know why it tripped?
+CH1 comes on at 5 V, limited to 0.5 A.
+""",
+    ),
+    (  # The bench file asks for none here, but one that's on is said all the same.
+        {"CH3": (1, 0.5, ("volts", 5.2, True), ("amps", 1, False))},
+        {"channels": ["CH3"], "timer_s": "none"},
+        """
+Beamfind is untested on this supply. Stay within reach of its keys.
+After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
+No timer. CH3 can stay on for good.
+CH3's over-voltage shutoff stays at 5.2 V, give or take 0.53 V, set at the supply.
+CH3 comes on at 1 V, limited to 0.5 A.
+""",
+    ),
+)
+
+AT_SHUTOFF = (
+    ("CH1", 5.499, 0.999, None, None),
+    ("CH1", 5.5, 0.5, None, "5.499 V, a step below the over-voltage shutoff"),
+    ("CH1", 5, 1, None, "The most is 0.999 A, a step below"),
+    ("CH1", 5.6, 0.5, None, "The most is 5.499 V, a step below"),
+    ("CH1", 5, 1.1, None, "The most is 0.999 A, a step below"),
+    ("CH3", 5.2, 0.5, None, "The most is 5 V, its limit"),
+    # Set at the panel. Amps may lie above theirs, as with any fuse.
+    (
+        "CH1",
+        5,
+        0.5,
+        ("volts", 3.6),
+        "over-voltage shutoff is at 3.6 V, below its 5",
+    ),
+    ("CH1", 5, 0.5, ("volts", 5), "over-voltage shutoff is at 5 V, too close to"),
+    ("CH1", 5, 0.5, ("volts", 5.001), None),
+    ("CH1", 5, 0.5, ("amps", 0.2), None),
+    ("CH3", 5, 0.5, ("volts", 5), "press Back, select CH3, press OVP"),
+    ("CH3", 5, 0.5, ("volts", 5.1), None),
+    ("CH3", 5, 0.5, ("volts", 3, False), None),
+)
+
+
 ADAPTER = Adapter(
     family=RigolDP800,
     make_sim=partial(SimRigolDP800, "DP832A"),
@@ -182,6 +283,50 @@ ADAPTER = Adapter(
     late=(":DELAY?", *(f":TRIGger:IN? D{n}" for n in range(4))),
     not_asked="A trigger input, if it has any, couldn't be read",
     is_remote=lambda sim: sim.remote,
+    caps=CAPS,
+    sets={
+        "volts": [":OUTPut:OVP:VALue CH1,5.5", ":OUTPut:OVP CH1,ON"],
+        "amps": [":OUTPut:OCP:VALue CH1,1", ":OUTPut:OCP CH1,ON"],
+    },
+    loosen=(
+        lambda sim: shutoff(sim, "CH1", "amps", on=False),
+        ":OUTPut:OCP:VALue CH1,1",
+        "shutoff goes from off to 1 A",
+    ),
+    amps_changed=(
+        lambda sim: shutoff(sim, "CH1", "amps", on=False, level=1),
+        "over-current shutoff at 1 A, off",
+    ),
+    gives={"volts": 5.0, "amps": 0.5, "watts": 2.5},
+    yes="YES",
+    an_error='-113,"Undefined header"',
+    over_rating="above CH3's rating, 5 V, so 5 V holds",
+    asked=ASKED,
+    rounded={1.2349: "1.234", 4.0009: "4.000"},
+    prompts=PROMPTS,
+    tighter="stays at 5.3 V, give or take 0.53 V, tighter than your limit",
+    at_shutoff=AT_SHUTOFF,
+    too_much=(
+        ({"volts": 5.6}, "The most is 5.499 V"),
+        ({"volts": 5.5}, "The most is 5.499 V"),
+        ({"amps": 1.0}, "The most is 0.999 A"),
+    ),
+    no_amps_cap=(
+        {"amps": 2, "supply_amps_cap": True},
+        "over-current shutoff at 3.3 A, off",
+    ),
+    too_low=({"volts": 0.0005}, "The lowest is 0.001 V"),
+    raises=(
+        {"volts": 12.0, "supply_amps_cap": False},
+        ("12", "11"),
+        "volts 5.5 V → 12 V, own over-current shutoff asked for → not asked for",
+    ),
+    raise_any="press Back, select the output, press OVP or OCP",
+    stays_off=(
+        "An earlier trip may still block it, and switching the supply off and on may"
+        " clear that."
+    ),
+    excused={"an_output_is_on_only_if_it_reads_on": 4},
 )
 
 

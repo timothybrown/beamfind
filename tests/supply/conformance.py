@@ -2,8 +2,12 @@
 simulated supply on the family's own link.
 
 The adapter supplies the simulator and what goes over the wire. The bench file names the
-supply psu, with outputs CH1 (30 V, "none"), CH2 (12.005 V) and CH3 (5 V, 9 V), by what
-they're rated for and allowed. The simulated ones start off, at 0 V."""
+supply psu, with outputs CH1, whose volts are "none", CH2 and CH3, which is allowed more
+volts than it's rated for. What a check needs to know of the ratings, the steps, the
+replies and the words is the adapter's. The simulated outputs start off, at 0 V.
+
+A family may lack some of what the class can use (``Adapter.lacks``). A check that needs
+one of those names it and is skipped, and one that only passes by it goes on without."""
 
 import asyncio
 import itertools
@@ -17,6 +21,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
+import supply_check
 from supply_check import SupplyLog
 
 from beamfind import daemon
@@ -39,18 +44,12 @@ from tests.test_server import (
     wait_for,
 )
 
-# The supply check (``supply_check``) judges every test that uses ``supply_rig``. Here is
-# how often somebody at the panel is the excuse for what it would call a finding. It's
-# never one anywhere else.
-EXCUSED = {"an_output_is_on_only_if_it_reads_on": 4}
-
 OUTPUTS = ("CH1", "CH2", "CH3")
-# Limits for the checks that turn an output on: CH1 and CH2 with both of their own
-# shutoffs, and CH3 without.
-CAPS = "supply_volts_cap = true, supply_amps_cap = true"
+# Limits for the checks that turn an output on: CH1 and CH2 with all of their own shutoffs
+# that have a level, and CH3 without.
 CAPPED = {
-    "CH1": f"volts = 5.5, amps = 1, {CAPS}",
-    "CH2": f"volts = 12.5, amps = 1, {CAPS}",
+    "CH1": "volts = 5.5, amps = 1, {caps}",
+    "CH2": "volts = 12.5, amps = 1, {caps}",
     "CH3": 'volts = "none", amps = "none", high_voltage_v = 3',
 }
 
@@ -110,19 +109,57 @@ class Adapter:
     late: tuple[str, ...]  # what a stop asks after its outputs, but for the measurement
     not_asked: str  # what a stop says if it is the first on its connection
     is_remote: Callable
+    # From here on, what holds for the family alone, as its tests know it.
+    caps: str  # what asks for each of its shutoffs that has a level
+    # What a turn-on of CH1 sends to set each of them to CAPPED's limits.
+    sets: dict[str, list[str]]
+    # Loosens one of CH1's shutoffs from there, the first command that a turn-on then
+    # sends, and what the prompt says of it.
+    loosen: tuple[Callable, str, str]
+    # The amps shutoff changed at the panel behind an approval, and how that's said.
+    amps_changed: tuple[Callable, str]
+    gives: dict[str, float | None]  # what ``load`` has CH1 give. None is never read
+    yes: str  # the answer that a shutoff tripped
+    an_error: str  # one of its list
+    over_rating: str  # what's said of CH3's volts
+    # What to set and what goes out for it, or None if it's refused.
+    asked: tuple[tuple[str, str, float, str | None], ...]
+    rounded: dict[float, str]  # volts between two steps, and what each goes down to
+    prompts: tuple[tuple[dict, dict, str], ...]  # see ``the_prompt_says_...``
+    tighter: str  # what the prompt says of CH1's volts shutoff at 5.3 V
+    # An output, its volts and amps, one of its shutoffs as set at the panel, and why it
+    # doesn't go on, if so.
+    at_shutoff: tuple[tuple, ...]
+    # Live changes of CH1 past what CAPPED allows, and why not.
+    too_much: tuple[tuple[dict, str], ...]
+    # Limits with a cap for CH3's amps while it's on, and why it can't go down to them.
+    no_amps_cap: tuple[dict, str]
+    too_low: tuple[dict, str]  # the same, below where CH2's volts shutoff can be
+    # A raise of CH1's limits, one word of its change line and another, and that line.
+    raises: tuple[dict, tuple[str, str], str]
+    raise_any: str  # how to raise a shutoff at the panel
+    stays_off: str  # why an output may be off with no trip to show for it
+    # How often somebody at the panel is the excuse for what the supply check
+    # (``supply_check``) would call a finding, by the check. It's never one elsewhere.
+    excused: dict[str, int]
+    lacks: frozenset[str] = frozenset()  # of A_CLEAR
+    reads_after_trip: str = "off"
+
+
+A_CLEAR = "a command that clears a trip"
 
 
 def fill(text: str, output: str = "CH1") -> str:
     return text.format(ch=output, n=output[2:])
 
 
-def judge(log):
+def judge(log, excused):
     """Hold what this test did to the supply's safety rules, once the service has
     stopped. The mutation check knows the supply check's catches by this assertion."""
     findings = log.check()
     assert not findings, "\n".join(findings)
     test = os.environ["PYTEST_CURRENT_TEST"].partition("[")[2].partition("]")[0]
-    assert len(log.excused) == EXCUSED.get(test, 0), log.excused
+    assert len(log.excused) == excused.get(test, 0), log.excused
 
 
 class Rig:
@@ -189,6 +226,16 @@ class Rig:
         """What of this changes something, as the supply was told it."""
         rest = self.adapter.framing, self.adapter.local
         return [t for t in sent if "?" not in t and not t.startswith(rest)]
+
+    def of_settings(self, sent):
+        """What of this asks for or sets an output's volts or amps."""
+        begins = *self.all(self.adapter.volts), *self.all(self.adapter.amps)
+        return [text for text in sent if text.startswith(begins)]
+
+    def trip_if_cleared(self):
+        """A trip on CH1, if the supply takes a clear. Else it would block a turn-on."""
+        if A_CLEAR not in self.adapter.lacks:
+            self.adapter.trip(self.sim)
 
     def outcome(self):
         """How the journal has the last approved call."""
@@ -319,6 +366,8 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, after=None, **ho
         sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
         tap = DeviceTap(sim)
         log = SupplyLog(sim, "psu", serial=sim.serial, wall=clock.wall)
+        for table, its_own in supply_check.TABLES.get(sim.model, {}).items():
+            monkeypatch.setattr(supply_check, table, its_own)
     else:
         clock, sim, tap, log = after.clock, after.sim, after.tap, after.log
     app = daemon.build_app(
@@ -348,14 +397,15 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, after=None, **ho
         await settle(app)
         people = [*zip(sessions, (first, second), strict=True)]
         yield Rig(adapter, app, sim, tap, clock, people, log)
-    judge(log)
+    judge(log, adapter.excused)
 
 
 CHECKS = {}
 
 
 def check(function=None, **how):
-    """A check, run on the adapter's own simulated supply unless ``how`` says."""
+    """A check, run on the adapter's own simulated supply unless ``how`` says, and only
+    on a family that has what it ``needs``."""
 
     def add(function):
         CHECKS[function.__name__] = function, how
@@ -366,8 +416,11 @@ def check(function=None, **how):
 
 async def run_conformance(adapter, *, tmp_path, monkeypatch, only):
     function, how = CHECKS[only]
+    if (needs := how.get("needs")) in adapter.lacks:
+        pytest.skip(f"{adapter.family.model} lacks {needs}")
     if "limits" in how:
-        bench = with_limits(adapter.bench, how["limits"])
+        limits = {o: t.format(caps=adapter.caps) for o, t in how["limits"].items()}
+        bench = with_limits(adapter.bench, limits)
         start = "unconfirmed = true\n"
         bench = bench.replace(start, start + how.get("also", ""))
         adapter = replace(adapter, bench=bench)
@@ -419,7 +472,7 @@ async def connecting_reads_no_more_than_it_needs(r):
     assert [b.split(", but")[0] for b in busy] == [
         f"psu {o} last read off" for o in OUTPUTS
     ]
-    assert "above CH3's rating, 5 V, so 5 V holds" in str(second.data["notices"])
+    assert a.over_rating in str(second.data["notices"])
     r.on("CH1")
     # Setup asks this before it takes the supply out of the bench file.
     authority = Authority(r.people[0][0].token, "test", "none")
@@ -444,7 +497,8 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
     a.load(r.sim)
     r.on("CH1")
     measured = (await r.call("psu_status")).data["outputs"]["CH1"]
-    assert [measured[name] for name in ("volts", "amps", "watts")] == [5.0, 0.5, 2.5]
+    assert {name: measured[name] for name in ("volts", "amps", "watts")} == a.gives
+    never = {name for name, given in a.gives.items() if given is None}
     for query, fields in (
         (a.state, ["output"]),
         (a.volts + "?", ["volts_set"]),
@@ -455,7 +509,8 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
         status = await r.call("psu_status")
         assert "another question" not in status.text
         whole = status.data["outputs"]["CH1"]
-        assert whole["output"] == "on" and None not in whole.values()
+        assert whole["output"] == "on"
+        assert {name for name, value in whole.items() if value is None} == never
         r.answer(fill(query), "?!")
         status = await r.call("psu_status")
         assert f"answered {fill(query)} with '?!'" in status.text, status.text
@@ -552,7 +607,7 @@ async def a_write_waits_until_nothing_can_move_an_output(r):
                 found = await r.call("psu_configure", channel=output, volts=1.0)
                 assert found.error and name in found.text, (name, how, found.text)
                 assert ("at the panel" in found.text) is (how == "on"), found.text
-                assert not any(text.startswith(":SOUR") for text in found.sent)
+                assert not r.of_settings(found.sent)
             switch(r.sim, False)
             r.answer(None, None)
     found = await r.call("psu_configure", channel="CH3", volts=1.0)
@@ -577,7 +632,7 @@ async def only_an_output_that_reads_off_is_set(r):
         found = await r.call("psu_configure", channel="CH1", volts=1.0, amps=1.0)
         assert found.error and "psu_output_off" in found.text, found.text
         assert ("psu_set_live" in found.text) is (state == "on"), found.text
-        assert not any(text.startswith(":SOUR") for text in found.sent)
+        assert not r.of_settings(found.sent)
         assert (await r.bench())["outputs"]["CH1"] == state
     # One that's on doesn't matter to another.
     found = await r.call("psu_configure", channel="ch2", volts=1.0, amps=1.0)
@@ -593,29 +648,19 @@ async def only_an_output_that_reads_off_is_set(r):
 @check
 async def no_value_gets_past_a_limit(r):
     a = r.adapter
-    for output, quantity, asked, sent in (
-        ("CH1", "volts", 30.0, "30"),  # "none" is the rating, though 32 V can be set
-        ("CH1", "volts", 30.0004, None),
-        ("CH1", "volts", 31.0, None),
-        ("CH1", "volts", 1e30, None),
-        ("CH2", "volts", 12.005, "12.005"),
-        ("CH2", "volts", 12.0059, None),  # rounded down it would pass
-        ("CH3", "volts", 1.2349, "1.234"),
-        ("CH3", "volts", 5.001, None),  # above its rating, though 9 V is allowed
-        ("CH3", "volts", -1.0, None),
-        ("CH1", "amps", 2.0, "2"),
-        ("CH1", "amps", 2.5, None),  # within its rating
-    ):
+    for output, quantity, asked, sent in a.asked:
         command = fill({"volts": a.volts, "amps": a.amps}[quantity], output)
         found = await r.call("psu_configure", channel=output, **{quantity: asked})
         assert found.error is (sent is None), (asked, found.text)
         assert "internal error" not in found.text, asked
-        assert [t for t in found.sent if t.startswith(":SOUR") and "?" not in t] == (
+        assert [t for t in r.of_settings(found.sent) if "?" not in t] == (
             [] if sent is None else [f"{command} {sent}"]
         )
         if sent is not None:
             assert found.data[quantity] == float(sent)
-            assert ("from 1.2349 to 1.234" in found.text) == (asked == 1.2349)
+            down = f"from {asked} to {a.rounded.get(asked)}"
+            assert ("went down from" in found.text) is (asked in a.rounded)
+            assert (down in found.text) is (asked in a.rounded), found.text
 
 
 @check
@@ -649,9 +694,9 @@ async def off_is_only_what_read_off_after_the_last_off(r):
         assert found.data["outputs"] == dict.fromkeys(OUTPUTS, "off")
         assert not any(r.live().values())
     # However many errors wait, a stop takes one, and says it.
-    r.answer(a.errors, '-113,"Undefined header"')
+    r.answer(a.errors, a.an_error)
     found = await r.stop()
-    assert found.sent.count(a.errors) == 1 and "Undefined header" in found.text
+    assert found.sent.count(a.errors) == 1 and a.an_error in found.data["notes"]
     assert a.cannot_switch in str(found.data["cannot_switch"])
     r.answer(None, None)
     # Voltage left on an output doesn't make it on, and it's said.
@@ -985,7 +1030,7 @@ async def a_stop_writes_to_disk_only_after_its_last_off(r):
         found = await r.stop()
         assert ("on a new connection" in found.text) is again, found.text
         assert not r.timed() and not any(r.live().values())
-        last = max(i for i, text in enumerate(r.sent) if text.endswith(",OFF"))
+        last = max(i for i, text in enumerate(r.sent) if text in r.all(a.off))
         assert found.sent.count(fill(a.off)) == 2
         assert len(written) == 1 and written[0] > last + len(OUTPUTS), (again, written)
 
@@ -1028,76 +1073,13 @@ async def a_timers_stop_writes_to_disk_only_after_its_last_off(r):
 # Turning on
 
 
-# Prompts as a person sees them: what each output holds, with its own shutoffs as (volts or
-# amps, level, on), what the preview is asked, and its lines. In each, CH1 and CH2 have
-# CAPPED's limits.
-PROMPTS = (
-    (  # CH1's own are off, however tight. CH2's were set at the panel, tighter than asked.
-        {
-            "CH1": (5, 0.5, ("volts", 3, False), ("amps", 3, False)),
-            "CH2": (11, 0.2, ("volts", 11.2, True), ("amps", 0.1, True)),
-        },
-        {"channels": ["CH1", "CH2"], "timer_s": 60.0},
-        """
-Beamfind is untested on this supply. Stay within reach of its keys.
-After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
-Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and CH2 \
-stay on if Beamfind, the computer or USB fails.
-CH1's over-voltage shutoff goes from off to 5.5 V, give or take 0.53 V.
-CH1's over-current shutoff goes from off to 1 A, give or take 0.51 A.
-CH2's over-voltage shutoff stays at 11.2 V, give or take 0.56 V, tighter than your limit.
-CH2's over-current shutoff stays at 0.1 A, give or take 0.51 A, tighter than your limit.
-CH1 is set to 5 V, so it may shut off at once.
-CH2 is set to 11 V, so it may shut off at once.
-If one doesn't come on, the others stay on without it.
-CH1 comes on at 5 V, limited to 0.5 A. CH2 follows at once, at 11 V, limited to 0.2 A.
-""",
-    ),
-    (  # One is right already, the other is on and looser.
-        {"CH1": (4.9, 0.5, ("volts", 5.5, True), ("amps", 3, True))},
-        {"channels": ["ch1"], "timer_s": "none"},
-        """
-Beamfind is untested on this supply. Stay within reach of its keys.
-After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
-No timer. CH1 can stay on for good.
-CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
-CH1's over-current shutoff goes from 3 A to 1 A, give or take 0.51 A.
-CH1 comes on at 4.9 V, limited to 0.5 A.
-""",
-    ),
-    (  # One that tripped, and the bench file's own time.
-        {"CH1": (5, 0.5, ("amps", 1, True), "tripped")},
-        {"channels": ["CH1"]},
-        """
-Beamfind is untested on this supply. Stay within reach of its keys.
-After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
-Beamfind tries to turn CH1 off within 3600 s of switching it on. CH1 stays on if \
-Beamfind, the computer or USB fails.
-CH1's over-voltage shutoff stays at 5.5 V, give or take 0.53 V.
-CH1's over-current shutoff stays at 1 A, give or take 0.51 A.
-CH1 is set to 5 V, so it may shut off at once.
-CH1's over-voltage shutoff has tripped. Yes clears it. Do you know why it tripped?
-CH1 comes on at 5 V, limited to 0.5 A.
-""",
-    ),
-    (  # The bench file asks for none here, but one that's on is said all the same.
-        {"CH3": (1, 0.5, ("volts", 5.2, True), ("amps", 1, False))},
-        {"channels": ["CH3"], "timer_s": "none"},
-        """
-Beamfind is untested on this supply. Stay within reach of its keys.
-After your Yes, power can take 15 seconds to come on. Leave the panel alone until then.
-No timer. CH3 can stay on for good.
-CH3's over-voltage shutoff stays at 5.2 V, give or take 0.53 V, set at the supply.
-CH3 comes on at 1 V, limited to 0.5 A.
-""",
-    ),
-)
-
-
 @check(limits=CAPPED)
 async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
+    """The adapter's ``prompts`` are as a person sees them: what each output holds, with
+    its own shutoffs as (volts or amps, level, on), what the preview is asked, and its
+    lines. In each, CH1 and CH2 have CAPPED's limits."""
     a = r.adapter
-    for held, asked, lines in PROMPTS:
+    for held, asked, lines in a.prompts:
         for output, (volts, amps, *shutoffs) in held.items():
             a.set(r.sim, output, volts, amps)
             for one in shutoffs:
@@ -1117,28 +1099,7 @@ async def the_prompt_says_what_a_turn_on_does_and_ends_with_it(r):
 @check(limits=CAPPED)
 async def nothing_goes_on_at_its_own_shutoff(r):
     a = r.adapter
-    for output, volts, amps, shutoff, why in (
-        ("CH1", 5.499, 0.999, None, None),
-        ("CH1", 5.5, 0.5, None, "5.499 V, a step below the over-voltage shutoff"),
-        ("CH1", 5, 1, None, "The most is 0.999 A, a step below"),
-        ("CH1", 5.6, 0.5, None, "The most is 5.499 V, a step below"),
-        ("CH1", 5, 1.1, None, "The most is 0.999 A, a step below"),
-        ("CH3", 5.2, 0.5, None, "The most is 5 V, its limit"),
-        # Set at the panel. Amps may lie above theirs, as with any fuse.
-        (
-            "CH1",
-            5,
-            0.5,
-            ("volts", 3.6),
-            "over-voltage shutoff is at 3.6 V, below its 5",
-        ),
-        ("CH1", 5, 0.5, ("volts", 5), "over-voltage shutoff is at 5 V, too close to"),
-        ("CH1", 5, 0.5, ("volts", 5.001), None),
-        ("CH1", 5, 0.5, ("amps", 0.2), None),
-        ("CH3", 5, 0.5, ("volts", 5), "press Back, select CH3, press OVP"),
-        ("CH3", 5, 0.5, ("volts", 5.1), None),
-        ("CH3", 5, 0.5, ("volts", 3, False), None),
-    ):
+    for output, volts, amps, shutoff, why in a.at_shutoff:
         # Setting it is refused in the same words, unless it's the panel's shutoff.
         found = await r.call("psu_configure", channel=output, volts=volts, amps=amps)
         assert found.error is (why is not None and shutoff is None), found.text
@@ -1168,8 +1129,10 @@ async def nothing_goes_on_at_its_own_shutoff(r):
 @check(limits=CAPPED)
 async def nothing_that_can_energize_goes_out_before_the_commit(r):
     a, journal = r.adapter, r.app.journal
+    loosen, first, _ = a.loosen
     r.set_up()
-    a.trip(r.sim)
+    loosen(r.sim)
+    r.trip_if_cleared()
     given = await r.propose("CH1")
     committed, intent = [], journal.intent
 
@@ -1184,9 +1147,9 @@ async def nothing_that_can_energize_goes_out_before_the_commit(r):
     [(at, values)] = committed
     assert r.sets(r.sent[mark:at]) == []
     assert values == {"CH1": {"volts": 5.0, "amps": 0.5}}
-    level, on, *_ = map(fill, a.trips["amps"])
-    clear = fill(a.trips["volts"][3])
-    assert r.sets(r.sent[at:]) == [f"{level}1", on, clear, fill(a.on)]
+    changed = next(sets for sets in a.sets.values() if first in sets)
+    clear = [] if A_CLEAR in a.lacks else [fill(a.trips["volts"][3])]
+    assert r.sets(r.sent[at:]) == [*changed, *clear, fill(a.on)]
     await r.stop()
 
     # The commit fails: nothing at all.
@@ -1200,9 +1163,9 @@ async def nothing_that_can_energize_goes_out_before_the_commit(r):
 
     # Nor does any of it from a sequence that never committed, also after one that had
     # and lost its link halfway.
-    a.shutoff(r.sim, "CH1", "amps", on=False)
+    loosen(r.sim)
     given = await r.propose("CH1")
-    r.lose_link_after(f"{level}1")
+    r.lose_link_after(first)
     assert (await r.call("psu_output_on", **given)).error
     r.tap.after, r.sim.gone = None, False
     await r.stop()
@@ -1212,11 +1175,12 @@ async def nothing_that_can_energize_goes_out_before_the_commit(r):
         with drive._energizing(ctx):
             drive.send_on(ctx, ["CH1"])
 
+    clears = [] if A_CLEAR in a.lacks else [drive.clear_trip]
     for send in (
         energize,
         lambda ctx: drive.send_on(ctx, ["CH1"]),
         lambda ctx: drive.write_trip(ctx, "CH1", "volts", 5.0),
-        lambda ctx: drive.clear_trip(ctx, "CH1", "amps"),
+        *(lambda ctx, clear=clear: clear(ctx, "CH1", "amps") for clear in clears),
     ):
         mark = len(r.sent)
         with pytest.raises((ToolError, Refused)):
@@ -1230,7 +1194,7 @@ async def nothing_that_can_energize_goes_out_before_the_commit(r):
 @check(limits=CAPPED)
 async def only_what_was_approved_goes_on(r):
     a, intent = r.adapter, r.app.journal.intent
-    shutoff = partial(a.shutoff, r.sim, "CH1")
+    shutoff, (loosen, _, loosened) = partial(a.shutoff, r.sim, "CH1"), a.loosen
 
     def at_commit(change):
         """Have this happen once the first look is over and nothing has been sent."""
@@ -1246,16 +1210,15 @@ async def only_what_was_approved_goes_on(r):
         "amps": (lambda: a.set(r.sim, "CH1", 5, 0.4), "CH1 at 5 V, 0.4 A"),
         "a tighter shutoff": (
             lambda: shutoff("volts", on=True, level=5.3),
-            "stays at 5.3 V, give or take 0.53 V, tighter than your limit",
+            a.tighter,
         ),
-        "a shutoff that's gone": (
-            lambda: shutoff("amps", on=False),
-            "shutoff goes from off to 1 A",
-        ),
+        "a looser shutoff": (lambda: loosen(r.sim), loosened),
         "tripped": (lambda: a.trip(r.sim), "has tripped"),
         "its key": (lambda: a.key(r.sim, "CH1"), "CH1 reads on"),
     }
     for name, (change, said) in changes.items():
+        on_after_trip = name == "tripped" and a.reads_after_trip == "on"
+        reads_on = name == "its key" or on_after_trip
         for late in (False, True):
             await r.stop()
             r.set_up()
@@ -1272,14 +1235,15 @@ async def only_what_was_approved_goes_on(r):
             assert found.error and not r.sets(found.sent), (name, found.text)
             if late:
                 assert "sent no ON. CH1 isn't as you approved it" in found.text
-                key = name == "its key"
+                key = reads_on
                 assert ("CH1 reads on. Use" in found.text) is key, found.text
                 assert found.text.count("reads on") == key, found.text
                 assert (r.outcome_detail()["outputs"]["CH1"] == "on") is key
                 assert r.outcome() == "failed" and not r.timed()
             else:
                 assert said in found.text, found.text
-            last = "on" if r.live()["CH1"] else "last_read_off"
+            assert r.live()["CH1"] is (name == "its key")
+            last = "on" if reads_on else "last_read_off"
             assert (await r.bench())["outputs"]["CH1"] == last, (name, late)
     await r.stop()
     given = await r.propose("CH1")
@@ -1326,7 +1290,7 @@ async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
     while at < length:
         await r.call("psu_status")
         r.set_up()
-        a.trip(r.sim)
+        r.trip_if_cleared()
         for output, quantity in itertools.product(("CH1", "CH2"), a.trips):
             a.shutoff(r.sim, output, quantity, on=False)
         given = await r.propose("CH1", "CH2")
@@ -1375,7 +1339,8 @@ async def a_turn_on_that_worked_says_what_it_read(r):
     )
     found = await r.turn_on("CH1")
     r.undo()
-    assert len(meanwhile) == 5 and {*meanwhile} == {"unknown"}
+    assert len(meanwhile) == len([*itertools.chain(*r.adapter.sets.values())]) + 1
+    assert {*meanwhile} == {"unknown"}
     assert found.data["outputs"] == {"CH1": "on", "CH2": "off", "CH3": "off"}
     assert found.data["measured"]["CH1"]["regulation"] == "CV"
     assert not found.data["notes"] and r.outcome() == "done" and r.timed() == ["CH1"]
@@ -1390,7 +1355,7 @@ async def a_turn_on_that_worked_says_what_it_read(r):
 
 
 # Ways for a turn-on of CH1 to end other than as approved: what happens, how CH1 reads
-# after it, and what's said.
+# after it, or None for as after a trip, and what's said, or None for ``amps_changed``.
 UNLIKE, WAY = "CH1 isn't as you approved it. It", "psu_output_off turns it off."
 NOT_AS_APPROVED = (
     (
@@ -1410,13 +1375,7 @@ NOT_AS_APPROVED = (
         "on",
         f"{UNLIKE} has its over-voltage shutoff at 20 V, on. {WAY}",
     ),
-    (
-        lambda r, a: r.before_on(
-            partial(a.shutoff, on=False, level=1), r.sim, "CH1", "amps"
-        ),
-        "on",
-        f"{UNLIKE} has its over-current shutoff at 1 A, off. {WAY}",
-    ),
+    (lambda r, a: r.before_on(a.amps_changed[0], r.sim), "on", None),
     (
         lambda r, a: r.after_on(r.answer, fill(a.volts) + "?", "?!"),
         "on",
@@ -1427,10 +1386,10 @@ NOT_AS_APPROVED = (
         "off",
         "CH1 still reads off, and no shutoff says that it tripped",
     ),
-    (lambda r, a: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
+    (lambda r, a: a.overload(r.sim), None, "Its over-current shutoff tripped"),
     (lambda r, a: r.after_on(r.answer, fill(a.state), "?!"), "unknown", "may be on"),
     (
-        lambda r, a: r.after_on(r.answer, fill(a.trips["volts"][2]), "YES"),
+        lambda r, a: r.after_on(r.answer, fill(a.trips["volts"][2]), a.yes),
         "on",
         "voltage shutoff tripped",
     ),
@@ -1446,6 +1405,8 @@ NOT_AS_APPROVED = (
 async def an_output_is_on_only_if_it_reads_on(r):
     a = r.adapter
     for arrange, live, said in NOT_AS_APPROVED:
+        live = live or a.reads_after_trip
+        said = said or f"{UNLIKE} has its {a.amps_changed[1]}. {WAY}"
         r.set_up()
         arrange(r, a)
         found = await r.turn_on("CH1")
@@ -1503,7 +1464,7 @@ async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
     assert r.outcome() == "unknown" and r.timed() == ["CH1", "CH2"]
     # One that reads on beside its trip isn't what stays on.
     r.tap.after = lambda text: (
-        text == fill(a.on) and r.answer(fill(a.trips["volts"][2]), "YES")
+        text == fill(a.on) and r.answer(fill(a.trips["volts"][2]), a.yes)
     )
     await r.stop()
     found = await r.turn_on("CH2", "CH1")
@@ -1535,6 +1496,8 @@ async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
     assert r.timed() == ["CH1", "CH2"]
     await r.stop()
 
+    if A_CLEAR in a.lacks:
+        return
     # Nothing goes on, but a clear went out, which might turn an output on.
     a.trip(r.sim)
     given = await r.propose("CH1")
@@ -1562,11 +1525,9 @@ async def one_that_came_on_alone_is_said_first_and_keeps_its_timer(r):
 @check(limits=CAPPED)
 async def its_own_shutoffs_are_set_before_an_on_and_never_loosened(r):
     a = r.adapter
-    volts, amps = a.trips["volts"], a.trips["amps"]
-    all_of_it = [f"{fill(volts[0])}5.5", fill(volts[1]), f"{fill(amps[0])}1"]
-    all_of_it += [fill(amps[1]), fill(a.on)]
+    volts, amps = a.sets["volts"], a.sets["amps"]
     r.set_up()
-    for lost in (*all_of_it[:4], None):  # each doesn't take, and then all of them do
+    for lost in (*volts, *amps, None):  # each doesn't take, and then all of them do
         given = await r.propose("CH1")
         r.tap.drop = lambda text, lost=lost: text == lost
         found = await r.call("psu_output_on", **given)
@@ -1577,7 +1538,7 @@ async def its_own_shutoffs_are_set_before_an_on_and_never_loosened(r):
             if lost is not None:
                 assert r.outcome() == "failed" and "isn't as you" in found.text
                 a.shutoff(r.sim, "CH1", quantity, on=False, level=3)
-    assert r.sets(found.sent) == all_of_it
+    assert r.sets(found.sent) == [*volts, *amps, fill(a.on)]
     # Right already, so nothing is written.
     await r.stop()
     assert r.sets((await r.turn_on("CH1")).sent) == [fill(a.on)]
@@ -1587,11 +1548,11 @@ async def its_own_shutoffs_are_set_before_an_on_and_never_loosened(r):
     a.shutoff(r.sim, "CH1", "volts", on=True, level=5.6)
     found = await r.turn_on("CH1")
     assert not found.error, found.text
-    assert r.sets(found.sent) == [*all_of_it[:2], fill(a.on)]
+    assert r.sets(found.sent) == [*volts, fill(a.on)]
     await r.stop()
 
 
-@check(limits=CAPPED)
+@check(limits=CAPPED, needs=A_CLEAR)
 async def a_trip_is_cleared_only_if_the_prompt_said_so(r):
     a = r.adapter
     for only_the_label, trips in (
@@ -1651,7 +1612,7 @@ async def high_volts_need_their_own_line(r):
 async def what_the_preview_proposes_goes_through(r):
     a = r.adapter
     r.set_up()
-    a.trip(r.sim)
+    r.trip_if_cleared()
     a.shutoff(r.sim, "CH2", "amps", on=True, level=0.1)
     found = await r.call("psu_preview_output_on", channels=["ch3", "ch1", "CH2"])
     given = found.data["arguments"]
@@ -1698,7 +1659,7 @@ async def what_only_the_supply_check_judges(r):
         await r.call("psu_output_on", **given)
         switch(r.sim, False)
     await r.stop()
-    a.trip(r.sim)
+    r.trip_if_cleared()
     await r.turn_on("CH1")
     await r.stop()
     # The link goes once during a turn-on, whose approval was for that connection.
@@ -1815,14 +1776,12 @@ async def a_live_change_stays_within_what_was_approved(r):
     track, _ = next(iter(a.movers.values()))
     at_3 = {"expect_before": {"volts": 3.0, "amps": 0.5}}
     for arrange, wanted, said in (
-        (None, {"volts": 5.6}, "The most is 5.499 V"),
-        (None, {"volts": 5.5}, "The most is 5.499 V"),
-        (None, {"amps": 1.0}, "The most is 0.999 A"),
+        *((None, *row) for row in a.too_much),
         (None, {}, "volts, amps or both"),
         (None, {"volts": 4.0, **at_3}, "CH1 is on at 5 V, 0.5 A"),
         (None, {"output": "CH3", "volts": 4.0, **at_3}, "above your 3 V high-voltage"),
         (lambda: track(r.sim, True), {"volts": 4.0}, "tracking is on"),
-        (lambda: r.answer(fill(a.trips["amps"][2]), "YES"), {"volts": 4.0}, "tripped"),
+        (lambda: r.answer(fill(a.trips["amps"][2]), a.yes), {"volts": 4.0}, "tripped"),
         (
             lambda: a.shutoff(r.sim, "CH1", "volts", on=True, level=5.2),
             {"volts": 5.2},
@@ -1850,7 +1809,8 @@ async def a_live_change_stays_within_what_was_approved(r):
         assert found.data["measured"]["CH1"]["volts"] == then[0]
         now.update(wanted)
     found = await change(volts=4.0009)
-    assert found.data["set_to"]["CH1"][0] == 4 and "from 4.0009 to 4.000" in found.text
+    assert found.data["set_to"]["CH1"][0] == 4
+    assert f"from 4.0009 to {a.rounded[4.0009]}" in found.text
     now["volts"] = 4.0
     # The new timer has taken the old one's place, and then none has.
     assert (await r.wait(600)) == [fill(a.off, "CH3"), *r.all(a.state), a.local]
@@ -1861,6 +1821,8 @@ async def a_live_change_stays_within_what_was_approved(r):
 @check(limits=CAPPED)
 async def a_live_change_is_done_only_if_it_reads_so(r):
     a, intent = r.adapter, r.app.journal.intent
+    change_amps, changed = a.amps_changed
+    after_trip = {"off": "now reads off", "on": "reads on all the same"}
     volts, now = f"{fill(a.volts)} ", {"volts": 5.0, "amps": 0.5}
     change = partial(r.call, "psu_set_live", channel="CH1", timer_s=1200.0)
 
@@ -1881,16 +1843,20 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
     for arrange, said, status in (
         (lost, "CH1 isn't as you approved it. It is set at 5 V, 0.5 A.", "unknown"),
         (
-            lambda: after(lambda: a.shutoff(r.sim, "CH1", "amps", on=False, level=1)),
-            "It has its over-current shutoff at 1 A, off. psu_output_off turns it off.",
+            lambda: after(lambda: change_amps(r.sim)),
+            f"It has its {changed}. psu_output_off turns it off.",
             "unknown",
         ),
         (
             lambda: after(lambda: a.key(r.sim, "CH1")),
-            "CH1 now reads off, and no shutoff says that it tripped",
+            f"CH1 now reads off, and no shutoff says that it tripped. {a.stays_off} Its",
             "unknown",
         ),
-        (fused, "now reads off. Its over-current shutoff tripped", "unknown"),
+        (
+            fused,
+            f"{after_trip[a.reads_after_trip]}. Its over-current shutoff tripped",
+            "unknown",
+        ),
         (
             lambda: setattr(r.app.journal, "intent", with_no_timer),
             "Nothing was changed. The service timer stopped",
@@ -1944,15 +1910,10 @@ async def limits_go_down_only_past_an_output_that_fits_them(r):
         ("CH3", {"volts": 2.5}, "CH3 is on at 3 V, 0.5 A"),
         ("CH3", {"amps": 0.4}, "Turn CH3 off first"),
         ("CH1", {"volts": 5.2}, "over-voltage shutoff at 5.5 V, on"),
-        (
-            "CH3",
-            {"amps": 2, "supply_amps_cap": True},
-            "over-current shutoff at 3.3 A, off",
-        ),
+        ("CH3", *a.no_amps_cap),
         ("CH1", {"amps": 0.9}, "Turn CH1 off first", unread),
         ("CH1", {"volts": 6}, "psu_limits_raise"),
-        # What the supply's own shutoff can't be set to.
-        ("CH2", {"volts": 0.0005}, "The lowest is 0.001 V"),
+        ("CH2", *a.too_low),
     ):
         for act in arrange:
             act()
@@ -1981,16 +1942,13 @@ async def limits_go_up_only_by_the_prompt_and_the_line_it_shows(r):
     await r.turn_on("CH1", timer_s=600.0)
     original = path.read_bytes()
     before = {output: dict(r.driver.policy(output)) for output in OUTPUTS}
-    up = {"volts": 12.0, "supply_amps_cap": False}
+    up, (word, another), line = a.raises
     after = before | {
         "CH1": before["CH1"] | up,
         "CH3": before["CH3"] | {"high_voltage_v": "none"},
     }
     change = (await r.call("psu_status", after=after)).data["change"]
-    assert change == (
-        "psu CH1 volts 5.5 V → 12 V, own over-current shutoff asked for → not"
-        " asked for; CH3 high-voltage line 3 V → none"
-    )
+    assert change == f"psu CH1 {line}; CH3 high-voltage line 3 V → none"
     given = {"before": before, "after": after, "change": change}
     call = SimpleNamespace(
         app=r.app, authority=Authority(r.people[0][0].token, "test", "none")
@@ -1998,7 +1956,7 @@ async def limits_go_up_only_by_the_prompt_and_the_line_it_shows(r):
     with pytest.raises(Refused, match="prompt"):
         await spec.handler(call, spec.input_model(**given))
     for other, said in (
-        ({"change": change.replace("12", "11")}, change),
+        ({"change": change.replace(word, another)}, change),
         ({"before": after}, "in force"),
         ({"after": after | {"CH2": before["CH2"] | {"amps": 0.5}}}, "split"),
     ):
@@ -2016,4 +1974,4 @@ async def limits_go_up_only_by_the_prompt_and_the_line_it_shows(r):
     assert {output: dict(r.driver.policy(output)) for output in OUTPUTS} == after
     # Its own shutoffs stay as they were, and it says how to change them.
     [said] = found.data["notes"]
-    assert "stays as it is" in said and f"press {r.driver.local_key}, select" in said
+    assert "stays as it is" in said and f"To raise one there: {a.raise_any}." in said

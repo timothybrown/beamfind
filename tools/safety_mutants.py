@@ -3843,7 +3843,7 @@ MUTANTS = (
                 "[its_own_shutoffs_are_set_before_an_on_and_never_loosened]"
             ),
         ),
-        "assert r.sets(found.sent) == [*all_of_it[:2], fill(a.on)]",
+        "assert r.sets(found.sent) == [*volts, fill(a.on)]",
     ),
     # The rest are caught by the supply check alone (``tests/supply_check.py``), in tests
     # that don't assert on them themselves.
