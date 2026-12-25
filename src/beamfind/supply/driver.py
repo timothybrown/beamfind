@@ -444,9 +444,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
         """Read each output's switch, its settings and what it gives.
         Null readings are unknown. The notes say if an output that's off still has
-        voltage on it. With full, also read what can change an output by itself. To
-        raise limits, give after with every output's limits, changed where they should
-        go up, and copy the change line into limits_raise."""
+        voltage on it. This doesn't read the supply's own shutoffs: preview_output_on
+        does, and says if one tripped. With full, also read what can change an output by
+        itself. To raise limits, give after with every output's limits, changed where
+        they should go up, and copy the change line into limits_raise."""
         return await self._submit(
             call,
             "status",
