@@ -1155,12 +1155,21 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return self.timer
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
-        return self._turn_off(ctx, list(self.unit.limits), emergency=False)
+        return self._everything_off(ctx, emergency=False)
 
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
         """Clear the connection to a quarantined or wedged generator and check
         its identity. Request a stop on each switchable output and read it."""
-        return self._turn_off(ctx, list(self.unit.limits), emergency=True)
+        return self._everything_off(ctx, emergency=True)
+
+    def _everything_off(self, ctx: SequenceContext, *, emergency: bool) -> SafeReport:
+        report = self._turn_off(ctx, list(self.unit.limits), emergency=emergency)
+        if live := [ch for ch, state in report.outputs.items() if state == "on"]:
+            ctx.note(
+                f"{', '.join(live)} still reads on after the turn-off."
+                f" {self.panel_stop()}"
+            )
+        return report
 
     @tool(
         name="output_off",

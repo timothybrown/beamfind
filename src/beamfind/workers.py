@@ -2026,6 +2026,7 @@ class InstrumentWorker:
         # The last identity accepted on any connection (``unconfirmed``).
         self._last_identity: Identity | None = None
         self._identity_reply: str | None = None  # and its *IDN? reply
+        self._refused_reply = ""  # the last *IDN? reply that wasn't accepted
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -3435,9 +3436,11 @@ class InstrumentWorker:
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
         """As a stop begins, ask who it is. Without the right answer, clear the link
         once, the last resort, and ask once more. If that fails too, the way to stop it is
-        its panel or its power switch. The clear's own time comes on top of the stop's."""
-        tried = ""
+        its panel or its power switch. The clear's own time comes on top of the stop's.
+        Another instrument's whole answer isn't a link in trouble, so it gets no clear."""
+        tried, said = "", "still didn't say who it is"
         while True:
+            self._refused_reply = ""
             try:
                 return self._identify(ctx)
             except Exception as error:
@@ -3448,6 +3451,10 @@ class InstrumentWorker:
                 ):
                     raise
                 failed = error
+            fields = self._refused_reply.split(",")
+            if len(fields) == 4 and all(field.strip() for field in fields):
+                said = "says that it's another instrument"
+                break
             clear = getattr(self._transport, "clear_for_stop", None)
             if clear is None or ctx._cleared:
                 break
@@ -3472,8 +3479,8 @@ class InstrumentWorker:
         how = "opened" if ctx._opened else "used"
         again = " again" if ctx._opened else ""
         raise ToolError(
-            f"Beamfind {how} {name}'s connection{again}{tried}, and it still didn't say"
-            f" who it is ({failed}). Its outputs are unknown.",
+            f"Beamfind {how} {name}'s connection{again}{tried}, and it {said} ({failed})."
+            " Its outputs are unknown.",
             unit=name,
             next_step=self._by_hand(),
         ) from failed
@@ -3772,6 +3779,7 @@ class InstrumentWorker:
         try:
             identity = self._driver.check_identity(reply)
         except Exception as e:
+            self._refused_reply = reply
             if self._identified:  # an identify that fails reports itself
                 log.warning(
                     "%s: *IDN? read %r, which its identity check refuses (%s): the"
