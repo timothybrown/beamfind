@@ -1187,441 +1187,32 @@
       }
     },
     {
-      "id": "generator.frequency",
-      "header": "[:SOURce[<n>]]:FREQuency[:FIXed]",
-      "page": "2-137",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's frequency.",
-      "pattern": "SOURce<n>:FREQuency[:FIXed]",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.frequency.first",
-      "header": "[:SOURce[<n>]]:FREQuency[:FIXed]",
-      "page": "2-137",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's frequency. Without a number it means the first generator.",
-      "pattern": "[SOURce:]FREQuency[:FIXed]",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.phase",
-      "header": "[:SOURce[<n>]]:PHASe[:ADJust]",
-      "page": "2-137",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The phase that the generator starts at.",
-      "pattern": "SOURce<n>:PHASe[:ADJust]",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.phase.first",
-      "header": "[:SOURce[<n>]]:PHASe[:ADJust]",
-      "page": "2-137",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The phase that the generator starts at. Without a number it means the first generator.",
-      "pattern": "[SOURce:]PHASe[:ADJust]",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.phase.align",
-      "header": "[:SOURce[<n>]]:PHASe:INITiate",
-      "page": "2-138",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Lines the generator's two outputs up again, at the phases that are set for them.",
-      "pattern": "SOURce<n>:PHASe:INITiate",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.phase.align.first",
-      "header": "[:SOURce[<n>]]:PHASe:INITiate",
-      "page": "2-138",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Lines the generator's two outputs up again, at the phases that are set for them. Without a number it means the first generator.",
-      "pattern": "[SOURce:]PHASe:INITiate",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.function",
-      "header": "[:SOURce[<n>]]:FUNCtion[:SHAPe]",
-      "page": "2-138",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's waveform.",
-      "pattern": "SOURce<n>:FUNCtion[:SHAPe]",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.function.first",
-      "header": "[:SOURce[<n>]]:FUNCtion[:SHAPe]",
-      "page": "2-138",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's waveform. Without a number it means the first generator.",
-      "pattern": "[SOURce:]FUNCtion[:SHAPe]",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.function.ramp",
-      "header": "[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry",
-      "page": "2-139",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How symmetrical the generator's ramp is.",
-      "pattern": "SOURce<n>:FUNCtion:RAMP:SYMMetry",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.function.ramp.first",
-      "header": "[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry",
-      "page": "2-139",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How symmetrical the generator's ramp is. Without a number it means the first generator.",
-      "pattern": "[SOURce:]FUNCtion:RAMP:SYMMetry",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.voltage",
-      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
-      "page": "2-139",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's amplitude.",
-      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.voltage.first",
-      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
-      "page": "2-139",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's amplitude. Without a number it means the first generator.",
-      "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.voltage.offset",
-      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
-      "page": "2-140",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's DC offset.",
-      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate]:OFFSet",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.voltage.offset.first",
-      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
-      "page": "2-140",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's DC offset. Without a number it means the first generator.",
-      "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate]:OFFSet",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.pulse",
-      "header": "[:SOURce[<n>]]:PULSe:DCYCle",
-      "page": "2-140",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The duty cycle of the generator's pulse.",
-      "pattern": "SOURce<n>:PULSe:DCYCle",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.pulse.first",
-      "header": "[:SOURce[<n>]]:PULSe:DCYCle",
-      "page": "2-140",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The duty cycle of the generator's pulse. Without a number it means the first generator.",
-      "pattern": "[SOURce:]PULSe:DCYCle",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod",
-      "header": "[:SOURce[<n>]]:MOD[:STATe]",
-      "page": "2-141",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Whether the generator modulates.",
-      "pattern": "SOURce<n>:MOD[:STATe]",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.first",
-      "header": "[:SOURce[<n>]]:MOD[:STATe]",
-      "page": "2-141",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Whether the generator modulates. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD[:STATe]",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.type",
-      "header": "[:SOURce[<n>]]:MOD:TYPe",
-      "page": "2-141",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How the generator modulates, AM or FM.",
-      "pattern": "SOURce<n>:MOD:TYPe",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.type.first",
-      "header": "[:SOURce[<n>]]:MOD:TYPe",
-      "page": "2-141",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How the generator modulates, AM or FM. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD:TYPe",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.am",
-      "header": "[:SOURce[<n>]]:MOD:AM[:DEPTh]",
-      "page": "2-142",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How deep the generator's AM goes.",
-      "pattern": "SOURce<n>:MOD:AM[:DEPTh]",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.am.first",
-      "header": "[:SOURce[<n>]]:MOD:AM[:DEPTh]",
-      "page": "2-142",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How deep the generator's AM goes. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD:AM[:DEPTh]",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.am.frequency",
-      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FREQuency",
-      "page": "2-142",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The frequency of the generator's AM.",
-      "pattern": "SOURce<n>:MOD:AM:INTernal:FREQuency",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.am.frequency.first",
-      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FREQuency",
-      "page": "2-142",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The frequency of the generator's AM. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD:AM:INTernal:FREQuency",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.fm.frequency",
-      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FREQuency",
-      "page": "2-142",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The frequency of the generator's FM.",
-      "pattern": "SOURce<n>:MOD:FM:INTernal:FREQuency",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.fm.frequency.first",
-      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FREQuency",
-      "page": "2-142",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The frequency of the generator's FM. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD:FM:INTernal:FREQuency",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.am.function",
-      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FUNCtion",
-      "page": "2-143",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The waveform of the generator's AM.",
-      "pattern": "SOURce<n>:MOD:AM:INTernal:FUNCtion",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.am.function.first",
-      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FUNCtion",
-      "page": "2-143",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The waveform of the generator's AM. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD:AM:INTernal:FUNCtion",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.fm.function",
-      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FUNCtion",
-      "page": "2-143",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The waveform of the generator's FM.",
-      "pattern": "SOURce<n>:MOD:FM:INTernal:FUNCtion",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.fm.function.first",
-      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FUNCtion",
-      "page": "2-143",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The waveform of the generator's FM. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD:FM:INTernal:FUNCtion",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.fm",
-      "header": "[:SOURce[<n>]]:MOD:FM[:DEVIation]",
-      "page": "2-144",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How far the generator's FM goes.",
-      "pattern": "SOURce<n>:MOD:FM[:DEVIation]",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.mod.fm.first",
-      "header": "[:SOURce[<n>]]:MOD:FM[:DEVIation]",
-      "page": "2-144",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "How far the generator's FM goes. Without a number it means the first generator.",
-      "pattern": "[SOURce:]MOD:FM[:DEVIation]",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply",
-      "header": "[:SOURce[<n>]]:APPLy?",
-      "page": "2-144",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Reads the generator's waveform, frequency, amplitude, offset and phase.",
-      "pattern": "SOURce<n>:APPLy",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.first",
-      "header": "[:SOURce[<n>]]:APPLy?",
-      "page": "2-144",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Reads the generator's waveform, frequency, amplitude, offset and phase. Without a number it means the first generator.",
-      "pattern": "[SOURce:]APPLy",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.noise",
-      "header": "[:SOURce[<n>]]:APPLy:NOISe",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to noise.",
-      "pattern": "SOURce<n>:APPLy:NOISe",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.noise.first",
-      "header": "[:SOURce[<n>]]:APPLy:NOISe",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to noise. Without a number it means the first generator.",
-      "pattern": "[SOURce:]APPLy:NOISe",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.pulse",
-      "header": "[:SOURce[<n>]]:APPLy:PULSe",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a pulse.",
-      "pattern": "SOURce<n>:APPLy:PULSe",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.pulse.first",
-      "header": "[:SOURce[<n>]]:APPLy:PULSe",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a pulse. Without a number it means the first generator.",
-      "pattern": "[SOURce:]APPLy:PULSe",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.ramp",
-      "header": "[:SOURce[<n>]]:APPLy:RAMP",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a ramp.",
-      "pattern": "SOURce<n>:APPLy:RAMP",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.ramp.first",
-      "header": "[:SOURce[<n>]]:APPLy:RAMP",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a ramp. Without a number it means the first generator.",
-      "pattern": "[SOURce:]APPLy:RAMP",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.sine",
-      "header": "[:SOURce[<n>]]:APPLy:SINusoid",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a sine.",
-      "pattern": "SOURce<n>:APPLy:SINusoid",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.sine.first",
-      "header": "[:SOURce[<n>]]:APPLy:SINusoid",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a sine. Without a number it means the first generator.",
-      "pattern": "[SOURce:]APPLy:SINusoid",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.square",
-      "header": "[:SOURce[<n>]]:APPLy:SQUare",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a square wave.",
-      "pattern": "SOURce<n>:APPLy:SQUare",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.square.first",
-      "header": "[:SOURce[<n>]]:APPLy:SQUare",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to a square wave. Without a number it means the first generator.",
-      "pattern": "[SOURce:]APPLy:SQUare",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.user",
-      "header": "[:SOURce[<n>]]:APPLy:USER",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to an arbitrary waveform.",
-      "pattern": "SOURce<n>:APPLy:USER",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.apply.user.first",
-      "header": "[:SOURce[<n>]]:APPLy:USER",
-      "page": "2-145",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "Sets the generator to an arbitrary waveform. Without a number it means the first generator.",
-      "pattern": "[SOURce:]APPLy:USER",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one",
+      "commands": [
+        {"[:SOURce[<n>]]:FREQuency[:FIXed]": ["SOURce<n>:FREQuency[:FIXed]", "[SOURce:]FREQuency[:FIXed]"]},
+        {"[:SOURce[<n>]]:PHASe[:ADJust]": ["SOURce<n>:PHASe[:ADJust]", "[SOURce:]PHASe[:ADJust]"]},
+        {"[:SOURce[<n>]]:PHASe:INITiate": ["SOURce<n>:PHASe:INITiate", "[SOURce:]PHASe:INITiate"]},
+        {"[:SOURce[<n>]]:FUNCtion[:SHAPe]": ["SOURce<n>:FUNCtion[:SHAPe]", "[SOURce:]FUNCtion[:SHAPe]"]},
+        {"[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry": ["SOURce<n>:FUNCtion:RAMP:SYMMetry", "[SOURce:]FUNCtion:RAMP:SYMMetry"]},
+        {"[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]": ["SOURce<n>:VOLTage[:LEVel][:IMMediate][:AMPLitude]", "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]"]},
+        {"[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet": ["SOURce<n>:VOLTage[:LEVel][:IMMediate]:OFFSet", "[SOURce:]VOLTage[:LEVel][:IMMediate]:OFFSet"]},
+        {"[:SOURce[<n>]]:PULSe:DCYCle": ["SOURce<n>:PULSe:DCYCle", "[SOURce:]PULSe:DCYCle"]},
+        {"[:SOURce[<n>]]:MOD[:STATe]": ["SOURce<n>:MOD[:STATe]", "[SOURce:]MOD[:STATe]"]},
+        {"[:SOURce[<n>]]:MOD:TYPe": ["SOURce<n>:MOD:TYPe", "[SOURce:]MOD:TYPe"]},
+        {"[:SOURce[<n>]]:MOD:AM[:DEPTh]": ["SOURce<n>:MOD:AM[:DEPTh]", "[SOURce:]MOD:AM[:DEPTh]"]},
+        {"[:SOURce[<n>]]:MOD:AM:INTernal:FREQuency": ["SOURce<n>:MOD:AM:INTernal:FREQuency", "[SOURce:]MOD:AM:INTernal:FREQuency"]},
+        {"[:SOURce[<n>]]:MOD:FM:INTernal:FREQuency": ["SOURce<n>:MOD:FM:INTernal:FREQuency", "[SOURce:]MOD:FM:INTernal:FREQuency"]},
+        {"[:SOURce[<n>]]:MOD:AM:INTernal:FUNCtion": ["SOURce<n>:MOD:AM:INTernal:FUNCtion", "[SOURce:]MOD:AM:INTernal:FUNCtion"]},
+        {"[:SOURce[<n>]]:MOD:FM:INTernal:FUNCtion": ["SOURce<n>:MOD:FM:INTernal:FUNCtion", "[SOURce:]MOD:FM:INTernal:FUNCtion"]},
+        {"[:SOURce[<n>]]:MOD:FM[:DEVIation]": ["SOURce<n>:MOD:FM[:DEVIation]", "[SOURce:]MOD:FM[:DEVIation]"]},
+        {"[:SOURce[<n>]]:APPLy?": ["SOURce<n>:APPLy", "[SOURce:]APPLy"]},
+        {"[:SOURce[<n>]]:APPLy:NOISe": ["SOURce<n>:APPLy:NOISe", "[SOURce:]APPLy:NOISe"]},
+        {"[:SOURce[<n>]]:APPLy:PULSe": ["SOURce<n>:APPLy:PULSe", "[SOURce:]APPLy:PULSe"]},
+        {"[:SOURce[<n>]]:APPLy:RAMP": ["SOURce<n>:APPLy:RAMP", "[SOURce:]APPLy:RAMP"]},
+        {"[:SOURce[<n>]]:APPLy:SINusoid": ["SOURce<n>:APPLy:SINusoid", "[SOURce:]APPLy:SINusoid"]},
+        {"[:SOURce[<n>]]:APPLy:SQUare": ["SOURce<n>:APPLy:SQUare", "[SOURce:]APPLy:SQUare"]},
+        {"[:SOURce[<n>]]:APPLy:USER": ["SOURce<n>:APPLy:USER", "[SOURce:]APPLy:USER"]}
+      ]
     },
     {
       "id": "generator.output",
@@ -1663,177 +1254,22 @@
       "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
     },
     {
-      "id": "generator.output.impedance",
-      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
-      "page": "2-136",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's output impedance, high or 50 ohms.",
-      "pattern": "SOURce<n>:OUTPut<m>:IMPedance",
-      "infixes": {"n": [1, 2], "m": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one",
+      "commands": [
+        {"[:SOURce[<n>]]:OUTPut[<n>]:IMPedance": ["SOURce<n>:OUTPut<m>:IMPedance", "SOURce<n>:OUTPut:IMPedance", "[SOURce:]OUTPut<n>:IMPedance", "[SOURce:]OUTPut:IMPedance"]}
+      ]
     },
     {
-      "id": "generator.output.impedance.source",
-      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
-      "page": "2-136",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's output impedance, high or 50 ohms.",
-      "pattern": "SOURce<n>:OUTPut:IMPedance",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.output.impedance.output",
-      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
-      "page": "2-136",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's output impedance, high or 50 ohms.",
-      "pattern": "[SOURce:]OUTPut<n>:IMPedance",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.output.impedance.first",
-      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
-      "page": "2-136",
-      "group": "[:SOURce[<n>]] Commands",
-      "description": "The generator's output impedance, high or 50 ohms. Without a number it means the first generator.",
-      "pattern": "[SOURce:]OUTPut:IMPedance",
-      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data",
-      "header": "[:TRACe[<n>]]:DATA",
-      "page": "2-153",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Loads the generator's waveform as numbers and switches to it.",
-      "pattern": "TRACe<n>:DATA",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.first",
-      "header": "[:TRACe[<n>]]:DATA",
-      "page": "2-153",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Loads the generator's waveform as numbers and switches to it. Without a number it means the first generator.",
-      "pattern": "[TRACe:]DATA",
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.dac16",
-      "header": "[:TRACe[<n>]]:DATA:DAC16",
-      "page": "2-154",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Loads the generator's waveform as a binary block and switches to it. In the pattern 16 is the only number that fits after DAC.",
-      "pattern": "TRACe<n>:DATA:DAC<b>",
-      "infixes": {"n": [1, 2], "b": [16, 16]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.dac16.first",
-      "header": "[:TRACe[<n>]]:DATA:DAC16",
-      "page": "2-154",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Loads the generator's waveform as a binary block and switches to it. Without a number it means the first generator. In the pattern 16 is the only number that fits after DAC.",
-      "pattern": "[TRACe:]DATA:DAC<b>",
-      "infixes": {"b": [16, 16]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.dac",
-      "header": "[:TRACe[<n>]]:DATA:DAC",
-      "page": "2-155",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Loads the generator's waveform as whole numbers or a binary block and switches to it.",
-      "pattern": "TRACe<n>:DATA:DAC",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.dac.first",
-      "header": "[:TRACe[<n>]]:DATA:DAC",
-      "page": "2-155",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Loads the generator's waveform as whole numbers or a binary block and switches to it. Without a number it means the first generator.",
-      "pattern": "[TRACe:]DATA:DAC",
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.points",
-      "header": "[:TRACe[<n>]]:DATA:POINts",
-      "page": "2-156",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "How many points the generator's waveform has. Setting it puts every point to 0 V.",
-      "pattern": "TRACe<n>:DATA:POINts",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.points.first",
-      "header": "[:TRACe[<n>]]:DATA:POINts",
-      "page": "2-156",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "How many points the generator's waveform has. Setting it puts every point to 0 V. Without a number it means the first generator.",
-      "pattern": "[TRACe:]DATA:POINts",
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.interpolate",
-      "header": "[:TRACe[<n>]]:DATA:POINts:INTerpolate",
-      "page": "2-156",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Whether the generator joins its waveform's points with straight lines.",
-      "pattern": "TRACe<n>:DATA:POINts:INTerpolate",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.interpolate.first",
-      "header": "[:TRACe[<n>]]:DATA:POINts:INTerpolate",
-      "page": "2-156",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Whether the generator joins its waveform's points with straight lines. Without a number it means the first generator.",
-      "pattern": "[TRACe:]DATA:POINts:INTerpolate",
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.value",
-      "header": "[:TRACe[<n>]]:DATA:VALue",
-      "page": "2-157",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "The level of one point of the generator's waveform.",
-      "pattern": "TRACe<n>:DATA:VALue",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.value.first",
-      "header": "[:TRACe[<n>]]:DATA:VALue",
-      "page": "2-157",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "The level of one point of the generator's waveform. Without a number it means the first generator.",
-      "pattern": "[TRACe:]DATA:VALue",
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.load",
-      "header": "[:TRACe[<n>]]:DATA:LOAD?",
-      "page": "2-157",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Reads the generator's waveform back.",
-      "pattern": "TRACe<n>:DATA:LOAD",
-      "infixes": {"n": [1, 2]},
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
-    },
-    {
-      "id": "generator.data.load.first",
-      "header": "[:TRACe[<n>]]:DATA:LOAD?",
-      "page": "2-157",
-      "group": "[:TRACe[<n>]] Commands",
-      "description": "Reads the generator's waveform back. Without a number it means the first generator.",
-      "pattern": "[TRACe:]DATA:LOAD",
-      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one",
+      "commands": [
+        {"[:TRACe[<n>]]:DATA": ["TRACe<n>:DATA", "[TRACe:]DATA"]},
+        {"[:TRACe[<n>]]:DATA:DAC16": ["TRACe<n>:DATA:DAC<b>", "[TRACe:]DATA:DAC<b>"]},
+        {"[:TRACe[<n>]]:DATA:DAC": ["TRACe<n>:DATA:DAC", "[TRACe:]DATA:DAC"]},
+        {"[:TRACe[<n>]]:DATA:POINts": ["TRACe<n>:DATA:POINts", "[TRACe:]DATA:POINts"]},
+        {"[:TRACe[<n>]]:DATA:POINts:INTerpolate": ["TRACe<n>:DATA:POINts:INTerpolate", "[TRACe:]DATA:POINts:INTerpolate"]},
+        {"[:TRACe[<n>]]:DATA:VALue": ["TRACe<n>:DATA:VALue", "[TRACe:]DATA:VALue"]},
+        {"[:TRACe[<n>]]:DATA:LOAD?": ["TRACe<n>:DATA:LOAD", "[TRACe:]DATA:LOAD"]}
+      ]
     },
     {
       "id": "common.rst",
@@ -1881,13 +1317,10 @@
       "refused": "never sent because a calibration needs every input disconnected and blocks most keys. Do it at the scope"
     },
     {
-      "id": "calibrate.quit",
-      "header": ":CALibrate:QUIT",
-      "page": "2-8",
-      "group": ":CALibrate Commands",
-      "description": "Breaks off a self-calibration.",
-      "pattern": "CALibrate:QUIT",
-      "refused": "never sent because a calibration needs every input disconnected and blocks most keys. Do it at the scope"
+      "refused": "never sent because a calibration needs every input disconnected and blocks most keys. Do it at the scope",
+      "commands": [
+        ":CALibrate:QUIT"
+      ]
     },
     {
       "id": "option.install",
@@ -1908,13 +1341,10 @@
       "refused": "never sent because Beamfind doesn't install or remove a scope's options"
     },
     {
-      "id": "record.end",
-      "header": ":FUNCtion:WRECord:FEND",
-      "page": "2-71",
-      "group": ":FUNCtion Commands",
-      "description": "The last frame to record.",
-      "pattern": "FUNCtion:WRECord:FEND",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel",
+      "commands": [
+        ":FUNCtion:WRECord:FEND"
+      ]
     },
     {
       "id": "record.max",
@@ -1926,22 +1356,10 @@
       "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
-      "id": "record.interval",
-      "header": ":FUNCtion:WRECord:FINTerval",
-      "page": "2-72",
-      "group": ":FUNCtion Commands",
-      "description": "The time between recorded frames.",
-      "pattern": "FUNCtion:WRECord:FINTerval",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
-    },
-    {
-      "id": "record.prompt",
-      "header": ":FUNCtion:WRECord:PROMpt",
-      "page": "2-72",
-      "group": ":FUNCtion Commands",
-      "description": "Whether the scope beeps when a recording is done.",
-      "pattern": "FUNCtion:WRECord:PROMpt",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel",
+      "commands": [
+        ":FUNCtion:WRECord:FINTerval", ":FUNCtion:WRECord:PROMpt"
+      ]
     },
     {
       "id": "record.operate",
@@ -1962,58 +1380,11 @@
       "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
-      "id": "replay.start",
-      "header": ":FUNCtion:WREPlay:FSTart",
-      "page": "2-74",
-      "group": ":FUNCtion Commands",
-      "description": "The first frame to play back.",
-      "pattern": "FUNCtion:WREPlay:FSTart",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
-    },
-    {
-      "id": "replay.end",
-      "header": ":FUNCtion:WREPlay:FEND",
-      "page": "2-75",
-      "group": ":FUNCtion Commands",
-      "description": "The last frame to play back.",
-      "pattern": "FUNCtion:WREPlay:FEND",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
-    },
-    {
-      "id": "replay.max",
-      "header": ":FUNCtion:WREPlay:FMAX?",
-      "page": "2-75",
-      "group": ":FUNCtion Commands",
-      "description": "How many frames can be played back.",
-      "pattern": "FUNCtion:WREPlay:FMAX",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
-    },
-    {
-      "id": "replay.interval",
-      "header": ":FUNCtion:WREPlay:FINTerval",
-      "page": "2-76",
-      "group": ":FUNCtion Commands",
-      "description": "The time between frames in playback.",
-      "pattern": "FUNCtion:WREPlay:FINTerval",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
-    },
-    {
-      "id": "replay.mode",
-      "header": ":FUNCtion:WREPlay:MODE",
-      "page": "2-76",
-      "group": ":FUNCtion Commands",
-      "description": "Whether playback runs once or over and over.",
-      "pattern": "FUNCtion:WREPlay:MODE",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
-    },
-    {
-      "id": "replay.direction",
-      "header": ":FUNCtion:WREPlay:DIRection",
-      "page": "2-77",
-      "group": ":FUNCtion Commands",
-      "description": "Whether playback runs forwards or backwards.",
-      "pattern": "FUNCtion:WREPlay:DIRection",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel",
+      "commands": [
+        ":FUNCtion:WREPlay:FSTart", ":FUNCtion:WREPlay:FEND", ":FUNCtion:WREPlay:FMAX?",
+        ":FUNCtion:WREPlay:FINTerval", ":FUNCtion:WREPlay:MODE", ":FUNCtion:WREPlay:DIRection"
+      ]
     },
     {
       "id": "replay.operate",
@@ -2025,13 +1396,10 @@
       "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
-      "id": "replay.current",
-      "header": ":FUNCtion:WREPlay:FCURrent",
-      "page": "2-78",
-      "group": ":FUNCtion Commands",
-      "description": "The frame that playback is at.",
-      "pattern": "FUNCtion:WREPlay:FCURrent",
-      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel",
+      "commands": [
+        ":FUNCtion:WREPlay:FCURrent"
+      ]
     },
     {
       "id": "mask.enable",
@@ -2043,13 +1411,10 @@
       "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
     },
     {
-      "id": "mask.source",
-      "header": ":MASK:SOURce",
-      "page": "2-113",
-      "group": ":MASK Commands",
-      "description": "The channel that the pass/fail test looks at.",
-      "pattern": "MASK:SOURce",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel",
+      "commands": [
+        ":MASK:SOURce"
+      ]
     },
     {
       "id": "mask.operate",
@@ -2061,85 +1426,11 @@
       "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
     },
     {
-      "id": "mask.statistics",
-      "header": ":MASK:MDISplay",
-      "page": "2-114",
-      "group": ":MASK Commands",
-      "description": "Whether the pass/fail test's counts are on the screen.",
-      "pattern": "MASK:MDISplay",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.stop_on_fail",
-      "header": ":MASK:SOOutput",
-      "page": "2-114",
-      "group": ":MASK Commands",
-      "description": "Whether the scope stops at the first failure.",
-      "pattern": "MASK:SOOutput",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.beep",
-      "header": ":MASK:OUTPut",
-      "page": "2-115",
-      "group": ":MASK Commands",
-      "description": "Whether the scope beeps at a failure.",
-      "pattern": "MASK:OUTPut",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.x",
-      "header": ":MASK:X",
-      "page": "2-115",
-      "group": ":MASK Commands",
-      "description": "How wide the mask is around the waveform, in divisions.",
-      "pattern": "MASK:X",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.y",
-      "header": ":MASK:Y",
-      "page": "2-115",
-      "group": ":MASK Commands",
-      "description": "How high the mask is around the waveform, in divisions.",
-      "pattern": "MASK:Y",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.create",
-      "header": ":MASK:CREate",
-      "page": "2-116",
-      "group": ":MASK Commands",
-      "description": "Makes the mask with the two margins, X and Y. Only while the pass/fail test is on and isn't running.",
-      "pattern": "MASK:CREate",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.passed",
-      "header": ":MASK:PASSed?",
-      "page": "2-116",
-      "group": ":MASK Commands",
-      "description": "How many frames passed.",
-      "pattern": "MASK:PASSed",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.failed",
-      "header": ":MASK:FAILed?",
-      "page": "2-116",
-      "group": ":MASK Commands",
-      "description": "How many frames failed.",
-      "pattern": "MASK:FAILed",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
-    },
-    {
-      "id": "mask.total",
-      "header": ":MASK:TOTal?",
-      "page": "2-116",
-      "group": ":MASK Commands",
-      "description": "How many frames the test has looked at.",
-      "pattern": "MASK:TOTal",
-      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel",
+      "commands": [
+        ":MASK:MDISplay", ":MASK:SOOutput", ":MASK:OUTPut", ":MASK:X", ":MASK:Y", ":MASK:CREate",
+        ":MASK:PASSed?", ":MASK:FAILed?", ":MASK:TOTal?"
+      ]
     },
     {
       "id": "mask.reset",
