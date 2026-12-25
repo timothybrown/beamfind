@@ -46,7 +46,7 @@ After each step ask: "Does the display show an error? Does it still count?"
 ## Part 3: the inputs
 
 11. `counter_measure(max_v=1, impedance="50ohm", count=20)`. **Ask, while it runs:** "Is the 50 ohm light of input A on?" And afterwards: "Is it off?"
-12. One call each with `coupling="AC"`, `attenuator="x10"`, `slope="-"`, and `lowpass=true`, the last with the generator at 10 kHz. **Ask:** "Did the right light come on?" **Expect:** the generator's frequency each time.
+12. One call each with `coupling="AC"`, `slope="-"`, `attenuator="x10"` together with `trigger=0`, since 1 V peak to peak is too little for auto trigger at ×10, and `lowpass=true` with the generator at 10 kHz. **Ask:** "Did the right light come on?" **Expect:** the generator's frequency each time.
 13. Cable to input B. `counter_measure(max_v=1, input="B")`. **Expect:** the generator's frequency.
 14. Cable to A again. `counter_measure(max_v=1, trigger=3)`. **Expect:** an error that explains silence. **Ask:** "Is the TRIGGER light off?" Then `counter_measure(max_v=1)`. **Expect:** a reading.
 15. Generator off. `counter_measure(max_v=1, function="total")`. **Expect:** an error with firmware 1.0, and totals of 0 with 1.1.
