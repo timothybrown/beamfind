@@ -56,13 +56,20 @@ def test_only_four_answers_that_agree_say_off(answers, live, why):
 @pytest.mark.parametrize(
     "how",
     ["ordinary", "the first is lost", "an answer was lost", "and the name is garbled"]
-    + ["battery", "no cable"],
+    + ["and the first *IDN? gets no answer", "battery", "no cable"],
 )
 async def test_a_stop_goes_out_at_once_and_twice_and_says_if_it_failed(
     tmp_path, monkeypatch, stop, how
 ):
-    sides, lost = Sides(volts_while_off="terminals"), "answer" in how or "name" in how
+    sides, lost = (
+        Sides(volts_while_off="terminals"),
+        "answer" in how or "garbled" in how,
+    )
     async with korad_rig(tmp_path, monkeypatch, sides=sides) as r:
+        if "*IDN?" in how:  # any other call asks once more too
+            r.sim.gone = True
+            assert (await r.call("psu_status")).error
+            r.sim.gone, r.clean, r.lose = False, False, ["*IDN?"]
         found = await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
         assert not found.error, found.text
         if how == "battery":
@@ -79,9 +86,15 @@ async def test_a_stop_goes_out_at_once_and_twice_and_says_if_it_failed(
         r.sim.gone = how == "no cable"
         r.sent.clear()
         began, r.lose = r.clock.now, ["OUT0"] * (how == "the first is lost")
+        r.lose += ["*IDN?"] * ("*IDN?" in how)
         r.garble = int("garbled" in how)
+        logged = len(r.log.seen)
         found = await r.call(stop)
         said = f"{found.text} {found.data}"
+        if "garbled" in how:  # nor does the log take that one for the supply's name
+            names = [one.detail["data"] for one in r.log.seen[logged:]
+                     if one.kind == "read" and "KA3005P" in one.detail["data"]]  # fmt: skip
+            assert [name.startswith("RIGOL") for name in names] == [False, True]
         if how == "no cable":
             assert r.sim.on and not r.sent
             assert "unknown" in said and "power button, which always works" in said
