@@ -1399,6 +1399,7 @@ _COUNTING_LAYER = (
     "_put_back",
     "_start_watch",
     "setups",
+    "stop_and_check",
     "configure",
     "capture",
     "arm",

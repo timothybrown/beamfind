@@ -15,7 +15,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
-from beamfind.scope.configure import ConfigureOut, Setting
+from beamfind.scope.configure import ConfigureOut, _setting
 from beamfind.scope.driver import ScopeDriver
 from beamfind.scope.types import ChannelChange, SampleMeaning
 
@@ -56,13 +56,12 @@ async def configure(self, call: CallContext, args: Switches) -> ConfigureOut:
 
     def change(ctx):
         out = ConfigureOut()
-        out._generation = ctx.unit.generation
         for ch, on in args.channels.items():
             read = self.channel_set(ctx, ch, ChannelChange(enabled=on))
-            out.channels[ch] = {"enabled": Setting(requested=on, accepted=read.enabled)}
+            out.channels[ch] = {"enabled": _setting(on, read.enabled)}
         if args.run is not None:
             (self.run if args.run else self.stop)(ctx)
-            out.run = Setting(requested=args.run, accepted=self.running(ctx))
+            out.run = _setting(args.run, self.running(ctx))
         return out
 
     return await self._configure(call, check, change, empty=args == Switches())

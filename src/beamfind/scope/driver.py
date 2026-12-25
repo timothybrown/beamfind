@@ -1029,8 +1029,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> ConfigureOut:
         """The frame of a type's configure tool, whose arguments are its own: ``check``
         the request against the model's row (None: not identified yet), then make the
-        ``change`` in one write sequence. Its result has the connection's generation in
-        ``_generation``. An ``empty`` request sends nothing."""
+        ``change`` in one write sequence. An ``empty`` request sends nothing."""
         worker = call.app.workers[self.unit.name]
         identity = worker.state.identity
         check(None if identity is None else identity.row)
@@ -1039,7 +1038,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
         def make(ctx: SequenceContext) -> ConfigureOut:
             with ctx.report_writes_on_error():
-                return change(ctx)
+                result = change(ctx)
+            result._generation = ctx.unit.generation
+            return result
 
         def check_model(ctx: SequenceContext) -> None:
             # Identification may have changed while the request waited.
