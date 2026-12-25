@@ -9,7 +9,7 @@ import pytest
 from conftest import FakeClock
 
 from beamfind.catalog.index import load_index
-from beamfind.catalog.model import load_catalog
+from beamfind.catalog.model import load_catalog, match_pattern
 from beamfind.catalog.scpi import CommandRefused, parse, render
 from beamfind.command_tools import _prepared, check_form
 from beamfind.effects import Effect
@@ -223,12 +223,19 @@ def test_the_clear_that_turns_the_output_on_is_refused_in_every_spelling(catalog
 
 
 def test_no_direct_command_changes_the_supply(catalog):
+    typed = []
     for text in REFUSED + FORBIDDEN:
-        with pytest.raises(CommandRefused) as refused:
+        why = "cut the link|An option" if text in FORBIDDEN else "never sent because"
+        with pytest.raises(CommandRefused, match=why) as refused:
             parse(catalog, text)
         assert refused.value.catalog, text
-    never = [e for e in catalog.entries if e.set and e.set.effect is Effect.FORBIDDEN]
-    assert len(never) == len(FORBIDDEN) and all(e.refused for e in never)
+        typed.append(re.split("[ ?]", text.removeprefix(":"))[0].split(":"))
+    # Those are all of them, with the ones that the catalog only lists. The clears have a
+    # test of their own.
+    for entry in catalog.entries:
+        if entry.refused and "turns the output on" not in entry.refused:
+            matched = [match_pattern(entry.pattern, words) for words in typed]
+            assert matched.count(None) < len(typed), entry.pattern
     internal = set()
     for entry, kind, form in forms(catalog):
         if entry.refused or form.refused:

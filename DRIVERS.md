@@ -226,7 +226,7 @@ loaded driver, private ones too.
 
 ### Scope families
 
-Every scope is a `ScopeDriver` (`src/beamfind/scope/driver.py`): the status and screenshot tools, the frame of a
+Every scope is a `DigitalScope` (`src/beamfind/scope/driver.py`): the status and screenshot tools, the frame of a
 change of settings, the lease's rules, and how a recording's channels are kept. Pick what to subclass:
 
 - **`CountingScope`** (`src/beamfind/scope/counting.py`) if the scope has an acquisition counter that a new
@@ -240,7 +240,7 @@ change of settings, the lease's rules, and how a recording's channels are kept. 
   a probe can have. `waveform_read` raises `Turned` if the numbers that scale the points changed while they
   were read. **Never make up a count:** one that isn't the
   scope's own satisfies every check, and an old recording passes as a new one.
-- **`ScopeDriver`** itself if neither fits. The family then has no capture, and declares a configure tool with
+- **`DigitalScope`** itself if neither fits. The family then has no capture, and declares a configure tool with
   arguments of its own, which runs through `_configure`.
 
 **A type with recordings needs `sample_meaning`:** the codes at which a sample is clipped, the values' unit,
@@ -828,12 +828,12 @@ default deadline, and that the first speed, at 8N1, is the factory setting.
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
 `check_class` refuses an override. It can't refuse one in a private class marked `@equipment_class`, so
-such a class has to call the inherited method: without `ScopeDriver.begin_write` and `before_write`, a
+such a class has to call the inherited method: without `DigitalScope.begin_write` and `before_write`, a
 scope that the user took back would still be written to. A load family likewise inherits every connection, write,
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
-waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`. Make a tool that needs approval
+waits. Follow `Keithley2230._submit` or `DigitalScope.sequence_call`. Make a tool that needs approval
 one sequence: the worker refuses one that hasn't begun 15 seconds after the call arrived, and a second
 sequence would be refused too, with the first already done.
 
@@ -1035,6 +1035,7 @@ flag to false. All shipped catalogs turn it on.
 4. Give `internal` a reason when only the worker or driver may send a form. Use `refused` for an
    entry or form nobody may send. Test the direct paths in `src/beamfind/command_tools.py`. A 2220
    must reject CH3 both before queuing (`check_parsed`) and before sending (`check_wire`).
+   [What the instrument has and you never send](#commands-that-are-never-sent) needs less than an entry.
 5. Declare each `refuse_when` predicate in the catalog and the driver's `predicates`. Read it in
    `live_predicates(ctx, parsed)` for direct sets. Every predicate on the form must read false.
    The base establishes none. Override `check_limits(ctx, parsed)` to enforce current limits. The
@@ -1061,6 +1062,48 @@ file. For example, `catalogs/fluke45.index-review.json` accounts for 72 headers 
 DMM4020 *Users Manual* (pp. 4-16 to 4-26) and `DIODE2` from the Fluke 45 *Users Manual*
 (p. 5-22), 73 in all. Check `fluke45.headers.sha256` and the count in `tests/catalog/test_index.py`.
 
+### Commands that are never sent
+
+An instrument can have 470 commands of which a driver sends 45. Write the index first, with all of them.
+Then each command goes to one of four places:
+
+| Which | Where | What Claude is told |
+|---|---|---|
+| What the driver or a direct command sends | An entry with its forms | What it does, its arguments and limits |
+| What can turn something on, change it by itself, wipe something, lock the panel or replace the settings | An entry with `refused` and a description | Why not, what the command does, and which tool to use |
+| Any other that needs a reason: network, calibration, files, licences | A list, once for each reason | Why not |
+| The rest, such as display settings | Only the index | That it isn't catalogued, and its page |
+
+Nothing outside the first row can be sent, so a forgotten command is a safe mistake. A reason keeps Claude
+from looking for a way around, so give one wherever somebody might ask for the command. Say there what to do
+instead.
+
+A list stands among the entries, next to those it belongs with:
+
+```json
+{
+  "refused": "never sent because it can cut the link. An interface is set at the panel",
+  "commands": [
+    ":LAN:DHCP[:STATe]", ":LAN:GATEway",
+    {"[:SOURce[<n>]]:SYNC": ["SOURce<n>:SYNC", "[SOURce:]SYNC"]}
+  ]
+}
+```
+
+- **Name a command by its header exactly as the index has it,** with its leading colon and its `?`. Its page and
+  group come from there. Both its set and its query are refused.
+- **Give the patterns beside a header that isn't a pattern itself or has the wrong capitals,** as in the last
+  line: an optional number takes two, and a digit in a word takes a placeholder, such as `RS<n>` for `RS232`.
+  The letters have to be the header's. A header with a choice of words, such as `TRACe|DATA:COPY`, needs an
+  entry of its own.
+- **The catalog doesn't load** if a listed header isn't in the index, has an entry or is listed twice, if its
+  patterns have other letters, or if one of them also matches the wire of a command that can be sent.
+- **`command_search` finds a listed command** by its header, its group and, after all other hits, by the words of
+  the reason. If people would look for it by another word, such as "generator" for `:SOURce`, put that word in the reason
+  or give the command an entry.
+- **Test each list by its refusals:** type one spelling of every command, as
+  `tests/catalog/test_rigol_dp800_catalog.py` does.
+
 ### Keep instructions and notes short
 
 - Put only what Claude needs before choosing a tool in `instructions_paragraph`.
@@ -1068,7 +1111,7 @@ DMM4020 *Users Manual* (pp. 4-16 to 4-26) and `DIODE2` from the Fluke 45 *Users 
   joins the paragraphs and rejects a bench reaching Claude Code's 4,096-character cutoff. Put
   procedures in tool descriptions.
 - Optional catalog `notes` cover all direct commands on the model. Keep them within 300
-  characters. `command_search` shows them once when a hit has a catalog form.
+  characters. `command_search` shows them once when a hit is in the catalog.
 - Write `<unit>_set_live` in descriptions, reasons and notes. The tools substitute the configured
   instrument name. `tests/catalog/test_model.py` rejects hard-coded `supply_`, `scope_`, `meter_` and
   `generator_` tool names.

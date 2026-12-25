@@ -173,7 +173,7 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import LeaseHeld, taken_back_cause
 from beamfind.limits import LimitsError
-from beamfind.scope.driver import ScopeDriver
+from beamfind.scope.driver import DigitalScope
 from beamfind.setup_record import Asked, RecordUnreadable
 from beamfind.supply.base import SupplyDriver
 from beamfind.transports.base import DeviceGone, Transport
@@ -1832,7 +1832,7 @@ def _serial_taken(config: BenchConfig, serial: str) -> str | None:
 def _suggested_name(driver: type[Driver], taken: set[str]) -> str:
     """What the instrument is, with a number if that name is ``taken``."""
     name = driver.suggested_name or driver.instrument_label
-    if issubclass(driver, ScopeDriver):
+    if issubclass(driver, DigitalScope):
         name = "scope"
     elif issubclass(driver, SupplyDriver):
         name = "supply"

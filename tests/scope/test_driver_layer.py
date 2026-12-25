@@ -1,7 +1,7 @@
-"""The scope equipment class layer: ``ScopeDriver``, its model rows, capabilities,
+"""The scope equipment class layer: ``DigitalScope``, its model rows, capabilities,
 hooks and types, and the services the App lends every driver (``Driver.attach``).
 
-``ScopeDriver`` has no model, so the loader never loads it alone; a family
+``DigitalScope`` has no model, so the loader never loads it alone; a family
 subclasses it, names its model and implements the hooks. The class checks the
 family with ``check_driver``, so one that would poll the status byte, or lacks a
 hook, never loads."""
@@ -32,8 +32,8 @@ from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.scope import driver as scope_driver
 from beamfind.scope.counting import CountingScope
 from beamfind.scope.driver import (
+    DigitalScope,
     ScopeCapabilities,
-    ScopeDriver,
     ScopeModelRow,
     TimedScreenImage,
 )
@@ -215,24 +215,24 @@ class Ctx:
 
 
 def test_scope_driver_is_not_loadable_alone(tmp_path):
-    assert not hasattr(ScopeDriver, "model")
-    assert ScopeDriver not in loader.load_drivers(None).values()
+    assert not hasattr(DigitalScope, "model")
+    assert DigitalScope not in loader.load_drivers(None).values()
     # Its own module defines no driver.
     with pytest.raises(ConfigError, match="defines no driver"):
         loader._drivers_in(scope_driver, "beamfind.scope.driver")
     # Nor does a drop-in that only imports it, or subclasses it without a model.
     (tmp_path / "half.py").write_text(
-        "from beamfind.scope.driver import ScopeDriver\n"
-        "class Half(ScopeDriver):\n"
+        "from beamfind.scope.driver import DigitalScope\n"
+        "class Half(DigitalScope):\n"
         "    pass\n"
     )
     with pytest.raises(ConfigError, match="defines no driver"):
         loader.load_drivers(tmp_path)
     # Checking or building it alone is refused: it names no model.
     with pytest.raises(TypeError, match="model"):
-        check_driver(ScopeDriver)
+        check_driver(DigitalScope)
     with pytest.raises(TypeError):
-        ScopeDriver(scope_unit())
+        DigitalScope(scope_unit())
     # One that still sets a field that is gone is sent to the guide that lists them.
     (tmp_path / "half.py").write_text(
         "import dataclasses\n"
@@ -248,8 +248,8 @@ def test_scope_driver_is_not_loadable_alone(tmp_path):
 
 
 def test_scope_driver_has_no_outputs_and_ends_quarantine_by_reenumeration():
-    assert ScopeDriver.output_bearing is False
-    assert ScopeDriver.quarantine_exit == "reenumeration"
+    assert DigitalScope.output_bearing is False
+    assert DigitalScope.quarantine_exit == "reenumeration"
     assert MiniScope.output_bearing is False
     assert MiniScope.quarantine_exit == "reenumeration"
     # A scope family can't take outputs on under the class's re-enumeration exit.
@@ -965,7 +965,7 @@ async def test_a_failed_attach_never_blocks_a_supplys_turn_off(
     def cannot_attach(self, services) -> None:
         raise RuntimeError("the attach broke")
 
-    monkeypatch.setattr(ScopeDriver, "attach", cannot_attach)
+    monkeypatch.setattr(DigitalScope, "attach", cannot_attach)
     session = srv.new_session()
     async with srv.running(app, session):
         await srv.settle(app)
@@ -1009,7 +1009,7 @@ async def test_a_scope_that_could_not_attach_takes_no_calls(tmp_path, monkeypatc
     clock = FakeClock()
     sim = SimMSO2000(serial="C000000", clock=clock.monotonic)
     app = scope_app(tmp_path, monkeypatch, WithTool, clock, sim)
-    monkeypatch.setattr(ScopeDriver, "attach", cannot_attach)
+    monkeypatch.setattr(DigitalScope, "attach", cannot_attach)
     session = srv.new_session()
     async with srv.running(app, session):
         await srv.settle(app)

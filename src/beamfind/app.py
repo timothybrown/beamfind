@@ -411,6 +411,7 @@ class App:
 
         self.driver_classes: dict[str, type[Driver]] = load_drivers(self.drivers_dir)
         catalogs: dict[type[Driver], Catalog] = {}
+        entries: dict[tuple[type[Driver], str], str] = {}
         for name, unit in config.units.items():
             cls = self.driver_classes.get(unit.driver)
             if cls is None:
@@ -419,6 +420,15 @@ class App:
                     f" are {', '.join(sorted(self.driver_classes)) or 'none'}"
                 )
             driver = cls(unit, sleep=sleep)
+            # Else each could undo what the other set, and the looser limits would hold.
+            if serial := unit.instrument_serial:
+                first = entries.setdefault((cls, serial), name)
+                if first != name:
+                    raise ConfigError(
+                        f"{first} and {name} are the same instrument: both have a"
+                        f" {cls.model} driver and instrument_serial {serial}. Keep one of"
+                        " them"
+                    )
             catalog = catalogs.get(cls)
             if catalog is None:
                 catalog = load_catalog(cls.catalog_path())

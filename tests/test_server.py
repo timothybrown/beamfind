@@ -2238,12 +2238,19 @@ async def test_arm_text_keeps_the_grant_id_with_many_connection_notes(
     names = [f"supply{index}" for index in range(9)]
     built = App(
         BenchConfig(
-            units={name: unit_config(name=name) for name in names},
+            units={
+                name: unit_config(name=name, instrument_serial=f"123456{index}")
+                for index, name in enumerate(names)
+            },
             state_dir=tmp_path,
         ),
         simulate=True,
         sims={
-            name: Sim2230(firmware=f"2.{index:02d}-1.03", clock=clock.monotonic)
+            name: Sim2230(
+                serial=f"123456{index}",
+                firmware=f"2.{index:02d}-1.03",
+                clock=clock.monotonic,
+            )
             for index, name in enumerate(names)
         },
         monotonic=clock.monotonic,
@@ -2494,7 +2501,7 @@ async def test_two_units_of_one_model(session, tmp_path):
     config = BenchConfig(
         units={
             "psa": make_unit_config(name="psa"),
-            "psb": make_unit_config(name="psb"),
+            "psb": make_unit_config(name="psb", instrument_serial="7654321"),
         },
         state_dir=tmp_path,
     )
@@ -3244,14 +3251,14 @@ def two_supplies(tmp_path, clock: FakeClock) -> App:
     config = BenchConfig(
         units={
             "psa": make_unit_config(name="psa"),
-            "psb": make_unit_config(name="psb"),
+            "psb": make_unit_config(name="psb", instrument_serial="7654321"),
         },
         state_dir=tmp_path,
     )
     return App(
         config,
         simulate=True,
-        sims={"psa": sim_on(clock), "psb": sim_on(clock)},
+        sims={"psa": sim_on(clock), "psb": sim_on(clock, serial="7654321")},
         monotonic=clock.monotonic,
         boot=clock.monotonic,
         sleep=clock.sleep,

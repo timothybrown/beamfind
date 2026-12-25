@@ -2198,13 +2198,13 @@ def _check_network_unit(cls: type[Driver], unit: UnitConfig, where: str) -> None
         raise ConfigError(f"{how}, so the bench file can't give {', '.join(given)}")
 
 
-# The equipment classes (``equipment_class``), such as ScopeDriver.
+# The equipment classes (``equipment_class``), such as DigitalScope.
 _EQUIPMENT_CLASSES: set[type] = set()
 
 
 def equipment_class[T: type](cls: T) -> T:
     """Mark ``cls`` as an equipment class: a Driver subclass that names no model and
-    that families subclass, such as ScopeDriver. Its ``check_class`` is the
+    that families subclass, such as DigitalScope. Its ``check_class`` is the
     framework's, run after every family's (``_check_layers``)."""
     if not (inspect.isclass(cls) and issubclass(cls, Driver)) or "model" in vars(cls):
         raise TypeError(f"{cls!r} isn't a Driver subclass that names no model")

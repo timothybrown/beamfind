@@ -11,7 +11,9 @@ rendered (``catalog.scpi.render``), never the text as typed.
   hits come from the unit's command index (``driver.index_path()``: every command in
   the manual, by header, group and page), matched on those and on the catalog's own
   description of each command, and joined with the catalog by header for that
-  description and each form's status (``classify``): executable, with the tool that
+  description and each form's status (``classify``). A command that the catalog only
+  lists as refused is found by its reason too, after all others, and shows that reason.
+  A status is: executable, with the tool that
   sends it; internal (only the server sends it; the reason names the tool to use);
   refused (never sent, and why); or unverified (a query the bench hasn't verified,
   where the catalog requires it). With any hit from the catalog it gives the
@@ -453,13 +455,14 @@ class SearchHit(BaseModel):
     description: str | None = Field(
         description=(
             "The catalog's own description of the command; null if the command isn't"
-            " in the catalog"
+            " in the catalog, or if the catalog only says why it is refused"
         )
     )
     pattern: str | None = Field(
         description=(
             "The spelling the parser accepts: capitals are the short form, [...] may"
-            " be left out; null if the command isn't in the catalog"
+            " be left out; null if the command isn't in the catalog, or if the"
+            " catalog only says why it is refused"
         )
     )
     infixes: dict[str, InfixRange] = Field(
@@ -495,6 +498,7 @@ class SearchResult(ToolResult):
                         "header": hit.header,
                         "page": hit.page,
                         "pattern": hit.pattern,
+                        **({"refused": True} if hit.refused else {}),
                         "forms": [
                             f"{form.kind} {form.wire}: {form.status}"
                             + (f" ({form.tool})" if form.tool else "")
@@ -603,7 +607,9 @@ def _hit(
     profile: str | None = None,
     manual: bool = False,
 ) -> SearchHit:
-    if entry is None:
+    # A command that the catalog lists as refused, and says nothing else about
+    listed = entry is not None and entry.refused and not entry.description
+    if entry is None or listed:
         return SearchHit(
             header=found.header,
             page=found.page,
@@ -611,7 +617,9 @@ def _hit(
             description=None,
             pattern=None,
             infixes={},
-            refused="it isn't in the catalog: a command missing from it is refused",
+            refused=for_unit(entry.refused, unit)
+            if listed
+            else "it isn't in the catalog: a command missing from it is refused",
             forms=[],
         )
     forms = []
@@ -688,12 +696,18 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     worker = app.workers[unit]
     profile = worker.state.profile
     manual = worker.unconfirmed
+    found = search_index(index, args.query, args.limit, descriptions)
+    # Where that leaves room, the listed commands with a word in their reason
+    listed = [e for e in catalog.entries if e.refused and not e.description]
+    reasons = {entry.header: entry.refused for entry in listed}
+    more = search_index(index, args.query, len(index), reasons)
+    more = [each for each in more if each.header in reasons and each not in found]
     hits = [
-        _hit(catalog, by_header.get(found.header), found, unit, profile, manual)
-        for found in search_index(index, args.query, args.limit, descriptions)
+        _hit(catalog, by_header.get(each.header), each, unit, profile, manual)
+        for each in found + more[: args.limit - len(found)]
     ]
-    # The catalog's notes, once, with any hit that has forms from it (Task 13b).
-    shown = catalog.notes if any(hit.forms for hit in hits) else None
+    # The catalog's notes, once, with any hit that is in it (Task 13b).
+    shown = catalog.notes if any(hit.header in by_header for hit in hits) else None
     return SearchResult(
         unit=unit,
         words=words,
@@ -927,8 +941,8 @@ DESCRIPTIONS = {
         " The search ignores case and skips words shorter than"
         f" {MIN_WORD} letters or digits. Nothing is parsed or"
         " sent to the instrument. Each hit gives the command's header, page and group"
-        " in the manual, the catalog's own description (null if the command isn't in"
-        " the catalog), the spelling the parser accepts (pattern), and each form"
+        " in the manual, the catalog's own description (null if it has none), the"
+        " spelling the parser accepts (pattern), and each form"
         " (set or query): what is sent, its effect class, its arguments and its"
         " status: executable, with the tool that sends it (command_query, command_set"
         " or command_live); internal (only the server sends it; the reason names the"
