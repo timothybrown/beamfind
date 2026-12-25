@@ -184,6 +184,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
 
 - `src/beamfind/instruments/keithley2230.py` defines `Keithley2230(SupplyLimitsTools, MainSwitchSupply)`,
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
+- `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
+  `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(MeterDriver)`, model `fluke45`.
@@ -403,6 +405,50 @@ What holds for both, whoever writes the sequence:
 
 Don't set `instrument_label` in `SupplyDriver` or `MainSwitchSupply`: it would change what the
 Keithley's reports call the instrument.
+
+#### A supply with a switch for each output
+
+Subclass `SeparateSwitchSupply` and follow `RigolDP800` in `src/beamfind/instruments/rigol_dp800.py`.
+The class owns the eight tools, the order of everything they send, the approval's text, the timer and
+every turn-off. Your family translates. It never decides whether something may go out.
+
+`check_class` wants a `local_key` (the panel key that ends remote), `no_class_requests` with the
+reason, a `check_wire` of your own and `SupplyModelRow` entries, and refuses an override of the
+class's own methods. Leave `limits_model` alone. A row without `channels` is a model that Beamfind
+only recognises.
+
+Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last four in this table have a
+default, for a supply without shutoffs of its own or without anything that restarts an output.
+
+| Hooks | What they do |
+|---|---|
+| `rated` | The ratings, steps and shutoffs of an output on the identified model, as a `Rated`. No I/O |
+| `connected` | What's read once per connection, such as the options. A full status calls it again |
+| `read_output`, `send_off`, `send_on` | One switch each. `send_off` and `send_on` send the commands and ask nothing |
+| `read_setpoints`, `write_setpoint`, `read_measured` | The settings, and what an output gives |
+| `movers` | Each thing that could change an output by itself, such as tracking or a timer in the supply, and whether it's on, off or unknown |
+| `read_error`, `release_panel` | One error from the supply's list, and the command that gives the panel back |
+| `panel_stop`, `fixed_outputs` | How a person stops it, and what no turn-off reaches. No I/O |
+| `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. Clear one only by a command that leaves the output off |
+| `restarters` | Those of the `movers` that can turn an output on again after an OFF |
+
+What a family has to keep to:
+
+- **Unread is `None` or unknown.** For every reply of the wrong form, call `misread` with the command as
+  it was sent. The link may be a reply behind, so a turn-on then stops, and a stop calls every output unknown.
+- **`check_wire` is the last guard.** It sees every command. Refuse there what the model lacks, and
+  everything that can energize unless `energizing` is true. Always let an OFF pass.
+- **Every command names its output.** If one acts on whichever output is selected at the panel, as the
+  DP800's timer query does, select the output, ask, and see that it's still selected.
+- **A mover that you leave out is a way past the approval.** Look in the manual for tracking, coupled
+  switches, timers, delays, sequences and trigger inputs.
+
+**The checks.** Follow `tests/instruments/test_rigol_dp.py`. Build an `Adapter` from
+`tests/supply/conformance.py`, parametrize over `CHECKS` and await
+`run_conformance(ADAPTER, tmp_path=tmp_path, monkeypatch=monkeypatch, only=check)`. Every one of these
+tests is also judged by the supply check, `tests/supply_check.py`. It reads the wire, the simulated
+supply and the journal, never asks the driver, and holds them to the nine rules in its docstring. It's
+written for the DP800's commands, so a second family has to give it its own.
 
 ### Share what the output classes share
 
