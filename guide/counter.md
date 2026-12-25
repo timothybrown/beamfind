@@ -28,7 +28,7 @@ So Claude has to say the highest voltage that your source can give, DC plus AC p
 - **Over 5 V, up to 50 V:** only 1 MΩ with ×10. Beamfind chooses ×10 by itself.
 - **Over 50 V:** refused. Use a divider or a 10:1 probe.
 
-**Beamfind can't check that number,** and it doesn't ask you first, since only the counter's own input is at risk. 50 Ω is on only while a call runs. Afterwards both inputs have 1 MΩ. If the connection breaks before that, the result says so.
+**Beamfind can't check that number,** and it doesn't ask you first, since only the counter's own input is at risk. 50 Ω is on only while a call runs. Afterwards both inputs have 1 MΩ. If the connection breaks before that, every result and `bench_status` say that 50 Ω may still be on, until a `counter_measure` has set it back or Beamfind restarts. Then look at the light.
 
 ## Measure
 
@@ -40,14 +40,14 @@ For a logic clock on input A, ask for `counter_measure` with `{"max_v":3.3}`. It
 - **`slope`, `impedance`, `coupling`, `attenuator`, `lowpass`:** left out, they're rising edge, 1 MΩ, DC, by `max_v`, and off.
 - **How long it takes:** with `auto` 6 s or more, with a level about 3 s. Without any signal it takes 1 or 2 s more. No new reading begins after 60 s.
 
-**A total counts for one gate time,** and each starts anew. It can't be started and stopped by hand. With firmware 1.0 the gate is open 1.5 ms longer than set (add. p. 3), so a total over 10 ms is about 15 % too high for a frequency. Measure the frequency instead.
+**A total counts for one gate time,** and each starts anew. It can't be started and stopped by hand. The gate time is only good to about 2 % and 2 ms (p. 3-31), and with firmware 1.0 it's 1.5 ms longer still (add. p. 3). So a total over 10 ms can be 40 % off for a frequency. Measure the frequency instead.
 
 **To count for longer, such as pulses over a minute, use the panel** (pp. 3-16, 3-17). Press LOCAL, TOT A, SINGLE in the cycle group and RESET, then MANUAL to start and MANUAL again to stop. SINGLE matters: without it firmware 1.0 counts wrong (add. p. 4). **Read the total on the display.** `counter_read` gets it only if it's already waiting when you press MANUAL to stop. Below 50 Hz it may come back sooner, with a number and no unit: that's a count still going (p. 3-17). Adding up repeated totals of 1 s isn't a count, since the pulses between them are lost, more than a tenth of the time. We've read this in the manual, and nobody has tried it.
 
 **A frequency can be wrong and look right:**
 
 - **Noise or ringing at the trigger level** counts too. If the three readings differ by more than 0.1 %, the result says so. Ask for `trigger_levels` with the same settings: the level should lie in the middle of your signal.
-- **Too small or too large:** a signal needs 25 mV rms, and at ×1 no more than 5 V peak to peak, or 2.5 V above 100 MHz (p. 1-2).
+- **Too small or too large:** with `auto` a signal needs 50 mV rms and 30 Hz, with a level 25 mV, and ten times that at ×10 (pp. 1-2, 1-4). At ×1 it may have no more than 5 V peak to peak, or 2.5 V above 100 MHz (p. 1-2).
 - **Outside the range** of the settings, such as AC with 50 Ω below 200 kHz, the result says so.
 - **The counter confirms no setting.** Error 1.0 or 1.1 on its display means that it refused one. Then don't use the reading.
 - **Leave the panel and its knobs alone during the call.** Beamfind can't notice.

@@ -45,7 +45,8 @@ does the same as 1.1. Not yet settled on the bench.
 
 Totals: over a set gate time they start and stop by themselves (p. 3-16). On firmware 1.0
 they're wrong in any cycle but single (add. p. 4). Guess: by 7 counts. The gate is open for
-1.5 ms more than set on 1.0, and 0.2 ms on 1.1 (add. p. 3). Not yet settled on the bench.
+1.5 ms more than set on 1.0, and 0.2 ms on 1.1 (add. p. 3). The pretend gate has no other
+error, though the manual allows 2 % and 2 ms (p. 3-31). Not yet settled on the bench.
 
 No signal: no reading ever comes. Settled on the bench (2026-12-24) for one counter, for a
 frequency on firmware 1.0.

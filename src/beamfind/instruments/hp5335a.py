@@ -19,7 +19,8 @@ does what's right on both (add. pp. 3 to 7):
   is ignored. It may send its settings with one byte too many as well.
 - 1.0 leaves out the zero of ``0.001``.
 - 1.0 needs ``TR0`` before ``AU1``, or auto trigger only lights its key.
-- 1.0 ends at a gate of 1 s.
+- 1.0 ends at a gate of 1 s, and is open 1.5 ms longer than set. On both the time is only good
+  to about 2 % and 2 ms (p. 3-31), which matters for a total.
 - 1.0 counts wrong totals in its normal cycle. So each total has a start of its own, in single
   cycle.
 - 1.0 sends no total if nothing crosses the trigger level, and 1.1 sends 0.
@@ -142,8 +143,8 @@ OLD_TOTAL = (
 NO_SIGNAL = (
     "Probably nothing crosses the trigger level. Have the user look at the TRIGGER light of"
     " that input: flashing is right, on means that the level is too low, and off that it's"
-    " too high (p. 3-8). Check the cable and the source too. A signal under 25 mV rms, or"
-    " slower than about 1 Hz, gives no reading either"
+    " too high (p. 3-8). Check the cable and the source too. Auto trigger needs 50 mV rms and"
+    " 30 Hz, a level in volts 25 mV rms and about 1 Hz, and x10 ten times the voltage"
 )
 CHECK_IT = (
     "Have the user check that the counter is on, that its cable is in, and that its address"
@@ -157,9 +158,9 @@ OVERWRITTEN = (
     "What was set at the counter's panel is overwritten, and Beamfind couldn't tell what it"
     " was. The panel is locked but for the LOCAL key."
 )
-LONGER_GATE = (
-    "With firmware 1.0 the gate is open 1.5 ms longer than set, so don't work out a frequency"
-    " from a total. Measure the frequency."
+ROUGH_GATE = (
+    "The gate time is only good to about 2 % and 2 ms, and with firmware 1.0 it's 1.5 ms"
+    " longer still. So don't work out a frequency from a total. Measure the frequency."
 )
 UNSTEADY = (
     "The readings differ by more than 0.1 %. Either the signal changes, or the trigger also"
@@ -331,6 +332,11 @@ class HP5335A(MeterDriver):
 
     # The connection on which a reply in the 5335A's own form came last.
     _known_on: int | None = None
+    # The input that may still have 50 ohms, since a call couldn't set it back. Every status
+    # and reading says so until a call can.
+    _left_at_50: str | None = None
+    # Whether the last call broke off, so that the counter may still be doing its commands.
+    _busy = False
 
     @staticmethod
     def simulator(
@@ -348,7 +354,18 @@ class HP5335A(MeterDriver):
 
     def limit_notices(self) -> list[str]:
         """It has no limits, but bench_status shows these lines at all times."""
-        return [on_trust(self)]
+        return [on_trust(self), *self._warning()]
+
+    def _warning(self) -> list[str]:
+        if self._left_at_50 is None:
+            return []
+        line = (
+            f"Input {self._left_at_50} may still have 50 ohms, which takes 5 V and no more:"
+            " Beamfind couldn't set it back to 1 megohm. Before anything else is connected,"
+            " have the user press LOCAL, and the 50 ohm key if its light is on. The next"
+            f" {self.unit.name}_measure sets it back too, and ends this warning."
+        )
+        return [line]
 
     def connection_notes(self, identity: Identity) -> list[str]:
         return [on_trust(self)]
@@ -437,6 +454,9 @@ class HP5335A(MeterDriver):
                 f"{self.unit.name} gave no reading, and didn't answer when it was asked for"
                 f" its settings. No setting was sent. {CHECK_IT}."
             ) from silent
+        first, _, rest = reply.partition(b"\n")
+        if _parse(first) is not None:  # one that was done just then
+            reply = rest
         if len(reply) not in SETTINGS_BYTES:
             raise ToolError(
                 f"{self.unit.link} was asked for its settings and sent {len(reply)} bytes,"
@@ -507,33 +527,41 @@ class HP5335A(MeterDriver):
             )
         return readings, before
 
+    def _warn(self, ctx: SequenceContext) -> None:
+        for line in self._warning():
+            ctx.note(line)
+
+    def _let_it_finish(self) -> None:
+        """After a call that broke off, wait as long as its commands can take."""
+        if self._busy:
+            self.sleep(2.0)
+            self._busy = False
+
     def _put_back(self, ctx: SequenceContext, args: MeasureArgs) -> None:
         """1 megohm on both inputs, and a counter that goes on measuring."""
         if not ctx.wrote:  # nothing reached it, so nothing changed
             return
-        back = ["AZ0", "BZ0"]
+        back = ["AZ0", "BZ0"]  # first, in case it refuses another
         if args.function in _FOR_ONE_CALL:
-            back = ["FN1", "WA0", "CY1", *back]
-        sent = False
+            back += ["FN1", "WA0", "CY1"]
+        if args.impedance == "50ohm":
+            self._left_at_50 = args.input
+        self._busy = True
         try:
             with ctx.cleanup():
                 ctx.send_codes([f"code.{code.lower()}" for code in back])
-                sent = True
+                self._left_at_50 = None
                 self.sleep(COMMAND_S * len(back))  # the next call may listen at once
+                self._busy = False
         except TransportError:  # the worker reports the fault
             pass
-        if not sent and args.impedance == "50ohm":
-            ctx.note(
-                f"Input {args.input} may still have 50 ohms, which takes 5 V and no more:"
-                " Beamfind couldn't set it back to 1 megohm. Before anything else is"
-                " connected, have the user press LOCAL, and the 50 ohm key if its light is"
-                " on."
-            )
+        self._warn(ctx)
         ctx.note(OVERWRITTEN)
 
     def _measure(
         self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
     ) -> CounterMeasureResult:
+        self._let_it_finish()
         self._check_it_is_one(ctx)
         try:
             self._send(ctx, self._settings(args))
@@ -572,7 +600,7 @@ class HP5335A(MeterDriver):
         values = [r.value for r in taken.readings if r.value is not None]
         if args.function == "trigger_levels" or not values:
             return []
-        notes = [LONGER_GATE] if args.function == "total" else []
+        notes = [ROUGH_GATE] if args.function == "total" else []
         spread = max(values) - min(values)
         if spread > max(values) / 1000 and (args.function != "total" or spread > 2):
             notes.append(UNSTEADY)
@@ -611,8 +639,8 @@ class HP5335A(MeterDriver):
         This overwrites what the user set at the panel, and can't notice what that was.
         Nobody should touch the panel or its knobs during the call. The panel is then locked
         but for LOCAL.
-        A signal needs 25 mV rms, and at x1 no more than 5 V peak to peak, or 2.5 V above
-        100 MHz. A goes to 200 MHz for a frequency and to 100 MHz otherwise, and B to 100 MHz.
+        A signal needs 50 mV rms and 30 Hz with auto trigger, 25 mV with a level, and ten times
+        that at x10. At x1 it may have 5 V peak to peak at most, or 2.5 V above 100 MHz. A goes to 200 MHz for a frequency and to 100 MHz otherwise, and B to 100 MHz.
         Work out a ratio yourself, from two frequencies. For a doubtful frequency measure
         trigger_levels with the same arguments: the level should lie in the middle of the
         signal. A total counts for one gate time, and can't be started and stopped by hand.
@@ -669,9 +697,12 @@ class HP5335A(MeterDriver):
         panel shows.
         lock says whether other programs on the network were kept off the counter during the
         last call. Between calls they can use it. It's unknown until the first reading."""
-        return await self._passive(
-            call, "status", lambda ctx: adapter_status(self, ctx, NO_UNIT)
-        )
+
+        def ask(ctx: SequenceContext) -> StatusResult:
+            self._warn(ctx)
+            return adapter_status(self, ctx, NO_UNIT)
+
+        return await self._passive(call, "status", ask)
 
     @tool(name="read", title="Take a counter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: CounterReadArgs) -> CounterReadResult:
@@ -689,6 +720,8 @@ class HP5335A(MeterDriver):
     def _read(
         self, ctx: SequenceContext, args: CounterReadArgs, wall: Callable[[], float]
     ) -> CounterReadResult:
+        self._warn(ctx)
+        self._let_it_finish()
         taken = take_readings(self, ctx, ReadArgs(mode="burst", count=args.count), wall)
         taken.notes.append(WHAT_IT_SHOWS)
         if any(reading.unit is None for reading in taken.readings):

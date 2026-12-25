@@ -41,7 +41,7 @@ After each step ask: "Does the display show an error? Does it still count?"
 7. Have the person choose an offset, MEAN and a slow gate at the panel. `counter_measure(max_v=1)`. **Expect:** 1 MHz again.
 8. Generator offset to +0.5 V. `counter_measure(max_v=1, function="trigger_levels")`. **Expect:** about +0.5 V for A. Then the same with `trigger=0.3`. **Expect:** about +0.3 V. This shows that the inputs obey.
 9. `counter_measure(max_v=1, function="period")`. **Expect:** 1 µs.
-10. `counter_measure(max_v=1, function="total", gate_s=1)`. **Expect:** three totals of about 1,000,000, and at most 1,500 more. Then with `gate_s=0.01`. **Write down** all of them.
+10. `counter_measure(max_v=1, function="total", gate_s=1)`. **Expect:** three totals within 2.5 % of 1,000,000 (p. 3-31). Then with `gate_s=0.01`. **Write down** all of them.
 
 ## Part 3: the inputs
 

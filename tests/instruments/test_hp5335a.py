@@ -9,6 +9,7 @@ import pytest
 from beamfind import daemon
 from beamfind.instruments.hp5335a import _own_reading, _parse
 from beamfind.sim.hp5335a import Signal, sim_adapter
+from beamfind.sim.vxi11 import SimAnswerer
 from tests.conftest import FakeClock
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
@@ -140,13 +141,15 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         if "FN" not in sent:
             assert result.is_error and sent in text(result) and not written
             return
-        ends = "FN1WA0CY1AZ0BZ0" if "WA1" in sent else "AZ0BZ0"
+        ends = "AZ0BZ0FN1WA0CY1" if "WA1" in sent else "AZ0BZ0"
         expected = [
             part if part.startswith("AT") else part.format(FIXED).replace(" ", "")
             for part in sent.split("|")
         ]
         assert written == [*expected, ends]
         assert values(result) and not b.counter.error and not b.counter.hung
+        given = result.structured_content["trigger"]
+        assert given == asked.get("trigger", "auto")
 
 
 @pytest.mark.parametrize("fails", [None, "no signal", "refused", "link lost"])
@@ -182,6 +185,19 @@ async def test_50_ohms_is_only_for_up_to_5_v_and_only_during_the_call(tmp_path, 
         assert still is (fails == "link lost")
         assert ("may still have 50 ohms" in text(result)) is still
         assert not b.counter.damaged
+        # Until a call has set it back, everything says so.
+        b.counter.refuses, b.counter.hear = (
+            set(),
+            type(b.counter).hear.__get__(b.counter),
+        )
+        b.counter.connect("A", Signal(1000, -1, 3))
+        for name in ("counter_status", "counter_read", "bench_status"):
+            after = await b.call(name)
+            assert not after.is_error, text(after)
+            said = f"{text(after)} {after.structured_content}"
+            assert ("may still have 50 ohms" in said) is still, name
+        assert "may still" not in text(await b.measure())
+        assert "may still" not in text(await b.call("counter_status"))
 
 
 @firmwares
@@ -223,9 +239,12 @@ async def test_silence_gives_no_number_and_the_next_call_works(tmp_path, firmwar
         assert silent.is_error and "TRIGGER light" in text(silent)
         assert b.counter.written == []
         # Nothing but the question for its settings goes to what doesn't answer as one.
-        hear, b.counter.hear = b.counter.hear, lambda data, end: 0
-        assert "No setting was sent" in text(await b.measure())
-        b.counter.hear = hear
+        for answer in (b"", b"+1.234567E+0\r\n"):
+            other = SimAnswerer({b"PQ\n": answer})
+            b.server.devices[LINK] = other
+            assert "No setting was sent" in text(await b.measure())
+            assert other.heard == [b"PQ\n"]
+        b.server.devices[LINK] = b.counter
         silent = await b.measure()
         assert silent.is_error and "TRIGGER light" in text(silent)
         assert b.counter.written[0] == b"PQ\n"
@@ -236,6 +255,12 @@ async def test_silence_gives_no_number_and_the_next_call_works(tmp_path, firmwar
             assert values(total) == [(0, "counts")]
         b.counter.connect("A", Signal(1000, -1, 3.3))
         assert values(await b.measure(count=1)) == [(1000, "Hz")]
+        # A new connection may lead to something else.
+        b.server.devices[LINK] = other = SimAnswerer({})
+        b.server.hang_up()
+        for _ in range(2):
+            assert (await b.measure()).is_error
+        assert set(other.heard) == {b"PQ\n"}
 
 
 async def test_what_may_be_wrong_with_a_number_is_said(tmp_path):
@@ -254,3 +279,14 @@ async def test_what_may_be_wrong_with_a_number_is_said(tmp_path):
             said = text(await b.measure(**asked))
             assert ("a reading lies outside" in said) is (word is not None), (hz, asked)
             assert word is None or word in said
+            assert "confirms no setting" in said and "differ by more" not in said
+
+        began = b.clock.monotonic()
+
+        class Drifting(Signal):
+            hz = property(
+                lambda self: 1000 * (b.clock.monotonic() - began + 1), lambda *_: None
+            )
+
+        b.counter.connect("A", Drifting(0, -3, 3))
+        assert "differ by more than 0.1 %" in text(await b.measure())
