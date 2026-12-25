@@ -89,6 +89,7 @@ from beamfind.transports.base import (
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.open import (
     Link,
+    Serial,
     declares_links,
     kind_of,
     kinds_of,
@@ -913,8 +914,13 @@ class Driver:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        if vars(cls).get("reached_by") and "transport_kind" not in vars(cls):
-            cls.transport_kind = cls.reached_by[0].kind
+        links = vars(cls).get("reached_by")
+        if isinstance(links, tuple) and links and isinstance(links[0], Link):
+            # As a driver derived from this one may read them.
+            if "transport_kind" not in vars(cls):
+                cls.transport_kind = links[0].kind
+            if "sim_transport" not in vars(cls):
+                cls.sim_transport = getattr(links[0], "transport", None)
         simulator = vars(cls).get("simulator")
         if simulator is not None and not isinstance(simulator, staticmethod):
             if isinstance(simulator, classmethod) or not callable(simulator):
@@ -1918,6 +1924,14 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         )
     if cls.line_framing is None:
         problems.append("set line_framing")
+    elif (
+        not cls.line_framing.prompts
+        and declares_links(cls)
+        and Serial() in links_of(cls)
+    ):
+        problems.append(
+            "name Serial(LineTransport): plain Serial() needs a prompt after each line"
+        )
     elif cls.allow_usb_port and cls.line_framing.clear_byte is not None:
         problems.append(
             "set clear_byte=None so only *IDN? is sent before identification"

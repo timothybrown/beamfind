@@ -668,7 +668,9 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 - **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
   `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
-  shortens the wait. A set that answers with `count` or `quiet` isn't supported yet.
+  shortens the wait, also behind stray bytes. A set that answers with `count` or `quiet` isn't supported yet.
+  **The link can't tell a stray byte from a one-byte answer.** So never take an output for off on one such answer:
+  ask twice, and something else besides.
 - **A driver that overrides `open_transport` still works** as it did, with `transport_kind` and `sim_transport`.
 
 ### Find a serial instrument
@@ -691,8 +693,7 @@ too, so check the line ending, prompts and longest line.
 
 **A cable with no USB serial number** can be found by the USB port it's plugged in to. Set
 `allow_usb_port = True`, and the bench file then takes `usb_port`, such as `1-2`, in place of
-`usb_serial`. Exactly one of the two is allowed. Pass it to `discovery.find_serial` as `usb_port=`.
-It looks at that port alone, and needs the configured USB IDs and exactly one serial node there.
+`usb_serial`. Exactly one of the two is allowed. The link looks at that port alone, and needs the configured USB IDs and exactly one serial node there.
 Anything else counts as not plugged in. The port says nothing about what is behind it, so set
 `clear_byte=None` in `line_framing` and send only `*IDN?` until the identity matches. If the
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
@@ -701,7 +702,7 @@ with those USB IDs.
 
 ### Reach an instrument behind a network adapter
 
-`transport_kind = "vxi11"` is for an old instrument that has no `*IDN?`, behind an adapter that speaks
+`reached_by = (Vxi11(behind_adapter=True),)` is for an old instrument that has no `*IDN?`, behind an adapter that speaks
 VXI-11. `src/beamfind/instruments/hp3456a.py` is the example, and `src/beamfind/transports/vxi11.py` says what
 the transport sends and what it never does.
 

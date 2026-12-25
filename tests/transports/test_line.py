@@ -1,13 +1,17 @@
 """The plain serial link, on a simulated port with scripted bytes at its far end."""
 
+from dataclasses import replace
+
 import pytest
 
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
+    DeadlineExceeded,
     ReplyContract,
     ReplyKind,
+    Transport,
     TransportError,
 )
 from beamfind.transports.line import LineTransport
@@ -26,10 +30,10 @@ FRAMING = LineFraming(
 )
 
 
-def opened(answers, flow="none"):
+def opened(answers, flow="none", framing=FRAMING):
     clock = FakeClock(start=0)
     script = Script(clock, answers)
-    settings = LineSettings(9600, 8, "none", 1, flow, FRAMING)
+    settings = LineSettings(9600, 8, "none", 1, flow, framing)
     port = SimSerialPort(script, settings, clock=clock.monotonic, sleep=clock.sleep)
     link = LineTransport(
         lambda: port, settings, clock=clock.monotonic, sleep=clock.sleep
@@ -106,6 +110,35 @@ def test_each_message_waits_for_the_one_before_and_a_stop_less():
     assert port.writes == [b"SET1", b"Q?", b"Q?", b"SET2", b"OUT0", b"Q?"]
 
 
+def test_nothing_goes_out_while_strays_keep_coming_but_a_stop():
+    link, port, script, clock = opened({})
+    for n in range(100):
+        script.arrive(b"x", 0.6 + n * 0.05)
+    with pytest.raises(DeadlineExceeded):
+        link.send("Q?", clock.now + 1)
+    with pytest.raises(AmbiguousIO):  # at the end of its time, still not quiet
+        link.poison("a lost reply")
+        link.clear(clock.now + 9)
+    assert link.poisoned and port.writes == []
+    link.poisoned = False
+    clock.sleep(0.07)  # so that one waits in the port
+    link.hurry()
+    began = clock.now
+    link.send("OUT0", clock.now + 9)
+    assert port.writes == [b"OUT0"] and clock.now - began <= 0.1
+    with pytest.raises(DeadlineExceeded):  # what comes after it waits again
+        link.send("Q?", clock.now + 1)
+
+
+def test_a_link_is_blocked_also_without_a_poison_of_its_own():
+    class Bare(Transport):
+        poisoned = False
+
+    link = Bare()
+    link.poison("the worker lost track")
+    assert link.poisoned
+
+
 def test_what_comes_unasked_is_no_part_of_a_reply():
     link, port, script, clock = opened({b"Q?": b"7"})
     script.arrive(b"\x00", 0.3)
@@ -130,7 +163,9 @@ def test_what_comes_unasked_is_no_part_of_a_reply():
 
 
 def test_the_pretend_port_takes_xon_for_itself_only_with_flow_control():
-    link, _, _, clock = opened({b"Q?": b"\x11"}, flow="xonxoff")
+    ended = replace(FRAMING, line_ending=b"\n")  # which goes out too, if there's one
+    link, port, _, clock = opened({b"Q?\n": b"\x11"}, flow="xonxoff", framing=ended)
     link.send("Q?", clock.now + 9)
     with pytest.raises(AmbiguousIO):
         link.receive(contract(COUNT, 1), clock.now + 9)
+    assert port.writes == [b"Q?\n"]

@@ -13,7 +13,7 @@ transport from any of three:
 
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from beamfind.config import (
@@ -99,9 +99,11 @@ class Serial:
             unit.usb_vid, unit.usb_pid, unit.usb_serial, usb_port=unit.usb_port
         )
         if node is None:
+            which = f"with serial {unit.usb_serial!r} is plugged in"
+            if unit.usb_port is not None:
+                which = f"is plugged in at USB port {unit.usb_port}"
             raise TransportError(
-                f"no {self.called} {unit.usb_vid}:{unit.usb_pid} with serial"
-                f" {unit.usb_serial!r} is plugged in"
+                f"no {self.called} {unit.usb_vid}:{unit.usb_pid} {which}"
             )
         return self._at(node, cls.line_settings_for(unit), None)
 
@@ -164,39 +166,55 @@ class Vxi11:
 
 
 Link = Usbtmc | Serial | Vxi11
-# What a driver says it with in the older way.
-_OLDER = frozenset(
-    {"transport_kind", "sim_transport", "open_transport", "transport_to"}
-)
 
 
 def declares_links(cls: type[Driver]) -> bool:
-    """Whether ``reached_by`` holds for ``cls``: not if it, or a class nearer to it than the
-    one with ``reached_by``, says how it's reached in the older way."""
+    """Whether ``reached_by`` holds for ``cls``, its own or an inherited one. It doesn't if
+    a class nearer to it names another kind of link in the older way (``transport_kind``),
+    or puts the base's own openers back, which once undid a family's. An
+    ``open_transport`` of its own may still call the inherited one."""
+    from beamfind.instruments.base import Driver  # it imports this module
+
+    if not cls.reached_by:
+        return False
+    names = ("open_transport", "transport_to")
+    plain = {vars(Driver)[name].__func__ for name in names}
     for klass in cls.__mro__:
         own = vars(klass)
-        if own.get("reached_by"):
+        if "reached_by" in own:
             return True
-        if own.keys() & _OLDER:
+        openers = {getattr(own.get(name), "__func__", None) for name in names}
+        if openers & plain or own.get("transport_kind") not in (
+            None,
+            cls.reached_by[0].kind,
+        ):
             return False
     return False
 
 
 def links_of(cls: type[Driver], *, simulated: bool = False) -> tuple[Link, ...]:
     """The links that lead to ``cls``' instrument, the first the usual one. For a driver of
-    the older way they're made from what it says. Its ``sim_transport`` is for the simulator
-    alone, since a real instrument is opened by its own ``open_transport``."""
+    the older way they're made from what it says. A ``sim_transport`` nearer to it than the
+    links takes the first one's place, for the simulator alone: a real instrument is opened
+    by ``open_transport``."""
+    own = getattr(cls, "sim_transport", None) if simulated else None
     if declares_links(cls):
-        assert cls.reached_by is not None
-        return cls.reached_by
+        first, *others = cls.reached_by or ()
+        return (first if own is None else replace(first, transport=own), *others)
     if cls.transport_kind == "vxi11":
         return (Vxi11(behind_adapter=True),)
-    own = getattr(cls, "sim_transport", None) if simulated else None
     if cls.transport_kind == "serial":
         if not simulated:
             raise NotImplementedError(f"the {cls.model} driver opens its own transport")
         return (Serial() if own is None else Serial(own),)
     return (Usbtmc() if own is None else Usbtmc(own),)
+
+
+def usb_link(cls: type[Driver]) -> Link | None:
+    """The link to ``cls``' instrument by USB, if there is one."""
+    if "usbtmc" not in kinds_of(cls):
+        return None
+    return next(link for link in links_of(cls) if link.kind == "usbtmc")
 
 
 def kinds_of(cls: type[Driver]) -> tuple[Kind, ...]:

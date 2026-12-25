@@ -81,6 +81,7 @@ class LineTransport(Transport):
         self._last_byte = self._next_send = 0.0
         self._command = ""  # the last message, named in errors
         self._why = ""  # why it is poisoned
+        self._hurried = False  # the next message is a stop
         self._aside: deque[bytes] = deque(maxlen=UNSOLICITED_KEPT)
 
     def open(self) -> None:
@@ -103,10 +104,12 @@ class LineTransport(Transport):
         raise TransportError("a serial line has no status byte")
 
     def hurry(self) -> None:
-        """The next message is a stop: it waits only ``after_reply_s`` behind the last
-        byte either way. What's sent after it waits as long as ever."""
+        """The next message is a stop, which gets no reply. It waits only ``after_reply_s``
+        behind the last byte either way, and not for silence after a stray one, which
+        could spoil nothing. What's sent after it waits as long as ever."""
         soon = self._last_byte + self._framing.after_reply_s
         self._next_send = min(self._next_send, soon)
+        self._hurried = True
 
     def send(self, command: str, deadline: float) -> None:
         port = self._usable()
@@ -116,10 +119,11 @@ class LineTransport(Transport):
         if (gap := self._next_send - self._clock()) > 0:
             self._sleep(gap)
         self._command = command
-        if not self._take_strays(port, deadline, _BEFORE_SEND):
-            raise DeadlineExceeded("deadline passed before sending the command")
         self.poison(f"sending {command!r} broke off")
-        when = _BEFORE_SEND
+        when, hurried, self._hurried = _BEFORE_SEND, self._hurried, False
+        if not self._take_strays(port, deadline, when, wait=not hurried):
+            self.poisoned = False  # nothing was sent, and the next send goes on waiting
+            raise DeadlineExceeded("deadline passed before sending the command")
         try:
             port.write_timeout = max(0.0, deadline - self._clock())
             when = ""
@@ -193,10 +197,17 @@ class LineTransport(Transport):
         return data
 
     def _take_strays(
-        self, port: SerialPort, deadline: float, when: str = "", *, quiet: bool = False
+        self,
+        port: SerialPort,
+        deadline: float,
+        when: str = "",
+        *,
+        quiet: bool = False,
+        wait: bool = True,
     ) -> bool:
         """Set aside what waits in the port. If there was anything, or with ``quiet``, wait
-        for silence too. False if the deadline comes first."""
+        for silence too, but without ``wait`` for nothing. False if the deadline comes
+        first."""
         strays = bytearray()
         while self._clock() < deadline:
             until = self._clock() + (self._framing.quiet_s if quiet else 0)
@@ -205,7 +216,7 @@ class LineTransport(Transport):
                 self._keep(strays)
                 return True
             strays += data
-            quiet = True
+            quiet = wait
         self._keep(strays)
         return False
 

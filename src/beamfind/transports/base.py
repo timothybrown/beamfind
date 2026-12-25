@@ -194,5 +194,6 @@ class Transport(Protocol):
     def poison(self, reason: str) -> None:
         """Refuse all I/O, giving ``reason``, until cleared or reopened: what the
         driver read leaves the instrument's state unknown (``SequenceContext.poison``).
-        Nothing is sent."""
-        ...
+        Nothing is sent. This one is enough for the worker, which asks ``poisoned``
+        before each message. A transport's own keeps the reason for its errors too."""
+        self.poisoned = True
