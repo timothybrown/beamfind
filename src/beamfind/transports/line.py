@@ -112,6 +112,10 @@ class LineTransport(Transport):
         spoil its reply."""
         self._hurried = "question" if asks else "stop"
 
+    def pause_s(self) -> float:
+        """What's left of the pause before the next message (``Transport``)."""
+        return max(0.0, self._next_send - self._clock())
+
     def send(self, command: str, deadline: float) -> None:
         hurried, self._hurried = self._hurried, None
         port = self._usable()
