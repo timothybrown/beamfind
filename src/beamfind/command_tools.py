@@ -12,7 +12,7 @@ rendered (``catalog.scpi.render``), never the text as typed.
   the manual, by header, group and page), matched on those and on the catalog's own
   description of each command, and joined with the catalog by header for that
   description and each form's status (``classify``). A command that the catalog only
-  lists as refused shows its reason and nothing else.
+  lists as refused is found by its reason too, after all others, and shows that reason.
   A status is: executable, with the tool that
   sends it; internal (only the server sends it; the reason names the tool to use);
   refused (never sent, and why); or unverified (a query the bench hasn't verified,
@@ -694,9 +694,15 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     worker = app.workers[unit]
     profile = worker.state.profile
     manual = worker.unconfirmed
+    found = search_index(index, args.query, args.limit, descriptions)
+    # Where that leaves room, the listed commands with a word in their reason
+    listed = [e for e in catalog.entries if e.refused and not e.description]
+    reasons = {entry.header: entry.refused for entry in listed}
+    more = search_index(index, args.query, len(index), reasons)
+    more = [each for each in more if each.header in reasons and each not in found]
     hits = [
-        _hit(catalog, by_header.get(found.header), found, unit, profile, manual)
-        for found in search_index(index, args.query, args.limit, descriptions)
+        _hit(catalog, by_header.get(each.header), each, unit, profile, manual)
+        for each in found + more[: args.limit - len(found)]
     ]
     # The catalog's notes, once, with any hit that has forms from it (Task 13b).
     shown = catalog.notes if any(hit.forms for hit in hits) else None

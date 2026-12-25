@@ -1045,8 +1045,9 @@ A list stands among the entries, next to those it belongs with:
   number takes two, and a digit in a word takes a placeholder, such as `RS<n>` for `RS232`.
 - **The catalog doesn't load** if a listed header isn't in the index, has an entry or is listed twice, or if
   its pattern also matches the wire of a command that can be sent.
-- **`command_search` finds a listed command** by its header and its group. If people would look for it by
-  another word, such as "generator" for `:SOURce`, give the command an entry.
+- **`command_search` finds a listed command** by its header, its group and, after all other hits, by the words of
+  the reason. If people would look for it by another word, such as "generator" for `:SOURce`, put that word in the reason
+  or give the command an entry.
 - **Test each list by its refusals:** type one spelling of every command, as
   `tests/catalog/test_rigol_dp800_catalog.py` does.
 

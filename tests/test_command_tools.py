@@ -546,11 +546,12 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
 
 
 async def test_command_search_shows_a_listed_command_with_its_reason(fake_app):
-    """One that the catalog only lists as refused."""
+    """Its reason is searched too, but after everything else."""
     found = await call(
-        fake_app, "command_search", {"instrument": "fake", "query": "lxi"}
+        fake_app, "command_search", {"instrument": "fake", "query": "network boost"}
     )
-    [reset] = found.structured_content["hits"]
+    first, reset = found.structured_content["hits"]
+    assert first["header"] == "[SOURce:]BOOSt"
     assert reset == {
         "header": "LXI:RESet",
         "page": "9-8",
