@@ -2009,6 +2009,12 @@ def equipment_class[T: type](cls: T) -> T:
     return cls
 
 
+def equipment_type(cls: type[Driver]) -> type[Driver]:
+    """The nearest equipment class that ``cls`` is a family of. Where a class has types
+    of its own, a type may change what the class does, and a family keeps the type's."""
+    return next(c for c in cls.__mro__ if c in _EQUIPMENT_CLASSES)
+
+
 def _check_layers(cls: type[Driver]) -> None:
     """Each layer's own rules: the ``check_class`` each class in the driver's
     ancestry defines itself, so whatever a subclass defines, every layer's run.
@@ -2368,8 +2374,8 @@ _LIMITS_HOOKS = ("resolve", "check_policy")
 
 
 def inherits(cls: type, owner: type, name: str) -> bool:
-    """Whether ``cls`` has ``owner``'s own ``name``, not one of its own."""
-    return inspect.getattr_static(cls, name) is vars(owner)[name]
+    """Whether ``cls`` has ``owner``'s ``name``, not one of its own."""
+    return inspect.getattr_static(cls, name) is inspect.getattr_static(owner, name)
 
 
 def own_methods(owner: type) -> list[str]:

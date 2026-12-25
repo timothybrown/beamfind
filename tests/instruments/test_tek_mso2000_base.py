@@ -17,6 +17,7 @@ import pytest
 import test_server as srv
 from conftest import FakeClock
 from scope.conformance import READER, SERIAL, scope_rig, scope_unit
+from scope.made_up import Plain
 from scope_oracle import ScopeObserved, ScopeOracle, ScopeSequence
 
 from beamfind import app as app_module
@@ -31,7 +32,7 @@ from beamfind.instruments.tek_mso2000 import (
     TekMSO2000Family,
 )
 from beamfind.scope.types import ChannelChange
-from beamfind.server import INSTRUCTIONS_PARAGRAPH_LIMIT, instructions_for
+from beamfind.server import instructions_for
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.sim.usb import NO_KERNEL_LOG
@@ -933,27 +934,20 @@ async def test_no_clear_abort_or_stb_ever_sent(scope_app):
 # --- The instructions paragraph -------------------------------------------------------
 
 
-HARD_CODED_UNIT = re.compile(r"\b(?:supply|scope|meter|generator)_[a-z]")
-
-
 def test_the_instructions_paragraph():
+    """Every scope family has the same one, so it counts once."""
     paragraph = FAMILY.instructions_paragraph
-    assert 0 < len(paragraph.strip()) <= INSTRUCTIONS_PARAGRAPH_LIMIT
-    assert paragraph.startswith("Tek MSO/DPO2000 scopes:")
-    flat = " ".join(paragraph.split())
-    for words in (
-        "<instrument>_capture",  # the capture flow
-        "<instrument>_arm",  # arm, then the stimulus, then fetch
-        "<instrument>_fetch",
-        'record="on_screen"',  # the record on screen
-        "<instrument>_screenshot",
-        "never",  # never a clear
-        "clear",
-        "power-cycle",
-    ):
-        assert words in flat, words
-    assert not HARD_CODED_UNIT.search(paragraph)
-    assert paragraph in instructions_for([FAMILY])
+    assert paragraph == (
+        "Scopes:\n"
+        "- <instrument>_capture takes a new record, or reads the one on screen with"
+        ' record="on_screen". Read either with capture_info and capture_window.\n'
+        "- For a transient Beamfind causes, use <instrument>_arm, then the stimulus,"
+        " then <instrument>_fetch, if the scope has them.\n"
+        "- Beamfind never clears a scope. If one stops answering, do what the refusal"
+        " says.\n"
+    )
+    assert "instructions_paragraph" not in vars(FAMILY)
+    assert instructions_for([FAMILY, Plain]).count(paragraph) == 1
 
 
 async def test_filter_above_model_bandwidth_is_unread_even_if_repeated(tmp_path):

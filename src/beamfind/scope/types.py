@@ -532,6 +532,35 @@ class RawWaveform:
 
 
 @dataclass(frozen=True)
+class SampleMeaning:
+    """What a transferred channel's samples are, beside their scaling. Nothing here has
+    a default, since a wrong guess gives wrong data without an error.
+
+    - ``clipped``: two codes (low, high), as ``RawWaveform`` holds them. A sample at or
+      below the low one, or at or above the high one, is clipped.
+    - ``unit``: what the scaled values are in, such as ``"V"``.
+    - ``inverted``: whether the scope inverted the channel. None: not read."""
+
+    clipped: tuple[int, int]
+    unit: str
+    inverted: bool | None
+
+    def __post_init__(self) -> None:
+        low, high = self.clipped
+        if not (_whole(low) and _whole(high) and low < high):
+            raise ValueError(
+                f"SampleMeaning.clipped is (low, high), not {self.clipped}"
+            )
+        if not _word(self.unit):
+            raise ValueError(f"SampleMeaning.unit is a unit, not {self.unit!r}")
+        if self.inverted is not None and type(self.inverted) is not bool:
+            raise ValueError(
+                "SampleMeaning.inverted is True, False or None (not read), not"
+                f" {self.inverted!r}"
+            )
+
+
+@dataclass(frozen=True)
 class RawDigital:
     """The digital record as transferred: the lines asked for, each read as on
     just before the transfer, the family's preamble, field by field as text, the
