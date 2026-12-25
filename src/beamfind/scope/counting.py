@@ -81,6 +81,7 @@ from beamfind.scope.configure import (
     ConfigureOut,
     Setting,
     apply_changes,
+    check_request,
 )
 from beamfind.scope.driver import (
     SETUP_SEQUENCE_S,
@@ -680,7 +681,11 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
             return self._cancel(ctx, args, arm)
 
         return await self._configure(
-            call, args, change, arm_permit="cancel" if cancel else None
+            call,
+            lambda row: check_request(self, args, row),
+            change,
+            empty=args.empty(),
+            arm_permit="cancel" if cancel else None,
         )
 
     def _lease_setup(self, call: CallContext, notices: list[str]) -> str | None:
@@ -773,10 +778,6 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
         can't be read."""
         self.stopped_single_wall = wall
         self._kept_count = 0
-
-    def run_confirmed(self) -> None:
-        if self.stopped_single_wall is not None:
-            self.count_restarted()
 
     def stop_and_check(
         self, ctx: SequenceContext, *, count: int | None = None
@@ -1398,6 +1399,7 @@ _COUNTING_LAYER = (
     "_put_back",
     "_start_watch",
     "setups",
+    "configure",
     "capture",
     "arm",
     "fetch",

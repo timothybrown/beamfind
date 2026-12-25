@@ -4,10 +4,20 @@ import json
 from dataclasses import replace
 from itertools import product
 
-from beamfind.instruments.base import IdentitySequence
+from pydantic import Field
+
+from beamfind.effects import Effect
+from beamfind.instruments.base import (
+    CallContext,
+    IdentitySequence,
+    ToolError,
+    ToolInput,
+    tool,
+)
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.scope.configure import ConfigureOut, Setting
 from beamfind.scope.driver import ScopeDriver
-from beamfind.scope.types import SampleMeaning
+from beamfind.scope.types import ChannelChange, SampleMeaning
 
 # What a family of the base alone doesn't write, the counter first, and two hooks that
 # call super().
@@ -28,6 +38,36 @@ LEFT_OUT = {
     "check_wire",
     "check_limits",
 }
+
+
+class Switches(ToolInput):
+    channels: dict[str, bool] = Field(default_factory=dict)
+    run: bool | None = None
+
+
+@tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
+async def configure(self, call: CallContext, args: Switches) -> ConfigureOut:
+    """Turn channels on or off, run or stop."""
+
+    def check(row):
+        for ch in args.channels:
+            if row is not None and row.source_number(ch) is None:
+                raise ToolError(f"{row.idn_model} has no {ch}", unit=self.unit.name)
+
+    def change(ctx):
+        out = ConfigureOut()
+        out._generation = ctx.unit.generation
+        for ch, on in args.channels.items():
+            read = self.channel_set(ctx, ch, ChannelChange(enabled=on))
+            out.channels[ch] = {"enabled": Setting(requested=on, accepted=read.enabled)}
+        if args.run is not None:
+            (self.run if args.run else self.stop)(ctx)
+            out.run = Setting(requested=args.run, accepted=self.running(ctx))
+        return out
+
+    return await self._configure(call, check, change, empty=args == Switches())
+
+
 Plain = type(
     "Plain",
     (ScopeDriver,),
@@ -36,7 +76,7 @@ Plain = type(
         for name, value in vars(TekMSO2000Family).items()
         if not name.startswith(("__", "_abc")) and name not in LEFT_OUT
     }
-    | {"__module__": __name__, "model": "plain_scope"},
+    | {"__module__": __name__, "model": "plain_scope", "configure": configure},
 )
 
 

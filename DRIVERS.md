@@ -225,14 +225,16 @@ loaded driver, private ones too.
 
 ### Scope families
 
-Every scope is a `ScopeDriver` (`src/beamfind/scope/driver.py`): the status, settings and screenshot tools,
-the lease's rules, and how a recording's channels are kept. Pick what to subclass:
+Every scope is a `ScopeDriver` (`src/beamfind/scope/driver.py`): the status and screenshot tools, the frame of a
+change of settings, the lease's rules, and how a recording's channels are kept. Pick what to subclass:
 
 - **`CountingScope`** (`src/beamfind/scope/counting.py`) if the scope has an acquisition counter that a new
   recording restarts. Its capture code (`src/beamfind/scope/capture.py`) reads the counter on every poll,
   since that's its proof that a recording is new. It has the capture, arm, fetch and setup tools, so the
-  family needs their hooks too.
-- **`ScopeDriver`** itself if it has none. The family then has no capture. **Never make up a count:** one
+  family needs their hooks too. Its configure tool (`src/beamfind/scope/configure.py`) offers what the
+  Tektronix takes, its record lengths and holdoff included.
+- **`ScopeDriver`** itself if it has none. The family then has no capture, and declares a configure tool with
+  arguments of its own, which runs through `_configure`. **Never make up a count:** one
   that isn't the scope's own satisfies every check, and an old recording passes as a new one.
 
 **A type with recordings needs `sample_meaning`:** the codes at which a sample is clipped, the values' unit,

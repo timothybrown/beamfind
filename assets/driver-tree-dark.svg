@@ -42,11 +42,11 @@
 <rect x="490" y="188.0" width="204" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
 <text x="504" y="212.0" font-size="16" fill="#F2F5EF" font-weight="600">Counts its records</text>
 <text x="504" y="231.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CountingScope</text>
-<text x="504" y="250.0" font-size="13" fill="#B6CDB9">captures, saved setups</text>
+<text x="504" y="250.0" font-size="13" fill="#B6CDB9">settings, captures, setups</text>
 <rect x="238" y="188.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
 <text x="252" y="212.0" font-size="16" fill="#F2F5EF" font-weight="600">Oscilloscope</text>
 <text x="252" y="231.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">ScopeDriver</text>
-<text x="252" y="250.0" font-size="13" fill="#B6CDB9">settings, screenshots</text>
+<text x="252" y="250.0" font-size="13" fill="#B6CDB9">status, screenshots</text>
 <path d="M450 308.0H490" fill="none" stroke="#4B6353" stroke-width="2"/>
 <path d="M694 308.0H734" fill="none" stroke="#4B6353" stroke-width="2"/>
 <rect x="734" y="272" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
