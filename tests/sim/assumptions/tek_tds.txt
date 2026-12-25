@@ -1,0 +1,122 @@
+# What the simulator in src/beamfind/sim/tek_tds.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The bench is one TDS 784C with
+# firmware v5.0e and Options 13, 1M and 2F, behind a GPIB adapter. The pages are those of the
+# TDS Family Oscilloscopes Programmer Manual, 070-9876-00. What neither says is marked as a
+# guess. A name in brackets, such as (scale_follows), is the field of Answers that plays the
+# other side.
+
+Identity: *IDN? gives TEKTRONIX, the model, a 0 for the serial number and the firmware, and
+*PUD? an empty block if nobody has written anything. Settled on the bench (2026-12-25).
+
+The other models, the TDS 540C and 754C, do everything as the 784C does. A guess: most tables
+of the manual have the same values for all three, but 200 ps a division is the 784's alone
+(p. 2-173), and the manual doesn't give their sample rates. Not yet settled on the bench.
+
+One message can have several commands. A word that isn't known gets event 113, and the rest
+of that message is lost with it. A question that is lost that way is never answered, and
+reading then gives event 420. Settled on the bench (2026-12-25).
+
+Events wait until *ESR? is asked, and only then does ALLEv? give them. Before that it says
+that new ones are pending (pp. 2-60, 3-5). *ESR? gives 32 for a wrong command, 16 for what
+can't be done and 4 for a lost question, and is 0 after that. Settled on the bench
+(2026-12-25) for these three numbers.
+
+A new message while a reply waits throws the reply away, with event 410. Settled on the
+bench (2026-12-25), after a connection that ended in the middle of a reply.
+
+Replies: numbers read like 200.0E-3, a switch like 1 or 0, and words are spelled out. SET?
+gives every setting with its header, and takes about 2.2 s. WAVFrm? names its fields too, with
+headers off as well, unlike WFMPre?. The simulator knows about sixty
+of the 361 settings. ACQuire:STATE is among them, so a setup that is sent back can start the
+scope, and a menu title that somebody made has a line feed in it. Settled on the bench
+(2026-12-25) for the form and the time.
+
+Slow replies: after a channel is turned on or off the next reply comes up to 5.3 s later, and
+after a whole setup it was 5.5 s. Here it's 5.3 s, always, for the first of them. Settled on the
+bench (2026-12-25) for the longest times.
+
+A position is rounded to 0.02 divisions, without an event. A trigger level moves a little when
+its channel's scale changes: 248 mV became 238 mV, and here it's always 4 percent less. Settled on
+the bench (2026-12-25), but for the 4 percent.
+
+RUN sets the count to 0. The old count never shows after it, but TRIGger:STATE? can give
+TRIGGER for 0.12 s, whatever came before. A Single of a fast signal can be over within RUN's own
+message, with the count at 1. On the bench it was about one in three. Here every other RUN takes no
+time, and the rest 0.25 s, before the next command of the message. Settled on the bench
+(2026-12-25), but for how often.
+
+The end of a Single: SAVE comes first, then the count, then ACQuire:STATE 0, over up to 0.4 s.
+Here it's 0.1 s and 0.2 s. Settled on the bench (2026-12-25) for the order.
+
+A stopped count is set to 0 by a channel's position and by its offset, also when the value
+stays the same or the channel is off, and by no other setting. The record stays. The manual
+says that any acquisition, horizontal or vertical setting does it (p. 2-50). Settled on the
+bench (2026-12-25), where eighteen others didn't.
+
+With ACQuire:REPEt on, a Single takes one acquisition from 12.5 ns a division with one
+channel shown, from 25 ns with two and from 50 ns with four, and several below that. Three
+channels count as four here. How many it takes differs each time, and here it's 8 times the
+limit over the time per division. With it off it's one. Settled on the bench (2026-12-25)
+for the limits.
+
+Waiting: ARMED until the part before the trigger is full, then READY. AUTO triggers by itself
+after a while, here 0.1 s. TRIGger FORCe triggers in READY, and is kept in ARMED until that
+part is full. The manual says that it's ignored then (p. 2-275). Settled on the bench
+(2026-12-25), but for the 0.1 s.
+
+A STOP while it waits leaves the count at 0 and the old record. Settled on the bench
+(2026-12-25).
+
+A STOP while the record fills after its trigger. Guess: the count is 1 and the record cut short,
+or the count stays 0 and the old record stays (cut_counts). Not yet settled on the bench.
+
+A setting changed while it acquires. Guess: it goes on, and what it records has the settings
+of its end, or it starts over (setting_restarts). Not yet settled on the bench.
+
+InstaVu: a Single goes on for ever, the count runs, a record has 500 points, and the trigger's
+state is INSTAVU. Settled on the bench (2026-12-25).
+
+FastFrame: a Single stops after five acquisitions, with one record, and the trigger's state is
+FASTFRAME until then. The simulator doesn't make the frames. Settled on the bench (2026-12-25).
+
+Envelope takes as many acquisitions as ACQuire:NUMEnv says, or 2001 if that's 0 (p. 2-52). Not yet
+settled on the bench.
+
+A record length that it can't have is changed without an event: 500,000 to 250,000 in Sample and
+to 50,000 in Hi Res. So is 10 ns a division, to 12.5 ns. Settled on the bench (2026-12-25).
+Guess: Average, Envelope and Peak Detect go like Hi Res.
+
+An offset past its range (p. 2-73), or a position past 5 divisions, becomes the limit. A guess,
+as is the lack of an event for it. Not yet settled on the bench.
+
+A record: CURVe? gives the last one, new or not, also while a Single waits. The time of point n
+is XZERO + XINCR times (n - PT_OFF), and its volts are YZERO + YMULT times (code - YOFF). 25
+codes are a division, or 6,400 with two bytes. Sample leaves the low byte 0. Settled on the bench
+(2026-12-25), but for YOFF and YZERO, which were always read as 0.
+
+Part of a record, from DATa:STARt on: NR_PT counts only its points, and PT_OFF counts from the
+first of them (pp. 2-346, 2-350). Not yet settled on the bench.
+
+After a scale or a position is changed on a stopped scope. Guess: the preamble goes by the new
+one, though the samples are the old ones, or it stays the record's (scale_follows). Not yet
+settled on the bench.
+
+A channel that's off gives no reply to CURVe?, then event 2241, and WFMPre? only its first five
+fields. Settled on the bench (2026-12-25).
+
+A channel turned on after the last record. Guess: it gives an older record of its own, or
+nothing, as one that's off (late_channel). Not yet settled on the bench.
+
+DATa:STOP past the record gives the whole record, and event 531. Settled on the bench
+(2026-12-25).
+
+The trigger level reads TTL at 1.4 V and ECL at -1.3 V (p. 2-288). Not yet settled on the bench.
+
+The picture: BMPCOLOR sends a bitmap of 640 by 480 points in 308,278 bytes, 6.2 s after HARDCopy
+STARt, if HARDCopy:PORT is GPIb, and a waiting Single goes on waiting. Settled on the bench
+(2026-12-25). What it shows is made up.
+
+Left out, so unknown here: math, reference waveforms, the delayed time base, the logic, pulse,
+communication and video triggers, measurements, zoom, cursors, masks, the limit test, files and
+the extended acquisition length. Not yet settled on the bench.

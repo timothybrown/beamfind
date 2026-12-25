@@ -1,0 +1,35 @@
+{
+  "alphabetical": 452,
+  "group_tables": 462,
+  "corrections": {},
+  "only_in_alphabetical": [
+    "MASK:MASK<n>?",
+    "WFMPre:<wfm>?"
+  ],
+  "only_in_group_tables": [
+    "WFMPre:CRVchk",
+    "WFMPre:NR_Pt",
+    "WFMPre:WFId",
+    "WFMPre:XMUlt",
+    "WFMPre:XOFf",
+    "WFMPre:XUNit",
+    "WFMPre:XZEro",
+    "WFMPre:YUNit",
+    "WFMPre:ZMUlt",
+    "WFMPre:ZOFf",
+    "WFMPre:ZUNit",
+    "WFMPre:ZZEro"
+  ],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-25",
+  "notes": {
+    "method": "Tektronix TDS Family Oscilloscopes Programmer Manual, 070-9876-00 (TDS 420A to 784C). Built under DRIVERS.md section 5 from the PDF's own bookmarks under Command Descriptions (pp. 2-47 to 2-366) and checked against the headings of that section as text, for header and page, and against their Group fields. Not with tools/build_index.py: some headings have spaces in them, and TIMe's Group is a line further down. Then compared with the group tables (Tables 2-4 to 2-22, 2-24 and 2-25, pp. 2-13 to 2-45) read as pictures, group by group, since the text of some tables is garbled in the PDF.",
+    "count": "453 headings, 452 commands: TRIGger:MAIn:VIDeo:FIELD has one description for the TDS 400A (p. 2-324) and one for the 510A, 500C, 600B and 700C (p. 2-325). The index gives the second.",
+    "groups": "As the Group fields print them, but Status and error (2 commands) as Status and Error. *PUD's field says Miscellaneous (p. 2-246), and Table 2-20 has it under Status and Error. RS232 is RS-232 in Table 2-18, File system File System in Table 2-10.",
+    "only_in_alphabetical": "Table 2-15 has one row for MASK:MASK<n> and its query. WFMPre:<wfm>? is in no table.",
+    "only_in_group_tables": "Table 2-24 also lists twelve WFMPre commands without a description of their own. Table 2-34 (p. 2-352) names eleven of them, all but WFMPre:XZEro, as kept for compatibility. They set nothing that Beamfind uses.",
+    "WFMPre?": "Table 2-24 prints it as WAVPre?.",
+    "spellings": "Some headers have other capitals in the tables, such as HORizontal:RECORDLength and HORizontal:RECOrdlength, or MATH<x>:DEFINE and MATH<x>:DEFine. The index has the headings'. CH<x>:PROBEFunc:EXTAtten: and EXTDBatten: end with a colon in the heading (p. 2-76), and two DISplay:COLOr:MAP ones have a space before the last word (pp. 2-115, 2-116)."
+  }
+}

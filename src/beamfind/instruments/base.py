@@ -1659,8 +1659,7 @@ class Driver:
         only reads, as ``snapshot`` does. The base reads nothing: with no outputs it
         gives none, and for an output-bearing driver one line saying its outputs
         can't be read off, so none ever counts as off. bench_file_edit refuses to
-        remove a unit whose output-bearing driver doesn't implement it; it isn't
-        required (``check_driver``), so a driver written before it still loads."""
+        remove a unit whose output-bearing driver doesn't implement it."""
         if not self.output_bearing:
             return []
         return [f"{self.model}'s driver can't read its outputs off"]
