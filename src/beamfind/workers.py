@@ -1201,6 +1201,7 @@ class SequenceContext:
         Unless all of them may go, none does."""
         texts = []
         for entry_id in entry_ids:
+            self._yield_to_turn_off(entry_id, None)
             form = self._form(entry_id, "set")
             plain = not (form.args or form.block_arg or form.raw)
             if form.effect is not Effect.CONFIGURE or not plain:
