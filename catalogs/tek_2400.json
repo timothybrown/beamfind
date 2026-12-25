@@ -1516,6 +1516,30 @@
       }
     },
     {
+      "id": "system.names",
+      "header": "PATh",
+      "page": "6-21",
+      "group": "System",
+      "description": "Whether replies carry the names of what they give.",
+      "pattern": "PATh",
+      "set": {
+        "wire": "PATh",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "internal": "sent only by the driver, which needs the names in replies",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "PATh"
+          ]
+        }
+      }
+    },
+    {
       "id": "system.warnings",
       "header": "WARning",
       "page": "6-27",
@@ -1732,7 +1756,7 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 4096,
-        "deadline_s": 15.0,
+        "deadline_s": 10.0,
         "internal": "use <unit>_setup_snapshot",
         "manual_by_profile": {
           "tek_2400b": [
@@ -1758,7 +1782,7 @@
         "effect": "PASSIVE",
         "reply": "binary",
         "max_bytes": 1024,
-        "deadline_s": 15.0,
+        "deadline_s": 5.0,
         "internal": "use <unit>_setup_snapshot",
         "manual_by_profile": {
           "tek_2400b": [

@@ -11,6 +11,6 @@
     "method": "Tektronix 24X5B/2467B Option 10 Instrument Interfacing Guide, 070-6859-00, for the 2445B, 2455B, 2465B and 2467B. Made by hand from its command tables (Tables 6-1 to 6-11, pp. 6-1 to 6-43), since the guide has no alphabetical list. The PDF is a scan whose text confuses l and I, so capitals were read from the pages as pictures.",
     "count": "89 headers, and 58 settings that a header names by a second word, such as CH1 VOLts:. Each of those has its own line and page. A header with both a command and a query is listed once, without the question mark.",
     "left_out": "Arguments without a colon and what a query can ask for (p. 6-7) have no line. CH2 to CH4 have CH1's settings (p. 6-2), CH3 and CH4 without COUpling and VARiable.",
-    "spellings": "DTIme REFerence is printed without its colon (p. 6-12). UNLock's second setting is Switch: in the table (p. 6-25) and SWitch: in the text (p. 6-26). DSLope: is DSLOpe in the query's row (p. 6-10)."
+    "spellings": "DTIme REFerence is printed without its colon (p. 6-12). UNLock's second setting is Switch: in the table (p. 6-25) and SWitch: in the text (p. 6-26). DSLope: is DSLOpe in the query's row (p. 6-10). In its replies a 2465B with firmware FV10 has WARN, LONG and STA where the tables have WARning, LONgform and START. The other names in its setup are the tables' capitals."
   }
 }
