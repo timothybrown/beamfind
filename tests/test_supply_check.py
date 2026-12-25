@@ -152,6 +152,14 @@ class Story:
         asked = {} if only is None else {"channels": only}
         self.call(tool, *steps, route="safe", says=says, asked=asked)
 
+    def shut_down(self, *steps):
+        """The service's own stop takes these steps, and the service has stopped. The
+        worker's thread hasn't noted yet that the call ended."""
+        self.log.note("call", label="service stop", route="safe", session=None)
+        for step in steps:
+            self.step(step)
+        self.log.note("stop", clean=True)
+
     def follow(self, *steps):
         """A status that takes these steps, and then a call for each list of steps."""
         self.call("status", *[step for step in steps if not isinstance(step, list)])
@@ -349,6 +357,13 @@ BROKEN = [
         ),
     ),
     ("S3", "a clean stop left", lambda s: (s.on(), s.log.note("stop", clean=True))),
+    ("S3", "a clean stop left", lambda s: (s.on(), s.shut_down())),
+    (None, "", lambda s: (s.on(), s.shut_down(OFF, STATE))),
+    (
+        "S3",
+        "hadn't read off",
+        lambda s: (s.on(), s.shut_down("a minute", "a minute", OFF, STATE)),
+    ),
     ("S3", "called failed", lambda s: s.turn_on(*READY, ON, "failed")),
     ("S3", "called failed", lambda s: s.turn_on("intent", CLEAR, "failed")),
     ("S3", "called failed", lambda s: s.set_live("intent", f"{VOLTS}5.2", "failed")),
