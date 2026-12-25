@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from conftest import INTERNAL, FakeClock, sim_assumptions
 
-from beamfind.sim.tek_tds import Answers, Signal, SimTekTDS
+from beamfind.sim.tek_tds import Signal, SimTekTDS
 
 LOOK = "ACQuire:STATE?;NUMACq?;:TRIGger:STATE?"
 SINGLE = "ACQuire:STATE STOP;STOPAfter SEQuence;:TRIGger:MAIn:MODe NORMal"
@@ -14,9 +14,9 @@ RUN = f"ACQuire:STATE RUN;:{LOOK}"
 
 
 class Scope:
-    def __init__(self, **answers):
+    def __init__(self):
         self.clock = FakeClock()
-        self.sim = SimTekTDS(clock=self.clock.monotonic, answers=Answers(**answers))
+        self.sim = SimTekTDS(clock=self.clock.monotonic)
         self.sim.signals["CH1"] = Signal("sine", 0.5, 1000.0)
         self.clock.sleep(1)  # it runs from the start
 
@@ -168,42 +168,35 @@ def test_a_record_gives_the_signal_back(percent, mode):
     assert int(part["PT_OFF"]) == int(fields["PT_OFF"]) - 200
 
 
-def test_both_answers_to_what_nobody_has_looked_at():
-    def stopped(s):
-        s.send(SINGLE, "ACQuire:STATE RUN")
-        s.clock.sleep(1)
-
-    def scale(s):
-        stopped(s)
-        s.send("CH1:SCAle 1")
-        return s.fields()[0]["YMULT"][:3]
-
-    def late(s):
-        s.send("SELect:CH2 ON")
-        s.clock.sleep(1)
-        s.send("SELect:CH2 OFF")
-        stopped(s)
-        s.send("SELect:CH2 ON;:DATa:SOUrce CH2")
-        return s.raw("CURVe?") is not None
-
-    def cut(s):
-        s.send(SINGLE, "HORizontal:MAIn:SCAle 1", "ACQuire:STATE RUN")
-        s.clock.sleep(6)
-        s.send("ACQuire:STATE STOP")
-        return s.ask("ACQuire:NUMACq?")
-
-    def changed(s):
-        s.send(SINGLE, "HORizontal:MAIn:SCAle 1", "ACQuire:STATE RUN")
-        s.clock.sleep(6)
-        s.send("CH1:SCAle 1")
-        s.clock.sleep(5)
-        return s.ask("ACQuire:NUMACq?")
-
-    for ask, first, change, second in (
-        (scale, "4.0", {"scale_follows": False}, "8.0"),
-        (late, True, {"late_channel": "nothing"}, False),
-        (cut, "1", {"cut_counts": False}, "0"),
-        (changed, "1", {"setting_restarts": True}, "0"),
-    ):
-        assert ask(Scope()) == first, ask.__name__
-        assert ask(Scope(**change)) == second, ask.__name__
+def test_what_a_stopped_or_disturbed_record_keeps():
+    """Settled on the bench on the evening of 2026-12-25."""
+    s = Scope()
+    s.send(SINGLE, "ACQuire:STATE RUN")
+    s.clock.sleep(1)
+    before = s.raw("WAVFrm?")
+    s.send("CH1:SCAle 1;OFFSet 1;POSition 2;:HORizontal:MAIn:SCAle 1E-4")
+    s.send("HORizontal:TRIGger:POSition 20")
+    assert s.raw("WAVFrm?") == before
+    # A channel that wasn't on has no samples in it.
+    s.send("SELect:CH2 ON;:DATa:SOUrce CH2")
+    assert set(s.fields()[1]) == {-128}
+    # A STOP while it fills keeps the old one, with a count of 0.
+    s.send("SELect:CH2 OFF;:DATa:SOUrce CH1;:HORizontal:MAIn:SCAle 1")
+    s.send("ACQuire:STATE RUN")
+    s.clock.sleep(6)
+    assert s.ask(LOOK) == "1;0;TRIGGER"
+    s.send("ACQuire:STATE STOP")
+    assert (
+        s.ask("ACQuire:NUMACq?") == "0"
+        and len(s.sim.records) == s.sim.records[-1].number
+    )
+    assert s.raw("WAVFrm?") == before
+    # A scale or a position starts an Average over by itself, to its full number.
+    s.send("ACQuire:MODe AVErage;NUMAVg 64;:HORizontal:MAIn:SCAle 1E-3")
+    s.send("ACQuire:STATE RUN")
+    s.clock.sleep(0.5)
+    assert int(s.ask("ACQuire:NUMACq?")) > 20
+    s.send("CH1:SCAle 0.5")
+    assert int(s.ask("ACQuire:NUMACq?")) < 5
+    s.clock.sleep(3)
+    assert s.ask("ACQuire:STATE?;NUMACq?") == "0;64"

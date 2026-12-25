@@ -613,8 +613,10 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         return None
 
     def may_be_placeholder(self, waveform: Waveform) -> bool:
-        """Whether ``waveform``, read with an acquisition count of 0, has all the
-        marks of what the scope sends when it has no recording. No I/O."""
+        """Whether ``waveform`` has all the marks of what the scope sends when it has no
+        recording. It's asked about one read with an acquisition count of 0, and with a
+        ``zero_count`` about any that's read from the screen, since a channel turned on
+        after the recording isn't part of it. No I/O."""
         return False
 
     def digital_read(self, ctx: SequenceContext, lines: Sequence[Line]) -> RawDigital:
@@ -1199,11 +1201,12 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         setup. If it reads stopped and time allows, Beamfind then sends that
         offset once more, and a note says so. Notes warn when saved values
         still differ from the last readings. Every header is checked before
-        anything is sent. The setup requests a stop, an unlocked panel
-        and aliases off. Check running after the restore. The scope may still
-        be running or its state may be unknown. On the bench, a scope already
-        stopped kept the record on screen when the restore sent its run state
-        stopped. The scope is silent about 11 s afterwards. Reports each setting
+        anything is sent. The restore requests a stop. Check running after it. The
+        scope may still be running or its state may be unknown. An MSO2000 gets the
+        whole setup, also with an unlocked panel and aliases off, and is silent
+        about 11 s afterwards. On the bench, a scope already stopped kept the record
+        on screen when the restore sent its run state stopped. A TDS gets only the
+        settings that differ. Reports each setting
         that differs, or that wasn't read, as read before and after ("not read",
         or "doesn't apply" for a setting with no value on that side, such as
         an edge trigger's level on LINE)."""

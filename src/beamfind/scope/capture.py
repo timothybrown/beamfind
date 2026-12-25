@@ -4,7 +4,7 @@
 import time
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, Field
@@ -34,6 +34,7 @@ from beamfind.scope.types import (
     Source,
     Timebase,
     TriggerChange,
+    shown,
 )
 from beamfind.scope.watch import PendingArm, WatchRecord, by_itself, verdict
 from beamfind.transports.base import ContractViolation
@@ -109,9 +110,8 @@ COUNT_ZERO = (
     "record, and the scope gives no sign of it."
 )
 COUNT_SAYS_NOTHING = (
-    "This scope's acquisition count doesn't show whether settings were changed after this "
-    "record was taken. A channel turned on since then can hold an older record, and the "
-    "scope gives no sign of it."
+    "The volts and times are the record's own. The settings shown are the scope's now, "
+    "and its acquisition count doesn't show whether they were changed after the record."
 )
 NOT_WATCHED = (
     "Beamfind asked the scope nothing between the arm and this fetch. A Single pressed "
@@ -1226,11 +1226,11 @@ def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
     ):
         raise ToolError(NOT_NEW, unit=ctx.unit.name)
     return {
-        "trigger": asdict(trigger),
-        "acquisition": asdict(acq),
-        "timebase": asdict(base),
+        "trigger": shown(trigger),
+        "acquisition": shown(acq),
+        "timebase": shown(base),
         "channels": {
-            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+            ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
         },
     }
 
@@ -1243,10 +1243,10 @@ def _settings_now(
     if not driver.zeroes_count:
         return None
     return {
-        "timebase": asdict(driver.timebase_get(ctx)),
-        "trigger": asdict(driver.trigger_get(ctx)),
+        "timebase": shown(driver.timebase_get(ctx)),
+        "trigger": shown(driver.trigger_get(ctx)),
         "channels": {
-            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+            ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
         },
     }
 
@@ -1409,7 +1409,8 @@ def _fetch(
                 )
         elif wf.codes.size != plan.points:
             raise ToolError(PANEL, unit=ctx.unit.name)
-        if plan.expected == 0 and driver.may_be_placeholder(wf):
+        unsure = plan.screen_target is not None and driver.zeroes_count
+        if (plan.expected == 0 or unsure) and driver.may_be_placeholder(wf):
             suspects.append(ch)
         waves.channels[ch] = driver.keep_channel(stage, raw, wf, channel)
     if plan.asked.lines:
@@ -1423,7 +1424,8 @@ def _fetch(
     if suspects:
         names, one = " and ".join(suspects), len(suspects) == 1
         again = f"read it again without {names}. A new capture would replace it"
-        if waves.digital is not None:  # their samples show that there is a recording
+        # The lines' samples show that there is a recording, and so does a count.
+        if waves.digital is not None or plan.expected:
             raise ToolError(
                 f"the scope has a recording, but {names} {'is' if one else 'are'} off"
                 f" the scale throughout in it, or {'isn' if one else 'aren'}'t part of"
@@ -1664,14 +1666,14 @@ def capture_on_screen(
         if not channel.enabled:
             raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
         driver.check_restored_channel(ch)
-        channels[ch] = asdict(channel)
+        channels[ch] = shown(channel)
     lines = _line_settings(driver, ctx, asked, on_screen=True)
     for line in asked.lines:
         driver.check_restored_channel(line)
     settings = {
-        "trigger": asdict(driver.trigger_get(ctx)),
-        "acquisition": asdict(acq),
-        "timebase": asdict(driver.timebase_get(ctx)),
+        "trigger": shown(driver.trigger_get(ctx)),
+        "acquisition": shown(acq),
+        "timebase": shown(driver.timebase_get(ctx)),
         "channels": channels,
     }
     # A restore can change the live length without changing the record.
@@ -1939,7 +1941,7 @@ def arm_new(
         _turn_on(driver, ctx, turn_on)
         # What the fetch compares its record's settings with.
         channels = {
-            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+            ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
         }
         lines = _line_settings(driver, ctx, plan.asked)
         _stop(driver, ctx)
@@ -1997,8 +1999,8 @@ def arm_new(
         trigger_mode_to_restore=original,
         settings_at_arm={
             "acquisition_mode": mode,
-            "timebase": asdict(base),
-            "trigger": asdict(conditions),
+            "timebase": shown(base),
+            "trigger": shown(conditions),
             "channels": channels,
             "lines": {line: lines[line] for line in plan.asked.lines},
         },

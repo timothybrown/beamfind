@@ -7,16 +7,18 @@ import zlib
 from contextlib import asynccontextmanager
 from datetime import date
 
+import numpy as np
 import pytest
 import test_server as srv
 from conftest import FakeClock
 
 from beamfind import app as app_module
 from beamfind.app import App
+from beamfind.capture_tools import _load_waveform
 from beamfind.config import BenchConfig, UnitConfig
 from beamfind.instruments._tek_tds import TekTDS, png_of
 from beamfind.instruments.loader import load_drivers
-from beamfind.sim.tek_tds import Answers, Signal, SimTekTDS
+from beamfind.sim.tek_tds import Signal, SimTekTDS
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 
 pytestmark = pytest.mark.anyio
@@ -26,7 +28,7 @@ SERIAL, LINK = "0123456789ABCDEF", "gpib0,4"
 @pytest.fixture(name="bench")
 def tds_bench(tmp_path, monkeypatch):
     @asynccontextmanager
-    async def start(change=lambda sim: None, model="TDS 784C", **answers):
+    async def start(change=lambda sim: None, model="TDS 784C"):
         unit = UnitConfig(
             name="scope",
             driver=TekTDS.model,
@@ -40,7 +42,7 @@ def tds_bench(tmp_path, monkeypatch):
         drivers = load_drivers(None) | {TekTDS.model: TekTDS}
         monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
         clock = FakeClock()
-        sim = SimTekTDS(clock=clock.monotonic, model=model, answers=Answers(**answers))
+        sim = SimTekTDS(clock=clock.monotonic, model=model)
         sim.signals["CH1"] = Signal("sine", 0.5, 1000.0)
         clock.sleep(1)
         change(sim)
@@ -219,30 +221,40 @@ def pixels(png):
         parts[kind], at = data, at + 12 + size
     wide, high = struct.unpack_from(">II", parts[b"IHDR"])
     rows = zlib.decompress(parts[b"IDAT"])
-    assert len(rows) == (wide + 1) * high and not any(rows[:: wide + 1])
+    line = 1 + wide * parts[b"IHDR"][8] // 8
+    assert len(rows) == line * high and not any(rows[::line])
     return wide, high, parts[b"PLTE"], rows
 
 
-async def test_the_screenshot_is_the_scopes_bitmap_and_its_settings_go_back(bench):
-    """Even while a Single waits, which goes on waiting."""
+@pytest.mark.parametrize("model", ["TDS 784C", "TDS 540C"])
+async def test_the_screenshot_is_the_scopes_bitmap_and_its_settings_go_back(
+    bench, model
+):
+    """Even while a Single waits, which goes on waiting. The 540C is black and white, and
+    knows no palette."""
 
     def waits(sim):
         sim.signals["CH1"] = Signal()
         for command in ("STATE STOP", "STOPAfter SEQuence", "STATE RUN"):
             sim.turn(*f"ACQuire:{command}".split())
 
-    async with bench(waits) as (call, sim, _, _):
+    async with bench(waits, model=model) as (call, sim, _, _):
         sim.turn("TRIGger:MAIn:MODe", "NORMal")
         before = dict(sim.settings)
         out = await call("screenshot")
         image = next(c for c in out.content if c.type == "image")
         wide, high, colors, rows = pixels(base64.b64decode(image.data))
         assert (wide, high) == (640, 480)
-        # The simulator's columns have the colors 0 to 255, each (blue n, green n/2, red).
-        assert rows[1:301] == bytes(n % 256 for n in range(300))
-        assert colors[3 * 200 : 3 * 200 + 3] == bytes((55, 100, 200))
         assert sim.settings == before and fields(out, "running") is True
-        assert set(fields(out, "put_back")) == {"port", "format", "layout", "palette"}
+        changed = {"port", "format", "layout"}
+        if model == "TDS 784C":
+            # The simulator's columns have the colors 0 to 255, each blue n, green n / 2.
+            assert rows[1:301] == bytes(n % 256 for n in range(300))
+            assert colors[3 * 200 : 3 * 200 + 3] == bytes((55, 100, 200))
+            changed.add("palette")
+        else:
+            assert rows[1:81] == b"\xf0" * 80 and colors == bytes(3) + b"\xff" * 3
+        assert set(fields(out, "put_back")) == changed
 
 
 def test_a_bitmap_thats_cut_short_or_of_another_kind_is_refused():
@@ -263,3 +275,233 @@ async def test_only_the_models_with_the_same_commands(bench, model, taken):
         assert (fields(out, "model") == model) if taken else (model in out)
         if not taken:
             assert set(sim.received) == {"*IDN?"}
+
+
+# Recordings
+
+
+def recorded(app, out, ch):
+    """What Beamfind kept, as times and volts."""
+    store = app.capture_store
+    kept = _load_waveform(store, store.get(out.structured_content["capture_id"]), ch)
+    return kept.times(), kept.volts()
+
+
+@pytest.mark.parametrize("percent,points", [(20, 500), (80, 5000)])
+@pytest.mark.parametrize("mode,step", [("SAMple", 1.0), ("AVErage", 1 / 256)])
+async def test_a_recording_has_the_signals_volts_at_their_times(
+    bench, mode, step, percent, points
+):
+    """Two channels, each with an offset and a position of its own. The trigger is where the
+    first one rises through 0.1 V, and that's time 0."""
+
+    def panel(sim):
+        sim.signals["CH2"] = Signal("sine", 0.05, 250.0)
+        for header, value in (
+            ("ACQuire:MODe", mode),
+            ("HORizontal:RECORDLength", str(points)),
+            ("HORizontal:TRIGger:POSition", str(percent)),
+            ("CH1:OFFSet", "0.1"),
+            ("CH1:POSition", "-1.5"),
+            ("CH2:SCAle", "0.02"),
+            ("CH2:POSition", "1"),
+            ("SELect:CH2", "ON"),
+        ):
+            sim.turn(header, value)
+
+    async with bench(panel) as (call, sim, app, _):
+        out = await call("capture", channels=["CH1", "CH2"])
+        record = sim.records[-1]
+        truth = record.at + record.times()
+        for ch, volts, hertz, code in (
+            ("CH1", 0.5, 1000, 0.2 / 25),
+            ("CH2", 0.05, 250, 0.02 / 25),
+        ):
+            times, kept = recorded(app, out, ch)
+            assert len(times) == points
+            assert np.allclose(times, record.times(), atol=1e-9)
+            assert times[0] <= -0.99 * percent / 100 * points / 50 * 1e-3
+            wanted = volts * np.sin(2 * np.pi * hertz * truth)
+            assert np.abs(kept - wanted).max() <= 0.51 * step * code
+        assert "delay_s" not in fields(out, "settings", "timebase")
+
+
+async def test_each_capture_is_a_new_record_however_fast(bench):
+    """Every other one is over within RUN's own message, with a count of 1 as before."""
+    async with bench(lambda s: s.turn("HORizontal:MAIn:SCAle", "1E-6")) as r:
+        call, sim, _, _ = r
+        sim.signals["CH1"] = Signal("sine", 0.5, 1e5)
+        for _ in range(4):
+            before = len(sim.records)
+            await call("capture", channels=["CH1"])
+            assert len(sim.records) > before
+
+
+DEEP = (("HORizontal:RECORDLength", "50000"),)  # a hundred screens
+SHOW = tuple((f"SELect:CH{n}", "ON") for n in (2, 3))
+
+
+@pytest.mark.parametrize("tool", ["capture", "arm"])
+@pytest.mark.parametrize(
+    "model,turns,why",
+    [
+        ("TDS 784C", [("DISplay:MODe", "INStavu")], "a Single never ends"),
+        ("TDS 784C", [("HORizontal:FASTframe:STATE", "ON")], "FastFrame is on"),
+        ("TDS 784C", [("HORizontal:EXTDACQ", "ON")], "extended acquisition"),
+        ("TDS 784C", [("HORizontal:MODe", "DELAYEd")], "delayed time base"),
+        (
+            "TDS 784C",
+            [("ACQuire:MODe", "ENVelope")],
+            "acquisition mode read 'ENVELOPE'",
+        ),
+        ("TDS 784C", [("HORizontal:MAIn:SCAle", "5E-9")], "below 12.5 ns"),
+        ("TDS 784C", [*SHOW, ("HORizontal:MAIn:SCAle", "25E-9")], "below 50 ns"),
+        ("TDS 540C", [("HORizontal:MAIn:SCAle", "12.5E-9")], "below 25 ns"),
+        ("TDS 784C", [*DEEP, ("HORizontal:MAIn:SCAle", "0.5")], "over the 120 s limit"),
+        ("TDS 754C", [*SHOW, ("HORizontal:MAIn:SCAle", "25E-9")], "below 50 ns"),
+    ],
+)
+async def test_what_wouldnt_be_one_record_is_refused_before_anything_changes(
+    bench, model, turns, why, tool
+):
+    async with bench(model=model) as (call, sim, _, _):
+        for turn in turns:
+            sim.turn(*turn)
+        before = dict(sim.settings)
+        assert why in await call(tool, fails=True, channels=["CH1"])
+        assert sim.settings == before and "ACQuire:STATE RUN" not in sim.received
+
+
+async def test_a_fast_record_with_the_points_between_worked_out(bench):
+    """With Repetitive Signal off one acquisition is a record at any time per division."""
+    async with bench(lambda s: s.turn("HORizontal:MAIn:SCAle", "5E-9")) as r:
+        call, sim, _, _ = r
+        sim.signals["CH1"] = Signal("sine", 0.5, 1e7)
+        await call("capture", fails=True, channels=["CH1"])
+        sim.turn("ACQuire:REPEt", "OFF")
+        out = await call("capture", channels=["CH1"])
+        assert fields(out, "summaries", "CH1")["dt"] == pytest.approx(0.1e-9)
+        assert "1e-10 s apart" in str(fields(out, "notes"))
+        sim.turn("HORizontal:MAIn:SCAle", "12.5E-9")
+        out = await call("capture", channels=["CH1"])
+        assert "s apart" not in str(fields(out, "notes"))
+        # It goes by the channels that will be on.
+        sim.turn("ACQuire:REPEt", "ON")
+        why = await call("capture", fails=True, channels=["CH1", "CH2"])
+        assert "with 2 channels on" in why and "below 25 ns" in why
+
+
+async def test_a_read_from_the_screen_gives_that_record_whatever_was_set_since(bench):
+    """The volts and times are its own. A channel that it doesn't have, and a record length
+    or a mode that it wasn't made with, are refused."""
+    async with bench() as (call, sim, app, _):
+        first = await call("capture", channels=["CH1"])
+        screen = {"channels": ["CH1"], "record": "on_screen"}
+        for turns, says in (
+            (
+                [("CH1:SCAle", "1"), ("HORizontal:MAIn:SCAle", "1E-4")],
+                "The settings shown are the scope's now",
+            ),
+            ([("CH1:POSition", "2"), ("CH1:OFFSet", "0.5")], "count reads 0"),
+        ):
+            for turn in turns:
+                sim.turn(*turn)
+            again = await call("capture", **screen)
+            assert says in str(fields(again, "warnings"))
+            for one, two in zip(
+                recorded(app, first, "CH1"), recorded(app, again, "CH1"), strict=True
+            ):
+                assert np.array_equal(one, two)
+        await call("capture", channels=["CH1"])
+        sim.turn("SELect:CH2", "ON")
+        both = screen | {"channels": ["CH1", "CH2"]}
+        assert "or isn't part of it" in await call("capture", fails=True, **both)
+        sim.turn("HORizontal:RECORDLength", "1000")
+        assert "has 500 points" in await call("capture", fails=True, **screen)
+
+
+async def test_an_armed_scope_gives_its_record_to_the_fetch(bench):
+    async with bench(lambda s: s.signals.update(CH1=Signal())) as (
+        call,
+        sim,
+        app,
+        clock,
+    ):
+        await call("arm", channels=["CH1"])
+        sim.signals["CH1"] = Signal("sine", 0.5, 1000.0)
+        clock.sleep(1)
+        out = await call("fetch")
+        assert fields(out, "trigger") == "triggered"
+        assert np.ptp(recorded(app, out, "CH1")[1]) == pytest.approx(1, abs=0.02)
+        assert sim.settings["TRIGger:MAIn:MODe"] == "AUTO"
+
+
+async def test_a_slow_scope_still_has_the_time(bench):
+    """40 ms an answer over Wi-Fi, and 5.3 s after a channel is turned on (bench)."""
+
+    def slow(sim):
+        sim.reply_s = 0.04
+        sim.signals["CH2"] = sim.signals["CH1"]
+
+    async with bench(slow) as (call, _, _, _):
+        out = await call("capture", channels=["CH1", "CH2"], timeout_s=1)
+        assert fields(out, "channels_turned_on") == ["CH2"]
+
+
+@pytest.mark.parametrize(
+    "old,new,why",
+    [
+        (b'"Ch1,', b'"Ch2,', "says that it is 'Ch2,"),
+        (b" 500 points", b" 5000 points", "has 5000 points"),
+        (b"Sample mode", b"Pk Detect mode", "Pk detect mode"),
+        (b"PT_FMT Y", b"PT_FMT ENV", "Beamfind reads Sample"),
+        (b"BYT_NR 1;", b"BYT_NR 2;", "BYT_NR 2, not 1"),
+        (b"NR_PT 500", b"NR_PT 499", "499 points of 1 bytes"),
+        (b";:CURVE #3500", b";:CURVE #3501", "declares 501 bytes"),
+        (b"XINCR", b"XWHAT", "its fields are"),
+    ],
+)
+async def test_a_transfer_that_isnt_the_record_asked_for_isnt_kept(
+    bench, monkeypatch, old, new, why
+):
+    async with bench() as (call, sim, app, _):
+        given = sim._wavfrm
+
+        def spoiled(*args):
+            reply = given(*args)
+            assert old in reply
+            return reply.replace(old, new, 1)
+
+        monkeypatch.setattr(sim, "_wavfrm", spoiled)
+        assert why in await call("capture", fails=True, channels=["CH1"])
+        assert app.capture_store.list() == []
+
+
+async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench):
+    """Never an input's 50 ohms. A scale moves the trigger's level, so that goes last."""
+    async with bench(lambda s: s.turn("TRIGger:MAIn:LEVel", "0.26")) as r:
+        call, sim, _, _ = r
+        kept = dict(sim.settings)
+        saved = fields(await call("setup_snapshot"), "setup", "id")
+        for turn in (
+            ("CH1:SCAle", "2"),
+            ("CH1:OFFSet", "9"),
+            ("SELect:CH3", "ON"),
+            ("ACQuire:MODe", "AVErage"),
+            ("HORizontal:RECORDLength", "50000"),
+            ("DISplay:MODe", "INStavu"),
+            ("CH2:IMPedance", "FIFty"),
+        ):
+            sim.turn(*turn)
+        sim.received.clear()
+        out = await call("setup_restore", setup_id=saved)
+        after = dict(sim.settings)
+        assert (
+            after.pop("CH2:IMPedance") == "FIFTY" and kept.pop("CH2:IMPedance") == "MEG"
+        )
+        stop = "ACQuire:STOPAfter"
+        assert after | {stop: 0} == kept | {stop: 0}
+        assert fields(out, "running") is False
+        assert "CH2:IMPEDANCE (FIFTY, saved as MEG)" in str(fields(out, "notes"))
+        sent = [text for text in sim.received if "?" not in text]
+        assert len(sent) < 14 and not [text for text in sent if "IMP" in text.upper()]

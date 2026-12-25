@@ -2,8 +2,7 @@
 
 It answers as the bench's TDS 784C did on 2026-12-25 (firmware v5.0e), and as its programmer
 manual says (070-9876-00) where nobody has looked. What is which, and what's a guess, is in
-``SIM_ASSUMPTIONS`` (``tests/sim/assumptions/tek_tds.txt``). Where a guess decides what a
-driver may believe, ``Answers`` plays both sides.
+``SIM_ASSUMPTIONS`` (``tests/sim/assumptions/tek_tds.txt``).
 
 An old record looks like a new one here, as on the real scope. So every acquisition has a
 number and the settings that it was made with (``Record``), for tests alone.
@@ -17,7 +16,6 @@ import struct
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
 
 import numpy as np
 
@@ -26,6 +24,7 @@ from beamfind.sim.tek_mso2000 import LINE, Signal
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 
 MODELS = ("TDS 540C", "TDS 754C", "TDS 784C")
+MONOCHROME = "TDS 540C"
 FIRMWARE = "CF:91.1CT FV:v5.0e"
 CHANNELS = ("CH1", "CH2", "CH3", "CH4")
 CODES = 25  # a division
@@ -75,26 +74,6 @@ EVENTS = {
     531: "Curve data too long, Curve truncated",
     2241: "Waveform request is invalid",
 }
-
-
-@dataclass
-class Answers:
-    """What nobody has looked at yet, one field a question. The defaults are the harder
-    ones for a driver.
-
-    - ``scale_follows``: after a record, its preamble goes by the scale and position as
-      they are now, though its samples don't change.
-    - ``late_channel``: a channel turned on after the record gives an ``older`` record of
-      its own, or ``nothing``, as one that's off.
-    - ``cut_counts``: a STOP while the record fills after its trigger leaves a count of 1,
-      as a whole record would.
-    - ``setting_restarts``: a setting changed while it acquires starts it over.
-    """
-
-    scale_follows: bool = True
-    late_channel: Literal["older", "nothing"] = "older"
-    cut_counts: bool = True
-    setting_restarts: bool = False
 
 
 # --- The commands -----------------------------------------------------------------
@@ -311,8 +290,7 @@ class _Run:
 
 
 class SimTekTDS:
-    """The scope. ``signals`` is what's on its inputs, and ``answers`` how it behaves
-    where nobody has looked. ``records`` has every record it made, the newest last."""
+    """The scope. ``signals`` is what's on its inputs. ``records`` has every record it made, the newest last."""
 
     def __init__(
         self,
@@ -320,17 +298,14 @@ class SimTekTDS:
         clock: Callable[[], float],
         model: str = "TDS 784C",
         firmware: str = FIRMWARE,
-        answers: Answers | None = None,
     ) -> None:
         self.model = model
         self.identity = f"TEKTRONIX,{model},0,{firmware}"
-        self.answers = answers or Answers()
         self.settings = {name: s.default for name, s in SETTINGS.items()}
         self.settings["ACQuire:STOPAfter"] = "RUNSTOP"
         self.signals = {ch: Signal() for ch in CHANNELS} | {"LINE": LINE}
         self.probes = dict.fromkeys(CHANNELS, 1.0)
         self.records: list[Record] = []
-        self.shown: dict[str, Record] = {}  # what CURVe? gives for each channel
         self.received: list[str] = []
         # What has happened, and what ALLEv? gives since the last *ESR?.
         self.events: list[int] = []
@@ -447,10 +422,7 @@ class SimTekTDS:
         if run is None:
             return
         now = self._now()
-        if run.phase == "TRIGGER" and self.answers.cut_counts:
-            self._count += 1
-            self._keep(run, whole=False)
-        elif run.done and run.single:  # an Average or the like, cut short
+        if run.done and run.single:  # an Average or the like, cut short
             self._keep(run, whole=False)
         self._late = [(min(at, now), n) for at, n in self._late]
         self._run = None
@@ -524,7 +496,6 @@ class SimTekTDS:
             (number * 0.37 % 1) * self._scale() / POINTS,
         )
         self.records.append(record)
-        self.shown |= dict.fromkeys(record.channels, record)
 
     def _scale(self) -> float:
         scale = self.settings["HORizontal:MAIn:SCAle"]
@@ -598,6 +569,8 @@ class SimTekTDS:
         for pattern, nodes in _NODES.items():
             if match_nodes(nodes, words) is None:
                 continue
+            if pattern == "HARDCopy:PALEtte" and self.model == MONOCHROME:
+                break
             name = SETTINGS.get(pattern)
             if (action := ACTIONS.get(pattern)) and (query or name is None):
                 reply = getattr(self, action)(pattern, value, query)
@@ -655,12 +628,7 @@ class SimTekTDS:
         if self._run is None:
             if name[:2] == "CH" and name.endswith(("POSition", "OFFSet")):
                 self._count, self._late = 0, []
-        elif self.answers.setting_restarts and name[:4] in (
-            "ACQu",
-            "HORi",
-            "SELe",
-            *(f"{ch}:" for ch in CHANNELS),
-        ):
+        elif name[:2] == "CH" and name.endswith(("SCAle", "POSition", "OFFSet")):
             self._start()
 
     # What has a method of its own. Each takes the pattern, the value and whether it's asked.
@@ -752,15 +720,12 @@ class SimTekTDS:
         )
 
     def _source(self) -> tuple[str, Record] | None:
-        """The channel to transfer and its record, or None if it's off or has none."""
+        """The channel to transfer and the last record, or None if it's off. If it was off
+        in the record too, its samples say so (``codes``)."""
         ch = str(self.settings["DATa:SOUrce"])
-        record = self.shown.get(ch)
-        if ch not in self._shown or record is None:
+        if ch not in self._shown or not self.records:
             return None
-        late = self._run is None and record is not self.records[-1]
-        if late and self.answers.late_channel == "nothing":
-            return None
-        return ch, record
+        return ch, self.records[-1]
 
     def _preamble(self) -> list[tuple[str, str]]:
         width = self.settings["DATa:WIDth"]
@@ -775,8 +740,7 @@ class SimTekTDS:
             return fields
         ch, record = found
         made = record.settings
-        live = self.settings if self.answers.scale_follows else made
-        scale, position = live[f"{ch}:SCAle"], live[f"{ch}:POSition"]
+        scale, position = made[f"{ch}:SCAle"], made[f"{ch}:POSition"]
         offset = made[f"{ch}:OFFSet"]
         assert isinstance(scale, float) and isinstance(offset, int | float)
         assert isinstance(position, int | float) and isinstance(width, int)
@@ -841,6 +805,8 @@ class SimTekTDS:
     @staticmethod
     def codes(record: Record, ch: str) -> np.ndarray:
         """A channel's samples as 16-bit codes. Sample leaves the low byte 0."""
+        if ch not in record.channels:
+            return np.full(record.points, -32768, dtype=np.int32)
         made, signal = record.settings, record.signals[ch]
         scale, position = made[f"{ch}:SCAle"], made[f"{ch}:POSition"]
         offset = made[f"{ch}:OFFSet"]
@@ -879,10 +845,16 @@ class SimTekTDS:
             raise Refused(224, EVENTS[224])
         if self.settings["HARDCopy:PORT"] != "GPIB":
             return None  # it goes to a printer
-        if self.settings["HARDCopy:FORMat"] != "BMPCOLOR":
+        color = self.model != MONOCHROME
+        if self.settings["HARDCopy:FORMat"] != ("BMPCOLOR" if color else "BMP"):
             return b"%!PS-Adobe-2.0 EPSF-1.2"
         self._takes = PICTURE_S
-        wide, high, start = 640, 480, 54 + 1024
+        wide, high = 640, 480
+        if not color:
+            head = struct.pack("<2sIHHI", b"BM", 62 + 80 * high, 0, 0, 62)
+            head += struct.pack("<IiiHHIIiiII", 40, wide, high, 1, 1, *(0,) * 6)
+            return head + bytes((0, 0, 0, 0, 255, 255, 255, 0)) + b"\xf0" * 80 * high
+        start = 54 + 1024
         size = start + wide * high
         head = struct.pack("<2sIHHI", b"BM", size, 0, 0, start)
         head += struct.pack(

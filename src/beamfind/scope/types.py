@@ -15,9 +15,9 @@ of points, or ``"auto"`` for a family whose memory depth has an automatic settin
 
 import math
 from collections.abc import Iterator, Mapping
-from dataclasses import InitVar, dataclass, fields
+from dataclasses import InitVar, asdict, dataclass, fields
 from fractions import Fraction
-from typing import Annotated, Literal, get_args
+from typing import Annotated, Any, ClassVar, Literal, get_args
 
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
@@ -258,6 +258,7 @@ class TerminatedChannel(ChannelSettings):
     """A channel of a scope whose input can be 50 ohms, and which has no name for a
     probe."""
 
+    left_out: ClassVar = ("probe_type",)
     input_ohms: float | None = None
     probe_type: Annotated[str | None, Field(exclude=True)] = None
 
@@ -340,9 +341,17 @@ class PlacedTimebase(Timebase):
     """The timebase of a scope without a delay, which gives the trigger's place in the
     record instead: 0 percent is its first point."""
 
+    left_out: ClassVar = ("delay_s", "delay_on")
     trigger_percent: float | None = None
     delay_s: Annotated[float | None, Field(exclude=True)] = None
     delay_on: Annotated[bool | None, Field(exclude=True)] = None
+
+
+def shown(settings: Any) -> dict[str, Any]:
+    """Settings by name, without those that this kind of scope hasn't got. One that
+    couldn't be read is there as None."""
+    left_out = getattr(settings, "left_out", ())
+    return {k: v for k, v in asdict(settings).items() if k not in left_out}
 
 
 @dataclass(frozen=True)

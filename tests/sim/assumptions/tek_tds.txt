@@ -3,14 +3,14 @@
 # bench has settled it. A line break reads as a space. The bench is one TDS 784C with
 # firmware v5.0e and Options 13, 1M and 2F, behind a GPIB adapter. The pages are those of the
 # TDS Family Oscilloscopes Programmer Manual, 070-9876-00. What neither says is marked as a
-# guess. A name in brackets, such as (scale_follows), is the field of Answers that plays the
-# other side.
+# guess.
 
 Identity: *IDN? gives TEKTRONIX, the model, a 0 for the serial number and the firmware, and
 *PUD? an empty block if nobody has written anything. Settled on the bench (2026-12-25).
 
-The other models, the TDS 540C and 754C, do everything as the 784C does, but for two things.
-They end at 500 ps a division, and their lower sample rates put the limits for one
+The other models, the TDS 540C and 754C, do everything as the 784C does, but for three things.
+The 540C is monochrome: it doesn't know HARDCopy:PALEtte (p. 2-151), and its BMP has one bit a
+point, a guess. They end at 500 ps a division, and their lower sample rates put the limits for one
 acquisition at 25, 50, 100 and 100 ns, and at 25, 25, 50 and 50 ns. The rates are from p. 2-10
 of the Performance Verification and Specifications, 070-9874-02, and that 50 points a
 division need them is what the bench's 784C showed. Not yet settled on the bench.
@@ -70,11 +70,12 @@ part is full. The manual says that it's ignored then (p. 2-275). Settled on the 
 A STOP while it waits leaves the count at 0 and the old record. Settled on the bench
 (2026-12-25).
 
-A STOP while the record fills after its trigger. Guess: the count is 1 and the record cut short,
-or the count stays 0 and the old record stays (cut_counts). Not yet settled on the bench.
+A STOP while the record fills after its trigger leaves the count at 0 and the old record.
+Settled on the bench (2026-12-25).
 
-A setting changed while it acquires. Guess: it goes on, and what it records has the settings
-of its end, or it starts over (setting_restarts). Not yet settled on the bench.
+A channel's scale or position changed while it acquires sets the count to 0, and it starts over
+by itself, up to the full number of an average. Settled on the bench (2026-12-25). Guess: an
+offset does the same, and with any other setting it goes on, and the record has the settings of its end.
 
 InstaVu: a Single goes on for ever, the count runs, a record has 500 points, and the trigger's
 state is INSTAVU. Settled on the bench (2026-12-25).
@@ -100,15 +101,16 @@ codes are a division, or 6,400 with two bytes. Sample leaves the low byte 0. Set
 Part of a record, from DATa:STARt on: NR_PT counts only its points, and PT_OFF counts from the
 first of them (pp. 2-346, 2-350). Not yet settled on the bench.
 
-After a scale or a position is changed on a stopped scope. Guess: the preamble goes by the new
-one, though the samples are the old ones, or it stays the record's (scale_follows). Not yet
-settled on the bench.
+A record keeps its own preamble. On a stopped scope another scale, offset, position, time per
+division or place of the trigger changes neither that nor the samples. Settled on the bench
+(2026-12-25).
 
 A channel that's off gives no reply to CURVe?, then event 2241, and WFMPre? only its first five
 fields. Settled on the bench (2026-12-25).
 
-A channel turned on after the last record. Guess: it gives an older record of its own, or
-nothing, as one that's off (late_channel). Not yet settled on the bench.
+A channel turned on after the last record gives as many samples as that has, and all are -128.
+There's no error, and the count stays. Settled on the bench (2026-12-25) for one byte. With two
+bytes it's -32768 here, a guess.
 
 DATa:STOP past the record gives the whole record, and event 531. Settled on the bench
 (2026-12-25).
