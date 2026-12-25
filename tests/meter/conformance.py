@@ -67,7 +67,13 @@ The readings checks start on DC volts in autorange. They use the panel to
 choose a trigger type or fix the range, and vary the input between samples.
 They check the commands on the link as well as the records returned.
 
-What it assumes, each the family's to meet or the suite's to widen when a family
+A family on USBTMC (``transport_kind``) runs over a ``UsbtmcTransport`` around a
+``SimKernelPort`` instead, and only the checks that need no serial line:
+``USBTMC_CHECKS``. Its ``make_sim`` takes no ``line_settings``, and its simulated meter
+keeps each command it got in ``received``. The meter check (``meter_check``) knows only
+the Fluke 45 family's commands, so it doesn't judge such a rig.
+
+What it assumes otherwise, each the family's to meet or the suite's to widen when a family
 can't: the family is serial, its framing ends each line with a prompt, and
 ``*IDN?``'s reply names the maker and model a row lists; its catalog names the
 event status query ``common.esr`` and the remote and local commands ``remote`` and
@@ -81,6 +87,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -105,9 +112,12 @@ from beamfind.meter.current_path import (
     ReadArgs,
     StatusArgs,
 )
+from beamfind.meter.driver import MeterDriver
+from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.serial import SerialTransport
+from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import (
     TAKEN_BACK,
     Authority,
@@ -154,10 +164,13 @@ class Panel:
     select: Callable[[Any, str, str | None], object]
 
 
-def meter_unit(family: type[CurrentPathMeter], **overrides: Any) -> UnitConfig:
+LINE = ("baud", "data_bits", "parity", "stop_bits", "flow_control")
+
+
+def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
     """A meter unit on ``family``: an FTDI cable, the bench's 9600 8N1 line, the
     lead in the first of the family's current jacks, no limits, and the family's
-    wiring keys."""
+    wiring keys. On USBTMC there's no cable or line."""
     fields = {
         "name": "meter",
         "driver": family.model,
@@ -174,6 +187,10 @@ def meter_unit(family: type[CurrentPathMeter], **overrides: Any) -> UnitConfig:
         "limits": {},
         "wiring": dict.fromkeys(sorted(family.wiring_keys or ()), "nothing"),
     } | overrides
+    if family.transport_kind == "usbtmc":
+        cable = ("usb_vid", "usb_pid", *LINE)
+        fields = {k: v for k, v in fields.items() if k not in cable}
+        fields["unconfirmed"] = any(row.from_manual for row in family.models)
     return make_unit_config(**fields)
 
 
@@ -193,11 +210,12 @@ class MeterRig:
         self.clock = FakeClock()
         self.family = family
         self.unit = unit or meter_unit(family)
-        self.settings = family.line_settings_for(self.unit)
+        self.serial = family.transport_kind == "serial"
+        self.settings = family.line_settings_for(self.unit) if self.serial else None
         self.sim = make_sim(
             clock=self.clock.monotonic,
             serial=self.unit.instrument_serial,
-            line_settings=self.settings,
+            **({"line_settings": self.settings} if self.serial else {}),
         )
         self.driver = family(self.unit, sleep=self.clock.sleep)
         self.catalog = load_catalog(family.catalog_path())
@@ -224,7 +242,8 @@ class MeterRig:
         # The meter check's observation log (``meter_check``), checked when the rig
         # stops after its test's body ran through.
         self.observed = MeterLog(self.sim, self.unit.name)
-        self.observed.watch(self.worker)
+        if self.serial:
+            self.observed.watch(self.worker)
         # The state directory the wiring-mismatch record lives in, as the App lends
         # it (``attach``).
         self.state_dir = state_dir or journal_dir / "state"
@@ -247,9 +266,17 @@ class MeterRig:
         self.hold = "taken_back"
         return []
 
-    def open_transport(self) -> SerialTransport:
+    def open_transport(self) -> SerialTransport | UsbtmcTransport:
         """As the family's own ``open_transport`` builds it: at the unit's line
-        settings, with the family's stream test."""
+        settings, with the family's stream test. On USBTMC it's a plain one."""
+        if self.settings is None:
+            clock, sleep = self.clock.monotonic, self.clock.sleep
+            return UsbtmcTransport(
+                partial(SimKernelPort, self.sim, clock, sleep),
+                self.family.stb_mode,
+                clock=clock,
+                sleep=sleep,
+            )
         return SerialTransport(
             lambda: SimSerialPort(
                 self.sim,
@@ -266,6 +293,8 @@ class MeterRig:
 
     @property
     def lines(self) -> list[str]:
+        if not self.serial:
+            return list(self.sim.received)
         return [event.detail["text"] for event in self.sim.log if event.kind == "line"]
 
     @property
@@ -423,7 +452,7 @@ async def meter_rig(
         ran = True
     finally:
         await rig.stop()
-    if ran:  # the meter check's rules hold over everything the test did
+    if ran and rig.serial:  # the meter check's rules hold over everything the test did
         assert_meter_safe(
             rig.observed,
             serial=rig.unit.instrument_serial,
@@ -482,7 +511,12 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
                 family.checked_text if any(row.bench_checked for row in rows) else None
             ),
             "__module__": __name__,
-        },
+        }
+        | (
+            {}
+            if family.transport_kind == "serial"
+            else {"identity_sequence": family.identity_sequence}
+        ),
     )
     async with meter_rig(narrow, make_sim, tmp_path, initialize=False) as rig:
         rig.worker.initialize()
@@ -1449,8 +1483,18 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
 }
 
 
+# Those that need no serial line, for a family on USBTMC.
+USBTMC_CHECKS = (
+    "identity",
+    "refuses_limits_and_unknown_jacks",
+    "model_outside_table_refused",
+    "a_takeover_while_held_sends_no_setter",
+    "a_panel_change_while_not_held_is_reported_not_a_takeover",
+)
+
+
 async def run_conformance(
-    family: type[CurrentPathMeter],
+    family: type[MeterDriver],
     make_sim: MakeSim,
     *,
     tmp_path: Path,
