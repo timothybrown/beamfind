@@ -129,7 +129,7 @@ def turn_on_notes(
     rated: Callable[[str], Rated],
     words: SupplyWords,
     no_level: str,
-    unreadable: Sequence[str],
+    standing: Sequence[str],
     *,
     untested: bool,
 ) -> list[str]:
@@ -137,9 +137,8 @@ def turn_on_notes(
     names, many = listed(one.output for one in found), len(found) > 1
     notes = [words.comes_on]
     if untested:
-        notes.insert(
-            0, "Beamfind is untested on this supply. Stay within reach of its keys."
-        )
+        reach = f"Stay within reach of its {words.within_reach}."
+        notes.insert(0, f"Beamfind is untested on this supply. {reach}")
     if timer_s == "none":
         notes.append(f"No timer. {names} can stay on for good.")
     else:
@@ -148,7 +147,7 @@ def turn_on_notes(
             f" {'them' if many else 'it'} on. {names} {'stay' if many else 'stays'} on if"
             " Beamfind, the computer or USB fails."
         )
-    notes.extend(unreadable)
+    notes.extend(standing)
     at_once, tripped = [], []
     for one in found:
         for quantity, trip in one.after.items():

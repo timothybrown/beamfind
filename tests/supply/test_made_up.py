@@ -113,10 +113,11 @@ async def test_a_trip_that_nothing_clears_blocks_a_turn_on_in_its_own_words(
             Unreadable,
             "it has no command for them",
             [
+                "Its keys come back a minute after that.",
                 (
                     "Beamfind can't set or read the supply's over-voltage shutoff and"
                     " over-current shutoff, since {why}."
-                )
+                ),
             ],
             ".",
         ),
@@ -131,10 +132,19 @@ async def test_a_supply_turns_on_and_says_what_beamfind_cannot_set(
         lines = [line.format(why=why) for line in lines]
         if family is Unreadable:  # its last look can't ask for more
             monkeypatch.setattr(supply_check, "LOOK", supply_check.LOOK[:3])
-            assert lines[0] in (await r.call("psu_status")).data["notices"]
+            keys = f"psu's keys may not work now. {family.keys_return}"
+            assert keys in (await r.stop()).data["notes"]
+            notices = (await r.call("psu_status")).data["notices"]
+            assert keys not in notices and {*lines} <= {*notices}
+            r.sim.panel_set_pair(sync=True)
+            found = await r.call("psu_configure", channel="CH1", volts=1.0)
+            assert "next step: Turn that off at the panel." in found.text, found.text
+            r.sim.panel_set_pair(sync=False)
         r.set_up()
         given = await r.propose("CH1")
-        assert [line for line in given["notes"] if "shutoff" in line] == lines
+        said = {"shutoff", "keys come"}
+        found = [line for line in given["notes"] if any(part in line for part in said)]
+        assert found == lines
         found = await r.call("psu_output_on", **given)
         assert r.sets(found.sent) == [":OUTPut CH1,ON"] and r.outcome() == "done"
         for limits, said in (

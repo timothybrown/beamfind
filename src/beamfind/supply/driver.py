@@ -127,7 +127,8 @@ TURNS_ON = {"on": "is on and", "unknown": "couldn't be read. If it's on, it"}
 
 def _check_said(cls: type[SupplyHooks]) -> None:
     """Refuse a family that forgot what only it can say, or that nobody could read."""
-    texts = [*cls.words, *([] if cls.no_clear is None else [cls.no_clear])]
+    own = (text for text in (cls.no_clear, cls.keys_return) if text is not None)
+    texts = [*cls.words, *own]
     for which, why in (cls.no_level, cls.unreadable):
         texts += [why] if which else []
     for text in texts:
@@ -179,10 +180,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     @classmethod
     def check_class(cls) -> None:
         by_usb = "usbtmc" in kinds_of(cls)
-        if cls.local_key is None or (by_usb and cls.no_class_requests is None):
+        if by_usb and cls.no_class_requests is None:
+            raise TypeError("set no_class_requests, since the class has no recovery")
+        if (cls.local_key is None) is (cls.keys_return is None):
             raise TypeError(
-                "set local_key, and over USBTMC no_class_requests, since the class has no"
-                " recovery"
+                "set local_key or keys_return: how a person gets the keys back"
             )
         if not all(isinstance(row, SupplyModelRow) for row in cls.models):
             raise TypeError("models must contain SupplyModelRow entries")
@@ -253,11 +255,13 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                     return f"{output}.{cap}: {what}, since {why}"
         return None
 
-    def _unreadable_line(self) -> list[str]:
+    def _standing_lines(self) -> list[str]:
+        """What a status and a turn-on's prompt say of this family each time."""
         which, why = self.unreadable
         names = listed([SHUTOFFS[quantity][0] for quantity in which])
         line = f"Beamfind can't set or read the supply's {names}, since {why}."
-        return [line] if which else []
+        keys = [] if self.keys_return is None else [self.keys_return]
+        return [*keys, *([line] if which else [])]
 
     def _cap_problem(
         self, output: str, quantity: Quantity, policy: ChannelPolicy
@@ -302,7 +306,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         return ChannelLimit(volts=volts, amps=amps)
 
     def limit_notices(self) -> list[str]:
-        found = self._unreadable_line()
+        found = self._standing_lines()
         for output in self.unit.limits if self.row else ():
             policy, rated = self.policy(output), self.rated(output)
             if line := unlimited(output, policy, rated):
@@ -338,6 +342,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             self.hand_back(ctx)
 
     def _in_remote(self) -> str:
+        if self.keys_return is not None:
+            return f"{self.unit.name}'s keys may not work now. {self.keys_return}"
         return (
             f"{self.unit.name} may still be in remote. Press {self.local_key} there to"
             " use its keys."
@@ -388,10 +394,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if moving := _lines(found, MOVES):
             way = f"Try again. If it stays, {unit}_status with full shows what {unit} answered."
             if "on" in found.values():
-                way = (
-                    f"Press {self.local_key} first if it's in remote, then turn that off at"
-                    " the panel."
-                )
+                first = f"Press {self.local_key} first if it's in remote, then turn"
+                way = f"{first if self.local_key else 'Turn'} that off at the panel."
             raise ToolError(
                 f"Nothing was changed, as an output could move. {'. '.join(moving)}.",
                 unit=unit,
@@ -797,7 +801,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 self.rated,
                 self.words,
                 self.no_level.why,
-                self._unreadable_line(),
+                self._standing_lines(),
                 untested=ctx.unit.identity.unconfirmed,
             ),
         }
