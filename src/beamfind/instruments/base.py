@@ -769,7 +769,7 @@ class Driver:
       ``line_framing``, has no ``vid`` and no row with a ``pid`` (the IDs are the
       cable's), and uses ``StbMode.NONE``. A serial instrument needs every cable
       and line field in ``config.SERIAL_FIELDS``. A USBTMC instrument takes none
-      of them and no ``current_jack``.
+      of them, and a ``current_jack`` only if it's a meter with ``current_jacks``.
     - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
       instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
       only the identity query goes out on open.
@@ -1962,7 +1962,11 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
             )
         if problem := flow_problem(cls, unit.flow_control):
             raise ConfigError(f"{where}: {problem}")
-    elif given:
+    elif given := [
+        name
+        for name in given
+        if name != "current_jack" or not getattr(cls, "current_jacks", None)
+    ]:
         raise ConfigError(
             f"{where}: the {cls.model} driver reaches its instrument by USBTMC, so"
             f" the bench file can't give {', '.join(given)}"

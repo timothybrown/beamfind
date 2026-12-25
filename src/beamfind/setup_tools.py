@@ -163,7 +163,6 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import LeaseHeld, taken_back_cause
 from beamfind.limits import LimitsError
-from beamfind.meter.current_path import CurrentPathMeter
 from beamfind.scope.driver import ScopeDriver
 from beamfind.setup_record import Asked, RecordUnreadable
 from beamfind.supply.base import SupplyDriver
@@ -1698,7 +1697,7 @@ def _product(app: App, named: DeviceToAsk | UsbDevice) -> str | None:
 def _still_to_give(driver: type[Driver], identity: Identity) -> list[str]:
     """What an entry needs that only the user knows, or decides."""
     limits = [] if driver.limits_model is None else ["limits"]
-    jack = ["current_jack"] if issubclass(driver, CurrentPathMeter) else []
+    jack = ["current_jack"] if getattr(driver, "current_jacks", None) else []
     line = ["unconfirmed"] if identity.unconfirmed else []
     return ["wiring", "wiring_date", *limits, *jack, *line]
 
