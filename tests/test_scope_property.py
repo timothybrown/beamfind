@@ -2103,6 +2103,8 @@ class ScopeBench(RuleBasedStateMachine):
                     self.turns.passes = 1
                     self.turns.changed.notify_all()
                 await srv.wait_for(self.turns.passed)
+            else:
+                self.dp800_log.note("given_up")
             return await stop(drain_s)
 
         patch.setattr(worker, "stop", give_up)

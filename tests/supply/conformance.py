@@ -247,6 +247,7 @@ class Rig:
         reply it waited for is still there to be read."""
         kernel._data_for(self.tap).stale = False
         self.app._turn_off_at_stop = lambda *_: asyncio.sleep(0)
+        self.log.note("given_up")
 
     def before_on(self, act, *what):
         """Do this once CH1's ON is sent, after the last look, and before it arrives."""
