@@ -241,7 +241,7 @@ def _load_waveform(store: CaptureStore, record: CaptureRecord, name: str) -> Wav
     """Apply the saved Tek preamble, even if the scope is no longer on the bench."""
     import numpy as np
 
-    from beamfind.instruments.tek_mso2000 import calibration
+    from beamfind.instruments._tek_scope import calibration
 
     codes = store.load(record.id, name)
     info = record.channels[name]

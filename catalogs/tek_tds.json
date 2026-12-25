@@ -1,0 +1,2215 @@
+{
+  "model": "tek_tds",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "TDS PM",
+  "notes": "The commands are from Tektronix's manual for the TDS 420A to 784C. To change something, use <unit>_configure where it can, since that reads back what the scope made of it.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-180",
+      "group": "Miscellaneous",
+      "description": "Reads the maker, the model, a serial number that is always 0, and the firmware.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "*IDN?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "common.opt",
+      "header": "*OPT?",
+      "page": "2-244",
+      "group": "Status and Error",
+      "description": "Lists the options that are fitted, such as 1M for longer records and 2F for more waveform math.",
+      "pattern": "*OPT",
+      "query": {
+        "wire": "*OPT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "*OPT?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "2-133",
+      "group": "Status and Error",
+      "description": "Reads the event status register, which clears it. ALLEv? gives the events only after this.",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tds700c": [
+            "*ESR?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "events.all",
+      "header": "ALLEv?",
+      "page": "2-60",
+      "group": "Status and Error",
+      "description": "Reads every event waiting in the queue, as number and text pairs, and removes them.",
+      "pattern": "ALLEv",
+      "query": {
+        "wire": "ALLEv?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 65536,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tds700c": [
+            "ALLEv?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "header",
+      "header": "HEADer",
+      "page": "2-153",
+      "group": "Miscellaneous",
+      "description": "Whether replies repeat the command's name. Off leaves only the value. Common commands never have one.",
+      "pattern": "HEADer",
+      "set": {
+        "wire": "HEADer",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tds700c": [
+            "HEADer"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HEADer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tds700c": [
+            "HEADer?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "verbose",
+      "header": "VERBose",
+      "page": "2-344",
+      "group": "Miscellaneous",
+      "description": "Whether replies spell words out or shorten them.",
+      "pattern": "VERBose",
+      "query": {
+        "wire": "VERBose?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tds700c": [
+            "VERBose?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "lock",
+      "header": "LOCk",
+      "page": "2-188",
+      "group": "Miscellaneous",
+      "description": "Whether the front panel is locked. Nothing at the panel unlocks it.",
+      "pattern": "LOCk",
+      "set": {
+        "wire": "LOCk",
+        "effect": "FORBIDDEN",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ALL"
+            ]
+          }
+        ],
+        "refused": "never sent because the panel should stay the user's"
+      },
+      "query": {
+        "wire": "LOCk?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tds700c": [
+            "LOCk?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "unlock",
+      "header": "UNLock",
+      "page": "2-343",
+      "group": "Miscellaneous",
+      "description": "Unlocks the front panel. There is no query.",
+      "pattern": "UNLock",
+      "set": {
+        "wire": "UNLock",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ALL"
+            ]
+          }
+        ],
+        "internal": "the server reads the panel lock at connect and unlocks a locked panel",
+        "manual_by_profile": {
+          "tds700c": [
+            "UNLock"
+          ]
+        }
+      }
+    },
+    {
+      "id": "user.mark",
+      "header": "*PUD",
+      "page": "2-246",
+      "group": "Miscellaneous",
+      "description": "Reads up to 100 characters that somebody has kept in the scope, such as whose it is.",
+      "pattern": "*PUD",
+      "set": {
+        "wire": "*PUD",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "text",
+            "type": "string",
+            "max_len": 100
+          }
+        ],
+        "refused": "never sent because it takes the scope's password. Write the text with a program of your own"
+      },
+      "query": {
+        "wire": "*PUD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 512,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "*PUD?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.state",
+      "header": "ACQuire:STATE",
+      "page": "2-54",
+      "group": "Acquisition",
+      "description": "Starts or stops acquiring, or reads it as 1 or 0. A start sets the count of acquisitions to 0.",
+      "pattern": "ACQuire:STATE",
+      "set": {
+        "wire": "ACQuire:STATE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "RUN",
+              "STOP"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm",
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:STATE"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:STATE?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.stopafter",
+      "header": "ACQuire:STOPAfter",
+      "page": "2-55",
+      "group": "Acquisition",
+      "description": "Whether the scope runs until it's stopped or stops after one sequence. LIMit, for the limit test, isn't offered.",
+      "pattern": "ACQuire:STOPAfter",
+      "set": {
+        "wire": "ACQuire:STOPAfter",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "RUNSTop",
+              "SEQuence"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm",
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:STOPAfter"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:STOPAfter?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:STOPAfter?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.mode",
+      "header": "ACQuire:MODe",
+      "page": "2-48",
+      "group": "Acquisition",
+      "description": "How samples become points: sample, average of several acquisitions, high resolution, peak detect or envelope.",
+      "pattern": "ACQuire:MODe",
+      "set": {
+        "wire": "ACQuire:MODe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "SAMple",
+              "AVErage",
+              "HIRes",
+              "PEAKdetect",
+              "ENVelope"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:MODe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:MODe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.numavg",
+      "header": "ACQuire:NUMAVg",
+      "page": "2-51",
+      "group": "Acquisition",
+      "description": "How many acquisitions make an average, from 2 to 10,000.",
+      "pattern": "ACQuire:NUMAVg",
+      "set": {
+        "wire": "ACQuire:NUMAVg",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "count",
+            "type": "int",
+            "min": 2,
+            "max": 10000
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:NUMAVg"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:NUMAVg?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:NUMAVg?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.numenv",
+      "header": "ACQuire:NUMEnv",
+      "page": "2-52",
+      "group": "Acquisition",
+      "description": "How many acquisitions make an envelope, from 1 to 2,000. 0 goes on for ever, or to 2,001 in a Single.",
+      "pattern": "ACQuire:NUMEnv",
+      "set": {
+        "wire": "ACQuire:NUMEnv",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "count",
+            "type": "int",
+            "min": 0,
+            "max": 2000
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:NUMEnv"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:NUMEnv?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:NUMEnv?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.numacq",
+      "header": "ACQuire:NUMACq?",
+      "page": "2-50",
+      "group": "Acquisition",
+      "description": "The count of acquisitions since the start. On the bench only a channel's position and offset set a stopped count to 0.",
+      "pattern": "ACQuire:NUMACq",
+      "query": {
+        "wire": "ACQuire:NUMACq?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:NUMACq?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.repeat",
+      "header": "ACQuire:REPEt",
+      "page": "2-53",
+      "group": "Acquisition",
+      "description": "Repetitive Signal: on, a fast record is put together from many acquisitions. Off, the scope fills in what's missing by interpolation.",
+      "pattern": "ACQuire:REPEt",
+      "set": {
+        "wire": "ACQuire:REPEt",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:REPEt"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:REPEt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "ACQuire:REPEt?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "display.mode",
+      "header": "DISplay:MODe",
+      "page": "2-129",
+      "group": "Display",
+      "description": "Whether InstaVu is on. While it is, the scope ignores a Single, its records have 500 points, and zoom, math, the limit test and FastFrame are off.",
+      "pattern": "DISplay:MODe",
+      "set": {
+        "wire": "DISplay:MODe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "NORMal",
+              "INStavu"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "DISplay:MODe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DISplay:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "DISplay:MODe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.state",
+      "header": "TRIGger:STATE?",
+      "page": "2-341",
+      "group": "Trigger",
+      "description": "What the trigger is doing: armed, ready, triggered, auto, saved, partial, InstaVu or FastFrame.",
+      "pattern": "TRIGger:STATE",
+      "query": {
+        "wire": "TRIGger:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:STATE?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.force",
+      "header": "TRIGger",
+      "page": "2-264",
+      "group": "Trigger",
+      "description": "TRIGger FORCe makes the scope trigger. On the bench one sent while it fills the part before the trigger acts once that's full.",
+      "pattern": "TRIGger",
+      "set": {
+        "wire": "TRIGger",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "FORCe"
+            ]
+          }
+        ],
+        "internal": "<unit>_capture and <unit>_fetch force a trigger when asked (if_no_trigger)",
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.type",
+      "header": "TRIGger:MAIn:TYPe",
+      "page": "2-321",
+      "group": "Trigger",
+      "description": "The main trigger's type. Only edge can be set from here.",
+      "pattern": "TRIGger:MAIn:TYPe",
+      "set": {
+        "wire": "TRIGger:MAIn:TYPe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "type",
+            "type": "enum",
+            "values": [
+              "EDGE"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:TYPe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:TYPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:TYPe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.mode",
+      "header": "TRIGger:MAIn:MODe",
+      "page": "2-303",
+      "group": "Trigger",
+      "description": "Whether the scope also triggers by itself when no trigger comes (auto) or waits (normal).",
+      "pattern": "TRIGger:MAIn:MODe",
+      "set": {
+        "wire": "TRIGger:MAIn:MODe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "AUTO",
+              "NORMal"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:MODe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:MODe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:MAIn:EDGE:SOUrce",
+      "page": "2-284",
+      "group": "Trigger",
+      "description": "The edge trigger's source: a channel, the auxiliary input at the back or the power line.",
+      "pattern": "TRIGger:MAIn:EDGE:SOUrce",
+      "set": {
+        "wire": "TRIGger:MAIn:EDGE:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4",
+              "AUXiliary",
+              "LINE"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:EDGE:SOUrce"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:EDGE:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:EDGE:SOUrce?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.slope",
+      "header": "TRIGger:MAIn:EDGE:SLOpe",
+      "page": "2-284",
+      "group": "Trigger",
+      "description": "Which edge triggers, rising or falling.",
+      "pattern": "TRIGger:MAIn:EDGE:SLOpe",
+      "set": {
+        "wire": "TRIGger:MAIn:EDGE:SLOpe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "slope",
+            "type": "enum",
+            "values": [
+              "RISe",
+              "FALL"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:EDGE:SLOpe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:EDGE:SLOpe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:EDGE:SLOpe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.coupling",
+      "header": "TRIGger:MAIn:EDGE:COUPling",
+      "page": "2-283",
+      "group": "Trigger",
+      "description": "What the edge trigger filters out of its source.",
+      "pattern": "TRIGger:MAIn:EDGE:COUPling",
+      "set": {
+        "wire": "TRIGger:MAIn:EDGE:COUPling",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "AC",
+              "DC",
+              "HFRej",
+              "LFRej",
+              "NOISErej"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:EDGE:COUPling"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:EDGE:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:EDGE:COUPling?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.level",
+      "header": "TRIGger:MAIn:LEVel",
+      "page": "2-288",
+      "group": "Trigger",
+      "description": "The trigger level in volts. It can read back as the word TTL (1.4 V) or ECL (-1.3 V), and it moves a little when the source's scale changes.",
+      "pattern": "TRIGger:MAIn:LEVel",
+      "set": {
+        "wire": "TRIGger:MAIn:LEVel",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:LEVel"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:LEVel?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:LEVel?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.holdoff_by",
+      "header": "TRIGger:MAIn:HOLDOff:BY",
+      "page": "2-286",
+      "group": "Trigger",
+      "description": "Whether the holdoff is the scope's own default, about five divisions, or the time that's set.",
+      "pattern": "TRIGger:MAIn:HOLDOff:BY",
+      "set": {
+        "wire": "TRIGger:MAIn:HOLDOff:BY",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "by",
+            "type": "enum",
+            "values": [
+              "DEFAult",
+              "TIMe"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:HOLDOff:BY"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:HOLDOff:BY?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:HOLDOff:BY?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.holdoff",
+      "header": "TRIGger:MAIn:HOLDOff:TIMe",
+      "page": "2-287",
+      "group": "Trigger",
+      "description": "How long the scope ignores triggers after one, from 250 ns to 12 s. It counts only while TRIGger:MAIn:HOLDOff:BY is TIMe.",
+      "pattern": "TRIGger:MAIn:HOLDOff:TIMe",
+      "set": {
+        "wire": "TRIGger:MAIn:HOLDOff:TIMe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "nr3": true,
+            "min": 2.5e-07,
+            "max": 12
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:HOLDOff:TIMe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:HOLDOff:TIMe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "TRIGger:MAIn:HOLDOff:TIMe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "select",
+      "header": "SELect:<wfm>",
+      "page": "2-260",
+      "group": "Vertical",
+      "description": "Turns channel <x> on or off, or reads it as 1 or 0. Turning it on also selects it.",
+      "pattern": "SELect:CH<x>",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "SELect:CH{x}",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "SELect:CH1",
+            "SELect:CH2",
+            "SELect:CH3",
+            "SELect:CH4"
+          ]
+        }
+      },
+      "query": {
+        "wire": "SELect:CH{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "SELect:CH1?",
+            "SELect:CH2?",
+            "SELect:CH3?",
+            "SELect:CH4?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": "CH<x>:SCAle",
+      "page": "2-77",
+      "group": "Vertical",
+      "description": "Channel <x>'s volts per division at the probe tip.",
+      "pattern": "CH<x>:SCAle",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:SCAle",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts_per_div",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:SCAle",
+            "CH2:SCAle",
+            "CH3:SCAle",
+            "CH4:SCAle"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:SCAle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:SCAle?",
+            "CH2:SCAle?",
+            "CH3:SCAle?",
+            "CH4:SCAle?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.offset",
+      "header": "CH<x>:OFFSet",
+      "page": "2-73",
+      "group": "Vertical",
+      "description": "Channel <x>'s offset in volts. Without a probe factor: 1 V below 100 mV a division, 10 V below 1 V, and 100 V from there.",
+      "pattern": "CH<x>:OFFSet",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:OFFSet",
+            "CH2:OFFSet",
+            "CH3:OFFSet",
+            "CH4:OFFSet"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:OFFSet?",
+            "CH2:OFFSet?",
+            "CH3:OFFSet?",
+            "CH4:OFFSet?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.position",
+      "header": "CH<x>:POSition",
+      "page": "2-74",
+      "group": "Vertical",
+      "description": "Where channel <x>'s zero is, in divisions from the middle, from -5 to 5. It's applied before the signal is digitized.",
+      "pattern": "CH<x>:POSition",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:POSition",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "nr3": true,
+            "min": -5,
+            "max": 5
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:POSition",
+            "CH2:POSition",
+            "CH3:POSition",
+            "CH4:POSition"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:POSition?",
+            "CH2:POSition?",
+            "CH3:POSition?",
+            "CH4:POSition?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": "CH<x>:COUPling",
+      "page": "2-71",
+      "group": "Vertical",
+      "description": "Channel <x>'s input coupling: DC, AC or ground.",
+      "pattern": "CH<x>:COUPling",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:COUPling",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "AC",
+              "DC",
+              "GND"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:COUPling",
+            "CH2:COUPling",
+            "CH3:COUPling",
+            "CH4:COUPling"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:COUPling?",
+            "CH2:COUPling?",
+            "CH3:COUPling?",
+            "CH4:COUPling?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.impedance",
+      "header": "CH<x>:IMPedance",
+      "page": "2-72",
+      "group": "Vertical",
+      "description": "Whether channel <x>'s input is 50 ohms or 1 megohm.",
+      "pattern": "CH<x>:IMPedance",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:IMPedance",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "ohms",
+            "type": "enum",
+            "values": [
+              "FIFty",
+              "MEG"
+            ]
+          }
+        ],
+        "refused": "never sent because a 50-ohm input takes far less voltage than a 1-megohm one. Set it at the scope's panel"
+      },
+      "query": {
+        "wire": "CH{x}:IMPedance?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:IMPedance?",
+            "CH2:IMPedance?",
+            "CH3:IMPedance?",
+            "CH4:IMPedance?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.probe",
+      "header": "CH<x>:PROBE?",
+      "page": "2-75",
+      "group": "Vertical",
+      "description": "The factor of channel <x>'s probe as output over input: 0.1 for a 10x probe.",
+      "pattern": "CH<x>:PROBE",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "query": {
+        "wire": "CH{x}:PROBE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:PROBE?",
+            "CH2:PROBE?",
+            "CH3:PROBE?",
+            "CH4:PROBE?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": "CH<x>:BANdwidth",
+      "page": "2-70",
+      "group": "Vertical",
+      "description": "Channel <x>'s bandwidth limit: 20 MHz, 250 MHz or none.",
+      "pattern": "CH<x>:BANdwidth",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:BANdwidth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "limit",
+            "type": "enum",
+            "values": [
+              "TWEnty",
+              "TWOfifty",
+              "FULl"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:BANdwidth",
+            "CH2:BANdwidth",
+            "CH3:BANdwidth",
+            "CH4:BANdwidth"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:BANdwidth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "CH1:BANdwidth?",
+            "CH2:BANdwidth?",
+            "CH3:BANdwidth?",
+            "CH4:BANdwidth?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.scale",
+      "header": "HORizontal:MAIn:SCAle",
+      "page": "2-172",
+      "group": "Horizontal",
+      "description": "The main time base's seconds per division. On the bench 10 ns became 12.5 ns without an error, so read it back.",
+      "pattern": "HORizontal:MAIn:SCAle",
+      "set": {
+        "wire": "HORizontal:MAIn:SCAle",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds_per_div",
+            "type": "number",
+            "unit": "s",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:MAIn:SCAle"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:MAIn:SCAle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:MAIn:SCAle?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.mode",
+      "header": "HORizontal:MODe",
+      "page": "2-173",
+      "group": "Horizontal",
+      "description": "Which time base the screen shows: main, delayed, or main with the delayed part brightened.",
+      "pattern": "HORizontal:MODe",
+      "set": {
+        "wire": "HORizontal:MODe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "MAIn"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:MODe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:MODe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.record",
+      "header": "HORizontal:RECORDLength",
+      "page": "2-175",
+      "group": "Horizontal",
+      "description": "How many points a record has. On the bench 500,000 became 250,000 or less without an error, so read it back.",
+      "pattern": "HORizontal:RECORDLength",
+      "set": {
+        "wire": "HORizontal:RECORDLength",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "points",
+            "type": "enum",
+            "values": [
+              "500",
+              "1000",
+              "2500",
+              "5000",
+              "15000",
+              "50000",
+              "75000",
+              "100000",
+              "130000",
+              "250000",
+              "500000"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:RECORDLength"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:RECORDLength?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:RECORDLength?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.trigger_position",
+      "header": "HORizontal:TRIGger:POSition",
+      "page": "2-179",
+      "group": "Horizontal",
+      "description": "How much of the record comes before the trigger, from 0 to 100 percent.",
+      "pattern": "HORizontal:TRIGger:POSition",
+      "set": {
+        "wire": "HORizontal:TRIGger:POSition",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "percent",
+            "type": "int",
+            "min": 0,
+            "max": 100
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:TRIGger:POSition"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:TRIGger:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:TRIGger:POSition?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.fastframe",
+      "header": "HORizontal:FASTframe:STATE",
+      "page": "2-170",
+      "group": "Horizontal",
+      "description": "Whether FastFrame, which puts many short records into one, is on.",
+      "pattern": "HORizontal:FASTframe:STATE",
+      "set": {
+        "wire": "HORizontal:FASTframe:STATE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:FASTframe:STATE"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:FASTframe:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:FASTframe:STATE?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.extended",
+      "header": "HORizontal:EXTDACQ",
+      "page": "2-168",
+      "group": "Horizontal",
+      "description": "Whether the extended acquisition length is on.",
+      "pattern": "HORizontal:EXTDACQ",
+      "set": {
+        "wire": "HORizontal:EXTDACQ",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:EXTDACQ"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:EXTDACQ?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:EXTDACQ?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.source",
+      "header": "DATa:SOUrce",
+      "page": "2-101",
+      "group": "Waveform",
+      "description": "Which waveform is transferred.",
+      "pattern": "DATa:SOUrce",
+      "set": {
+        "wire": "DATa:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "channel",
+            "values": [
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4"
+            ]
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:SOUrce"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:SOUrce?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.encoding",
+      "header": "DATa:ENCdg",
+      "page": "2-99",
+      "group": "Waveform",
+      "description": "The form of the points. RIBinary is signed, with the high byte first.",
+      "pattern": "DATa:ENCdg",
+      "set": {
+        "wire": "DATa:ENCdg",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "encoding",
+            "type": "enum",
+            "values": [
+              "RIBinary"
+            ]
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:ENCdg"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:ENCdg?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:ENCdg?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.width",
+      "header": "DATa:WIDth",
+      "page": "2-104",
+      "group": "Waveform",
+      "description": "How many bytes a point has. One drops the low byte of an average or of high resolution without a word.",
+      "pattern": "DATa:WIDth",
+      "set": {
+        "wire": "DATa:WIDth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "bytes",
+            "type": "enum",
+            "values": [
+              "1",
+              "2"
+            ]
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:WIDth"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:WIDth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:WIDth?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.start",
+      "header": "DATa:STARt",
+      "page": "2-102",
+      "group": "Waveform",
+      "description": "The first point that is transferred.",
+      "pattern": "DATa:STARt",
+      "set": {
+        "wire": "DATa:STARt",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "point",
+            "type": "int",
+            "min": 1,
+            "max": 500000
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:STARt"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:STARt?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.stop",
+      "header": "DATa:STOP",
+      "page": "2-103",
+      "group": "Waveform",
+      "description": "The last point that is transferred. Past the record's end the whole record comes.",
+      "pattern": "DATa:STOP",
+      "set": {
+        "wire": "DATa:STOP",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "point",
+            "type": "int",
+            "min": 1,
+            "max": 500000
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:STOP"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "DATa:STOP?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "waveform",
+      "header": "WAVFrm?",
+      "page": "2-345",
+      "group": "Waveform",
+      "description": "Reads the DATa:SOUrce waveform's preamble and then its points. A channel that's off gives none and leaves the question unanswered.",
+      "pattern": "WAVFrm",
+      "query": {
+        "wire": "WAVFrm?",
+        "effect": "PASSIVE",
+        "reply": "binary",
+        "max_bytes": 1100000,
+        "deadline_s": 60.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tds700c": [
+            "WAVFrm?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "setup.read",
+      "header": "SET?",
+      "page": "2-261",
+      "group": "Miscellaneous",
+      "description": "Reads all settings, always with their names, in 2 to 3 s.",
+      "pattern": "SET",
+      "query": {
+        "wire": "SET?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 65536,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_setup_snapshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "SET?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.format",
+      "header": "HARDCopy:FORMat",
+      "page": "2-148",
+      "group": "Hardcopy",
+      "description": "The picture's format. There is no PNG: Beamfind takes the color bitmap and turns it into one.",
+      "pattern": "HARDCopy:FORMat",
+      "set": {
+        "wire": "HARDCopy:FORMat",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "format",
+            "type": "enum",
+            "values": [
+              "BMP",
+              "BMPCOLOR",
+              "DESKJET",
+              "DESKJETC",
+              "DPU411",
+              "DPU412",
+              "EPSCOLImg",
+              "EPSColor",
+              "EPSImage",
+              "EPSMono",
+              "EPSOn",
+              "HPGl",
+              "INTERLeaf",
+              "LASERJet",
+              "PCX",
+              "PCXCOLOR",
+              "RLE",
+              "THInkjet",
+              "TIFf"
+            ]
+          }
+        ],
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:FORMat"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HARDCopy:FORMat?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:FORMat?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.layout",
+      "header": "HARDCopy:LAYout",
+      "page": "2-151",
+      "group": "Hardcopy",
+      "description": "Whether the picture lies along the page or across it.",
+      "pattern": "HARDCopy:LAYout",
+      "set": {
+        "wire": "HARDCopy:LAYout",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "layout",
+            "type": "enum",
+            "values": [
+              "PORTRait",
+              "LANdscape"
+            ]
+          }
+        ],
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:LAYout"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HARDCopy:LAYout?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:LAYout?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.palette",
+      "header": "HARDCopy:PALEtte",
+      "page": "2-151",
+      "group": "Hardcopy",
+      "description": "Whether the picture has the screen's colors or the printer's.",
+      "pattern": "HARDCopy:PALEtte",
+      "set": {
+        "wire": "HARDCopy:PALEtte",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "palette",
+            "type": "enum",
+            "values": [
+              "CURRent",
+              "HARDCopy"
+            ]
+          }
+        ],
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:PALEtte"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HARDCopy:PALEtte?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:PALEtte?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.port",
+      "header": "HARDCopy:PORT",
+      "page": "2-152",
+      "group": "Hardcopy",
+      "description": "Where the picture goes.",
+      "pattern": "HARDCopy:PORT",
+      "set": {
+        "wire": "HARDCopy:PORT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "port",
+            "type": "enum",
+            "values": [
+              "GPIb",
+              "RS232",
+              "CENtronics",
+              "FILE"
+            ]
+          }
+        ],
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:PORT"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HARDCopy:PORT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy:PORT?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.capture",
+      "header": "HARDCopy",
+      "page": "2-146",
+      "group": "Hardcopy",
+      "description": "HARDCopy STARt sends the screen as a picture. On the bench it took 6 s, and a waiting Single went on waiting.",
+      "pattern": "HARDCopy",
+      "set": {
+        "wire": "HARDCopy",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "STARt"
+            ]
+          }
+        ],
+        "reply": "binary",
+        "max_bytes": 1048576,
+        "deadline_s": 20.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tds700c": [
+            "HARDCopy"
+          ]
+        }
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-250",
+      "group": "Status and Error",
+      "description": "Resets the scope's settings.",
+      "pattern": "*RST",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "factory",
+      "header": "FACtory",
+      "page": "2-136",
+      "group": "Miscellaneous",
+      "description": "Puts back the factory's settings.",
+      "pattern": "FACtory",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "autoset",
+      "header": "AUTOSet",
+      "page": "2-67",
+      "group": "Miscellaneous",
+      "description": "Lets the scope choose its own settings for the signal, as its AUTOSET button does.",
+      "pattern": "AUTOSet",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "common.rcl",
+      "header": "*RCL",
+      "page": "2-247",
+      "group": "Save and Recall",
+      "description": "Calls up one of the setups kept in the scope.",
+      "pattern": "*RCL",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "recall.setup",
+      "header": "RECAll:SETUp",
+      "page": "2-248",
+      "group": "Save and Recall",
+      "description": "Calls up a setup kept in the scope or on a disk.",
+      "pattern": "RECAll:SETUp",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "teksecure",
+      "header": "TEKSecure",
+      "page": "2-263",
+      "group": "Miscellaneous",
+      "description": "Wipes the scope's kept setups and waveforms.",
+      "pattern": "TEKSecure",
+      "refused": "never sent because it wipes what the user keeps in the scope"
+    },
+    {
+      "id": "common.cal",
+      "header": "*CAL?",
+      "page": "2-69",
+      "group": "Calibration and Diagnostic",
+      "description": "Runs the scope's own calibration, which takes minutes.",
+      "pattern": "*CAL",
+      "refused": "never sent because a calibration is started at the scope"
+    },
+    {
+      "id": "common.tst",
+      "header": "*TST?",
+      "page": "2-343",
+      "group": "Miscellaneous",
+      "description": "Asks for the self-test's result.",
+      "pattern": "*TST",
+      "refused": "never sent because it only tests the GPIB port and always answers 0"
+    },
+    {
+      "refused": "never sent because a new name for commands could hide what a message does",
+      "commands": [
+        "ALIas",
+        "ALIas:CATalog?",
+        "ALIas:DEFIne",
+        "ALIas:DELEte",
+        "ALIas:DELEte:ALL",
+        "ALIas:DELEte:NAMe",
+        "ALIas:STATE"
+      ]
+    },
+    {
+      "refused": "never sent because it can cut the link. An interface is set at the scope's panel",
+      "commands": [
+        {
+          "RS232:BAUd": [
+            "RS<n>:BAUd"
+          ]
+        },
+        {
+          "RS232:HARDFlagging": [
+            "RS<n>:HARDFlagging"
+          ]
+        },
+        {
+          "RS232:PARity": [
+            "RS<n>:PARity"
+          ]
+        },
+        {
+          "RS232:SOFTFlagging": [
+            "RS<n>:SOFTFlagging"
+          ]
+        },
+        {
+          "RS232:STOPBits": [
+            "RS<n>:STOPBits"
+          ]
+        },
+        {
+          "RS232?": [
+            "RS<n>"
+          ]
+        }
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind leaves the scope's disks to the user. Look at them and change them at the scope",
+      "commands": [
+        "FILESystem:COPy",
+        "FILESystem:CWD",
+        "FILESystem:DELEte",
+        "FILESystem:DELWarn",
+        "FILESystem:DIR",
+        "FILESystem:FORMat",
+        "FILESystem:FREESpace",
+        "FILESystem:MKDir",
+        "FILESystem:OVERWrite",
+        "FILESystem:PRInt",
+        "FILESystem:READFile",
+        "FILESystem:REName",
+        "FILESystem:RMDir",
+        "FILESystem:WRITEFile"
+      ]
+    },
+    {
+      "refused": "never sent because it writes over what is kept in the scope or on its disks. Beamfind keeps its captures and setups on its own machine",
+      "commands": [
+        "*SAV",
+        "SAVe:ACQDATA",
+        "SAVe:SETUp",
+        "SAVe:WAVEform",
+        "SAVe:WAVEform:FILEFormat",
+        "RECAll:ACQDATA",
+        "RECAll:WAVEform",
+        "DELEte:SETUp",
+        "DELEte:WAVEform",
+        "ALLOcate:WAVEform:REF<x>",
+        "ACQuire:AUTOSAve"
+      ]
+    },
+    {
+      "refused": "never sent because it opens or changes what the scope keeps behind its password",
+      "commands": [
+        "PASSWord",
+        "NEWpass"
+      ]
+    },
+    {
+      "refused": "never sent because it waits for something to finish, and with no trigger that's never",
+      "commands": [
+        "*WAI",
+        "*OPC"
+      ]
+    },
+    {
+      "refused": "never sent because it lets a trigger message run stored commands",
+      "commands": [
+        "*DDT",
+        "*TRG"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind reads the scope's errors itself and shows them with each result",
+      "commands": [
+        "*CLS",
+        "*ESE",
+        "*SRE",
+        "*PSC",
+        "*STB?",
+        "DESE",
+        "EVENT?",
+        "EVMsg?",
+        "EVQty?"
+      ]
+    },
+    {
+      "refused": "never sent because it's a diagnostic. Run it at the scope",
+      "commands": [
+        "DIAg:RESUlt:FLAg?",
+        "DIAg:RESUlt:LOG?",
+        "DIAg:SELect:ACQUISition",
+        "DIAg:SELect:ALL",
+        "DIAg:SELect:CPU",
+        "DIAg:SELect:DISplay",
+        "DIAg:SELect:FPAnel",
+        "DIAg:STATE"
+      ]
+    },
+    {
+      "refused": "never sent because it writes a waveform into the scope, or reads one without checking first that it's new and whole. Use <unit>_capture",
+      "commands": [
+        "CURVe",
+        "WFMPre?",
+        "DATa",
+        "DATa:DESTination",
+        "DATa:TARget"
+      ]
+    },
+    {
+      "refused": "never sent because the limit test can stop the scope, ring its bell and print. Set it up at the scope",
+      "commands": [
+        "LIMit:BELl",
+        "LIMit:COMPARE:CH<x>",
+        "LIMit:COMPARE:MATH<x>",
+        "LIMit:HARDCopy",
+        "LIMit:STATE",
+        "LIMit:TEMPLate",
+        "LIMit:TEMPLate:DESTination",
+        "LIMit:TEMPLate:SOUrce",
+        "LIMit:TEMPLate:TOLerance:HORizontal",
+        "LIMit:TEMPLate:TOLerance:VERTical"
+      ]
+    },
+    {
+      "refused": "never sent because it's another name for a command that Beamfind knows",
+      "commands": [
+        "HDR",
+        "ID?",
+        "*LRN?",
+        "CH<x>:VOLts",
+        "HORizontal:MAIn:SECdiv",
+        "HORizontal:SECdiv",
+        "HORizontal:SCAle"
+      ]
+    }
+  ]
+}

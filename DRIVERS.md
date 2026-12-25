@@ -177,12 +177,6 @@ counts, bandwidth limits and the divisions that a record covers. Implement every
 digital hooks raising `Unsupported` for a family with no digital lines. `check_class` checks the class, and
 each type's its own.
 
-An older driver may still give `ScopeCapabilities` the fields
-`clear_safe_when_busy`, `error_model`, `single_style`, `done_check`, `acq_counter`,
-`counter_resets_on_single`, `force_needs_ready`, `preamble_kind`, `record_length_actual_differs`,
-`max_points_per_read`, `panel_lock`, `supports_setups` or `supports_screenshots`: remove these, since
-nothing reads them, and make sure that the driver has the hooks above.
-
 ### Add the family
 
 Put the built-in module in `src/beamfind/instruments/`. The loader in
@@ -266,9 +260,6 @@ doesn't need:
 no USB link to protect or to reset. Its bus is others' too, so Beamfind asks nothing between the arm and the fetch.
 The result then only says that the trigger came between the two, and that nobody watched the panel meanwhile.
 
-A driver written before there were two types subclasses `CountingScope` now, and needs `record_divisions` in
-its `ScopeCapabilities` and `sample_meaning`.
-
 ### Meter families
 
 Every meter is a `MeterDriver` (`src/beamfind/meter/driver.py`): no outputs, a `MeterModelRow` for each
@@ -288,9 +279,6 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
 own `read_sample` for that.
-
-A driver written before there were two types, with `current_jacks` and the five hooks, subclasses
-`CurrentPathMeter` now. `ConfigureArgs` and the other argument classes moved with it.
 
 A meter on a serial cable also needs what [Find a serial instrument](#find-a-serial-instrument) says.
 
@@ -943,8 +931,6 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   in `ctx.taking_energy_away(...)`, naming the catalog entries of the switches it turns off. The
   worker refuses the other writes of a call once a stop has overtaken it, or a turn-off waits behind
   it.
-- For a driver written before own stops: `@tool` takes no `on_invalid` any more, and
-  `stops_on_safe_route` isn't read. `own_stop` does what both were for.
 - Implement `panel_stop()` to return the stop action at the panel. Every failed stop shows it, and
   `bench_safe` does when it
   can't reach the instrument.

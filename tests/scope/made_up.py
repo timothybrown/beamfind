@@ -7,6 +7,7 @@ from itertools import product
 from pydantic import Field
 
 from beamfind.effects import Effect
+from beamfind.instruments._tek_scope import TekScope
 from beamfind.instruments.base import (
     CallContext,
     IdentitySequence,
@@ -73,7 +74,7 @@ Plain = type(
     (DigitalScope,),
     {
         name: value
-        for name, value in vars(TekMSO2000Family).items()
+        for name, value in {**vars(TekScope), **vars(TekMSO2000Family)}.items()
         if not name.startswith(("__", "_abc")) and name not in LEFT_OUT
     }
     | {"__module__": __name__, "model": "plain_scope", "configure": configure},
