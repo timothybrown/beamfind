@@ -29,6 +29,7 @@ from beamfind.scope.summary import (
     ChannelSummary,
     DigitalSummary,
     channel_summary,
+    clipped_codes,
     digital_summary,
     preview,
 )
@@ -170,6 +171,8 @@ class CaptureWindowResult(ToolResult):
     times_s: list[float] | None | MISSING = None
     volts: list[float | None] | None | MISSING = None
     buckets: WindowBuckets | None | MISSING = None
+    # The window's points where the scope's range ends, if there are any.
+    clipped: int | MISSING = MISSING
     digital: DigitalWindow | MISSING = MISSING
 
     def summary(self) -> str:
@@ -179,7 +182,8 @@ class CaptureWindowResult(ToolResult):
             return " ".join(
                 [f"{self.capture_id}  digital  {count} {noun}.", *self.notes]
             )
-        return f"{self.capture_id}  {self.channel}  {self.points} points ({self.mode})"
+        shown = f"{self.channel}  {self.points} points ({self.mode})"
+        return " ".join([f"{self.capture_id}  {shown}", *self.notes])
 
 
 def _load_waveform(store: CaptureStore, record: CaptureRecord, name: str) -> Waveform:
@@ -377,6 +381,15 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
     start = min(wf.codes.size, max(0, math.ceil(first)))
     stop = min(wf.codes.size, max(0, math.floor(last) + 1))
     points = stop - start
+    # Neither mode shows them: one has nulls there, the other leaves them out.
+    edge = {}
+    if clipped := int(clipped_codes(wf)[start:stop].sum()):
+        were = "1 point was" if clipped == 1 else f"{clipped} points were"
+        note = (
+            f"{were} at the edge of the scope's range."
+            " The signal may go further than these numbers."
+        )
+        edge = {"clipped": clipped, "notes": [note]}
 
     time_places = _SAMPLE_TOLERANCE_DIGITS - math.floor(math.log10(wf.dt))
 
@@ -402,6 +415,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
                 _round_volts(value) if good else None
                 for value, good in zip(volts, valid)
             ],
+            **edge,
         )
     window = replace(
         wf,
@@ -427,6 +441,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
                 for i in extrema.max_index
             ],
         ),
+        **edge,
     )
 
 

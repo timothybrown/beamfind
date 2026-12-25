@@ -107,11 +107,18 @@ def save(
         )
 
 
-async def test_window_raw_or_buckets_by_max_points(bench):
+# A sentinel code, and the lowest and the highest code, where the scope's range ends.
+@pytest.mark.parametrize("code,clipped", [(-127, 0), (-128, 1), (127, 1)])
+async def test_window_raw_or_buckets_by_max_points(bench, code, clipped):
     app, clock, client = bench
     record = save(
-        app.capture_store, clock, np.array([2, 4, -127, 8, 10, 6, 0, 12], dtype=np.int8)
+        app.capture_store, clock, np.array([2, 4, code, 8, 10, 6, 0, 12], dtype=np.int8)
     )
+    note = (
+        "1 point was at the edge of the scope's range."
+        " The signal may go further than these numbers."
+    )
+    notes = [note] * clipped
     args = {"capture_id": record.id, "channel": "CH1", "start_s": -0.25, "stop_s": 1.0}
     raw = await client.call_tool("capture_window", args | {"max_points": 6})
     assert not raw.is_error, raw.content
@@ -126,6 +133,14 @@ async def test_window_raw_or_buckets_by_max_points(bench):
     assert buckets["max"] == [3.25, 4.25]
     assert buckets["min_times_s"] == [-0.25, 1.0]
     assert buckets["max_times_s"] == [0.25, 0.5]
+    for found in (raw, bucketed):
+        assert found.structured_content.get("clipped", 0) == clipped
+        assert ("clipped" in found.structured_content) is bool(clipped)
+        assert found.structured_content["notes"] == notes
+        assert all(note in text(found) for note in notes)
+    # Only the points of the window count.
+    after = await client.call_tool("capture_window", args | {"start_s": 0.25})
+    assert "clipped" not in after.structured_content and not after.is_error
     for changes in ({"max_points": 2001}, {"start_s": 2.0}, {"channel": "CH9"}):
         error = await client.call_tool("capture_window", args | changes)
         assert error.is_error
