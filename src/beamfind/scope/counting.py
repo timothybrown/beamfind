@@ -314,6 +314,7 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
 
     def _set_arm(self, arm: PendingArm) -> None:
         with self._arm_lock:
+            arm.set_wall = self.services.wall()
             self._pending_arm = arm
 
     def leave_arm_notice(self, text: str) -> None:
@@ -973,7 +974,7 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
             # First, from one look: a call of the session's still running on
             # another unit may have sent its stimulus, unstamped yet.
             running, sent = self.services.stimulus_snapshot(
-                arm.session_key, unit, arm.armed_wall
+                arm.session_key, unit, arm.since
             )
             if running:
                 raise ToolError(

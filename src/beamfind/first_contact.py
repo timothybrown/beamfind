@@ -82,6 +82,13 @@ class FirstContact:
 _READABLE = re.compile(rb"[ -~]{8,}")
 SHOWN_BYTES = 32  # the most that's shown of what came back
 SHOWN_REPLY = 120  # and of an adapter's answer
+SHOWN_NAME = 40  # and of a maker's, a model's or a firmware's name
+
+
+def _shown_name(field: str) -> str | None:
+    """A name that a device gives itself, cut to what is shown, or None for one that can't
+    be. Claude reads it, and whoever answers has chosen it."""
+    return field[:SHOWN_NAME] if field.isascii() and field.isprintable() else None
 
 
 @dataclass
@@ -119,8 +126,8 @@ class AnswerRefused(ToolError):
         self.error_left = error_left
         lines = [line.split(",") for line in reply.split("\n")]
         named = [[field.strip() for field in line] for line in lines if len(line) == 4]
-        fields = named[0] if len(named) == 1 else [None] * 4
-        self.maker, self.model, _, self.firmware = fields
+        fields = [_shown_name(field) for field in named[0]] if len(named) == 1 else []
+        self.maker, self.model, _, self.firmware = fields or [None] * 4
 
 
 def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
@@ -271,8 +278,8 @@ def _ask(
 class AdapterContact:
     """What came of asking an adapter who it is, and listening once to the instrument
     behind it, however far that got. ``reply`` is the adapter's, for the entry's own
-    ``check_identity``, and ``maker``, ``model`` and ``serial`` are its fields. ``heard``
-    is the instrument's own reading, as text."""
+    ``check_identity``, and ``maker``, ``model`` and ``serial`` are its fields, a name
+    that can't be shown None. ``heard`` is the instrument's own reading, as text."""
 
     reply: str = ""
     maker: str | None = None
@@ -378,7 +385,8 @@ def _read_adapter(found: AdapterContact) -> None:
             " so setup can't offer an entry. The user can write it by hand: see \"An"
             ' instrument behind a network adapter" in guide/bench-file.md.',
         )
-    found.maker, found.model, found.serial, _ = fields
+    found.maker, found.model = map(_shown_name, fields[:2])
+    found.serial = fields[2]
 
 
 def _refuse(found: AdapterContact, what: str, step: str) -> NoReturn:

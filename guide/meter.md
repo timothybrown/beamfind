@@ -27,6 +27,8 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 **Beamfind has no command that selects current on this meter, and it doesn't measure in it.** The manual doesn't say whether a circuit in an amps jack stays closed when the function, the range or the control changes. So if the meter is in current, or its function can't be read, `meter_status` and `meter_read` with `{"mode":"latest"}` still work, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it. The amps jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may conduct whatever the meter shows.
 
+**For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with the display.
+
 - **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts or ohms or `"auto"`, `nplc` and `trigger`. Period, temperature and ratio can be read once you've chosen them at the panel.
 - **The input's limits** (pp. 15 to 20). No range is a permission to go up to them, and your leads may allow less:
   - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak.
@@ -43,7 +45,7 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 ## Take a reading
 
-For a meter named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"VDC","autorange":true}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
+For a meter of the Fluke 45 family named `meter`, ask Claude to call `meter_status`. If both displays are out of current and the leads are set up for voltage, try `meter_configure` with `{"function":"VDC","autorange":true}`. Check the settings, then use `meter_read` with `{}` for one fresh reading, or `{"mode":"burst","count":10,"timeout_s":20}` for ten samples and per-display statistics.
 
 - `fresh` requests a measurement. `latest` reads the display, which may be arbitrarily old in trigger types 2 to 5. Types 4 and 5 allow only `latest`. Set type 1, 2 or 3 to request new readings. Hold or MIN MAX can keep an old value even on a fresh request. Check `may_be_arbitrarily_old` and `validity`. `read_at` records when Beamfind received the reply. For `no_data`, it marks when the read attempt ended or Beamfind skipped the sample.
 - `settled` looks for three successive primary readings within three counts on one range. A range change restarts that window. Both `settled` and `burst` have a 60 s call budget. A timeout, change of settings or error can cut a series short. Check `partial`, `reason` and the sample count.
@@ -80,7 +82,7 @@ Turn off print-only mode and close the meter's menus. Beamfind sends `PRINT 0` d
 
 ## The HP 3456A, behind a network adapter
 
-Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **Nobody has confirmed this driver on a real meter yet.**
+Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **It has read one real meter,** in DC volts from 0.01 to 100 power line cycles, through an adapter of our own (2026-12-25). Ohms, AC, overload and the panel's part in it haven't been checked yet, so the driver isn't confirmed.
 
 **There are two ways to get a reading:**
 
@@ -88,7 +90,7 @@ Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-1
 |---|---|---|
 | `dvm_measure` | CONFIGURE | Sets the function, range and speed that Claude asks for, and takes readings with their unit. **It overwrites what you set at the panel.** |
 | `dvm_read` | PASSIVE | Takes a reading in whatever the meter is set to. It sends the meter nothing, and the reading has no unit. |
-| `dvm_status` | PASSIVE | Checks the adapter, and shows Beamfind's last reading and whether other programs are locked out. It asks the meter nothing. |
+| `dvm_status` | PASSIVE | Checks the adapter, and shows Beamfind's last reading and whether other programs were locked out during the last call. It asks the meter nothing. |
 
 ### Measure with a unit
 
@@ -97,9 +99,11 @@ For 1 V to 10 V DC, ask for `dvm_measure` with `{"function":"VDC","range":"10V"}
 - **Check the wiring and the voltage first.** The most the input may see is 1000 V peak in DC volts, 1000 V peak or 700 V rms in AC and AC+DC volts, whichever is less (pp. 1-2, 1-3 and 3-5), and **350 V peak in ohms** (p. 1-4). In AC volts it's also at most 10⁸ V·Hz. The low terminal may be at most 200 V peak from the guard, and the guard 500 V peak from the case (pp. 1-2 and 1-3). These hold on every range. Choosing a range permits nothing.
 - **Ohms sends current through your circuit:** 1 mA on the two lowest ranges, less on the others, and up to 9.5 V with nothing connected (p. 1-4). Beamfind doesn't ask you first. Switch the circuit off and discharge it.
 - **Functions:** `VDC`, `VAC`, `VACDC` (both together, as one rms value), `OHMS_2WIRE` and `OHMS_4WIRE`. **Ranges:** `auto`, `100mV` (DC only), `1V`, `10V`, `100V` and `1000V`, or `100ohm` to `1Gohm`. **Speed:** 0.01, 0.1, 1, 10 or 100 power line cycles.
-- **How long it takes:** about 1.2 s for each reading at 10 power line cycles and 5 s at 100, and 0.8 s more in AC, where the filter is on: without it, readings below 400 Hz aren't accurate, the mains included (pp. 3-9 and 3-11). Of that, 0.75 s is Beamfind making sure that no older reading waits in the meter. Each call takes about 1 s more at its start, so that no measurement from before is still under way. The first call on a connection first waits for one reading, up to 5 s. No new reading begins after 60 s.
-- **What you chose at the panel is gone.** Beamfind can't ask the meter what it was, so it can't warn you or put it back. That includes math, ratio, the filter (on for AC, off for the rest), the settling delay, the readings per trigger and reading storage, which are off or at their usual values now.
-- **Afterwards the meter measures by itself,** in the function, range and speed of the call. Its panel is locked but for **LOCAL**, which gives it back to you (p. 3-19).
+- **Filter:** on in AC and off otherwise, unless you say. In AC below 400 Hz, the mains included, a reading isn't accurate without it (p. 3-9). In DC it takes off noise at the power line's frequency, and adds up to 2 µV of error on the ranges to 10 V and 200 µV above (p. 1-3, which names 10 V twice, the second time surely for 100 V). The meter can't use it in ohms (p. 1-5).
+- **Auto zero:** on, unless you say. Then the meter measures its own zero with each reading. Off, it does so only when a setting changes, not each time it's triggered (p. 3-8). **`dvm_measure` sends the settings for each reading, so there it makes little difference.** It shows in what the meter measures by itself afterwards, and so with `dvm_read`: about twice as many readings (p. 3-12), and an input that isn't switched for each one, which suits circuits of high impedance (p. 3-8). While the temperature stays within 1 °C it adds up to 10 µV of error on the DC ranges to 10 V, 1 mV on the two above, and nothing in AC (pp. 1-3 and 1-4). In ohms see p. 1-5: with 4 wires a change of the leads isn't corrected any more.
+- **How long it takes:** about 1.2 s for each reading at 10 power line cycles and 5 s at 100, and with the filter 0.8 s more in AC and 0.65 s in DC (p. 3-11). Of that, 0.75 s is Beamfind making sure that no older reading waits in the meter. Each call takes about 1 s more at its start, so that no measurement from before is still under way. The first call on a connection first waits for one reading, up to 5 s. No new reading begins after 60 s.
+- **What you chose at the panel is gone.** Beamfind can't ask the meter what it was, so it can't warn you or put it back. That includes math, ratio, the filter, auto zero, the settling delay, the readings per trigger and reading storage, which are off or at their usual values now.
+- **Afterwards the meter measures by itself,** in the function, range, speed, filter and auto zero of the call. Its panel is locked but for **LOCAL**, which gives it back to you (p. 3-19).
 - **Leave the panel alone during the call.** A key pressed then could change a reading, and Beamfind can't notice.
 - **The meter confirms no setting.** An E and a number on its display (p. 3-4) means that it refused something. The manual doesn't say whether it can still measure then, in other settings than asked. So look at the display: does it show the function, and no error?
 - **If the connection breaks,** the meter may be left waiting for a trigger. Press **LOCAL**, then **INT**, or call `dvm_measure` again.
@@ -109,8 +113,9 @@ For 1 V to 10 V DC, ask for `dvm_measure` with `{"function":"VDC","range":"10V"}
 With `dvm_read` you set everything at the panel, which should stay yours the whole time. If its REMOTE light comes on without a `dvm_measure`, tell us.
 
 - **A reading is a number without a unit.** The meter sends `+1.234567E+0`, whether that's volts, ohms, a ratio or the result of its math (p. 3-25). So Claude asks you what the panel shows. If you change the function, say so: Beamfind can't notice.
-- **`dvm_read` with `fresh`** drops the reading that waits in the meter and gives the next one, so it takes two measurements. At 100 power line cycles that's 7 s or more. It may have begun before the call, so wait for one measurement after a change. **It should be a new one, but no one has checked that on a real 3456A yet,** so every result says that the value may be old. Compare it with the display. `latest` gives the one that waits, of unknown age. `burst` takes several fresh ones. `settled` is refused, since the meter doesn't say its range.
+- **`dvm_read` with `fresh`** drops the reading that waits in the meter and gives the next one, so it takes two measurements. At 100 power line cycles that's 7 s or more. It may have begun before the call, so wait for one measurement after a change. **It should be a new one:** on a real 3456A each reading came once (2026-12-25), but nobody has changed the voltage meanwhile yet, so every result says that the value may be old. Compare it with the display. `latest` gives the one that waits, of unknown age. `burst` takes several fresh ones. `settled` is refused, since the meter doesn't say its range.
 - **In Hold, or with a single or external trigger,** no new reading comes by itself. The call ends after 10 to 20 s and says so. Press **LOCAL** if the REMOTE light is on, then **INT** (p. 3-8). A long settling delay looks the same, and so does a meter that's off or at another address than `link` says.
 - **Overload** is reported as overload, never as a number.
+- **A reading can come damaged,** if one is waiting in the meter just when it's sent settings: 3 of 61 did, with a wrong character (2026-12-25). `dvm_measure` throws those away, and `dvm_read` drops one after it. If a damaged one still comes, the call says so: read again. **If another program sends the meter settings while you read,** a wrong digit could come too, and Beamfind couldn't notice.
 - **The output has to be as it is from power-on:** in text, with the end signal (EOI) on (p. 3-25). If a program has changed that, no reading gets through. Switching the meter off and on puts it back, and clears its stored readings and program.
 - **Several readings per trigger** are refused. Store 1 in the register N RDGS/TRIG at the panel (p. 3-11).

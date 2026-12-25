@@ -60,8 +60,8 @@ from beamfind.generator.levels import Levels
 from beamfind.generator.live import approval_notes
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter import mismatch as jack_record
-from beamfind.scope.watch import WATCH_INTERVAL_S
-from beamfind.service_timer import TIMER_LABEL, Wakeup
+from beamfind.scope.watch import WATCH_INTERVAL_S, _hms
+from beamfind.service_timer import RETRY_S, TIMER_LABEL, Wakeup
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.owon_oel import SimOwonOEL
@@ -732,10 +732,16 @@ class History(Observer):
                     codes = bytes(wide)
                 h.record_codes[acquisition, ch] = codes
         notes, warnings = [], []
+        # What was sent inside the trigger's window, before this call began.
+        lower, upper = data["bracket"] or (0, 0)
+        until = min(upper, h.wall_of_sim(events[0][1].t))
+        sent = [write for write in h.other_writes if lower < write[0] <= until]
         for note in data["notes"]:
             if note in NOTES:
                 notes.append(NOTES[note])
-            if "falls inside that window" in note:
+            _, says_so, named = note.partition("falls inside that window")
+            # A note that leaves one of them out doesn't count as saying so.
+            if says_so and all(f"{w[3]} at {_hms(w[0])}" in named for w in sent):
                 notes.append(WINDOW_NOTE)
         for warning in data["warnings"]:
             if warning == ZERO:
@@ -766,12 +772,14 @@ class History(Observer):
         }
 
     def count_stimulus(self, ctx, write):
-        """Count a call's last write alone, as the App stamps it."""
-        item, earlier = self.counted.get(write[1], (None, None))
-        if item is ctx._item:
+        """Count a call's last write alone, as the App stamps it. When a timer's turn-off
+        loses its answer it tries once more, and each try counts."""
+        call = ctx._item, write[3] == TIMER_LABEL and ctx._escalated
+        last, earlier = self.counted.get(write[1], (None, None))
+        if last == call:
             self.history.other_writes.remove(earlier)
         self.history.other_writes.append(write)
-        self.counted[write[1]] = ctx._item, write
+        self.counted[write[1]] = call, write
 
     def check(self):
         self.events()
@@ -1485,6 +1493,10 @@ class ScopeBench(RuleBasedStateMachine):
                 break
             self._advance(WATCH_INTERVAL_S)
 
+    def _wakes(self):
+        """When each instrument's service timer acts next, a retry too, or None."""
+        return [book.next_wake() for book in self.app._timed_units().values()]
+
     def _advance(self, seconds, *, poll_scope=False):
         # Stop at the next watch poll or service timer's deadline, whichever comes
         # first. Any of the workers can change the schedule while it settles.
@@ -1497,9 +1509,9 @@ class ScopeBench(RuleBasedStateMachine):
                     watch = self.worker._background.get("arm-watch:scope")
                     if watch is not None:
                         due = min(due, watch.next_due)
-            # The load's as it was asked for too, whenever the service has it due.
-            wakes = self.afg_book.next_wake(), self.load_book.next_wake(), self.load_due
-            for wake in wakes:
+            # The load's and the DP800's also as they were asked for, whenever the service
+            # has them due.
+            for wake in (*self._wakes(), self.load_due, self.dp800_due):
                 # An unclaimed deadline left to its check is already past.
                 if wake is not None and wake > now:
                     due = min(due, wake)
@@ -2064,6 +2076,8 @@ class ScopeBench(RuleBasedStateMachine):
                 and transaction["kind"] == "set"
                 and (ctx.authority.session == session.token or timer)
                 and (not timer or text.endswith(",OFF"))
+                # This only gives the panel its keys back (DP800 PG p. 2-121).
+                and text != ":SYSTem:LOCal"
                 and not (ctx._worker_io or ctx._framing)
                 and not (ctx.transport is not None and ctx.transport.poisoned)
             )
@@ -2258,6 +2272,17 @@ class ScopeNoTrouble(ScopeBench):
 class ScopeWithHangs(ScopeBench):
     """The same bench with link faults, including a failed recovery."""
 
+    def _wedge(self):
+        # Beamfind needs up to a minute to get a wedged scope back, and the fake clock
+        # jumps over that minute at once. A real service would go on turning outputs off
+        # meanwhile. So if the DP800's timer is past due, its turn-off has failed, and it
+        # gets its next try, up to 10 s later, before the scope is wedged. That leaves out
+        # one case: a scope that wedges while the DP800 waits for that next try.
+        now, owed = self.clock.monotonic(), self.dp800_book.obligations
+        if any(one.deadline <= now for name in DP800_HELD for one in owed(name)):
+            self._advance(RETRY_S, poll_scope=True)
+        self.sim.on_unanswered_read()
+
     @precondition(lambda self: not self.sim.gone and not self.sim.stalled)
     @rule(recovers=st.booleans())
     def hang(self, recovers):
@@ -2266,14 +2291,14 @@ class ScopeWithHangs(ScopeBench):
             if not recovers:
                 # SimUsb refuses a device without a re-authorization hook.
                 patch.setattr(self.tap, "reauthorize", None)
-            self.sim.on_unanswered_read()
+            self._wedge()
             self.scope_status()
 
     @precondition(lambda self: not self.sim.gone and not self.sim.stalled)
     @rule()
     def failed_identity_probe(self):
         self.sim.reauthorize_recovers = False
-        self.sim.on_unanswered_read()
+        self._wedge()
         self.scope_status()
 
     @precondition(lambda self: not self.sim.gone)

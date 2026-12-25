@@ -141,7 +141,7 @@ An old instrument on a GPIB bus can be reached through an adapter that speaks VX
 driver = "hp3456a"
 address = "192.0.2.10"                # the adapter's own IPv4 address, not a name
 link = "gpib0,1"                      # bus 0, and the address set on the instrument
-gateway_serial = "0123456789ABCDEF"   # the third field of the adapter's *IDN? reply
+gateway_serial = "0123456789ABCDEF"   # the adapter's serial number, third in its *IDN? reply
 unconfirmed = true                    # you accept that nobody has confirmed this driver
 wiring_date = 2026-12-24
 
@@ -153,7 +153,7 @@ input = "supply CH1"
 - **The adapter has to answer `*IDN?` by itself,** as the device `inst0`, with four fields.
 - **Give the adapter a fixed address,** in your router or on the adapter. If another device gets the address, Beamfind refuses it.
 - **No USB field, line setting or `instrument_serial`** goes with these. Two entries can't have the same `address` and `link`.
-- **Beamfind stays connected** while it runs, and takes the adapter's lock on the instrument if it has one. Other programs, and the adapter's own commands, may then find the bus in use. Stop Beamfind to free it.
+- **Beamfind stays connected to the adapter** while it runs, but opens the instrument only for as long as a call takes, with the adapter's lock if it has one. In between, other programs can use the bus. If one of them has it when you call, the call says that it's in use and sends nothing: close the other program or wait, then call again.
 
 **You can also write it by hand,** for instance if the meter can't be heard during setup, or the adapter gives no serial number but 0. Then check the file and restart, as in [Editing the file by hand](#editing-the-file-by-hand). If you don't know the adapter's serial number, write any word there: the refusal shows the whole reply.
 
