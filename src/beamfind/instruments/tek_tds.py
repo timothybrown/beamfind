@@ -261,7 +261,7 @@ class TekTDS(TekScope):
     def require_probe_ratio(self, ctx: SequenceContext, ch: str) -> None:
         raise ToolError(
             f"the scope takes {ch}'s probe ratio from the probe's own pin, and no command"
-            f" sets it. {unchanged(ctx)}",
+            f" sets it; {unchanged(ctx)}",
             unit=self.unit.name,
         )
 
@@ -388,7 +388,7 @@ class TekTDS(TekScope):
         ):
             if (reply := _upper(ctx.query(entry))) not in fine:
                 raise ToolError(
-                    f"{what} (it reads {reply}). {unchanged(ctx)}",
+                    f"{what} (it reads {reply}); {unchanged(ctx)}",
                     unit=self.unit.name,
                     next_step=f"Send {how} with command_set, then call again.",
                 )
@@ -405,14 +405,14 @@ class TekTDS(TekScope):
             on = f"{len(shown)} channel{'s' if len(shown) != 1 else ''}"
             raise ToolError(
                 f"with {on} on, the scope makes one record of many acquisitions below"
-                f" {limit * 1e9:g} ns a division, since its Repetitive Signal is on."
+                f" {limit * 1e9:g} ns a division, since its Repetitive Signal is on;"
                 f" {unchanged(ctx)}",
                 unit=self.unit.name,
                 next_step=(
                     "Send ACQuire:REPEt OFF with command_set. One acquisition is a record"
                     " then, and the scope works out the points between its samples. Or set"
-                    f" at least {limit * 1e9:g} ns a division. Or let the scope run and read"
-                    ' what it shows with record="on_screen".'
+                    f" at least {limit * 1e9:g} ns a division. Or let the scope run, stop"
+                    ' it, and read what it shows with record="on_screen".'
                 ),
             )
 

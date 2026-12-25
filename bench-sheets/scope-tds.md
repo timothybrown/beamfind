@@ -4,9 +4,11 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **For:** a TDS 540C, 754C or 784C behind a VXI-11 adapter. **Every step here is tried for the first time.** The steps call it `scope`: use the name in the bench file.
 
-**What it shows:** Beamfind reads the scope rightly, sets it, records a signal with the right volts and times, never takes an old recording for a new one, and puts the setup back. The signal is the scope's own PROBE COMPENSATION: 1 kHz, 0.5 V high. It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an approval prompt of Beamfind's.
+**What it shows:** Beamfind reads the scope rightly, sets it, records a signal with the right volts and times, never takes an old recording for a new one, and puts the setup back. The signal is the scope's own PROBE COMPENSATION: 1 kHz, 0.5 V high.
 
-**You need** one probe for CH1. If it's an active one, the channel may be at 50 Ω: leave it as it is.
+**Nobody has to be at the scope,** once the probe is on. Claude compares with the scope's own screenshot. Four steps need a person, and say **At the scope**. Without one, leave them out and say so in the result.
+
+It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an approval prompt of Beamfind's own.
 
 ## How to stop
 
@@ -14,53 +16,65 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 ## Rules for Claude
 
-- Make one call at a time, and ask the question before you go on. Write down what the person says, even if it isn't what you expect.
+- Make one call at a time, and compare it with **Expect** before you go on. Write down what differs.
 - Where **Expect** says **refused**, that's the pass. Don't look for a way round it.
 - A slow answer is never a failure. If a call gets no answer, stop and write down the message.
 - Leave out serial numbers in what you list.
 
 ## Before the first call
 
-Ask the person to:
-
-- check that no other program is using the adapter;
-- take everything off the inputs but the probe on CH1, and connect the probe to PROBE COMPENSATION;
-- press nothing at the panel unless a step says so.
+- **At the scope, once:** a probe from CH1 to PROBE COMPENSATION, nothing on the other inputs. An active probe needs its channel at 50 Ω: leave it as it is.
+- No other program uses the adapter.
 
 ## Part 1: read it
 
-1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with your model and firmware, and a notice that nobody has confirmed the driver.
-2. `scope_status()`. **Ask:** "Which channels are on, at how many volts a division? What are the time a division, the trigger's source and level, and the record length? Is CH1 at 50 Ω?" **Expect:** the same.
-3. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
-4. `scope_screenshot()`. **Expect:** a picture after 6 to 10 s, with the colors as on the screen. **Ask:** "Is that your screen? Did a printout start, or anything change?"
+1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
+2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
+3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture after 6 to 10 s, in the scope's colors. The channels that are on, their scales, the time a division, and the trigger's source and level are the same in both. A P6205 probe shows `input_ohms` 50.
+4. **At the scope:** "Did a printout start, or did anything change on the screen?" **Expect:** no.
 
 ## Part 2: set it
 
-5. `scope_configure(channels={"CH1": {"enabled": true, "volts_per_div": 0.2, "offset_v": 0, "position_div": 0, "coupling": "dc"}}, timebase={"seconds_per_div": 0.0005, "record_length": 5000, "trigger_percent": 20}, trigger={"source": "CH1", "slope": "rising", "level_v": 0.25, "mode": "auto"}, acquisition={"mode": "sample"}, run=true)`. **Expect:** each `accepted` is what was asked, or close to it. **Ask:** "Does the screen show a square wave, and these settings?"
-6. `scope_configure(timebase={"record_length": 500000})`. **Expect:** `accepted` is what the scope shows, and may be less. Then 5000 again.
+5. Set it up:
+
+   ```text
+   scope_configure(
+       channels={"CH1": {"enabled": true, "volts_per_div": 0.2, "offset_v": 0, "position_div": 0, "coupling": "dc"},
+                 "CH2": {"enabled": false}, "CH3": {"enabled": false}, "CH4": {"enabled": false}},
+       timebase={"seconds_per_div": 0.0005, "record_length": 5000, "trigger_percent": 20},
+       trigger={"source": "CH1", "slope": "rising", "level_v": 0.25, "mode": "auto"},
+       acquisition={"mode": "sample"},
+       run=true)
+   ```
+
+   **Expect:** each `accepted` is what was asked, or close to it. If a capture later says that InstaVu is on, do what it says.
+6. `scope_screenshot()`. **Expect:** a square wave, with these settings.
+7. `scope_configure(timebase={"record_length": 500000})`. **Expect:** `accepted` may be less, and `scope_status()` says the same. Then `5000` again.
 
 ## Part 3: record it
 
-7. `scope_capture(channels=["CH1"])`. **Expect:** `triggered`, about 0 V to 0.5 V, 5,000 points, none clipped.
-8. `capture_window` from -0.00001 to 0.00001 s on that recording. **Expect:** a rising edge at 0 s, within a sample or two (10 µs each).
-9. Steps 7 and 8 with `trigger_percent` 80. **Expect:** the edge at 0 s again.
-10. **Take the probe's tip off.** `scope_capture(channels=["CH1"], timeout_s=5)`. **Expect:** no trigger, and no recording. **This is the step that matters most:** an old square wave here would be a serious bug.
-11. `scope_capture(channels=["CH1"], timeout_s=5, if_no_trigger="force")`. **Expect:** `forced`, and a flat line.
+8. `scope_capture(channels=["CH1"])`. **Expect:** `triggered`, about 0 V to 0.5 V, 5,000 points, none clipped.
+9. `capture_window(capture_id="<from step 8>", channel="CH1", start_s=-0.0001, stop_s=0.0001)`. **Expect:** a rising edge at 0 s, within two samples (10 µs each).
+10. `scope_configure(timebase={"trigger_percent": 80})`, then steps 8 and 9 again. **Expect:** the edge at 0 s again.
+11. **No trigger, so no recording.** `scope_configure(trigger={"level_v": 1.5})`, which the signal never reaches. Then `scope_capture(channels=["CH1"], timeout_s=5)`. **Expect:** it says that no trigger came, and keeps nothing. **This is the step that matters most:** the square wave of step 10 here would be an old recording taken for a new one.
+12. `scope_capture(channels=["CH1"], timeout_s=2, if_no_trigger="force")`. **Expect:** `forced`, and a square wave whose edge isn't at 0 s. Then `scope_configure(trigger={"level_v": 0.25})`.
 
 **That's the short version.** To end here, go to [Put it back](#put-it-back).
 
 ## Part 4: the rest
 
-12. `scope_arm(channels=["CH1"])` with the tip still off. Then have the person touch PROBE COMPENSATION with it, and `scope_fetch()`. **Expect:** the edge, and a note that nobody watched in between.
-13. Tip on again and steady. `scope_configure(timebase={"seconds_per_div": 0.000001, "trigger_percent": 50})`, then `scope_capture(channels=["CH1"])` five times. **Expect:** five recordings, each with the edge at 0 s.
-14. `scope_configure(acquisition={"mode": "average", "averages": 16}, timebase={"seconds_per_div": 0.0005})`, then a capture. **Expect:** a smoother square wave with the same volts. Then `mode` `sample` again.
-15. `scope_configure(timebase={"seconds_per_div": 5e-9})`, then a capture. **Expect: refused,** with the ways out. Then `command_set(instrument="scope", command="ACQuire:REPEt OFF")` and a capture. **Expect:** a recording that says how far apart its points are. Then `ACQuire:REPEt ON`.
-16. Have the person turn InstaVu on, and `scope_capture(channels=["CH1"])`. **Expect: refused.** Then InstaVu off.
-17. `scope_configure(timebase={"seconds_per_div": 0.0005})`, a capture, and `scope_configure(channels={"CH1": {"volts_per_div": 1}})`. Then `scope_capture(channels=["CH1"], record="on_screen")`. **Expect:** the volts of the capture before, and a warning about the settings.
-18. `scope_capture(channels=["CH1", "CH2"])`. **Expect:** both, and CH2 as turned on.
-19. **During a capture of 5 s** (tip off, `timeout_s=5`) have the person turn CH1's scale knob. **Write down** what the result says.
+13. `scope_configure(trigger={"level_v": 1.5})`, `scope_arm(channels=["CH1"])`, `scope_screenshot()`, then `scope_fetch(timeout_s=2, if_no_trigger="force")`. **Expect:** the arm waits, also after the picture, and the fetch says `forced`. Then `level_v` 0.25 again.
+14. `scope_configure(timebase={"seconds_per_div": 0.000001, "trigger_percent": 50})`, then `scope_capture(channels=["CH1"])` five times. **Expect:** five recordings, each with the edge at 0 s. This is where a recording is over before the first look.
+15. `scope_configure(timebase={"seconds_per_div": 0.0005}, acquisition={"mode": "average", "averages": 16})`, then a capture. **Expect:** the square wave with the volts of step 8. Then `scope_configure(acquisition={"mode": "sample"})`.
+16. `scope_configure(timebase={"seconds_per_div": 5e-9})`, then a capture. **Expect: refused,** with the ways out. Then `command_set(instrument="scope", command="ACQuire:REPEt OFF")` and a capture. **Expect:** a recording that says how far apart its points are. Then the same command with `ON`, and `scope_configure(timebase={"seconds_per_div": 0.0005})`.
+17. `command_set(instrument="scope", command="DISplay:MODe INStavu")`, then a capture. **Expect: refused,** since InstaVu is on. Then `DISplay:MODe NORMal`, and step 5 again, since InstaVu may have changed something.
+18. A capture, then `scope_configure(channels={"CH1": {"volts_per_div": 1}})` and `scope_capture(channels=["CH1"], record="on_screen")`. **Expect:** the same volts in both, and a warning about the settings. Then `volts_per_div` 0.2 again.
+19. `scope_capture(channels=["CH1", "CH2"])`. **Expect:** both, and CH2 among those turned on.
+20. **At the scope:** `scope_configure(trigger={"level_v": 1.5})`, then `scope_capture(channels=["CH1"], timeout_s=20)`, and meanwhile the person turns CH1's SCALE knob one step. **Write down** what the result says.
+21. **At the scope:** the same capture, and meanwhile the person presses FORCE TRIG. **Write down** what the result says. Then `level_v` 0.25 again.
+22. **At the scope:** the person takes the probe's tip off. `scope_arm(channels=["CH1"])`. The person touches PROBE COMPENSATION with it, and `scope_fetch()`. **Expect:** `triggered`, the first edge at 0 s, no exact time of the trigger, and a note that nobody watched in between.
 
 ## Put it back
 
-20. `scope_setup_restore(setup_id="<from step 3>")`. **Expect:** the settings of step 2, the scope stopped, and no setting named that Beamfind had changed. **Ask:** "Is it as you had it?"
-21. `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md) and call `bench_report`.
+23. `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** the scope stopped, and no note that a setting still differs, unless somebody changed one at the panel that Beamfind can't set. Then `scope_status()`. **Expect:** the settings of step 3.
+24. `scope_configure(run=true)` if the scope was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md) and call `bench_report`.
