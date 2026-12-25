@@ -19,7 +19,7 @@ order of its own. Not yet settled on the bench.
 
 A single trigger begins a measurement at once, and one under way starts anew (p. 3-8 for the
 key). Guess: the code T3 does the same, as the examples of the program memory show it
-(p. 3-28). Not yet settled on the bench.
+(p. 3-28). The pretend meter can also ignore it then, as p. 3-8 has it of an external one. Not yet settled on the bench.
 
 A finished reading waits until somebody reads it, for any time, and later ones are lost
 meanwhile. The manual says only that readings can be lost if they aren't fetched in time

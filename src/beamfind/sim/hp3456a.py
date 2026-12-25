@@ -23,7 +23,8 @@ _RANGES = {1: (2, 6), 2: (3, 6), 3: (3, 6), 4: (2, 9), 5: (2, 9)}
 class Sim3456A:
     """The meter at the end of its link. ``shows`` is what a measurement gives, as it goes
     out but for its end, and ``gives`` has others by function code. One takes ``takes_s``
-    at 10 power line cycles. ``refuses`` are codes that this meter doesn't take, and
+    at 10 power line cycles. Without ``restarts`` it ignores a single trigger while it
+    measures. ``refuses`` are codes that this meter doesn't take, and
     ``error`` is whether its display shows one."""
 
     def __init__(self, *, clock: Callable[[], float], takes_s: float = 0.4) -> None:
@@ -31,6 +32,7 @@ class Sim3456A:
         self.takes_s = takes_s
         self.shows = b"+1.234567E+0"
         self.gives: dict[int, bytes] = {}
+        self.restarts = True
         self.refuses: set[bytes] = set()
         self.error = False
         self.settings: dict[str, float] = {
@@ -121,6 +123,8 @@ class Sim3456A:
             self._switch = b"1"
             return
         self.settings[code] = digit
+        if code == "T" and digit == 3 and self._ends is not None and not self.restarts:
+            return
         if code == "T" and digit in (1, 3):
             self._start()
 

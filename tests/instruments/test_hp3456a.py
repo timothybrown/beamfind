@@ -315,8 +315,8 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
             assert len(b.server.calls) == calls and b.meter.written == []
             return
         assert value(result) == 1.234567
-        ordered = [quick(settings), message(settings), message(settings, "T3")]
-        assert b.meter.written == [*ordered, b"T1\n"]
+        ordered = [message(settings), message(settings, "T3"), b"T1\n"]
+        assert b.meter.written == [message(settings), quick(settings), *ordered]
         said = result.structured_content
         assert said["readings"][0]["unit"] == said["unit"] == unit
         assert {k: said[k] for k in asked} == asked
@@ -327,7 +327,8 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         assert f"1.234567 {unit}" in status and NO_UNIT not in status
         plain = await b.read()
         assert value(plain) == 1.234567 and NO_UNIT in text(plain)
-        assert len(b.meter.written) == 4
+        assert plain.structured_content["readings"][0]["unit"] is None
+        assert len(b.meter.written) == 5
 
 
 @pytest.mark.parametrize(
@@ -336,6 +337,7 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         {"shows": b"+1.000000E+0"},  # DC volts too, but another voltage
         {"F": 4},
         {"F": 5, "R": 9, "I": 100},  # which volts lack, and still under way
+        {"F": 5, "R": 9, "I": 100, "restarts": False},  # under way until it's done
         {"M": 3},
         {"S": 1},
         {"N": 3},
@@ -347,10 +349,11 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
     async with bench(tmp_path) as b:
         b.meter.gives = {4: b"+0.004000E+3", 5: b"+0.005000E+3"}
         await b.read()
-        say, orders = b.meter.say, []
+        say, orders, keys = b.meter.say, [], dict(before)
+        b.meter.restarts = keys.pop("restarts", True)
 
         def at_the_panel():
-            b.meter.panel(**before)
+            b.meter.panel(**keys)
             b.clock.sleep(5)  # one is finished and waits
             b.meter.panel(shows=b"+1.500000E+0")
 
@@ -358,7 +361,8 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
             said = say(size, wait_s)
             if b.meter.written[-1:] == [message(VOLTS, "T3")] and not orders:
                 orders.append(said)
-                at_the_panel()
+                if b.meter.restarts:  # or else nothing helps against the panel now
+                    at_the_panel()
             return said
 
         hear, late = b.meter.hear, []
@@ -386,11 +390,11 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
 @pytest.mark.parametrize(
     ("first", "answer", "sent"),
     [
-        (b"+1.234567E+0", None, 4),
-        (b"+1999999.E9", None, 4),
+        (b"+1.234567E+0", None, 5),
+        (b"+1999999.E9", None, 5),
         (b"ACME", None, 0),
-        (None, b"1", 5),
-        (None, b"0", 5),
+        (None, b"1", 6),
+        (None, b"0", 6),
         (None, b"ACME", 1),
         (None, None, 1),
     ],
@@ -414,9 +418,9 @@ async def test_no_setting_goes_out_before_a_reply_in_the_meters_own_form(
 
         b.meter.say = speak
         result = await b.call("dvm_measure", function="VDC")
-        assert result.is_error is (sent < 4)
-        ordered = [quick(VOLTS), message(VOLTS), message(VOLTS, "T3"), b"T1\n"]
-        whole = [b"SW1\n", *ordered]
+        assert result.is_error is (sent < 5)
+        ordered = [message(VOLTS), message(VOLTS, "T3"), b"T1\n"]
+        whole = [b"SW1\n", message(VOLTS), quick(VOLTS), *ordered]
         assert b.meter.written == (whole[-sent:] if sent > 1 else whole[:sent])
         if result.is_error:
             assert "ACME" not in text(result) and "check" in text(result)

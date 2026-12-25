@@ -22,9 +22,7 @@ real one, every reading is marked as one that may be old.
 
 **``measure`` orders each reading, so it knows the unit and the age.** It's the only tool
 that writes to the meter, and only once a reply in the 3456A's own form has come on this
-connection (``_check_it_is_one``, which in Hold has to ask for one). A call begins with one
-quick measurement that it throws away: one from before that's still under way could finish at
-any moment, also right before an order, and this takes its place. Then, for each reading
+connection (``_check_it_is_one``, which in Hold has to ask for one). For each reading
 (``_order``):
 
 1. every setting, with Hold;
@@ -33,6 +31,11 @@ any moment, also right before an order, and this takes its place. Then, for each
 3. every setting again, since somebody may have pressed LOCAL, with a single trigger last.
    A measurement that Hold didn't stop starts anew with it (p. 3-8);
 4. listen for the reading.
+
+**A measurement from before the call may still be under way,** and finish at any moment, also
+right before an order. The manual doesn't say that Hold ends it, or that the trigger does. So a
+call first goes through all four steps with one quick measurement, and throws away what comes:
+that's either the quick one, or the old one, which is done then.
 
 The meter reports nothing back, so a code that it refused shows only on its display (p. 3-4),
 and each result says so.
@@ -288,6 +291,8 @@ class HP3456A(MeterDriver):
     ) -> float | None:
         """The meter's next reading, or None for an overload. Nothing else that comes is
         ever taken, or shown, for a number."""
+        if ctx.remaining_s() < wait_s:
+            hint = "The call's time limit came first."
         try:
             reply = ctx.listen(replace(_READING, deadline_s=wait_s))
         except NothingHeard as silent:
@@ -374,6 +379,19 @@ class HP3456A(MeterDriver):
             )
         self._known_on = ctx.unit.generation
 
+    def _hold(self, ctx: SequenceContext, settings: list[str]) -> None:
+        """Send every setting with Hold, then listen until nothing more comes."""
+        ctx.send_codes(settings)
+        for _ in range(OLD_MAX + 1):
+            try:
+                ctx.listen(replace(_READING, deadline_s=SILENT_S))
+            except NothingHeard:
+                return
+        raise NothingHeard(
+            f"{self.unit.name} goes on sending in Hold, so a new reading can't be told"
+            f" from an old one. {LOOK_AT_IT}"
+        )
+
     def _order(
         self,
         args: MeasureArgs,
@@ -391,7 +409,10 @@ class HP3456A(MeterDriver):
             whole = [*_FIXED.split(), function, *texts]
             return [f"code.{text.lower()}" for text in whole]
 
+        filtered = ["FL1"] if args.function in _FILTERED else []
+        settings = codes(*filtered, chosen, *_SPEEDS[args.speed])
         if index == 1:
+            self._hold(ctx, settings)
             ctx.send_codes(codes(chosen, *_SPEEDS[0.01], "T3"))
             try:
                 ctx.listen(replace(_READING, deadline_s=FIRST_S))  # whatever it is
@@ -399,19 +420,7 @@ class HP3456A(MeterDriver):
                 raise NothingHeard(
                     f"{self.unit.name} gave no reading in these settings. {LOOK_AT_IT}"
                 ) from silent
-        filtered = ["FL1"] if args.function in _FILTERED else []
-        settings = codes(*filtered, chosen, *_SPEEDS[args.speed])
-        ctx.send_codes(settings)
-        for _ in range(OLD_MAX + 1):
-            try:
-                ctx.listen(replace(_READING, deadline_s=SILENT_S))
-            except NothingHeard:
-                break
-        else:
-            raise NothingHeard(
-                f"{self.unit.name} goes on sending in Hold, so a new reading can't be told"
-                f" from an old one. {LOOK_AT_IT}"
-            )
+        self._hold(ctx, settings)
         ctx.send_codes([*settings, "code.t3"])
         # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
         # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s in AC.
@@ -493,7 +502,7 @@ class HP3456A(MeterDriver):
         meter then keeps this function, range and speed and measures by itself, with its
         panel locked but for LOCAL. Nobody should use the panel during the call.
         A reading takes about 1 s at 10 power line cycles and 5 s at 100, and in AC 1 s more.
-        No new one begins after 60 s. The meter confirms no setting: ask the user what its
+        A call takes 1 s more for its start. No new reading begins after 60 s. The meter confirms no setting: ask the user what its
         display shows. Check validity, partial, reason and notes before using a value."""
         name, ranges = self.unit.name, _FUNCTIONS[args.function][2]
         if args.range not in ("auto", *ranges):
