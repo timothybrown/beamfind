@@ -36,7 +36,16 @@ TEK = "tek_mso2000"
 # alphabetical list (its review record says how).
 METER = "fluke45"
 # Every model with a command index.
-INDEXED = [K2230, TEK, METER, "keysight34461a", "tek_afg", "owon_oel", "rigol_dp800"]
+INDEXED = [
+    K2230,
+    TEK,
+    METER,
+    "keysight34461a",
+    "tek_afg",
+    "tek_afg3000",
+    "owon_oel",
+    "rigol_dp800",
+]
 FIXTURES = Path(__file__).with_name("fixtures")
 
 ENABLE7 = "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7"

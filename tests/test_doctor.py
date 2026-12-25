@@ -23,7 +23,9 @@ import pytest
 from beamfind import cli, daemon, doctor, setup_tools
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.keysight34461a import Keysight34461A
+from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from tests.test_app_swap import from_file, write_bench
 from tests.test_daemon import serving
@@ -240,8 +242,15 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
             ' RUN+="/bin/chmod g+w /sys%p/authorized"'
         )
     expected = [] if group else [earlier, cable_line(match)]
-    drivers = (Keithley2230, Keysight34461A, TekAFGFamily, TekMSO2000Family)
-    known = [(cls.vid, cls) for cls in drivers]
+    families = (
+        Keithley2230,
+        Keysight34461A,
+        RigolDP800,
+        TekAFGFamily,
+        TekAFG3000,
+        TekMSO2000Family,
+    )
+    known = [(cls.vid, cls) for cls in families]
     for vid, cls in [*known, ("1ab1", Keithley2230)]:
         for pid in cls.pids():
             ids = f'ATTRS{{idVendor}}=="{vid}", ATTRS{{idProduct}}=="{pid}"'

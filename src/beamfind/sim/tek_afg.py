@@ -52,7 +52,9 @@ What it models:
   ``panel`` or ``power``), as is each change of the output, so a test or a checker
   can tell what the server did from what a person did without the generator class.
 
-Not modelled: the AFG3000 family, settled-level transients (``SIM_ASSUMPTIONS``),
+``sim/tek_afg3000.py`` changes what differs on an AFG3021B, by its manuals.
+
+Not modelled: the other AFG3000 models, settled-level transients (``SIM_ASSUMPTIONS``),
 external modulation and trigger inputs, the USB stick, and setup files.
 """
 
@@ -64,7 +66,7 @@ import struct
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
 from itertools import count
@@ -729,6 +731,12 @@ class SimTekAFG:
 
     tracks_request_tags = True  # next_transfer checks the request each piece answers
 
+    # What differs on another model of the family.
+    name = "TEKTRONIX,AFG2021"
+    phase_max = 2 * math.pi
+    edit_memory = "EMEM"  # its name in a reply
+    ranges: Mapping[str, tuple[float, float]] = {}  # by a setting's pattern
+
     def __init__(
         self,
         clock: Callable[[], float] = time.monotonic,
@@ -1037,7 +1045,7 @@ class SimTekAFG:
 
     def _q_idn(self, unit: _Unit) -> str:
         unit.none()
-        return f"TEKTRONIX,AFG2021,{self.serial},SCPI:99.0 FV:{self.firmware}"
+        return f"{self.name},{self.serial},SCPI:99.0 FV:{self.firmware}"
 
     def _q_opt(self, unit: _Unit) -> str:
         unit.none()
@@ -1194,10 +1202,19 @@ class SimTekAFG:
 
     def _q_shape(self, unit: _Unit) -> str:
         unit.none()
-        return self.setup.shape
+        return self._shape_reply(self.setup.shape)
+
+    def _shape_reply(self, shape: str) -> str:
+        return self.edit_memory if shape == "EMEM" else shape
 
     def _max_frequency(self, shape: str) -> float:
         return MAX_FREQ.get(shape, OTHER_MAX_FREQ)
+
+    def _min_frequency(self, shape: str) -> float:
+        return MIN_FREQ
+
+    def _sweep_top(self) -> float:
+        return 20e6
 
     def _frequency(self, unit: _Unit, low: float, high: float) -> Decimal:
         value, _ = unit.number(("HZ",), exact=True)
@@ -1210,7 +1227,9 @@ class SimTekAFG:
 
     def _s_frequency(self, unit: _Unit) -> None:
         shape = self.setup.shape
-        frequency = self._frequency(unit, MIN_FREQ, self._max_frequency(shape))
+        frequency = self._frequency(
+            unit, self._min_frequency(shape), self._max_frequency(shape)
+        )
         self._set_frequency(unit, shape, float(_rounded_frequency(frequency)))
 
     def _set_frequency(self, unit: _Unit, shape: str, frequency: float) -> None:
@@ -1229,9 +1248,9 @@ class SimTekAFG:
 
     def _q_frequency(self, unit: _Unit) -> str:
         word = self._limits_query(unit)
-        value = {"MIN": MIN_FREQ, "MAX": self._max_frequency(self.setup.shape)}.get(
-            word or ""
-        )
+        shape = self.setup.shape
+        ends = {"MIN": self._min_frequency(shape), "MAX": self._max_frequency(shape)}
+        value = ends.get(word or "")
         return fmt(value or self.setup.frequency, 12, 1e-6)
 
     def _s_frequency_mode(self, unit: _Unit) -> None:
@@ -1267,7 +1286,8 @@ class SimTekAFG:
 
     def _s_sweep(self, unit: _Unit) -> None:
         which = self._leaf(unit)
-        requested = self._frequency(unit, 0 if which == "SPAN" else MIN_FREQ, 20e6)
+        least, top = self._min_frequency(self.setup.shape), self._sweep_top()
+        requested = self._frequency(unit, 0 if which == "SPAN" else least, top)
         # Rounding a centre or span must not hide an out-of-range endpoint.
         for value in (requested, _rounded_frequency(requested)):
             start, stop = self.setup.sweep
@@ -1281,9 +1301,8 @@ class SimTekAFG:
             else:
                 centre = (start + stop) / 2
                 start, stop = centre - value / 2, centre + value / 2
-            if (
-                min(start, stop) < Decimal(str(MIN_FREQ))
-                or max(start, stop) > 20_000_000
+            if min(start, stop) < Decimal(str(least)) or max(start, stop) > Decimal(
+                str(top)
             ):
                 raise unit.refuse(-222)
         self.setup.sweep = start, stop
@@ -1305,17 +1324,17 @@ class SimTekAFG:
             raise unit.refuse(-221)
         value, named = unit.number(("RAD", "DEG"))
         if value in ("MIN", "MAX"):
-            value = -2 * math.pi if value == "MIN" else 2 * math.pi
+            value = -self.phase_max if value == "MIN" else self.phase_max
         assert isinstance(value, float)
         if named == "DEG":
             value = math.radians(value)
-        if abs(value) > 2 * math.pi + EPS:
+        if abs(value) > self.phase_max + EPS:
             raise unit.refuse(-222)
         self.setup.phase = value
 
     def _q_phase(self, unit: _Unit) -> str:
         word = self._limits_query(unit)
-        value = {"MIN": -2 * math.pi, "MAX": 2 * math.pi}.get(word or "")
+        value = {"MIN": -self.phase_max, "MAX": self.phase_max}.get(word or "")
         return f"{self.setup.phase if value is None else value:.5f}"
 
     def _s_feed(self, unit: _Unit) -> None:
@@ -1521,6 +1540,9 @@ class SimTekAFG:
 
     # Generic settings
 
+    def _range(self, setting: _Setting) -> tuple[float, float]:
+        return self.ranges.get(setting.pattern, (setting.low, setting.high))
+
     def _pulse_value(self, name: str) -> Decimal:
         return Decimal(str(self.setup.other.get(name, PULSE_SETTINGS[name].default)))
 
@@ -1533,12 +1555,15 @@ class SimTekAFG:
 
         edges = self._pulse_value(PULSE_LEAD) + self._pulse_value(PULSE_TRAIL)
         duty = PULSE_SETTINGS[PULSE_DUTY]
-        minimum = Decimal(str(PULSE_SETTINGS[PULSE_WIDTH].low))
+        narrowest, widest = self._range(PULSE_SETTINGS[PULSE_WIDTH])
+        minimum = Decimal(str(narrowest))
         low = max(
             minimum, Decimal("0.625") * edges, period * Decimal(str(duty.low)) / 100
         )
         high = min(
-            period - Decimal("0.8") * edges, period * Decimal(str(duty.high)) / 100
+            Decimal(str(widest)),
+            period - Decimal("0.8") * edges,
+            period * Decimal(str(duty.high)) / 100,
         )
         return low.quantize(step(low), ROUND_CEILING), high.quantize(
             step(high), ROUND_FLOOR
@@ -1572,12 +1597,13 @@ class SimTekAFG:
                 high = (100 * high / period).quantize(step, ROUND_FLOOR)
             return float(low), float(high)
         lead, trail = self._pulse_value(PULSE_LEAD), self._pulse_value(PULSE_TRAIL)
+        least, most = self._range(setting)
         if setting.pattern == PULSE_PERIOD:
             minimum = width + Decimal("0.8") * (lead + trail)
-            return max(setting.low, float(minimum)), setting.high
+            return max(least, float(minimum)), most
         other = trail if setting.pattern == PULSE_LEAD else lead
         room = min(width / Decimal("0.625"), (period - width) / Decimal("0.8"))
-        return setting.low, min(setting.high, float(room - other))
+        return least, min(most, float(room - other))
 
     def _s_pulse(self, unit: _Unit, setting: _Setting) -> None:
         low, high = self._pulse_bounds(setting)
@@ -1613,7 +1639,7 @@ class SimTekAFG:
                 value = math.inf
             else:
                 number, _ = unit.number(setting.units)
-                low, high = setting.low, setting.high
+                low, high = self._range(setting)
                 if number in ("MIN", "MAX"):
                     number = float(low if number == "MIN" else high)
                 assert isinstance(number, float)
@@ -1628,7 +1654,7 @@ class SimTekAFG:
         assert setting is not None
         value = self.setup.other.get(setting.pattern, setting.default)
         if isinstance(value, str):
-            return value
+            return self._shape_reply(value)
         if value == math.inf:
             return "9.9E37"
         assert setting.reply is not None and isinstance(value, int | float)
@@ -1682,7 +1708,7 @@ class SimTekAFG:
     def _q_catalog(self, unit: _Unit) -> str:
         unit.none()
         held = [slot for slot in USER_SLOTS if slot in self.user]
-        return ",".join(f'"{name}"' for name in [*held, "EMEM"])
+        return ",".join(f'"{name}"' for name in [*held, self.edit_memory])
 
     def _s_define(self, unit: _Unit) -> None:
         if not unit.args or len(unit.args) > 2:
@@ -1797,7 +1823,9 @@ class SimTekAFG:
             if not self._powered or self.setup.shape == "DC":
                 return TriggerOut(False, None)
             frequency = self.setup.frequency
-            if frequency > 14.7e6:
+            if frequency > 24.5e6:  # AFG3000 Quick Start p. 65
+                frequency /= 7
+            elif frequency > 14.7e6:
                 frequency /= 5
             elif frequency > 4.9e6:
                 frequency /= 3
