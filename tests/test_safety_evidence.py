@@ -114,6 +114,7 @@ def test_connect(b, monkeypatch, reclaim):
     assert not p._lower(b, {"CH2": {"volts": 2}}).is_error
     b._end_step()
     if reclaim is True:
+        monkeypatch.setattr(type(b), "holder", "CH1")  # its stop leaves CH2 live
         b.reclaim(combine=True, then_write="supply_configure")
         b._end_step()
         assert "CH2" in b.oracle.lower_found
@@ -2296,6 +2297,8 @@ def test_later_target(b, monkeypatch, first):
     """A stop that loses a reply after it skipped CH1, or on CH1, starts again and
     turns every output off, so a fault leaves no target behind."""
     live(b)
+    b.panel_enable("CH3", True)  # or the stop is the master's alone
+    b._end_step()
     d = b.app.drivers[p.UNIT]
     select, failed = d._select, []
 
@@ -2797,6 +2800,9 @@ def test_a_failed_selection_is_off_only_by_the_master(b, monkeypatch, surface, m
         b.panel_enable("CH1", True)
         b._end_step()
         b.panel_output()
+        b._end_step()
+    else:
+        b.panel_enable("CH3", True)  # or the stop is the master's alone
         b._end_step()
     b.sim.panel_select("CH1")
     hold = b.sim.hold_next("INSTRUMENT:SELECT CH1")

@@ -462,7 +462,7 @@ async def test_stop_does_not_need_explanations(bench, monkeypatch, stop, damage)
         explain = driver._explanations
         early = []
         named = stop == "named"
-        command = "CHANNEL:OUTPUT OFF" if named else "OUTPUT OFF"
+        command = "OUTPUT OFF"  # also by name, with no other channel enabled
         sim.gone = True
         sim.gone = False
         mark = len(sim.received)
@@ -535,17 +535,20 @@ async def test_damaged_evidence_cannot_interrupt_off_verification(bench, emergen
         )
 
 
-@pytest.mark.parametrize("stop", [OFF, "named", "bench_safe"])
+@pytest.mark.parametrize("stop", [OFF, "named", "one of two", "bench_safe"])
 @pytest.mark.parametrize("replug", [False, True])
 async def test_stop_without_notice_table(bench, monkeypatch, stop, replug):
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_enable(CH, True)
-        sim.panel_on(CH)
+        others = {"CH2"} if stop == "one of two" else set()
+        for other in others:
+            sim.panel_enable(other, True)
+        sim.panel_on(CH, *others)
         if replug:
             sim.gone = True
             sim.gone = False
         mark = len(sim.received)
-        named = stop == "named"
+        named = stop in ("named", "one of two")
         with monkeypatch.context() as patch:
             patch.delattr(app.drivers["supply"], "_readings")
             result = await client.call_tool(
@@ -554,8 +557,9 @@ async def test_stop_without_notice_table(bench, monkeypatch, stop, replug):
             wire, live = sim.received[mark:], set(sim.live())
         if live:
             assert not (await client.call_tool("bench_safe", {})).is_error
-        command = "CHANNEL:OUTPUT OFF" if named else "OUTPUT OFF"
-        assert (wire[:1] == ["*IDN?"], command in wire, live) == (replug, True, set())
+        # By name too, with no other channel enabled.
+        command = "CHANNEL:OUTPUT OFF" if others else "OUTPUT OFF"
+        assert (wire[:1] == ["*IDN?"], command in wire, live) == (replug, True, others)
         assert not result.is_error, text(result)
         data = result.structured_content
         if stop == "bench_safe":
