@@ -584,6 +584,8 @@ confirmed models beside it. For the driver they mean this:
 - **An output that never reads on or off leaves no way back after a lost reply.** Every stop then reports
   each output as unknown, a pending timer tries for good, and only `beamfind restart --force` helps. So a
   bench sheet reads each output on and off first.
+- **One without outputs, such as a scope, is absent after a lost reply,** and its next call opens it again,
+  with `*IDN?` first.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 

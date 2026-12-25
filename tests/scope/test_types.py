@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 import test_server as srv
 from scope.bench import read, scope_bench  # noqa: F401 - the bench fixture
-from scope.made_up import Clamp, Plain
+from scope.made_up import Clamp, Confirmed, Manual, Plain
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import tool_effects
@@ -58,3 +58,37 @@ async def test_a_recording_goes_by_what_its_family_says(bench):
         await client.call_tool("scope_configure", slow)
         out = await client.call_tool("scope_capture", {"channels": ["CH1"]})
         assert "61.5 s pre-trigger + 60 s fill" in srv.text(out)
+
+
+@pytest.mark.parametrize("family", [Manual, Confirmed])
+async def test_what_goes_out_after_a_lost_reply_on_a_model_from_its_manual(
+    bench, tmp_path, family
+):
+    """One that nobody has confirmed is opened again by the next call. A confirmed one
+    waits for a replug, and with a new firmware it's asked only who it is."""
+    accepted = family is Manual
+    async with bench(family=family.catalog_in(tmp_path), line=accepted) as (
+        client,
+        sim,
+        tap,
+        app,
+        _,
+    ):
+        await read(client)
+        state = app.workers["scope"].state
+        sim.on_unanswered_read = lambda: None  # its link stays up
+        tap.drop = lambda message: message == "TRIGger:STATE?"
+        assert (await client.call_tool("scope_status", {})).is_error
+        assert tap.received[-1] == "TRIGger:STATE?"
+        assert state.health == ("absent" if accepted else "quarantined")
+        tap.drop, mark = None, len(tap.received)
+        if accepted:
+            assert (await read(client))["health"] == "ok"
+            assert tap.received[mark : mark + 2] == ["*IDN?", "HEADer OFF"]
+            return
+        sim.firmware = "v1.60"
+        sim.gone = True
+        sim.gone = False
+        out = await client.call_tool("scope_status", {})
+        assert out.is_error and "`unconfirmed = true`" in srv.text(out)
+        assert set(tap.received[mark:]) == {"*IDN?"}
