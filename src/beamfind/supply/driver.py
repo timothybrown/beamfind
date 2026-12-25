@@ -124,6 +124,27 @@ MOVES = {"on": "is on", "unknown": "couldn't be read"}
 TURNS_ON = {"on": "is on and", "unknown": "couldn't be read. If it's on, it"}
 
 
+def _check_said(cls: type[SupplyHooks]) -> None:
+    """Refuse a family that forgot what only it can say, or that nobody could read."""
+    texts = [*cls.words, *([] if cls.no_clear is None else [cls.no_clear])]
+    for which, why in (cls.no_level, cls.unreadable):
+        texts += [why] if which else []
+    for text in texts:
+        plain = text.replace("{output}", "") if isinstance(text, str) else ""
+        if not plain.strip() or {*"{}"} & {*plain}:
+            raise TypeError(f"not a text with no brace but {{output}}: {text!r}")
+    readable = SHUTOFFS.keys() - {*cls.unreadable.which}
+    for needed, hook, instead in (
+        (readable, "read_trips", "unreadable"),
+        (readable - {*cls.no_level.which}, "write_trip", "no_level"),
+        (readable and cls.no_clear is None, "clear_trip", "no_clear"),
+    ):
+        if needed and inherits(cls, SupplyHooks, hook):
+            raise TypeError(f"implement {hook}, or say in {instead} why not")
+    if not readable and (cls.trip_reads_on or cls.no_clear is not None):
+        raise TypeError("trip_reads_on and no_clear need a trip that can be read")
+
+
 def _lines(found: Mapping[str, OutputState], words: Mapping[str, str]) -> list[str]:
     return [f"{what} {words[live]}" for what, live in found.items() if live != "off"]
 
@@ -177,6 +198,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             raise TypeError("a separate-switch supply keeps SUPPLY_LIMITS, both caps")
         if not isinstance(cls.words, SupplyWords):
             raise TypeError("set words, what holds for this family alone (SupplyWords)")
+        _check_said(cls)
 
     # Limits. A turn-off never reads them.
 
