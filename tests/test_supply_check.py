@@ -290,6 +290,16 @@ BROKEN = [
     ("S2", "called done", lambda s: s.set_live("intent", "done")),
     ("S2", "called done", lambda s: s.set_live(amps=0.4)),
     ("S3", "hadn't read off", lambda s: (s.on(), s.wait())),
+    # The end of its call is noted only after the clock has moved on.
+    (
+        None,
+        "",
+        lambda s: (
+            s.on(),
+            s.step("a minute"),
+            s.call("service timer", OFF, STATE, "a minute", "tick", route="safe"),
+        ),
+    ),
     ("S3", "hadn't read off", lambda s: (s.on(), s.stop(*EVERY, OFF), s.wait())),
     (
         "S3",

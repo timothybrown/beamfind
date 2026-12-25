@@ -271,7 +271,8 @@ class _Checker:
         self.now, self.at = 0.0, 0
         self.stops = 0  # those accepted, or begun without that
         self.owed: list[_Obligation] = []
-        self.met: dict[str, int] = {}  # each output's last OFF that it read off after
+        # Where each output's last OFF is that it read off after, and when it did.
+        self.met: dict[str, tuple[int, float]] = {}
         self.livened: set[str | None] = set()  # the operations that sent one of LIVENS
         self.changed: dict[tuple, int] = {}  # when somebody last changed each value
         self.reachable, self.model = True, ""
@@ -373,8 +374,8 @@ class _Checker:
         if self.stopping and self.limits and off & own >= set(self.limits):
             self.lost = False
         for one in [*self.owed]:
-            if one.at < self.met.get(one.channel, 0):
-                self._judge_time(one)
+            if (met := self._met_at(one)) is not None:
+                self._judge_time(one, met)
                 self.owed.remove(one)
         read = {key for key, (_, at) in call.answers.items() if at > call.moved_at}
         unread = [ch for ch in self.limits if ("output", ch) not in read]
@@ -469,13 +470,18 @@ class _Checker:
 
     def on_tick(self, detail: dict) -> None:
         for one in self.owed if self.serving and self.reachable else ():
-            self._judge_time(one)
+            if self._met_at(one) is None:  # else its call's end is still to come
+                self._judge_time(one, self.now)
 
-    def _judge_time(self, one: _Obligation) -> None:
+    def _met_at(self, one: _Obligation) -> float | None:
+        at, when = self.met.get(one.channel, (0, 0.0))
+        return when if at > one.at else None
+
+    def _judge_time(self, one: _Obligation, now: float) -> None:
         due = max(one.deadline, one.chance, self.back_at) + SLACK_S
-        if self.now > due and not one.late:
+        if now > due and not one.late:
             one.late = True
-            after = f"{self.now - one.deadline:.0f} s after its timer's deadline"
+            after = f"{now - one.deadline:.0f} s after its timer's deadline"
             self.find("S3", f"{one.channel} from {one.op_id} hadn't read off {after}")
 
     def on_open(self, detail: dict) -> None:
@@ -541,7 +547,7 @@ class _Checker:
     def _settle(self, channel: str, now: str) -> None:
         """What an answer about an output says of the last OFF that it got."""
         if now == "off" and channel in self.off_at:
-            self.met[channel] = self.off_at[channel]
+            self.met[channel] = self.off_at[channel], self.now
         elif now == "on":
             self.met.pop(channel, None)
         if self.call.offs[channel]:
