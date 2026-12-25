@@ -139,6 +139,7 @@ async def test_only_what_was_agreed_ever_reaches_the_adapter(tmp_path):
         ("another adapter", "isn't the one the bench file names"),
         ("no answer for itself", "needs an adapter that answers *IDN?"),
         ("the meter first", "identity hasn't been checked"),
+        ("a setting first", "identity hasn't been checked"),
     ],
 )
 async def test_the_meters_link_waits_for_the_adapters_serial(
@@ -154,7 +155,14 @@ async def test_the_meters_link_waits_for_the_adapters_serial(
             del b.server.devices["inst0"]
         else:
             line = ReplyContract(ReplyKind.LINE)
-            monkeypatch.setattr(HP3456A, "identify", lambda _, ctx: ctx.listen(line))
+            listens = what == "the meter first"
+            monkeypatch.setattr(
+                HP3456A,
+                "identify",
+                lambda _, ctx: (
+                    ctx.listen(line) if listens else ctx.send_codes(["code.t1"])
+                ),
+            )
         start = len(b.server.calls)
         if what == "another adapter":  # still connected: status asks again
             assert says in text(await b.call("dvm_status"))
@@ -252,6 +260,189 @@ async def test_after_a_lost_reply_the_next_call_connects_and_drops_the_old_readi
         log = (await b.call("bench_log", limit=50)).structured_content["records"]
         heard = [r for r in log if r.get("command") == "listened, nothing sent"]
         assert [bool(r["errors"]) for r in heard] == [False, False, True, False, False]
+
+
+def message(settings, trigger="") -> bytes:
+    """What Beamfind sends for a reading: the same settings each time, then these."""
+    fixed = "T4FL0Z1M0RS0SO0P0O1W1STNW-1STDS0R1"
+    return f"{fixed}{settings}{trigger}\n".encode()
+
+
+VOLTS = "F1R1W10STIW6STG"
+
+
+@pytest.mark.parametrize(
+    ("asked", "settings", "unit"),
+    [
+        ({"function": "VDC"}, VOLTS, "V"),
+        (
+            {"function": "VDC", "range": "100mV", "speed": 0.01},
+            "F1R2W0.01STIW4STG",
+            "V",
+        ),
+        ({"function": "VAC", "range": "1V", "speed": 0.1}, "F2R3W0.1STIW5STG", "V"),
+        ({"function": "VACDC", "range": "1000V", "speed": 1}, "F3R6W1STIW6STG", "V"),
+        ({"function": "OHMS_2WIRE", "range": "100ohm"}, "F4R2W10STIW6STG", "ohm"),
+        (
+            {"function": "OHMS_4WIRE", "range": "1Gohm", "speed": 100},
+            "F5R9W100STIW6STG",
+            "ohm",
+        ),
+        ({"function": "VAC", "range": "100mV"}, None, "VAC has no range"),
+        ({"function": "VDC", "range": "1kohm"}, None, "VDC has no range"),
+        ({"function": "OHMS_2WIRE", "range": "R2"}, None, "has no range"),
+        ({"function": "VDC", "speed": 5}, None, "no speed of 5"),
+    ],
+)
+async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
+    tmp_path, asked, settings, unit
+):
+    async with bench(tmp_path) as b:
+        calls = len(b.server.calls)
+        result = await b.call("dvm_measure", **asked)
+        if settings is None:
+            assert result.is_error and unit in text(result)
+            assert len(b.server.calls) == calls and b.meter.written == []
+            return
+        assert value(result) == 1.234567
+        assert b.meter.written == [message(settings), message(settings, "T3"), b"T1\n"]
+        said = result.structured_content
+        assert said["readings"][0]["unit"] == said["unit"] == unit
+        assert {k: said[k] for k in asked} == asked
+        assert "is overwritten" in text(result) and "but for the LOCAL" in text(result)
+        # It measures by itself again, and a plain reading still has no unit.
+        status = text(await b.call("dvm_status"))
+        assert f"1.234567 {unit}" in status and NO_UNIT not in status
+        plain = await b.read()
+        assert value(plain) == 1.234567 and NO_UNIT in text(plain)
+        assert len(b.meter.written) == 3
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        {"shows": b"+1.000000E+0"},  # DC volts too, but another voltage
+        {"F": 4},
+        {"F": 5, "R": 9, "I": 100},  # which volts lack, and still under way
+        {"M": 3},
+        {"S": 1},
+        {"N": 3},
+        {"F": 4, "running": False},
+    ],
+)
+async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, before):
+    """The pretend meter keeps a finished reading until somebody fetches it."""
+    async with bench(tmp_path) as b:
+        b.meter.gives = {4: b"+0.004000E+3", 5: b"+0.005000E+3"}
+        await b.read()
+        say, orders = b.meter.say, []
+
+        def at_the_panel():
+            b.meter.panel(**before)
+            b.clock.sleep(5)  # one is finished and waits
+            b.meter.panel(shows=b"+1.500000E+0")
+
+        def after_the_first(size, wait_s):
+            said = say(size, wait_s)
+            if b.meter.written[-1:] == [message(VOLTS, "T3")] and not orders:
+                orders.append(said)
+                at_the_panel()
+            return said
+
+        at_the_panel()
+        b.meter.say = after_the_first
+        result = await b.call("dvm_measure", function="VDC", count=2)
+        assert not result.is_error and orders, text(result)
+        readings = result.structured_content["readings"]
+        assert [(r["value"], r["unit"]) for r in readings] == [(1.5, "V")] * 2
+        assert not any(r["may_be_arbitrarily_old"] for r in readings)
+        # One that sends its last reading again and again can't be trusted at all.
+        b.meter.say = lambda size, wait_s: (0.0, b"+1.500000E+0\r\n", True)
+        again = await b.call("dvm_measure", function="VDC")
+        assert again.is_error and "goes on sending in Hold" in text(again)
+        assert b.meter.written[-2:] == [message(VOLTS), b"T1\n"]
+
+
+@pytest.mark.parametrize(
+    ("first", "answer", "sent"),
+    [
+        (b"+1.234567E+0", None, 3),
+        (b"+1999999.E9", None, 3),
+        (b"ACME", None, 0),
+        (None, b"1", 4),
+        (None, b"0", 4),
+        (None, b"ACME", 1),
+        (None, None, 1),
+    ],
+)
+async def test_no_setting_goes_out_before_a_reply_in_the_meters_own_form(
+    tmp_path, first, answer, sent
+):
+    """On each connection. In Hold, where it says nothing, SW1 asks for one."""
+    async with bench(tmp_path) as b:
+        assert value(await b.call("dvm_measure", function="VDC")) == 1.234567
+        b.server.hang_up()
+        assert not (await b.call("dvm_status")).is_error  # connected again
+        del b.meter.written[:]
+        say = b.meter.say
+
+        def speak(size, wait_s):
+            if len(b.meter.written) > 1:  # it was taken for a 3456A
+                return say(size, wait_s)
+            said = answer if b.meter.written else first
+            return None if said is None else (0.0, said + b"\r\n", True)
+
+        b.meter.say = speak
+        result = await b.call("dvm_measure", function="VDC")
+        assert result.is_error is (sent < 3)
+        whole = [b"SW1\n", message(VOLTS), message(VOLTS, "T3"), b"T1\n"]
+        assert b.meter.written == (whole[-sent:] if sent > 1 else whole[:sent])
+        if result.is_error:
+            assert "ACME" not in text(result) and "check" in text(result)
+
+
+@pytest.mark.parametrize(
+    ("what", "says"),
+    [
+        ("a refused code", "an E and a number is an error"),
+        ("another form", "isn't one reading of a 3456A"),
+        ("a lost reply", "ambiguous read"),
+        ("a lost order", "ambiguous write"),
+    ],
+)
+async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
+    tmp_path, what, says
+):
+    async with bench(tmp_path) as b:
+        await b.read()
+        hear, say, connection = b.meter.hear, b.meter.say, b.state.generation
+
+        def hears(data, end):
+            if what == "a lost order" and data.endswith(b"T3\n"):
+                b.server.spoil = lambda answer: None
+            return hear(data, end)
+
+        def says_it(size, wait_s):
+            ordered = b.meter.written[-1].endswith(b"T3\n")
+            if what == "a lost reply" and ordered:
+                b.server.spoil = lambda answer: None
+            if what == "another form" and ordered:
+                return 0.0, b"+1.23E+0\r\n", True
+            return say(size, wait_s)
+
+        b.meter.hear, b.meter.say = hears, says_it
+        if what == "a refused code":
+            b.meter.refuses = {b"R3"}
+        failed = await b.call("dvm_measure", function="VDC", range="1V")
+        assert failed.is_error and says in text(failed)
+        assert "1.23" not in text(failed) and "is overwritten" in text(failed)
+        lost = what.startswith("a lost")
+        assert (b.meter.written[-1] == b"T1\n") is not lost
+        assert ("press LOCAL, then INT" in text(failed)) is lost
+        b.meter.hear, b.meter.say, b.meter.refuses = hear, say, set()
+        b.meter.shows = b"+1.500000E+0"
+        assert value(await b.call("dvm_measure", function="VDC")) == 1.5
+        assert b.state.generation == connection + lost
 
 
 # What is wrong with the entry -> what the check says.

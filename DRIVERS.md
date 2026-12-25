@@ -225,8 +225,9 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
   `take_readings` (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
 
-`src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`: it only listens to the meter's
-readings, and its results say that they have no unit.
+`src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
+the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
+own `read_sample` for that.
 
 A driver written before there were two types, with `current_jacks` and the five hooks, subclasses
 `CurrentPathMeter` now. `ConfigureArgs` and the other argument classes moved with it.
@@ -575,8 +576,15 @@ the transport sends and what it never does.
 - **`ctx.listen(contract)`** takes a reading that the instrument sends unasked. It passes the same identity
   gate as a query, and the audit log says `listened, nothing sent`. `NothingHeard` means that none came in
   time, which is no fault: say what to do at the panel.
-- **Messages go to the adapter only.** Nothing is ever written to the instrument's own link. A driver that has
-  something to send needs that added to the transport first.
+- **`*IDN?` goes to the adapter, and every other message to the instrument.** The transport sees to that. It sends
+  the instrument nothing until `ctx.listen` has opened its link on this connection. Before the first message on a
+  connection, hear a reply in the instrument's own form, as `_check_it_is_one` does, since the adapter's
+  serial number says nothing about what is behind it.
+- **An instrument from before SCPI takes program codes,** such as `F1`. Give each one an entry whose `pattern`
+  is the code itself, or `W10STI` for a number stored in a register, with its page, and send those that belong
+  together as one message with `ctx.send_codes([...])`. Leave out of the catalog what must never go out.
+- **An ordered reading comes with `ctx.listen` too.** Then a reading that doesn't come leaves the connection usable, and
+  you can still put the instrument back.
 - **There's no clear.** After a lost reply the worker opens a new connection, and the instrument may still
   hold an old reply. Allow for it.
 - **Setup doesn't know these entries.** The user writes them by hand.

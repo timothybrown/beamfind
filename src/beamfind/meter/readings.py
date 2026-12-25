@@ -5,7 +5,14 @@ from decimal import Decimal
 from statistics import fmean
 from typing import TYPE_CHECKING
 
-from beamfind.meter.types import Display, ReadArgs, Reading, ReadResult, Statistics
+from beamfind.meter.types import (
+    Display,
+    MeterConfiguration,
+    ReadArgs,
+    Reading,
+    ReadResult,
+    Statistics,
+)
 from beamfind.transports.base import AmbiguousIO, DeviceGone, NotSent
 from beamfind.workers import SequenceContext
 
@@ -77,12 +84,15 @@ def take_readings(
     ctx: SequenceContext,
     args: ReadArgs,
     wall: Callable[[], float],
+    read_sample: Callable[..., tuple[list[Reading], MeterConfiguration]] | None = None,
 ) -> ReadResult:
     """Keep complete samples, including overloads. Never retry ambiguous I/O.
+    ``read_sample`` takes each one in place of the meter's own.
 
     The worker still recovers a poisoned descriptor when returning a partial
     result. Cancellation propagates to the worker exactly as for a single read.
     """
+    read_sample = read_sample or meter.read_sample
     series = args.mode in ("burst", "settled")
     target = args.count if args.mode == "burst" else 1
     settled = False if args.mode == "settled" else None
@@ -106,7 +116,7 @@ def take_readings(
             break
         try:
             began = ctx.clock()
-            sample, reference = meter.read_sample(
+            sample, reference = read_sample(
                 ctx, reference, args.mode == "latest", samples + 1, wall
             )
         except ConfigurationChanged as change:
