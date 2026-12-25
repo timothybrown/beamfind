@@ -20,7 +20,7 @@ The short version is worth sending by itself.
 ## What you need
 
 - The supply, already in Beamfind's bench file. If it isn't, type `/mcp__beamfind__setup` first.
-- **Every output's bench limits at 3 V and 1 A or more. For CH1, both of the supply's own shutoffs asked for** (`supply_volts_cap` and `supply_amps_cap`). Step 1 checks.
+- **Every output's bench limits at 3 V and 1 A or more. For CH1, both of the supply's own shutoffs asked for** (`supply_volts_cap` and `supply_amps_cap`). Step 1 checks, and can raise a limit for the sheet with one more prompt.
 - Everything that can change an output by itself switched off at the panel: timers, delayers and trigger inputs, and on a DP832 tracking and on/off sync. Step 2 checks. On a DP821 or DP822, also **Sense** for CH2, which Beamfind can't check.
 - **A few minutes at the panel afterwards.** The first turn-on sets CH1's own shutoffs to your bench limits, and Beamfind can't put them back. Step 2 writes down what they were.
 - Only for the optional steps: a clip lead, or a scope with two probes.
@@ -69,7 +69,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 - **If not:**
   - For a wrong model or a fault, **Stop**. If something is connected, see that the outputs are off and at about 0 V before it's taken off. If another session holds the supply, wait for it to finish.
   - Only CH1's shutoffs aren't asked for: write that down, and ask the person if you may ask for them with `supply_limits_lower(limits={"CH1": {"supply_volts_cap": true, "supply_amps_cap": true}})`. Give only those that aren't true yet. It needs no approval of Beamfind's. A limit of `"none"` needs a number in the same call, such as 6 for `volts` and 1 for `amps`.
-  - A limit is too low: end the sheet here. The person can raise it for this job with `supply_limits_raise`, which has its own prompt.
+  - A limit is too low, such as 0 V on an unused output: write down the old limits, and offer to raise them to 3 V and 1 A for this sheet with `supply_limits_raise`, which has its own prompt. On a no, end the sheet here.
 
 **2. Read everything.** `supply_status(full=true)`. It can take a while.
 - **Expect:** every output reads `off`. `movers` is empty. No note says that an answer made no sense.
@@ -234,9 +234,9 @@ This part gets no report of its own. The person adds what it showed to the issue
 ## Put it back
 
 1. `supply_output_off()`. Every output reads `off`. Nothing is connected.
-2. `supply_configure` for each output, with its volts and amps from step 2. If a value is over a bench limit, Beamfind refuses it, so ask the person to set it at the panel.
+2. `supply_configure` for each output, with its volts and amps from step 2. If a value is over a bench limit, Beamfind refuses it: ask the person to press **Back** and set it at the panel.
 3. **Tell the person that the shutoffs of the outputs you turned on have changed,** and what OVP and OCP were in step 2. Beamfind can't put them back. They set them at the panel: select the output, press **OVP** or **OCP**, type the value and press **OK** briefly. Pressing **OVP** or **OCP** again switches it on or off. This goes for the short version too.
-4. If step 1 asked for the shutoffs or gave a limit a number, the bench file has that from now on. If the person doesn't want that, `supply_limits_raise` changes it, with its own prompt.
+4. **If step 1 raised a limit,** lower it to what you wrote down with `supply_limits_lower`. If step 1 asked for the shutoffs or gave a limit of `"none"` a number, the bench file has that from now on. If the person doesn't want that, `supply_limits_raise` changes it, with its own prompt.
 5. `supply_status()`: everything is off, and the settings match step 2.
 6. `bench_release(instruments=["supply"])`.
 7. If you haven't made the report yet, fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. The person reads the report and sends it.
