@@ -138,8 +138,10 @@ RATED = {
     "DP832": {"CH1": (30, 3), "CH2": (30, 3), "CH3": (5, 3)},
     "DP822": {"CH1": (20, 5), "CH2": (5, 16)},
     "DP821": {"CH1": (60, 1), "CH2": (8, 10)},
+    "MADE-UP": {"CH1": (6, 3), "CH2": (30, 3), "CH3": (5, 3)},  # supply/made_up.py
 }
 PAIRS = {"DP832": ("CH1", "CH2")}  # which can track each other, UG pp. 2-10 and 2-12
+PAIRS |= {"MADE-UP": ("CH1", "CH2")}
 _CH, _N, _VALUE = "(?P<ch>CH[123])", "(?P<n>[123])", r"(?P<value>\d+(\.\d+)?)"
 # Every command that may go out, by what it asks for or sets.
 QUERIES = {
@@ -183,6 +185,11 @@ LIVENS = {"on", *CLEARS, *PAIR}  # after one of these an output may be live
 LOST = {"identity?", "output?", "off"}  # what a stop sends after a lost reply
 LOOK = ["output?", "volts?", "amps?", "ovp?", "ovp_on?", "ovp_tripped?"]
 LOOK += ["ocp?", "ocp_on?", "ocp_tripped?"]
+# What another supply has in place of a table here, by its model. The rig puts it there for
+# that supply's tests. The made-up one has no level for its over-current shutoff, and no
+# switch for the over-voltage one, so a last look can't ask for those.
+UNASKED = {"ocp?", "ovp_on?"}
+TABLES = {"MADE-UP": {"LOOK": [query for query in LOOK if query not in UNASKED]}}
 # Each shutoff with its setting, the cap that asks for it, and its name in the notes.
 SHUTOFFS = {"ovp": ("volts", "supply_volts_cap", "over-voltage shutoff")}
 SHUTOFFS |= {"ocp": ("amps", "supply_amps_cap", "over-current shutoff")}
