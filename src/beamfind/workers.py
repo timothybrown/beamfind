@@ -150,7 +150,7 @@ import queue
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum, auto
@@ -1194,6 +1194,26 @@ class SequenceContext:
                 "this call was submitted as read-only, so it can't send a block"
             )
         self._send(entry_id, args, payload)
+
+    def send_codes(self, entry_ids: Sequence[str]) -> None:
+        """Send several set forms as one message with nothing between them, for an
+        instrument from before SCPI whose program codes may follow each other (HP 3456A
+        p. 3-23). Each one is an ordinary setting and is checked as ``send`` checks it.
+        Unless all of them may go, none does."""
+        texts = []
+        for entry_id in entry_ids:
+            self._yield_to_turn_off(entry_id, None)
+            form = self._form(entry_id, "set")
+            plain = not (form.args or form.block_arg or form.raw)
+            if form.effect is not Effect.CONFIGURE or not plain:
+                raise Refused(f"{form.wire} can't share a message with other codes")
+            self._check_cleanup(form)
+            self._check_identity(form, "set")
+            text = self._render(form, None)
+            self._check_set_cited(form, text, entry_id)
+            self._before_write(form, text, entry_id, None)
+            texts.append(text)
+        self._transact("".join(texts), kind="set", form=form, expect=None)
 
     def _send(self, entry_id: str, args: dict | None, block: bytes | None) -> None:
         self._yield_to_turn_off(entry_id, args)

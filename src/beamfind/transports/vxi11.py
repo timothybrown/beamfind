@@ -37,10 +37,10 @@ doesn't take it later.
 them to talk. ``listen`` takes it, and hearing nothing in time is no failure of the link.
 
 **An instrument that can't say who it is** is known by the adapter it's behind. With
-``adapter``, opening the connection opens a link to the adapter alone, and every message
-goes there. The instrument's own link opens on the same connection with the first
-``listen``, which the worker allows only once the adapter's ``*IDN?`` has been accepted.
-Nothing is ever written to that link.
+``adapter``, opening the connection opens a link to the adapter alone. ``*IDN?`` goes
+there and nowhere else, and nothing else does. The instrument's own link opens on the same
+connection with the first ``listen``, which the worker allows only once the adapter's
+``*IDN?`` has been accepted. Until then no message for the instrument goes out.
 
 ``receive`` is for a reply that something sent before is owed, so there every failure is
 ambiguous.
@@ -75,6 +75,7 @@ _CREATE_LINK, _DEVICE_WRITE, _DEVICE_READ = 10, 11, 12
 _END_FLAG = 8  # of a write's flags: its last byte ends the message
 _END = 4  # of a read's reasons: the message has ended
 _LOCKED, _NOT_SUPPORTED, _TIMED_OUT = 11, 8, 15
+_IDENTITY = "*IDN?"  # the one question for an adapter in its instrument's place
 # An adapter itself, by custom: VXI-11.2 names only its buses and what's on them (B.1).
 ADAPTER = "inst0"
 # Table B.2, in our words.
@@ -290,7 +291,8 @@ class Vxi11Transport(Transport):
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.address, self.link = address, link
-        self._asked = adapter or link  # the link that messages go to
+        self._asked = adapter or link  # the link that *IDN? goes to
+        self._owes = self._asked  # the link of the last message, which owes any reply
         self.usb_path = None
         self.node = f"{address} {link}"
         self.poisoned = False
@@ -382,7 +384,13 @@ class Vxi11Transport(Transport):
         except UnicodeEncodeError:
             raise ValueError(f"command is not ASCII: {command!r}") from None
         self._command = command
-        link_id, piece_max = self._links[self._asked]
+        link = self._asked if command == _IDENTITY else self.link
+        if link not in self._links:
+            raise NotSent(
+                f"{command!r} wasn't sent: {link}'s link isn't open on this connection"
+            )
+        self._owes = link
+        link_id, piece_max = self._links[link]
         for start in range(0, len(message), piece_max):
             piece = message[start : start + piece_max]
             last = start + len(piece) == len(message)
@@ -395,7 +403,7 @@ class Vxi11Transport(Transport):
             except (OSError, _Untrusted) as e:
                 raise self._ambiguous("write", _described(e)) from e
             if error == _LOCKED and start + written == 0:
-                raise self._in_use(self._asked)
+                raise self._in_use(link)
             if error or written != len(piece):
                 detail = (
                     _ERRORS.get(error, f"error {error}") if error else "short write"
@@ -409,7 +417,7 @@ class Vxi11Transport(Transport):
         # A reply is owed from here on, so failing to read all of it is ambiguous.
         if self._clock() >= end:
             raise self._ambiguous("read", "deadline passed before the reply was read")
-        return self._read_message(core, self._asked, contract, end)
+        return self._read_message(core, self._owes, contract, end)
 
     def listen(self, contract: ReplyContract, deadline: float) -> bytes:
         """The next message of a device that sends one unasked. Nothing is owed yet, so
@@ -451,8 +459,7 @@ class Vxi11Transport(Transport):
                 raise self._in_use(link)
             if unasked and error == _TIMED_OUT and not data:
                 raise NothingHeard(
-                    f"{link} at {self.address} had nothing to say in time. Nothing"
-                    " was sent to it"
+                    f"{link} at {self.address} had nothing to say in time"
                 )
             if error:
                 detail = _ERRORS.get(error, f"error {error}")

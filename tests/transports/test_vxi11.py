@@ -12,6 +12,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
     DeviceGone,
+    NotSent,
     ReplyContract,
     ReplyKind,
     TransportError,
@@ -258,6 +259,18 @@ def test_what_fails_before_anything_is_sent_says_so():
     for refused in (transport.clear, transport.read_stb):
         with pytest.raises(TransportError, match="doesn't send"):
             refused(clock.monotonic() + 2)
+    # A message for an instrument behind an adapter, before it has been listened to.
+    behind = Vxi11Transport(
+        ADDRESS,
+        "gpib0,1",
+        adapter="inst0",
+        connect=gateway.connect,
+        clock=clock.monotonic,
+    )
+    behind.open()
+    with pytest.raises(NotSent, match="link isn't open"):
+        behind.send("T1", clock.monotonic() + 2)
+    assert {c.link for c in gateway.calls} == {"inst0"}
     assert {c.procedure for c in gateway.calls} == {"create_link", "device_read"}
 
 

@@ -13,12 +13,21 @@ Several readings for one trigger come as one message, with commas between them (
 Not yet settled on the bench.
 
 Triggers: from power-on the meter measures again and again by itself (p. 3-8). In Hold it
-finishes nothing more. Guess: Hold also ends the measurement under way. Not yet settled on
-the bench.
+begins nothing more. Guess: Hold chosen at the panel also ends the measurement under way.
+Chosen by a message it doesn't, which is the stricter guess for one that follows with an
+order of its own. Not yet settled on the bench.
+
+A single trigger begins a measurement at once, and one under way starts anew (p. 3-8 for the
+key). Guess: the code T3 does the same, as the examples of the program memory show it
+(p. 3-28). The pretend meter can also ignore it then, as p. 3-8 has it of an external one. Not yet settled on the bench.
 
 A finished reading waits until somebody reads it, for any time, and later ones are lost
 meanwhile. The manual says only that readings can be lost if they aren't fetched in time
 (p. 3-27). Guess, the stricter one: the oldest stays. Not yet settled on the bench.
+
+A message to the meter doesn't drop a finished reading that nobody has fetched. The manual
+doesn't say. Guess, the stricter one: it goes out before anything newer. Not yet settled on
+the bench.
 
 A reading goes out once. Whoever asks again waits for the next one to be finished. Guess:
 the manual doesn't say. "Fresh" rests on this. Not yet settled on the bench.
@@ -28,3 +37,25 @@ Guess, from IEEE 488.1. Not yet settled on the bench.
 
 Its adapter answers *IDN? at inst0 with four fields, the serial number third. One real
 VXI-11 adapter did. Settled on the bench (2026-12-24) for that adapter.
+
+Program codes take effect one after the other in the order of the message, with nothing
+between them, and W, spaces, CR, LF and small letters but e mean nothing (pp. 3-23 and 3-29). Guess:
+a code takes no time. Not yet settled on the bench.
+
+A code that the meter refuses, or a range that the function lacks, puts an error on the
+display (p. 3-4). Guess: the rest of that message isn't carried out, and no reading comes
+until a message that's valid. If a real one ignored the code and measured all the same, the
+reading would be in other settings than asked. Not yet settled on the bench.
+
+A number stored in a register holds until another is stored: power line cycles, digits,
+readings for each trigger, and the delay, where a negative number means the meter's own
+(p. 3-11). Not yet settled on the bench.
+
+SW1 is answered with 1 or 0, CR and LF, also in Hold (p. 3-27). Guess: a finished reading
+goes out before it. Not yet settled on the bench.
+
+The analog filter changes neither the reading nor its time here. On a real one it adds 0.8 s
+in AC (p. 3-11). Not yet settled on the bench.
+
+With math or a shifted function on, a reading isn't the plain value of the input (pp. 3-6 and
+3-14). Not yet settled on the bench.

@@ -134,7 +134,7 @@ Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's the [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter), for readings only. **You write this entry yourself.** `bench_file_edit` leaves it alone, and `bench_scan` doesn't search the network.
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's the [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter). **You write this entry yourself.** `bench_file_edit` leaves it alone, and `bench_scan` doesn't search the network.
 
 ```toml
 [units.dvm]

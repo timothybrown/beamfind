@@ -151,9 +151,9 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| HP 3456A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings without a unit, from its manual | — |
+| HP 3456A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Volts and ohms, from its manual | — |
 
-**Nobody has tried this driver on a real 3456A.** It needs `unconfirmed = true` in its bench-file entry, which [you write by hand](guide/bench-file.md#an-instrument-behind-a-network-adapter). The meter can't say who it is, so Beamfind checks the adapter and takes your word for the meter. [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has what a reading does and doesn't say, and the [bench sheet](bench-sheets/meter3456a.md) would confirm them.
+**Nobody has tried this driver on a real 3456A.** It needs `unconfirmed = true` in its bench-file entry, which [you write by hand](guide/bench-file.md#an-instrument-behind-a-network-adapter). The meter can't say who it is, so Beamfind checks the adapter and takes your word for the meter. [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm them.
 
 ## Function generators
 

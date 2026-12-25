@@ -1,13 +1,14 @@
-"""HP's 3456A voltmeter of 1982, behind a network adapter: readings only.
+"""HP's 3456A voltmeter of 1982, behind a network adapter.
 
 It was written from the meter's Operating and Service Manual (03456-90006). The pages here
 are those printed in it.
 
-**Beamfind sends this meter nothing.** It has no ``*IDN?``, so its adapter is asked who it
-is, and the bench file says that a 3456A is at that address (``Driver.transport_kind``).
-Whoever addresses the meter to talk gets a reading (p. 3-26). On this bus an instrument
-goes to remote when it's addressed to listen, so its panel should stay the user's. Nobody
-has checked that yet.
+It has no ``*IDN?``, so its adapter is asked who it is, and the bench file says that a
+3456A is at that address (``Driver.transport_kind``).
+
+**``status`` and ``read`` send the meter nothing.** Whoever addresses the meter to talk gets
+a reading (p. 3-26). On this bus an instrument goes to remote when it's addressed to
+listen, so its panel should stay the user's. Nobody has checked that yet.
 
 **A reading is a number and nothing else** (p. 3-25). The meter doesn't say its function,
 its range, or that its math has changed the number, and no command asks for them. So a
@@ -18,11 +19,33 @@ the meter sends each only once. "Fresh" drops the first one that it hears and gi
 second, which should have been finished after the call began. That takes a meter that goes
 on measuring by itself, as it does from power-on (p. 3-8). Until somebody has seen it on a
 real one, every reading is marked as one that may be old.
+
+**``measure`` orders each reading, so it knows the unit and the age.** It's the only tool
+that writes to the meter, and only once a reply in the 3456A's own form has come on this
+connection (``_check_it_is_one``, which in Hold has to ask for one). For each reading
+(``_order``):
+
+1. every setting, with Hold;
+2. listen until nothing comes for a moment. The manual doesn't say that a message drops a
+   finished reading that nobody has fetched, so one may still be there;
+3. every setting again, since somebody may have pressed LOCAL, with a single trigger last.
+   A measurement that Hold didn't stop starts anew with it (p. 3-8);
+4. listen for the reading.
+
+**A measurement from before the call may still be under way,** and finish at any moment, also
+right before an order. The manual doesn't say that Hold ends it, or that the trigger does. So a
+call first goes through all four steps with one quick measurement, and throws away what comes:
+that's either the quick one, or the old one, which is done then.
+
+The meter reports nothing back, so a code that it refused shows only on its display (p. 3-4),
+and each result says so.
 """
 
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -30,7 +53,14 @@ from pydantic import Field
 
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import CallContext, Identity, ToolError, tool
+from beamfind.instruments.base import (
+    SUMMARY_MAX,
+    CallContext,
+    Identity,
+    ToolError,
+    ToolInput,
+    tool,
+)
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
@@ -45,7 +75,12 @@ from beamfind.meter.types import (
 )
 from beamfind.sim.hp3456a import sim_adapter
 from beamfind.sim.vxi11 import SimGateway
-from beamfind.transports.base import NothingHeard, ReplyContract, ReplyKind
+from beamfind.transports.base import (
+    NothingHeard,
+    ReplyContract,
+    ReplyKind,
+    TransportError,
+)
 from beamfind.workers import IDN_ENTRY, SequenceContext
 
 # Builder's number, for each reading: at 100 power line cycles one takes some 3.4 s. A
@@ -56,6 +91,51 @@ _READING = ReplyContract(ReplyKind.LINE, deadline_s=WAIT_S)
 # transport has taken off the LF (p. 3-25).
 _NUMBER = re.compile(rb"([+-](?=[\d.]{8}E)[01]\d*\.\d*E[+-]\d)\r")
 _OVERLOAD = re.compile(rb"[+-]1999999\.E\+?9\r")
+_SWITCH = re.compile(rb"[01]\r")  # the answer to SW1 (p. 3-27)
+
+# Builder's numbers for ``measure``. How long the first reply on a connection may take,
+# which one at 100 power line cycles does (4.2 s at 50 Hz, p. 1-6); how long the meter has
+# to stay silent in Hold, a quarter less at the adapter; and how many old messages it may
+# send before that.
+FIRST_S = 5.0
+SILENT_S = 1.0
+OLD_MAX = 5
+
+_VOLTS = {"100mV": "R2", "1V": "R3", "10V": "R4", "100V": "R5", "1000V": "R6"}
+_AC_VOLTS = {name: code for name, code in _VOLTS.items() if name != "100mV"}  # p. 3-5
+_OHMS = {
+    "100ohm": "R2",
+    "1kohm": "R3",
+    "10kohm": "R4",
+    "100kohm": "R5",
+    "1Mohm": "R6",
+    "10Mohm": "R7",
+    "100Mohm": "R8",
+    "1Gohm": "R9",
+}
+# Each function's code, unit and ranges (p. 3-24).
+_FUNCTIONS = {
+    "VDC": ("F1", "V", _VOLTS),
+    "VAC": ("F2", "V", _AC_VOLTS),
+    "VACDC": ("F3", "V", _AC_VOLTS),
+    "OHMS_2WIRE": ("F4", "ohm", _OHMS),
+    "OHMS_4WIRE": ("F5", "ohm", _OHMS),
+}
+# Power line cycles: the code that stores them, and the most digits they allow (p. 3-11).
+_SPEEDS = {
+    0.01: ("W0.01STI", "W4STG"),
+    0.1: ("W0.1STI", "W5STG"),
+    1: ("W1STI", "W6STG"),
+    10: ("W10STI", "W6STG"),
+    100: ("W100STI", "W6STG"),
+}
+# Hold; autozero on, filter, math, reading storage and system output off, text with its
+# end signal; one reading for each trigger, the meter's own delay; no shifted function, and
+# autorange, which every function has, so that no step on the way is invalid (p. 3-4).
+_FIXED = "T4 FL0 Z1 M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
+# For AC below 400 Hz, the mains too, the filter has to be on (p. 3-9). It adds 0.8 s
+# (Table 3-3).
+_FILTERED = ("VAC", "VACDC")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
 SHOULD_BE_NEW = (
@@ -67,9 +147,27 @@ SHOULD_BE_NEW = (
 WHAT_TO_PRESS = (
     "Have the user check that it's on, that its cable is in, and that its address is the"
     " one in the bench file's link. If so, it's probably in Hold, or waits for a single or"
-    " external trigger: they press INT in the trigger keys at its panel, then you call"
-    " again. A long settling delay looks the same"
+    " external trigger: they press LOCAL if its REMOTE light is on, and press INT in the"
+    " trigger keys at its panel, then you call again. A long settling delay looks the same"
 )
+LOOK_AT_IT = (
+    "Have the user look at its display: an E and a number is an error, such as a setting"
+    " that it refused. Then check that it's still on, and call again"
+)
+OHMS_NOT_CHECKED = (
+    "By its manual the meter sends ohms, not kilohms, but no one has checked that on a"
+    " real 3456A yet. Compare the value with the display."
+)
+NOT_CONFIRMED = (
+    "The meter confirms no setting. Ask the user whether its display shows this function,"
+    " and no E with a number."
+)
+MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
+OVERWRITTEN = (
+    "What was set at the meter's panel is overwritten, and Beamfind couldn't tell what it"
+    " was."
+)
+LOCKED = "Its panel is locked but for the LOCAL key."
 
 
 class StatusResult(MeterResult):
@@ -93,6 +191,34 @@ class StatusResult(MeterResult):
         said = (self.notice, self.on_trust)
         parts += [line for line in said if line and line not in self.notes]
         return self._summary(" ".join(parts))
+
+
+class MeasureArgs(ToolInput):
+    function: Literal["VDC", "VAC", "VACDC", "OHMS_2WIRE", "OHMS_4WIRE"]
+    range: str = Field(
+        default="auto",
+        description=f"auto. For VDC also {', '.join(_VOLTS)}. VAC and VACDC lack 100mV."
+        f" For ohms {', '.join(_OHMS)}",
+    )
+    speed: float = Field(
+        default=10,
+        description="Power line cycles for each reading: 0.01, 0.1, 1, 10 or 100. More"
+        " is slower and more precise",
+    )
+    count: int = Field(default=1, strict=True, ge=1, description="Readings to take")
+
+
+class MeasureResult(ReadResult):
+    """Readings that Beamfind ordered with these settings."""
+
+    function: str
+    range: str
+    speed: float = Field(description="Power line cycles for each reading")
+    unit: Literal["V", "ohm"]
+
+    def summary(self) -> str:
+        what = f"{self.function}, range {self.range}, {self.speed:g} power line cycles."
+        return f"{what} {super().summary()}"[:SUMMARY_MAX]
 
 
 class HP3456A(MeterDriver):
@@ -121,6 +247,9 @@ class HP3456A(MeterDriver):
         " connection again"
     )
     wiring_keys = frozenset({"input"})
+
+    # The connection on which a reply in the 3456A's own form came last.
+    _known_on: int | None = None
 
     @staticmethod
     def simulator(
@@ -153,19 +282,28 @@ class HP3456A(MeterDriver):
 
     # Readings
 
-    def _hear(self, ctx: SequenceContext, index: int) -> float | None:
+    def _hear(
+        self,
+        ctx: SequenceContext,
+        index: int,
+        wait_s: float = WAIT_S,
+        hint: str = WHAT_TO_PRESS,
+    ) -> float | None:
         """The meter's next reading, or None for an overload. Nothing else that comes is
         ever taken, or shown, for a number."""
+        if ctx.remaining_s() < wait_s:
+            hint = "The call's time limit came first."
         try:
-            reply = ctx.listen(_READING)
+            reply = ctx.listen(replace(_READING, deadline_s=wait_s))
         except NothingHeard as silent:
             raise NothingHeard(
-                f"{self.unit.name} gave no reading within {WAIT_S:g} s. {WHAT_TO_PRESS}"
+                f"{self.unit.name} gave no reading within {wait_s:.3g} s. {hint}"
             ) from silent
-        if _OVERLOAD.fullmatch(reply):
-            return None
-        if number := _NUMBER.fullmatch(reply):
-            return float(number[1])
+        overload, number = _OVERLOAD.fullmatch(reply), _NUMBER.fullmatch(reply)
+        if overload or number:  # one spelling is both, and then it's no number
+            self._known_on = ctx.unit.generation
+            return None if overload or number is None else float(number[1])
+        self._known_on = None
         if b"," in reply:
             why = "It looks like several readings for one trigger."
             step = "have the user store 1 in the register N RDGS/TRIG at the panel"
@@ -208,7 +346,181 @@ class HP3456A(MeterDriver):
         )
         return [reading], before
 
+    # Readings that Beamfind orders (see the module docstring)
+
+    def _check_it_is_one(self, ctx: SequenceContext) -> None:
+        """Before the first message on a connection, a reply in the 3456A's own form. In
+        Hold none comes, so the meter is asked which terminals its switch has chosen. That
+        changes no setting (p. 3-27)."""
+        if self._known_on == ctx.unit.generation:
+            return
+        try:
+            self._hear(ctx, 1, FIRST_S)
+            return
+        except NothingHeard:
+            ctx.send_codes(["code.sw1"])
+        name, link = self.unit.name, self.unit.link
+        try:
+            reply = ctx.listen(replace(_READING, deadline_s=FIRST_S))
+        except NothingHeard as silent:
+            raise NothingHeard(
+                f"{name} gave no reading, and no answer to SW1, which a 3456A answers in"
+                " Hold too. No setting was sent. Have the user check that it's on, that its"
+                f" cable is in, and that its address is the one in the bench file's link, {link}."
+                f" {MAYBE_REMOTE}"
+            ) from silent
+        if not any(form.fullmatch(reply) for form in (_SWITCH, _NUMBER, _OVERLOAD)):
+            raise ToolError(
+                f"What {link} answered to SW1 isn't a 3456A's answer. Something else may be"
+                " at that address. No setting was sent.",
+                unit=name,
+                next_step="have the user check the meter's address and the bench file's"
+                f" link. bench_log has the answer. {MAYBE_REMOTE}",
+            )
+        self._known_on = ctx.unit.generation
+
+    def _hold(self, ctx: SequenceContext, settings: list[str]) -> None:
+        """Send every setting with Hold, then listen until nothing more comes."""
+        ctx.send_codes(settings)
+        for _ in range(OLD_MAX + 1):
+            try:
+                ctx.listen(replace(_READING, deadline_s=SILENT_S))
+            except NothingHeard:
+                return
+        raise NothingHeard(
+            f"{self.unit.name} goes on sending in Hold, so a new reading can't be told"
+            f" from an old one. {LOOK_AT_IT}"
+        )
+
+    def _order(
+        self,
+        args: MeasureArgs,
+        ctx: SequenceContext,
+        before: MeterConfiguration,
+        latest: bool,
+        index: int,
+        wall: Callable[[], float],
+    ) -> tuple[list[Reading], MeterConfiguration]:
+        """One reading in ``args``' settings, in place of ``read_sample``."""
+        function, unit, ranges = _FUNCTIONS[args.function]
+        chosen = "R1" if args.range == "auto" else ranges[args.range]
+
+        def codes(*texts: str) -> list[str]:
+            whole = [*_FIXED.split(), function, *texts]
+            return [f"code.{text.lower()}" for text in whole]
+
+        filtered = ["FL1"] if args.function in _FILTERED else []
+        settings = codes(*filtered, chosen, *_SPEEDS[args.speed])
+        if index == 1:
+            self._hold(ctx, settings)
+            ctx.send_codes(codes(chosen, *_SPEEDS[0.01], "T3"))
+            try:
+                ctx.listen(_READING)  # whatever it is, a slow old one too
+            except NothingHeard as silent:
+                raise NothingHeard(
+                    f"{self.unit.name} gave no reading in these settings. {LOOK_AT_IT}"
+                ) from silent
+        self._hold(ctx, settings)
+        ctx.send_codes([*settings, "code.t3"])
+        # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
+        # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s in AC.
+        value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
+        reading = Reading(
+            display="primary",
+            function=args.function,
+            unit=unit,
+            range_code=None if args.range == "auto" else int(chosen[1]),
+            value=value,
+            validity="overload" if value is None else "ok",
+            read_at=wall(),
+            acquisition="fresh",
+            may_be_arbitrarily_old=False,
+            sample_index=index,
+        )
+        return [reading], before
+
+    def _run_again(self, ctx: SequenceContext, args: MeasureArgs) -> None:
+        """Let the meter measure by itself again, and say what stays changed."""
+        if not ctx.wrote:  # nothing reached it, so nothing changed
+            return
+        again = False
+        try:
+            with ctx.cleanup():
+                ctx.send_codes(["code.t1"])
+                again = True
+        except TransportError:  # the worker reports the fault
+            pass
+        now = (
+            f"Beamfind told it to measure by itself again, in {args.function}, range"
+            f" {args.range},"
+            f" {args.speed:g} power line cycles."
+            if again
+            else "Beamfind couldn't tell it to measure by itself again. Before"
+            f" {self.unit.name}_read the user has to press LOCAL, then INT."
+        )
+        ctx.note(f"{OVERWRITTEN} {now} {LOCKED}")
+
+    def _measure(
+        self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
+    ) -> MeasureResult:
+        self._check_it_is_one(ctx)
+        try:
+            taken = take_readings(
+                self,
+                ctx,
+                ReadArgs(mode="burst" if args.count > 1 else "fresh", count=args.count),
+                wall,
+                partial(self._order, args),
+            )
+        finally:
+            self._run_again(ctx, args)
+        taken.notes.append(NOT_CONFIRMED)
+        unit = _FUNCTIONS[args.function][1]
+        if unit == "ohm":
+            taken.notes.append(OHMS_NOT_CHECKED)
+        return MeasureResult(
+            **dict(taken),
+            function=args.function,
+            range=args.range,
+            speed=args.speed,
+            unit=unit,
+        )
+
     # The tools
+
+    @tool(name="measure", title="Take a measurement", effect=Effect.CONFIGURE)
+    async def measure(self, call: CallContext, args: MeasureArgs) -> MeasureResult:
+        """Take one or more readings in the function, range and speed you give, with their
+        unit. Each is measured after this call began, whatever the panel was set to.
+        Check the wiring first, and take the leads off a source before a change to ohms. The
+        most the input may see is 1000 V peak for VDC, for VAC and VACDC 1000 V peak, 700 V
+        rms and 10^8 V Hz, whichever is least, and 350 V peak for ohms. The low terminal may
+        be 200 V peak from the guard, and the guard 500 V peak from the case. A range is no
+        permission. For ohms, switch the circuit off and discharge it first: the meter sends
+        up to 1 mA through it, and has up to 9.5 V with nothing connected.
+        This overwrites what the user set at the panel, and can't notice what that was. The
+        meter then keeps this function, range and speed and measures by itself, with its
+        panel locked but for LOCAL. Nobody should use the panel during the call.
+        A reading takes about 1 s at 10 power line cycles and 5 s at 100, and in AC 1 s
+        more. A call takes 1 s more for its start. No new reading begins after 60 s. The
+        meter confirms no setting: ask the user what its display shows. Check validity,
+        partial, reason and notes before using a value."""
+        name, ranges = self.unit.name, _FUNCTIONS[args.function][2]
+        if args.range not in ("auto", *ranges):
+            raise ToolError(
+                f"{args.function} has no range {args.range!r}. Nothing was sent.",
+                unit=name,
+                next_step=f"use auto, {', '.join(ranges)}",
+            )
+        if args.speed not in _SPEEDS:
+            raise ToolError(
+                f"There's no speed of {args.speed:g} power line cycles. Nothing was sent.",
+                unit=name,
+                next_step=f"use {', '.join(f'{speed:g}' for speed in _SPEEDS)}",
+            )
+        return await self._submit(
+            call, "measure", lambda ctx: self._measure(ctx, args, call.app.wall)
+        )
 
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> StatusResult:
@@ -230,7 +542,7 @@ class HP3456A(MeterDriver):
                 " time."
             )
         last = self.last_sample[0] if self.last_sample else None
-        if last is not None and last.value is not None:
+        if last is not None and last.value is not None and last.unit is None:
             ctx.note(NO_UNIT)
         return StatusResult(
             model=identity.row.idn_model if identity else None,
@@ -245,7 +557,8 @@ class HP3456A(MeterDriver):
 
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
-        """Take one or more readings, in whatever the meter's panel is set to.
+        """Take one or more readings, in whatever the meter is set to, without a unit.
+        To get one with its unit, use the measure tool, which changes the settings.
         A reading is a number without a unit: volts, ohms, a ratio or the result of the
         meter's math. Ask the user what the panel shows, and never guess.
         "fresh" drops the reading that waits in the meter and gives the next one, so it

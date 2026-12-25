@@ -3,5 +3,190 @@
     "header": "*IDN?",
     "group": "IEEE 488.2",
     "page": "10.14"
+  },
+  {
+    "header": "SW1",
+    "group": "Program codes",
+    "page": "3-27"
+  },
+  {
+    "header": "T4",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "T3",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "T1",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "F1",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "F2",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "F3",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "F4",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "F5",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "S0",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R1",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R2",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R3",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R4",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R5",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R6",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R7",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R8",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "R9",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "Z1",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "FL0",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "FL1",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "M0",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "RS0",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "SO0",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "P0",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "O1",
+    "group": "Program codes",
+    "page": "3-24"
+  },
+  {
+    "header": "W1STN",
+    "group": "Program codes",
+    "page": "3-23"
+  },
+  {
+    "header": "W-1STD",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W0.01STI",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W0.1STI",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W1STI",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W10STI",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W100STI",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W4STG",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W5STG",
+    "group": "Program codes",
+    "page": "3-11"
+  },
+  {
+    "header": "W6STG",
+    "group": "Program codes",
+    "page": "3-11"
   }
 ]
