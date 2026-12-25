@@ -424,6 +424,8 @@ class IdentitySequence:
        ``again_if_silent``, if no whole reply came. Between the two there's only silence,
        so that is for a link whose clear sends nothing (a serial line without a clear
        byte);
+       ``twice`` asks once more at setup alone, also after an answer, and both have to be
+       the same: for one that may answer only once after each power-up;
     3. the error list, if ``error_list`` names its catalog entry: ``read_errors``
        asks until it is empty, and yields each error from before as it takes it out,
        so none is lost if a later one can't be read (``ErrorsRemain``).
@@ -436,6 +438,7 @@ class IdentitySequence:
     opening: str | None = None
     again_after: tuple[type[ContractViolation], ...] = ()
     again_if_silent: bool = False
+    twice: bool = False
     error_list: str | None = None
     read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
 
@@ -2069,6 +2072,7 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
     # Setup can't ask over a network, and a connection there sends *IDN? alone.
     networked = cls.first_listen is not None
     alone = IdentitySequence(), IdentitySequence(again_if_silent=True)
+    alone += (dataclasses.replace(alone[1], twice=True),)
     if not networked and declared_sequence(cls) not in alone:
         problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
     others = {getattr(row, "profile", None) for row in cls.models if row not in rows}
