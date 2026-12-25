@@ -585,7 +585,8 @@ confirmed models beside it. For the driver they mean this:
   each output as unknown, a pending timer tries for good, and only `beamfind restart --force` helps. So a
   bench sheet reads each output on and off first.
 - **One without outputs, such as a scope, is absent after a lost reply,** and its next call opens it again,
-  with `*IDN?` first.
+  with `*IDN?` first. A type's own work in the background, such as the watch on a scope's arm, must send
+  nothing either: see `by_itself` in `src/beamfind/scope/watch.py`.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 

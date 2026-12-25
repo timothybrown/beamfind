@@ -92,3 +92,48 @@ async def test_what_goes_out_after_a_lost_reply_on_a_model_from_its_manual(
         out = await client.call_tool("scope_status", {})
         assert out.is_error and "`unconfirmed = true`" in srv.text(out)
         assert set(tap.received[mark:]) == {"*IDN?"}
+
+
+@pytest.mark.parametrize("ends", ["later", "as the arm returns"])
+async def test_a_waiting_scope_that_nobody_confirmed_is_sent_nothing(
+    bench, tmp_path, ends
+):
+    """Neither the arm's watch nor the end of its lease sends it anything."""
+    family = Manual.catalog_in(tmp_path)
+    async with bench(family=family, line=True) as (client, sim, tap, app, clock):
+        worker, driver = app.workers["scope"], app.drivers["scope"]
+        sim.trigger_source = "CH4"  # which gets no signal
+
+        def looked():
+            watch = worker._background.get("arm-watch:scope")
+            return srv.idle(app) and (not watch or watch.next_due > clock.monotonic())
+
+        async def passes(seconds):
+            clock.sleep(seconds)
+            with worker._lock:
+                worker._wake()
+            await srv.wait_for(looked)
+
+        finished = worker._finished
+
+        def released(authority, *args, **kwargs):
+            finished(authority, *args, **kwargs)
+            app.leases.release(["scope"], authority.session)
+
+        if ends == "as the arm returns":
+            worker._finished = released
+        out = await client.call_tool("scope_arm", {"channels": ["CH4"]})
+        said, mark = srv.text(out), len(tap.received)
+        if ends == "later":
+            assert not out.is_error, said
+            await passes(0.3)
+            await passes(0.3)
+            assert driver.pending_arm is not None
+            await passes(200)
+        await passes(1)
+        assert driver.pending_arm is None and sim.running
+        assert tap.received[mark:] == []
+        if ends == "later":
+            said = str((await read(client))["notes"])
+        assert "the arm ended with the lease" in said
+        assert "Nothing was sent to stop it" in said

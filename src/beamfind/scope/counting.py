@@ -107,7 +107,7 @@ from beamfind.scope.types import (
     TriggerChange,
     TriggerState,
 )
-from beamfind.scope.watch import ArmView, PendingArm, start_watch
+from beamfind.scope.watch import ArmView, PendingArm, by_itself, start_watch
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.workers import Health, SequenceContext
@@ -919,11 +919,13 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
             over = "the arm ended before the call returned"
             raise ToolError(self._take_arm_notice() or over, unit=unit)
         if not held:
-            raise ToolError(
-                f"{LEASE_ENDED}. Beamfind is stopping the scope and putting its trigger"
-                " mode back. The next call on it says how that went",
-                unit=unit,
+            after = (
+                "Beamfind is stopping the scope and putting its trigger mode back. The"
+                " next call on it says how that went"
+                if by_itself(state)
+                else MAY_BE_ARMED
             )
+            raise ToolError(f"{LEASE_ENDED}. {after}", unit=unit)
         out.armed_wall = pending.armed_wall = self.services.wall()
         return out
 
