@@ -25,6 +25,7 @@ OPEN = {
     "DISplay:MODe",
     "HORizontal:EXTDACQ",
     "HORizontal:FASTframe:STATE",
+    "HORizontal:FITtoscreen",
     "HORizontal:MAIn:SCAle",
     "HORizontal:MODe",
     "HORizontal:RECORDLength",

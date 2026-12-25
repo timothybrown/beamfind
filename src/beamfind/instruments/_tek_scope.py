@@ -6,26 +6,43 @@ the family's own catalog, so where two generations spell one differently, such a
 ``TRIGger:A:MODe`` and ``TRIGger:MAIn:MODe``, the code is the same. The pages in the comments
 (Prog) are the MSO2000B's programmer manual's, 077-0738-00."""
 
+import dataclasses
+import math
 import re
+from abc import abstractmethod
 from collections.abc import Mapping
 from decimal import Decimal
 from fractions import Fraction
-from typing import ClassVar
+from typing import Any, ClassVar
 
+from beamfind.catalog.model import WIRE_INFIX
+from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.numbers import Sentinel, parse_nr3
-from beamfind.scope.configure import check_averages
+from beamfind.scope.base import unchanged
+from beamfind.scope.configure import check_averages, check_models, check_offset
 from beamfind.scope.counting import CountingScope
-from beamfind.scope.driver import PanelLock, ScopeModelRow, StopAfter
+from beamfind.scope.driver import (
+    PanelLock,
+    ScopeModelRow,
+    StopAfter,
+    Unsupported,
+)
 from beamfind.scope.types import (
     AcquisitionChange,
     AcquisitionMode,
     AcquisitionSettings,
     Bounds,
+    ChannelChange,
+    ChannelSettings,
+    LogicChange,
+    OffsetBasis,
+    TriggerChange,
+    TriggerSettings,
     TriggerState,
 )
-from beamfind.transports.base import ContractViolation
+from beamfind.transports.base import ContractViolation, ReplyKind
 from beamfind.workers import SequenceContext, UnitState
 
 SENTINELS: Mapping[float, str] = {9.9e37: "infinite", 9.91e37: "not a number"}
@@ -51,9 +68,16 @@ _TRIGGER_STATES: dict[str, TriggerState] = {
     "READY": "ready",
     "TRIG": "triggered",
     "TRIGGER": "triggered",
+    # It has the main trigger, and waits for the delayed one (TDS PM p. 2-342).
+    "PART": "triggered",
+    "PARTIAL": "triggered",
     "AUTO": "auto",
     "SAV": "saved",
     "SAVE": "saved",
+    "INS": "instavu",
+    "INSTAVU": "instavu",
+    "FAST": "fastframe",
+    "FASTFRAME": "fastframe",
 }
 # The headers TRIGger:STATE? may carry if headers are on, short and long.
 _STATE_HEADERS = ("TRIGGER:STATE ", ":TRIGGER:STATE ", "TRIG:STATE ", ":TRIG:STATE ")
@@ -266,6 +290,21 @@ def read_block(block: bytes) -> bytes:
     return data
 
 
+def _offset_basis(
+    scale_bounds: Bounds, gain_bounds: Bounds, scales: tuple[Fraction, Fraction]
+) -> OffsetBasis | None:
+    """Project the possible input scales onto each reading's interval."""
+    lowest, highest = scales
+    sl, sh = scale_bounds
+    gl, gh = gain_bounds
+    if sh * gh < lowest or sl * gl > highest:
+        return None
+    return OffsetBasis(
+        (max(gl, lowest / sh), min(gh, highest / sl)),
+        (max(sl, lowest / gh), min(sh, highest / gl)),
+    )
+
+
 class TekScope(CountingScope):
     """What the families share. Each still has its capabilities, its settings that read or
     write another way, its transfer, its setups and its screenshot."""
@@ -275,6 +314,18 @@ class TekScope(CountingScope):
     idn_padding = _REPLY_SPACE
     # What a single reading of the trigger's state doesn't say, as a standing notice.
     trigger_state_notice: ClassVar[str]
+    # Volts per division at the input: the least and the most.
+    input_scales: ClassVar[tuple[Fraction, Fraction]]
+    # The catalog's ID of a probe's gain, and what a channel is read as.
+    gain_entry: ClassVar[str] = "channel.gain"
+    channel_settings: ClassVar[type[ChannelSettings]] = ChannelSettings
+    # The class's words for a bandwidth limit, to the catalog's values.
+    set_bandwidth: ClassVar[Mapping[str, str]]
+    # The scope's words for the kinds of trigger, and the catalog's value for edge.
+    trigger_types: ClassVar[Mapping[str, str]]
+    set_edge: ClassVar[str] = "EDGE"
+    # And for its acquisition modes, those that Beamfind only reads included.
+    acquisition_modes: ClassVar[Mapping[str, str]] = _ACQ_MODES
 
     @classmethod
     def parse_firmware(cls, field: str) -> str | None:
@@ -459,10 +510,223 @@ class TekScope(CountingScope):
     def force_trigger(self, ctx: SequenceContext) -> None:
         ctx.send("trigger.force", {"value": "FORCe"})
 
+    @classmethod
+    def _channel_inputs(
+        cls, gain_reply: str, scale_reply: str
+    ) -> tuple[
+        float | None, float | None, Bounds | None, Bounds | None, OffsetBasis | None
+    ]:
+        gain = _positive(_setting_number(gain_reply))
+        scale = _positive(_setting_number(scale_reply))
+        scale_bounds = _reading_bounds(scale_reply) if scale else None
+        if gain is not None and not math.isfinite(1 / gain):
+            gain = None
+        gain_bounds = _reading_bounds(gain_reply) if gain is not None else None
+        basis = None
+        if scale_bounds is not None and gain_bounds is not None:
+            basis = _offset_basis(scale_bounds, gain_bounds, cls.input_scales)
+            if basis is None:
+                scale = None
+        return gain, scale, gain_bounds, scale_bounds, basis
+
+    def _check_live_offset(self, ctx: SequenceContext, ch: str, volts: float) -> None:
+        n = self._channel(ctx, ch)
+        gain, scale, *_ = self._channel_inputs(
+            self._q(ctx, self.gain_entry, n), self._q(ctx, "channel.scale", n)
+        )
+        current = ChannelSettings(probe_gain=gain, volts_per_div=scale)
+        check_offset(self, ch, ChannelChange(offset_v=volts), current)
+
+    @abstractmethod
+    def _channel_rest(self, ctx: SequenceContext, n: int) -> dict[str, Any]:
+        """The fields of ``channel_settings`` that each family reads in its own way."""
+
+    def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
+        n = self._channel(ctx, ch)
+        gain_reply = self._q(ctx, self.gain_entry, n)
+        enabled = _switch(self._q(ctx, "select", n))
+        gain, scale, gain_bounds, scale_bounds, basis = self._channel_inputs(
+            gain_reply, self._q(ctx, "channel.scale", n)
+        )
+        offset, offset_bounds = _read_setting(self._q(ctx, "channel.offset", n))
+        if gain_bounds is not None and offset is not None:
+            smallest = offset_bounds[0] if offset_bounds else Fraction(0)
+            if basis is not None:
+                if not basis.possible(self.capabilities.offset_ranges, smallest):
+                    offset = None
+            else:
+                # No scale. Only the largest limit can rule out a reading.
+                limit = self.capabilities.offset_limit(None)
+                if limit is None or smallest * gain_bounds[0] > limit:
+                    offset = None
+        return self.channel_settings(
+            enabled=enabled,
+            volts_per_div=scale,
+            offset_v=offset,
+            position_div=_setting_number(self._q(ctx, "channel.position", n)),
+            coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
+            probe_gain=gain,
+            gain_bounds=gain_bounds,
+            scale_bounds=scale_bounds,
+            offset_bounds=offset_bounds,
+            **self._channel_rest(ctx, n),
+        )
+
+    def channel_set(
+        self, ctx: SequenceContext, ch: str, change: ChannelChange
+    ) -> ChannelSettings:
+        n = self._channel(ctx, ch)
+        if change.probe_type is not None:
+            raise ToolError(
+                f"{ch}'s probe type is what the probe reports; it can't be set",
+                unit=self.unit.name,
+            )
+        if change.coupling is not None and change.coupling not in _SET_COUPLING:
+            raise ToolError(
+                f"{ch}'s coupling is ac, dc or gnd, not {change.coupling!r}",
+                unit=self.unit.name,
+            )
+        limit = change.bandwidth_limit
+        if limit is not None and limit not in self.set_bandwidth:
+            raise ToolError(
+                f"{ch}'s bandwidth limit is {' or '.join(self.set_bandwidth)}, not"
+                f" {limit!r}",
+                unit=self.unit.name,
+            )
+        if change.probe_ratio is not None:
+            self.require_probe_ratio(ctx, ch)
+        # The probe first: the scale and offset are at the probe tip.
+        if change.probe_ratio is not None:
+            ctx.send("channel.gain", {"x": n, "gain": 1.0 / change.probe_ratio})
+        if change.volts_per_div is not None:
+            ctx.send("channel.scale", {"x": n, "volts_per_div": change.volts_per_div})
+        if change.offset_v is not None:
+            self._check_live_offset(ctx, ch, change.offset_v)
+            ctx.send("channel.offset", {"x": n, "volts": change.offset_v})
+        if change.position_div is not None:
+            ctx.send("channel.position", {"x": n, "divisions": change.position_div})
+        if change.coupling is not None:
+            ctx.send(
+                "channel.coupling", {"x": n, "coupling": _SET_COUPLING[change.coupling]}
+            )
+        if limit is not None:
+            ctx.send("channel.bandwidth", {"x": n, "limit": self.set_bandwidth[limit]})
+        if change.enabled is not None:
+            ctx.send("select", {"x": n, "state": "ON" if change.enabled else "OFF"})
+        return self.channel_get(ctx, ch)
+
+    @abstractmethod
+    def _source(self, ctx: SequenceContext, reply: str) -> str | None:
+        """The edge trigger's source as the class names it, or None if it isn't one that
+        this model is known to have."""
+
+    @abstractmethod
+    def _level(self, ctx: SequenceContext, source: str) -> tuple[str, int | None]:
+        """The catalog's ID of the level of the input ``source``, and the input's number
+        if that needs one. ToolError for an input that this model lacks."""
+
+    def level_channel(self, ctx: SequenceContext) -> str:
+        # Even under a panel trigger such as video, the stored edge source
+        # decides which level to set when switching back to edge.
+        source = self._source(ctx, ctx.query("trigger.source"))
+        if source in (None, "line", "aux"):
+            raise ToolError(
+                f"the trigger level needs a channel source. The source is"
+                f" {source or 'not read'}",
+                unit=self.unit.name,
+            )
+        return source
+
+    def _logic_set(self, ctx: SequenceContext, change: LogicChange) -> TriggerSettings:
+        raise Unsupported("This scope has no digital lines")
+
+    def _holdoff_set(self, ctx: SequenceContext, seconds: float) -> None:
+        ctx.send("trigger.holdoff", {"seconds": seconds})
+
+    def trigger_set(
+        self, ctx: SequenceContext, change: TriggerChange | LogicChange
+    ) -> TriggerSettings:
+        if isinstance(change, LogicChange):
+            return self._logic_set(ctx, change)
+        unit = self.unit.name
+        if change.type is not None and change.type != "edge":
+            raise ToolError(
+                f"expected an edge change, got {change.type!r}",
+                unit=unit,
+            )
+        if change.mode is not None and change.mode not in _SET_TRIGGER_MODE:
+            raise ToolError(
+                f"the trigger mode is auto or normal, not {change.mode!r}", unit=unit
+            )
+        if change.slope is not None and change.slope not in _SET_SLOPE:
+            raise ToolError(
+                f"the trigger slope is rising or falling, not {change.slope!r}",
+                unit=unit,
+            )
+        source = change.source
+        if source is not None and source != "line":
+            self._level(ctx, source)
+        edge_fields = [
+            name
+            for name, value in (
+                ("source", source),
+                ("slope", change.slope),
+                ("level", change.level_v),
+            )
+            if value is not None
+        ]
+        if edge_fields and change.type is None:
+            # The edge settings set nothing active under another type.
+            kind = _word(ctx.query("trigger.type"), self.trigger_types)
+            if kind != "edge":
+                raise ToolError(
+                    f"the trigger type is {kind or 'not read'}; the {', '.join(edge_fields)}"
+                    " set here are the edge trigger's, so they would change nothing"
+                    f" active; {unchanged(ctx)}",
+                    unit=unit,
+                    next_step="Set the type to edge with them.",
+                )
+        level_channel = None
+        if change.level_v is not None:
+            if source == "line":
+                raise ToolError(
+                    "a trigger level needs a channel source. The source is line",
+                    unit=unit,
+                )
+            level_channel = source or self.level_channel(ctx)
+            if (
+                change.expected_source is not None
+                and level_channel != change.expected_source
+            ):
+                raise ToolError(
+                    "the edge source changed before setting the level", unit=unit
+                )
+            entry, n = self._level(ctx, level_channel)
+            if entry == "trigger.digital_level" and not -20 <= change.level_v <= 20:
+                raise ToolError("the digital threshold must be within ±20 V", unit=unit)
+        if change.type is not None:
+            ctx.send("trigger.type", {"type": self.set_edge})
+        if change.mode is not None:
+            ctx.send("trigger.mode", {"mode": _SET_TRIGGER_MODE[change.mode]})
+        if source is not None:
+            ctx.send("trigger.source", {"source": source.upper()})
+        if change.slope is not None:
+            ctx.send("trigger.slope", {"slope": _SET_SLOPE[change.slope]})
+        if level_channel is not None:
+            ctx.send(entry, ({} if n is None else {"x": n}) | {"volts": change.level_v})
+        if change.holdoff_s is not None:
+            self._holdoff_set(ctx, change.holdoff_s)
+        result = self.trigger_get(ctx)
+        if level_channel is not None and result.source != level_channel:
+            # The source write may have been ignored, or the panel changed it.
+            # The active channel's level says nothing about the one we set.
+            return dataclasses.replace(result, level_v=None)
+        return result
+
     def acquisition_get(self, ctx: SequenceContext) -> AcquisitionSettings:
         averages = _count(ctx.query("acquire.numavg"))
         return AcquisitionSettings(
-            mode=_word(ctx.query("acquire.mode"), _ACQ_MODES),
+            mode=_word(ctx.query("acquire.mode"), self.acquisition_modes),
             averages=averages if averages in self.capabilities.average_counts else None,
             numacq=_count(ctx.query("acquire.numacq")),
             running=_switch(ctx.query("acquire.state")),
@@ -540,3 +804,56 @@ class TekScope(CountingScope):
                 command=f"SELect:CH{n}?",
                 next_step=f"Turn {ch} on, then read it again.",
             )
+
+    # Direct commands
+
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        """Reject impossible direct settings before a reconnect or a snapshot."""
+        if parsed.kind != "set":
+            return
+        match parsed.entry.id:
+            case "horizontal.scale" | "horizontal.record":
+                self._check_timebase(parsed, None)
+            case "acquire.numavg":
+                check_averages(self, parsed.args["count"])
+            case "channel.gain" | "channel.scale":
+                name = "gain" if parsed.entry.id == "channel.gain" else "volts_per_div"
+                if parsed.args[name] <= 0:
+                    raise ToolError(f"{name} must be positive", unit=self.unit.name)
+
+    def _check_timebase(self, parsed: ParsedCommand, row: ScopeModelRow | None) -> None:
+        if parsed.entry.id == "horizontal.scale":
+            check_models(self, row, seconds_per_div=parsed.args["seconds_per_div"])
+        else:
+            check_models(self, row, record_length=int(parsed.args["points"]))
+
+    def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """Direct gain and offset writes need the same live checks as the setters."""
+        super().check_limits(ctx, parsed)
+        if parsed.entry.id == "channel.gain":
+            self.require_probe_ratio(ctx, f"CH{parsed.args['x']}")
+        elif parsed.entry.id == "channel.offset":
+            self._check_live_offset(ctx, f"CH{parsed.args['x']}", parsed.args["volts"])
+
+    def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
+        """The one setting a direct set names, through its own query, if that may be sent:
+        ``{query: reply}``, or ``{}``."""
+        if parsed.kind == "set" and parsed.entry.id in (
+            "horizontal.scale",
+            "horizontal.record",
+        ):
+            self._check_timebase(parsed, self._row(ctx))
+        query = parsed.entry.query
+        if (
+            query is None
+            or query.reply is not ReplyKind.LINE
+            or (query.verified_on_bench is None and not query.manual_by_profile)
+        ):
+            return {}
+        infixes = {
+            name: parsed.args[name]
+            for name in WIRE_INFIX.findall(query.wire)
+            if name in parsed.args
+        }
+        text = render(query, infixes)
+        return {text: ctx.query(parsed.entry.id, infixes or None).strip(_REPLY_SPACE)}

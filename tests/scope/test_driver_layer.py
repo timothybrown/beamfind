@@ -1136,6 +1136,8 @@ def test_types_default_to_not_read():
         "triggered",
         "auto",
         "saved",
+        "instavu",
+        "fastframe",
         "unknown",
     )
 

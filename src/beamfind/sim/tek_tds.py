@@ -2,8 +2,7 @@
 
 It answers as the bench's TDS 784C did on 2026-12-25 (firmware v5.0e), and as its programmer
 manual says (070-9876-00) where nobody has looked. What is which, and what's a guess, is in
-``SIM_ASSUMPTIONS`` (``tests/sim/assumptions/tek_tds.txt``). Where a guess decides what a
-driver may believe, ``Answers`` plays both sides.
+``SIM_ASSUMPTIONS`` (``tests/sim/assumptions/tek_tds.txt``).
 
 An old record looks like a new one here, as on the real scope. So every acquisition has a
 number and the settings that it was made with (``Record``), for tests alone.
@@ -17,7 +16,6 @@ import struct
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
 
 import numpy as np
 
@@ -26,21 +24,42 @@ from beamfind.sim.tek_mso2000 import LINE, Signal
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 
 MODELS = ("TDS 540C", "TDS 754C", "TDS 784C")
+MONOCHROME = "TDS 540C"
 FIRMWARE = "CF:91.1CT FV:v5.0e"
 CHANNELS = ("CH1", "CH2", "CH3", "CH4")
 CODES = 25  # a division
 POINTS = 50  # a division, whatever the record's length
 LENGTHS = (500, 1000, 2500, 5000, 15000, 50000, 75000, 100000, 130000, 250000, 500000)
 MOST = {"SAMPLE": 250_000}  # the record it can have, else 50,000 (500,000 isn't taken)
+WITH_MORE_ON = 130_000  # with three or four channels
 # 1-2-5, but for 12.5 and 25 ns.
 SCALES = (200e-12, 500e-12, 1e-9, 2e-9, 5e-9, 12.5e-9, 25e-9, 50e-9) + tuple(
     m * 10.0**p for p in range(-7, 2) for m in (1, 2, 5) if m * 10.0**p <= 10
 )
 # From here on, with 1, 2, 3 and 4 channels shown, one acquisition fills a record.
-REAL_TIME_FROM = (12.5e-9, 25e-9, 50e-9, 50e-9)
+REAL_TIME_FROM = {
+    "TDS 540C": (25e-9, 50e-9, 100e-9, 100e-9),
+    "TDS 754C": (25e-9, 25e-9, 50e-9, 50e-9),
+    "TDS 784C": (12.5e-9, 25e-9, 50e-9, 50e-9),
+}
+FASTEST = {"TDS 540C": 500e-12, "TDS 754C": 500e-12, "TDS 784C": 200e-12}
+
+# WAVFrm?'s names in their order, with the short form in capitals.
+FIELDS = (
+    *("BYT_Nr", "BIT_Nr", "ENCdg", "BN_Fmt", "BYT_Or", "WFId", "NR_Pt", "PT_Fmt"),
+    *("XUNit", "XINcr", "XZEro", "PT_Off", "YUNit", "YMUlt", "YOFf", "YZEro"),
+)
+MODE_NAMES = {
+    "SAMPLE": "Sample",
+    "AVERAGE": "Average",
+    "HIRES": "Hi Res",
+    "ENVELOPE": "Envelope",
+    "PEAKDETECT": "Pk Detect",
+}
 
 REPLY_S = 0.01
 RUN_S = (0.0, 0.25)  # what passes between a RUN and the next command of its message
+FIRST_S = 1.3  # the most that the first reply after a RUN took
 SELECT_S = 5.3  # the most that a reply took after a channel was turned on or off
 SETUP_S = 2.2
 PICTURE_S = 6.2
@@ -64,27 +83,15 @@ EVENTS = {
 }
 
 
-@dataclass
-class Answers:
-    """What nobody has looked at yet, one field a question. The defaults are the harder
-    ones for a driver.
-
-    - ``scale_follows``: after a record, its preamble goes by the scale and position as
-      they are now, though its samples don't change.
-    - ``late_channel``: a channel turned on after the record gives an ``older`` record of
-      its own, or ``nothing``, as one that's off.
-    - ``cut_counts``: a STOP while the record fills after its trigger leaves a count of 1,
-      as a whole record would.
-    - ``setting_restarts``: a setting changed while it acquires starts it over.
-    """
-
-    scale_follows: bool = True
-    late_channel: Literal["older", "nothing"] = "older"
-    cut_counts: bool = True
-    setting_restarts: bool = False
-
-
 # --- The commands -----------------------------------------------------------------
+
+
+def _prefixed(value: float) -> str:
+    """As a record's description has it, such as ``200.0m`` for 0.2."""
+    thousands = min(math.floor(math.log10(value * 1.000001) / 3), 0)
+    number = value / 1000.0**thousands
+    places = 3 - math.floor(math.log10(number * 1.000001))
+    return f"{number:.{places}f}" + ("", *"munp")[-thousands]
 
 
 def _nr3(value: float) -> str:
@@ -197,9 +204,14 @@ SETTINGS: dict[str, Setting] = {
         Setting("HORizontal:TRIGger:POSition", 50, low=0, high=100, whole=True),
         Setting("HORizontal:MAIn:SCAle", 1e-3, low=200e-12, high=10),
         Setting("HORizontal:FASTframe:STATE", "OFF", SWITCH),
+        Setting("HORizontal:FITtoscreen", "OFF", SWITCH),
         Setting("HORizontal:EXTDACQ", "OFF", SWITCH),
         Setting("TRIGger:MAIn:MODe", "AUTO", ("AUTO", "NORMal")),
-        Setting("TRIGger:MAIn:TYPe", "EDGE", ("EDGE", "LOGIc", "PULse")),
+        Setting(
+            "TRIGger:MAIn:TYPe",
+            "EDGE",
+            ("EDGE", "LOGIc", "PULse", "COMMunication", "VIDeo"),
+        ),
         Setting("TRIGger:MAIn:LEVel", 0.0, low=-1000, high=1000),
         Setting("TRIGger:MAIn:HOLDOff:TIMe", 250e-9, low=250e-9, high=12),
         Setting("TRIGger:MAIn:HOLDOff:BY", "DEFAULT", ("DEFAult", "TIMe")),
@@ -290,8 +302,7 @@ class _Run:
 
 
 class SimTekTDS:
-    """The scope. ``signals`` is what's on its inputs, and ``answers`` how it behaves
-    where nobody has looked. ``records`` has every record it made, the newest last."""
+    """The scope. ``signals`` is what's on its inputs. ``records`` has every record it made, the newest last."""
 
     def __init__(
         self,
@@ -299,16 +310,14 @@ class SimTekTDS:
         clock: Callable[[], float],
         model: str = "TDS 784C",
         firmware: str = FIRMWARE,
-        answers: Answers | None = None,
     ) -> None:
+        self.model = model
         self.identity = f"TEKTRONIX,{model},0,{firmware}"
-        self.answers = answers or Answers()
         self.settings = {name: s.default for name, s in SETTINGS.items()}
         self.settings["ACQuire:STOPAfter"] = "RUNSTOP"
         self.signals = {ch: Signal() for ch in CHANNELS} | {"LINE": LINE}
         self.probes = dict.fromkeys(CHANNELS, 1.0)
         self.records: list[Record] = []
-        self.shown: dict[str, Record] = {}  # what CURVe? gives for each channel
         self.received: list[str] = []
         # What has happened, and what ALLEv? gives since the last *ESR?.
         self.events: list[int] = []
@@ -316,6 +325,7 @@ class SimTekTDS:
         self.title = '"Application\nMenu"'
         self.run_s = RUN_S
         self.select_s = SELECT_S
+        self.first_s = FIRST_S
         self.off = False
         self.reply_s = REPLY_S
         self._clock = clock
@@ -408,7 +418,7 @@ class SimTekTDS:
         if self.settings["HORizontal:FASTframe:STATE"] == "ON":
             return 5
         assert isinstance(scale, float)
-        limit = REAL_TIME_FROM[max(len(self._shown), 1) - 1]
+        limit = REAL_TIME_FROM[self.model][max(len(self._shown), 1) - 1]
         if self.settings["ACQuire:REPEt"] == "OFF" or scale >= limit:
             return 1
         return math.ceil(8 * limit / scale)
@@ -425,10 +435,7 @@ class SimTekTDS:
         if run is None:
             return
         now = self._now()
-        if run.phase == "TRIGGER" and self.answers.cut_counts:
-            self._count += 1
-            self._keep(run, whole=False)
-        elif run.done and run.single:  # an Average or the like, cut short
+        if run.done and run.single:  # an Average or the like, cut short
             self._keep(run, whole=False)
         self._late = [(min(at, now), n) for at, n in self._late]
         self._run = None
@@ -502,7 +509,6 @@ class SimTekTDS:
             (number * 0.37 % 1) * self._scale() / POINTS,
         )
         self.records.append(record)
-        self.shown |= dict.fromkeys(record.channels, record)
 
     def _scale(self) -> float:
         scale = self.settings["HORizontal:MAIn:SCAle"]
@@ -576,6 +582,8 @@ class SimTekTDS:
         for pattern, nodes in _NODES.items():
             if match_nodes(nodes, words) is None:
                 continue
+            if pattern == "HARDCopy:PALEtte" and self.model == MONOCHROME:
+                break
             name = SETTINGS.get(pattern)
             if (action := ACTIONS.get(pattern)) and (query or name is None):
                 reply = getattr(self, action)(pattern, value, query)
@@ -599,9 +607,11 @@ class SimTekTDS:
         if name == "HORizontal:MAIn:SCAle":
             assert isinstance(value, float)
             value = min(SCALES, key=lambda s: abs(math.log(s / value)))
+            value = max(value, FASTEST[self.model])
         elif name in ("HORizontal:RECORDLength", "ACQuire:MODe"):
             mode = value if name.startswith("ACQ") else self.settings["ACQuire:MODe"]
             most = MOST.get(str(mode), 50_000)
+            most = min(most, WITH_MORE_ON) if len(self._shown) > 2 else most
             wanted = self.settings["HORizontal:RECORDLength"]
             wanted = value if name.startswith("HOR") else wanted
             assert isinstance(wanted, int)
@@ -627,17 +637,17 @@ class SimTekTDS:
             if level and value != self.settings[name]:
                 self.settings["TRIGger:MAIn:LEVel"] = round(level * 0.96, 6)
         elif name.startswith("SELect"):
+            others = sum(ch not in name and ch in self._shown for ch in CHANNELS)
+            if value == "ON" and others >= 2:
+                length = self.settings["HORizontal:RECORDLength"]
+                assert isinstance(length, int)
+                self.settings["HORizontal:RECORDLength"] = min(length, WITH_MORE_ON)
             self._slow_until = self._now() + self.select_s
         self.settings[name] = value
         if self._run is None:
             if name[:2] == "CH" and name.endswith(("POSition", "OFFSet")):
                 self._count, self._late = 0, []
-        elif self.answers.setting_restarts and name[:4] in (
-            "ACQu",
-            "HORi",
-            "SELe",
-            *(f"{ch}:" for ch in CHANNELS),
-        ):
+        elif name[:2] == "CH" and name.endswith(("SCAle", "POSition", "OFFSet")):
             self._start()
 
     # What has a method of its own. Each takes the pattern, the value and whether it's asked.
@@ -685,6 +695,7 @@ class SimTekTDS:
         word = value.upper()
         if word in ("RUN", "ON") or word.isdigit() and int(word):
             self._start()
+            self._slow_until = max(self._slow_until, self._now() + self.first_s)
             self._time += self.run_s[self._runs % len(self.run_s)]
             self._runs += 1
             self._advance()
@@ -728,16 +739,17 @@ class SimTekTDS:
             "E-0", "E-"
         )
 
+    @property
+    def _swapped(self) -> bool:
+        return str(self.settings["DATa:ENCdg"]).startswith("SR")
+
     def _source(self) -> tuple[str, Record] | None:
-        """The channel to transfer and its record, or None if it's off or has none."""
+        """The channel to transfer and the last record, or None if it's off. If it was off
+        in the record too, its samples say so (``codes``)."""
         ch = str(self.settings["DATa:SOUrce"])
-        record = self.shown.get(ch)
-        if ch not in self._shown or record is None:
+        if ch not in self._shown or not self.records:
             return None
-        late = self._run is None and record is not self.records[-1]
-        if late and self.answers.late_channel == "nothing":
-            return None
-        return ch, record
+        return ch, self.records[-1]
 
     def _preamble(self) -> list[tuple[str, str]]:
         width = self.settings["DATa:WIDth"]
@@ -746,25 +758,23 @@ class SimTekTDS:
             ("BIT_NR", "8" if width == 1 else "16"),
             ("ENCDG", "BIN"),
             ("BN_FMT", "RI"),
-            ("BYT_OR", "MSB"),
+            ("BYT_OR", "LSB" if self._swapped else "MSB"),
         ]
         if (found := self._source()) is None:
             return fields
         ch, record = found
         made = record.settings
-        live = self.settings if self.answers.scale_follows else made
-        scale, position = live[f"{ch}:SCAle"], live[f"{ch}:POSition"]
+        scale, position = made[f"{ch}:SCAle"], made[f"{ch}:POSition"]
         offset = made[f"{ch}:OFFSet"]
         assert isinstance(scale, float) and isinstance(offset, int | float)
         assert isinstance(position, int | float) and isinstance(width, int)
         finer = 256 if width == 2 else 1
         first, last = self._part(record)
-        mode = {"SAMPLE": "Sample", "AVERAGE": "Average", "HIRES": "Hi Res"}.get(
-            str(made["ACQuire:MODe"]), str(made["ACQuire:MODe"]).capitalize()
-        )
+        mode = MODE_NAMES[str(made["ACQuire:MODe"])]
         about = (
-            f"{ch.capitalize()}, {made[f'{ch}:COUPling']} coupling, {scale}Volts/div,"
-            f" {record.step_s * POINTS}s/div, {record.points} points, {mode} mode"
+            f"{ch.capitalize()}, {made[f'{ch}:COUPling']} coupling,"
+            f" {_prefixed(scale)}Volts/div, {_prefixed(record.step_s * POINTS)}s/div,"
+            f" {record.points} points, {mode} mode"
         )
         return [
             *fields,
@@ -804,21 +814,30 @@ class SimTekTDS:
         if self.settings["DATa:WIDth"] == 1:
             data = (codes >> 8).astype(">i1").tobytes()
         else:
-            data = codes.astype(">i2").tobytes()
+            data = codes.astype("<i2" if self._swapped else ">i2").tobytes()
         self._takes += READ_S
         size = str(len(data))
         return f"#{len(size)}{size}".encode() + data
 
     def _wavfrm(self, name: str, value: str, query: bool) -> bytes:
-        """With every field's name, whatever HEADer says."""
+        """With every field's name, whatever HEADer says. VERBose OFF shortens them."""
         curve = self._curve(name, value, query)
-        named = [f"{field} {value}" for field, value in self._preamble()]
+        fields = zip(FIELDS, self._preamble(), strict=True)
+        named = [f"{self._name(field)} {value}" for field, (_, value) in fields]
         named[5] = f"{self.settings['DATa:SOUrce']}:{named[5]}"
-        return f":WFMPRE:{';'.join(named)};:CURVE ".encode("latin-1") + curve
+        head = f":{self._name('WFMPre')}:{';'.join(named)};:{self._name('CURVe')} "
+        return head.encode("latin-1") + curve
+
+    def _name(self, name: str) -> str:
+        if self.settings["VERBose"] == "ON":
+            return name.upper()
+        return "".join(c for c in name if not c.islower())
 
     @staticmethod
     def codes(record: Record, ch: str) -> np.ndarray:
         """A channel's samples as 16-bit codes. Sample leaves the low byte 0."""
+        if ch not in record.channels:
+            return np.full(record.points, -32768, dtype=np.int32)
         made, signal = record.settings, record.signals[ch]
         scale, position = made[f"{ch}:SCAle"], made[f"{ch}:POSition"]
         offset = made[f"{ch}:OFFSet"]
@@ -841,13 +860,15 @@ class SimTekTDS:
         parts, group = [], None
         for name, setting in SETTINGS.items():
             head, _, last = name.rpartition(":")
-            text = f"{last.upper()} {setting.show(self.settings[name])}"
-            path = f":{head.upper()}:" if head else ":"
+            value = setting.show(self.settings[name])
+            value = self._level() if name == "TRIGger:MAIn:LEVel" else value
+            text = f"{self._name(last)} {value}"
+            path = f":{self._name(head)}:" if head else ":"
             parts.append(text if head == group and head else path + text)
             if name == "ACQuire:STOPAfter":
                 parts.append(f"STATE {'0' if self._run is None else '1'}")
             if name == "ACQuire:REPEt":
-                parts.append(f":APPMENU:TITLE {self.title}")
+                parts.append(f":{self._name('APPMenu:TITLe')} {self.title}")
                 head = "APPMenu"
             group = head
         return ";".join(parts)
@@ -857,10 +878,16 @@ class SimTekTDS:
             raise Refused(224, EVENTS[224])
         if self.settings["HARDCopy:PORT"] != "GPIB":
             return None  # it goes to a printer
-        if self.settings["HARDCopy:FORMat"] != "BMPCOLOR":
+        color = self.model != MONOCHROME
+        if self.settings["HARDCopy:FORMat"] != ("BMPCOLOR" if color else "BMP"):
             return b"%!PS-Adobe-2.0 EPSF-1.2"
         self._takes = PICTURE_S
-        wide, high, start = 640, 480, 54 + 1024
+        wide, high = 640, 480
+        if not color:
+            head = struct.pack("<2sIHHI", b"BM", 62 + 80 * high, 0, 0, 62)
+            head += struct.pack("<IiiHHIIiiII", 40, wide, high, 1, 1, *(0,) * 6)
+            return head + bytes((0, 0, 0, 0, 255, 255, 255, 0)) + b"\xf0" * 80 * high
+        start = 54 + 1024
         size = start + wide * high
         head = struct.pack("<2sIHHI", b"BM", size, 0, 0, start)
         head += struct.pack(

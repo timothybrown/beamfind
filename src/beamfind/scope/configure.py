@@ -43,6 +43,10 @@ LENGTHS = {"100k": 100_000, "1m": 1_000_000}
 LABELS = {points: label for label, points in LENGTHS.items()}
 
 
+def _points(length: str | int | None) -> int | None:
+    return LENGTHS[length] if isinstance(length, str) else length
+
+
 class ChannelIn(ToolInput):
     enabled: StrictBool | None = None
     volts_per_div: Number | None = Field(None, gt=0)
@@ -52,7 +56,9 @@ class ChannelIn(ToolInput):
     )
     coupling: Literal["ac", "dc", "gnd"] | None = None
     probe_ratio: Number | None = Field(None, gt=0)
-    bandwidth_limit: Literal["20mhz", "full"] | None = None
+    bandwidth_limit: Literal["20mhz", "250mhz", "full"] | None = Field(
+        None, description="250mhz: TDS only"
+    )
 
 
 Pod = Literal["D0-D7", "D8-D15"]
@@ -82,7 +88,15 @@ class DigitalIn(ToolInput):
 class TimebaseIn(ToolInput):
     seconds_per_div: Number | None = None
     delay_s: Number | None = None
-    record_length: Literal["100k", "1m"] | None = None
+    record_length: Literal["100k", "1m"] | StrictInt | None = Field(
+        None, description="TDS: in points"
+    )
+    trigger_percent: Number | None = Field(
+        None,
+        ge=0,
+        le=100,
+        description="TDS: trigger's place",
+    )
 
 
 # The scope silently clamped to these endpoints on 2026-12-21.
@@ -112,8 +126,8 @@ class TriggerIn(ToolInput):
     level_v: Number | None = None
     slope: Literal["rising", "falling"] | None = None
     mode: Literal["auto", "normal"] | None = None
-    # Prog 2-315.
-    holdoff_s: Number | None = Field(None, ge=20e-9, le=8)
+    # Within the family's own limits, which check_request knows.
+    holdoff_s: Number | None = Field(None, gt=0)
 
     @field_validator("source", mode="before")
     @classmethod
@@ -409,8 +423,13 @@ def check_models(
 def check_averages(driver: DigitalScope, count: int | None) -> None:
     counts = driver.capabilities.average_counts
     if count is not None and count not in counts:
-        choices = ", ".join(map(str, counts))
-        raise ToolError(f"averages must be one of {choices}", unit=driver.unit.name)
+        every = len(counts) > 2 and counts[-1] - counts[0] == len(counts) - 1
+        choices = (
+            f"from {counts[0]} to {counts[-1]}"
+            if every
+            else f"one of {', '.join(map(str, counts))}"
+        )
+        raise ToolError(f"averages must be {choices}", unit=driver.unit.name)
 
 
 def _level_pod(args: ConfigureIn, source: str, unit: str) -> Pod | None:
@@ -451,8 +470,20 @@ def check_request(
         channels=channels,
         digital=args.digital is not None or trigger.pattern is not None,
         seconds_per_div=args.timebase.seconds_per_div,
-        record_length=LENGTHS.get(args.timebase.record_length),
+        record_length=_points(args.timebase.record_length),
     )
+    given = {"delay": args.timebase.delay_s, "percent": args.timebase.trigger_percent}
+    names = {"delay": "delay_s", "percent": "trigger_percent"}
+    own = caps.trigger_place
+    if any(value is not None for way, value in given.items() if way != own):
+        raise ToolError(
+            f"this scope takes timebase.{names[own]} to place the trigger in the record,"
+            " and not the other way",
+            unit=unit,
+        )
+    low, high = caps.holdoff_s
+    if trigger.holdoff_s is not None and not low <= trigger.holdoff_s <= high:
+        raise ToolError(f"holdoff_s must be from {low:g} to {high:g} s", unit=unit)
     if trigger.source == "line" and trigger.level_v is not None:
         raise ToolError(
             "a trigger level needs a channel source. The source is line", unit=unit
@@ -504,7 +535,12 @@ def apply_changes(
     result._generation = ctx.unit.generation
     # An analog trigger level is held to about the screen, which moves with its
     # channel's position (assumed). A level asked for in this call goes after it.
-    moved = {ch for ch, c in args.channels.items() if c.position_div is not None}
+    scales = driver.capabilities.scale_moves_level
+    moved = {
+        ch
+        for ch, c in args.channels.items()
+        if c.position_div is not None or (scales and c.volts_per_div is not None)
+    }
     before = None
     if moved and args.trigger.level_v is None:
         before = driver.trigger_get(ctx)
@@ -558,12 +594,14 @@ def apply_changes(
     if timebase := args.timebase.model_dump(exclude_none=True):
         length = timebase.pop("record_length", None)
         read = driver.timebase_set(
-            ctx, TimebaseChange(**timebase, record_length_nominal=LENGTHS.get(length))
+            ctx, TimebaseChange(**timebase, record_length_nominal=_points(length))
         )
         result.timebase = _settings(timebase, read)
         if length is not None:
-            nominal = read.record_length_nominal
-            result.timebase["record_length"] = _setting(length, LABELS.get(nominal))
+            kept = read.record_length_nominal
+            if isinstance(length, str):
+                kept = LABELS.get(kept, kept)
+            result.timebase["record_length"] = _setting(length, kept)
         if "delay_s" in timebase and read.delay_on is not True:
             mode = "off" if read.delay_on is False else "not read"
             result.notes.append(f"Delay mode was {mode} on read-back.")

@@ -190,8 +190,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
-- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(CountingScope)`, model
-  `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
+- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
+  `tek_mso2000`, and `tek_tds.py` beside it `TekTDS(TekScope)`, model `tek_tds`, for a scope behind a
+  network adapter. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what both speak alike.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`. Every family
@@ -227,7 +228,8 @@ change of settings, the lease's rules, and how a recording's channels are kept. 
   recording restarts. Its capture code (`src/beamfind/scope/capture.py`) reads the counter on every poll,
   since that's its proof that a recording is new. It has the capture, arm, fetch and setup tools, so the
   family needs their hooks too. Its configure tool (`src/beamfind/scope/configure.py`) offers what the
-  Tektronix takes, its record lengths and holdoff included.
+  Tektronix scopes take. The family's `capabilities` say which of that it has: the range of the holdoff, a
+  delay or a percentage for the trigger's place, the averages, and how much time it needs beyond an MSO2000.
 - **`UncountedScope`** (`src/beamfind/scope/uncounted.py`) if it has none. Its capture only reads the screen, and
   says that the age and the trigger of what's there aren't known. Its channels can be in amps or watts, and
   inverted. Settings are read back in place of being checked first, so the family only gives the ratios that
@@ -244,14 +246,16 @@ data without an error. `capture_info` and `capture_window` read a recording's sc
 unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes. A channel that
 wouldn't read back with the numbers it has in the capture isn't kept.
 
-**Three hooks of `CountingScope` are for a scope that isn't like the Tektronix MSO2000.** Leave out what yours
+**Four hooks of `CountingScope` are for a scope that isn't like the Tektronix MSO2000.** Leave out what yours
 doesn't need:
 
 - `zero_count` if a record can be over before the first look at the count, which is then the same as before. It sets
   the count to 0 with a write that changes nothing, such as a channel's position as it was just read. The class
   calls it with the scope stopped and every other setting made, waits until the count reads 0, and then starts. It
   also takes from it that other settings leave the count as it is. So it compares the settings before and after a
-  recording, and warns when it reads one from the screen.
+  recording, and warns when it reads one from the screen. Then `may_be_placeholder` has to recognize a channel that
+  was turned on after the recording.
+- `end_single` if a Single leaves a setting behind that changes what the panel's keys do.
 - `check_single` to refuse a recording before anything is written, if the scope wouldn't make it in one
   acquisition, or in the average's count of them. Go by the channels that will be on, and say how to get around it.
 - `record_place` if a record is longer than the screen, or the scope says where in it the trigger is.
