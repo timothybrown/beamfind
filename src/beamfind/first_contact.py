@@ -37,6 +37,7 @@ from beamfind.instruments.base import (
     ToolError,
     ask_identity,
     declared_sequence,
+    shown_name,
 )
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -83,13 +84,6 @@ class FirstContact:
 _READABLE = re.compile(rb"[ -~]{8,}")
 SHOWN_BYTES = 32  # the most that's shown of what came back
 SHOWN_REPLY = 120  # and of an adapter's answer
-SHOWN_NAME = 40  # and of a maker's, a model's or a firmware's name
-
-
-def _shown_name(field: str) -> str | None:
-    """A name that a device gives itself, cut to what is shown, or None for one that can't
-    be. Claude reads it, and whoever answers has chosen it."""
-    return field[:SHOWN_NAME] if field.isascii() and field.isprintable() else None
 
 
 @dataclass
@@ -127,7 +121,7 @@ class AnswerRefused(ToolError):
         self.error_left = error_left
         lines = [line.split(",") for line in reply.split("\n")]
         named = [[field.strip() for field in line] for line in lines if len(line) == 4]
-        fields = [_shown_name(field) for field in named[0]] if len(named) == 1 else []
+        fields = [shown_name(field) for field in named[0]] if len(named) == 1 else []
         self.maker, self.model, _, self.firmware = fields or [None] * 4
 
 
@@ -343,7 +337,7 @@ def adapter_contact(
                     found, f"{said} The {cls.family_label} driver can't use it.", step
                 )
             # Whoever answers has chosen it, and Claude reads it.
-            if _shown_name(identity.firmware) != identity.firmware:
+            if shown_name(identity.firmware) != identity.firmware:
                 _refuse(found, f"{said} Beamfind can't show its firmware.", step)
             found.identity = identity
             return
@@ -376,7 +370,9 @@ def adapter_contact(
         what = what.rstrip(".")
         if found.serial is not None:
             raise NoFullAnswer(
-                f"The adapter answered, but Beamfind heard nothing from {link}: {what}."
+                f"The adapter answered, but Beamfind heard nothing from {link}: {what}.",
+                next_step="Have the user check the GPIB address set on the instrument, and"
+                " that it's on.",
             ) from error
         if asked or isinstance(error, AmbiguousIO):
             what = _no_full_answer(error, ["*IDN?"])
@@ -424,7 +420,7 @@ def _read_adapter(found: AdapterContact) -> None:
             " so setup can't offer an entry. The user can write it by hand: see \"An"
             ' instrument behind a network adapter" in guide/bench-file.md.',
         )
-    found.maker, found.model = map(_shown_name, fields[:2])
+    found.maker, found.model = map(shown_name, fields[:2])
     found.serial = fields[2]
 
 

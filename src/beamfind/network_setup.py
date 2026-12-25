@@ -143,9 +143,8 @@ class AskedNetwork(ToolResult):
                 [f"{where}: {self.outcome.replace('_', ' ')}.", *parts, *self.notes]
             )
         if self.heard is None:
-            parts.append(
-                f"At {self.link} is a {self.model}, firmware {self.firmware or 'unread'}."
-            )
+            firmware = f", firmware {self.firmware}" if self.firmware else ""
+            parts.append(f"At {self.link} is a {self.model}{firmware}.")
         else:
             parts.append(
                 f"From {self.link} came {self.heard}, as a {self.model} sends it."
@@ -175,6 +174,8 @@ def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
         for name, entry in config.units.items():
             if (entry.address, entry.link) != (args.address, args.link):
                 continue
+            if name == _given_up(app, args):
+                continue
             if held:
                 raise NothingSent(
                     f"It's where `{name}` was until its entry was removed or changed."
@@ -196,6 +197,16 @@ def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
             f" {words['note']!r}."
         )
     return cls
+
+
+def _given_up(app: App, args: IdentifyNetworkArgs) -> str | None:
+    """The entry for this place and driver whose instrument the service doesn't ask any
+    more, since it answered wrongly or not at all."""
+    place = args.address, args.link, args.driver
+    for name, entry in app.config.units.items():
+        if (entry.address, entry.link, entry.driver) == place:
+            return name if app.workers[name].given_up else None
+    return None
 
 
 def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork:
@@ -263,20 +274,26 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
     assert found.serial is not None
     identity = found.identity or Identity(cls.models[0], found.serial, NOT_REPORTED)
     model = f"{identity.row.idn_maker} {identity.row.idn_model}"
+    firmware = None if found.identity is None else identity.firmware
+    moved = _same_instrument(app, found.serial, args.link)
+    if moved is not None and moved == _given_up(app, args):
+        app.workers[moved].ask_again()
+        notes.append(f"It's `{moved}`, and it can be used again.")
+        return answer("identified", heard=found.heard, model=model, firmware=firmware)
     notes.append(TAKES_YOUR_WORD)
-    if moved := _same_instrument(app, found.serial, args.link):
+    if moved:
         notes.append(
             f"It's `{moved}`, whose adapter had another address before, so don't add it"
             f" again. Change {moved}'s address with bench_file_edit."
         )
-        return answer("identified", heard=found.heard, model=model)
+        return answer("identified", heard=found.heard, model=model, firmware=firmware)
     if identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
     return answer(
         "identified",
         heard=found.heard,
         model=model,
-        firmware=None if found.identity is None else identity.firmware,
+        firmware=firmware,
         suggested_name=_suggested_name(
             cls, {*app.config.units, *app.file_config.units}
         ),
@@ -313,18 +330,20 @@ async def _bench_identify_network(
 def network_setup_spec() -> ToolSpec:
     return ToolSpec(
         name=TOOL,
-        title="Ask a network adapter who it is, and listen to what's behind it",
+        title="Ask a network adapter and what's behind it who they are",
         description=(
-            "Connect to one GPIB adapter on the network, ask it who it is, and listen once"
-            " to the instrument behind it. The user approves each call in Claude Code."
+            "Connect to one GPIB adapter on the network, ask it who it is, and then ask the"
+            " instrument behind it the same, or listen to it once if it can't answer that."
+            " The user approves each call in Claude Code."
             " Beamfind does what sends says, closes the connection, and sets and turns on"
             " nothing. It never searches the network or the bus: first ask the user for"
             " the adapter's IPv4 address, the GPIB address set on the instrument, and"
             " whether any other program is using that bus. Copy sends and note from the"
             " driver's row in supported in bench_scan, and give the arguments in the order"
-            " listed. An instrument that's in the bench file is refused, and so is a call"
+            " listed. An instrument that's in the bench file is refused, unless a call to it"
+            " said to ask it again with this tool. So is a call"
             " whose sends or note differ. The result gives the adapter's name and serial"
-            " number, the number that the instrument sent, and what to add it with and"
+            " number, what the instrument said or sent, and what to add it with and"
             " still ask the user for. bench_file_edit needs this answer before it adds"
             " such an instrument or changes its address or link. If there's no answer, do"
             " what reason says: another call needs another approval."
