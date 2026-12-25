@@ -42,6 +42,8 @@ For a logic clock on input A, ask for `counter_measure` with `{"max_v":3.3}`. It
 
 **A total counts for one gate time,** and each starts anew. It can't be started and stopped by hand. With firmware 1.0 the gate is open 1.5 ms longer than set (add. p. 3), so a total over 10 ms is about 15 % too high for a frequency. Measure the frequency instead.
 
+**To count for longer, such as pulses over a minute, use the panel** (pp. 3-16, 3-17). Press LOCAL, TOT A, SINGLE in the cycle group and RESET, then MANUAL to start and MANUAL again to stop. SINGLE matters: without it firmware 1.0 counts wrong (add. p. 4). **Read the total on the display.** `counter_read` gets it only if it's already waiting when you press MANUAL to stop. Below 50 Hz it may come back sooner, with a number and no unit: that's a count still going (p. 3-17). Adding up repeated totals of 1 s isn't a count, since the pulses between them are lost, more than a tenth of the time. We've read this in the manual, and nobody has tried it.
+
 **A frequency can be wrong and look right:**
 
 - **Noise or ringing at the trigger level** counts too. If the three readings differ by more than 0.1 %, the result says so. Ask for `trigger_levels` with the same settings: the level should lie in the middle of your signal.

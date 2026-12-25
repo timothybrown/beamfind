@@ -52,6 +52,8 @@ After each step ask: "Does the display show an error? Does it still count?"
 15. Generator off. `counter_measure(max_v=1, function="total")`. **Expect:** an error with firmware 1.0, and totals of 0 with 1.1.
 16. One call each with `gate_s` 0.01, 0.1 and 1, and `count=10`. **Write down** `elapsed_s` and the spread.
 
+17. Generator to 10 Hz. Have the person press **LOCAL**, **TOT A**, **SINGLE** and **RESET**, then **MANUAL**, and **MANUAL** again after 60 s by a clock. **Write down** the total on the display: about 600. Then **RESET** and **MANUAL** again, and `counter_read()` while it counts. **Write down** what comes and when: a count still going has no unit (p. 3-17). Then generator to 1 kHz and the same once more, with the person pressing **MANUAL** while the call waits. **Expect:** the total, in counts.
+
 ## Put it back
 
 Cable off, and the counter as the person wants it. Then fill in the form in [result.md](result.md) and call `bench_report`. It will say that the report can't confirm the model by itself: a person reads this one.

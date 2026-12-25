@@ -136,8 +136,8 @@ WHAT_IT_SHOWS = (
     " counter's WAIT mode on, the first may be old."
 )
 OLD_TOTAL = (
-    "With firmware 1.0 a total that the panel or another program started can be wrong. Use"
-    " the measure tool for one that counts right."
+    "With firmware 1.0 a total from the panel is right only if its cycle is SINGLE. Ask the"
+    " user, or use the measure tool for a total over a gate time."
 )
 NO_SIGNAL = (
     "Probably nothing crosses the trigger level. Have the user look at the TRIGGER light of"
