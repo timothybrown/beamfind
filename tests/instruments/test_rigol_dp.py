@@ -5,8 +5,8 @@ from functools import partial
 
 import pytest
 
-from beamfind.instruments._rigol_dp import RigolDP800
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import ToolError, live_in
+from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
 from tests.supply.conformance import (
@@ -317,6 +317,35 @@ async def test_a_link_that_is_a_reply_behind_never_gives_anothers_state(
         r.sim.reply_delay_s = 0.2
         r.clock.sleep(3)
         await stops_tell_the_truth()
+
+
+@pytest.mark.parametrize("killed", [False, True])
+@pytest.mark.parametrize("recovers_by", ["clear", "reopen", "nothing"])
+async def test_a_new_service_never_takes_an_old_reply_for_an_outputs_state(
+    tmp_path, monkeypatch, recovers_by, killed
+):
+    """CH2 is on. The answer about CH1, which is off, comes too late for a service that then
+    stops or is killed, and the next one may read it as the answer to its own question."""
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch) as r:
+        r.sim.recovers_by = recovers_by
+        await r.call("psu_status")
+        r.on("CH2")
+        r.sim.reply_delay_s = 3.0
+        assert (await r.call("psu_status")).error
+        r.sim.reply_delay_s = 0.2
+        r.clock.sleep(3)
+        if killed:
+            r.kill()
+    async with supply_rig(ADAPTER, tmp_path, monkeypatch, after=r) as r:
+        for tool in ("bench_status", "psu_status", "psu_status"):
+            await r.call(tool)
+            assert (await r.bench())["outputs"]["CH2"] in ("on", "unknown")
+            assert (
+                live_in(r.state.snapshot, "CH2") != "off"
+            )  # what an idle check trusts
+        r.sim.recovers_by = "clear"
+        await r.stop()
+        assert not any(r.live().values())
 
 
 @pytest.mark.parametrize(

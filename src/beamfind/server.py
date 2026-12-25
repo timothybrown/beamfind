@@ -51,9 +51,10 @@ serving every connection in both protocol eras.
   every driver the package ships, together, within it. Within that cut, a budget
   (Task 13b): the neutral text at most ``INSTRUCTIONS_NEUTRAL_LIMIT`` characters and
   each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``. Four paragraphs
-  of that length fit and five don't. The package ships five families, whose shorter
-  ones fit together. The tests hold them to both; a configured driver over it, on
-  a bench whose instructions fit, is a logged warning and a start-up notice.
+  of that length fit and five don't. The package ships six families, whose
+  shorter ones fit together (the DP800's is empty). The tests hold them to both; a
+  configured driver over it, on a bench whose instructions fit, is a logged warning
+  and a start-up notice.
   Rules that bind every call are in the neutral text; a family's paragraph says
   only what Claude must know before choosing its tools, and the how-to is in the
   tools' descriptions and the catalog's notes and reasons.
@@ -183,7 +184,7 @@ INSTRUCTIONS_LIMIT = 4096
 # The budget within it (Decisions, 2026-12-14; Task 13b): the neutral text at most
 # this many characters, and each family's paragraph, stripped, at most this many,
 # so the neutral text and four paragraphs of that length fit, joined. The package's
-# five families fit because theirs are shorter.
+# six families fit because theirs are shorter.
 INSTRUCTIONS_NEUTRAL_LIMIT = 1500
 INSTRUCTIONS_PARAGRAPH_LIMIT = 600
 

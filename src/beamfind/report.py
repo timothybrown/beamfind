@@ -164,7 +164,7 @@ class _Commands:
         confirmed."""
         driver = self._driver
         try:
-            _prepared(
+            parsed, _ = _prepared(
                 "command_query",
                 self._catalog,
                 driver.unit.name,
@@ -173,6 +173,7 @@ class _Commands:
                 profile,
                 manual=True,
             )
+            driver.check_wire(parsed.form, parsed.args)  # an option it lacks, say
         except ToolError:
             return False
         return True

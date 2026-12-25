@@ -9,14 +9,15 @@ Your result tells everyone whether that model works. It can move a model from "s
 | Sheet | For | Short version | Full sheet | You also need |
 |---|---|---|---|---|
 | [supply.md](supply.md) | Keithley 2220 and 2230 supplies | 10 min | 30 min | Nothing |
+| [rigol-dp800.md](rigol-dp800.md) | Rigol DP832, DP822 and DP821 supplies | 15 min | 45 min | Nothing |
 | [scope.md](scope.md) | Tektronix MSO/DPO2000 and 2000B scopes | 10 min | 35 to 45 min | A probe |
 | [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
-| [generator.md](generator.md) | Tektronix AFG2021 | 10 min | 30 min | Nothing |
+| [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [load.md](load.md) | OWON OEL15, OEL30 and OEL60 loads | 15 min | 40 min | A bench supply with a current limit |
 
 The times are estimates. **The short version, parts 1 to 3, is worth sending by itself.** You can do the rest another day.
 
-**The sheets are new.** Only parts 1 to 3 of the supply sheet have been run, once, on a Keithley 2230-30-1. Every step matched, though nobody looked at the display at two of them. The rest hasn't been run on an instrument yet, so a sheet itself can be wrong. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
+**The sheets are new.** Only parts 1 to 3 of the supply sheet have been run, once, on a Keithley 2230-30-1. Every step matched, though nobody looked at the display at two of them. Nobody has run the Rigol sheet on a supply, since its driver is written from Rigol's manuals: it's what would confirm that driver. The rest hasn't been run on an instrument yet either, so a sheet itself can be wrong. If a step is unclear, or expects the wrong thing, say so in your result: that helps as much as the test.
 
 Every sheet goes in the same order: read the instrument with nothing connected, change settings with the outputs off, turn on at low values and off again, then live changes, timers and the panel, and last a pulled cable and a power cycle. The meter and scope have no output to turn on, so they take readings there instead.
 
@@ -25,8 +26,8 @@ Every sheet goes in the same order: read the instrument with nothing connected, 
 - **Beamfind is installed, and your instrument is in its bench file.** If not, follow the [install guide](../guide/install.md), then type `/mcp__beamfind__setup` in Claude Code.
 - **You use Claude Code.** Beamfind's approval prompts are only safe there.
 - **You're at the bench, and can reach the instrument's power switch.** Read the sheet's "How to stop" before the first call.
-- **Nobody else needs the bench.** The supply, generator and load sheets use `bench_safe`, which turns off every supply, generator and load in your bench file. They ask you first, and you can say no.
-- **The lab machine stays awake.** Beamfind's timers for generators and loads don't work while it sleeps.
+- **Nobody else needs the bench.** The supply, Rigol, generator and load sheets use `bench_safe`, which turns off every supply, generator and load in your bench file. They ask you first, and you can say no.
+- **The lab machine stays awake.** Beamfind's timers for generators, loads and Rigol supplies don't work while it sleeps.
 - **Your bench limits fit the sheet.** Each sheet lists what it needs, and checks.
 
 ## Run one

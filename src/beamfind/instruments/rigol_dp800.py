@@ -2,19 +2,21 @@
 
 Nobody on the project owns one. Every command is from Rigol's DP800 Programming Guide,
 PGH03109-1110 (DP800 PG), and what holds at the panel from its DP800 User's Guide,
-UGH04109-1110 (DP800 UG). The module's name keeps the loader from offering the driver
-until setup and the guides know it."""
+UGH04109-1110 (DP800 UG)."""
 
 import re
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import render
+from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
+from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.supply.driver import SeparateSwitchSupply
 from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
@@ -91,6 +93,7 @@ class RigolDP800(SeparateSwitchSupply):
     checked_text = None
     untested_sentence = "It should work, but stay within reach of its panel."
     local_key = "Back"  # DP800 UG p. 1-7
+    bench_sheet = "rigol-dp800"
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to a DP800 but a stop's last"
@@ -100,7 +103,19 @@ class RigolDP800(SeparateSwitchSupply):
     # What *OPT? named last, or None if that couldn't be read. A stop goes by it on a new
     # connection too, where nothing has asked yet.
     _options = None
-    _sent = None  # the last command's form and arguments (``check_wire``)
+
+    @staticmethod
+    def simulator(
+        unit: UnitConfig,
+        state_file: object,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SimRigolDP800:
+        """A DP832 if the bench file gives three outputs, else a DP821."""
+        model = "DP832" if "CH3" in unit.limits else "DP821"
+        return SimRigolDP800(model, serial=unit.instrument_serial, clock=clock)
 
     def rated(self, output: str) -> Rated:
         """The coarser steps until the options are read. They fit either way."""
@@ -118,7 +133,6 @@ class RigolDP800(SeparateSwitchSupply):
         """What a set or a query names that this supply lacks. The catalog's pages
         can't say so for a set, nor for an option. An OFF always passes, and nothing else
         that can energize does but for an approved turn-on."""
-        self._sent = form, args
         off = form.wire == ":OUTPut" and args.get("state") is False
         if form.effect is Effect.ENERGIZE and not (off or self.energizing):
             raise ToolError(f"Only {self.unit.name}_output_on sends {form.wire}.")
@@ -159,7 +173,7 @@ class RigolDP800(SeparateSwitchSupply):
             reply = str(error)
         found = re.fullmatch(form, reply)
         if found is None:
-            self.misread(render(*self._sent), reply)
+            self.misread(render(ctx._form(entry, "query"), args or {}), reply)
         return found
 
     def _switch(
@@ -313,8 +327,8 @@ class RigolDP800(SeparateSwitchSupply):
     def panel_stop(self) -> str:
         """The keys work in remote (DP800 PG p. 2-121), but they can be locked."""
         return (
-            "Press the On/Off key of each output that's on. If one stays on, switch the"
-            " supply off."
+            "Use the power switch if you aren't sure what's on. Otherwise press the On/Off"
+            " key of each output that's on, and only of those: it toggles."
         )
 
     def fixed_outputs(self) -> Mapping[str, str]:

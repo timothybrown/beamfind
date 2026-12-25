@@ -14,7 +14,7 @@ body:
     id: sheet
     attributes:
       label: Which sheet?
-      description: Supply, scope, meter, generator or load.
+      description: Supply, Rigol DP800, scope, meter, generator or load.
     validations:
       required: true
   - type: input

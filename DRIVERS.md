@@ -195,6 +195,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
 
 - `src/beamfind/instruments/keithley2230.py` defines `Keithley2230(SupplyLimitsTools, MainSwitchSupply)`,
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
+- `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
+  `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
@@ -273,7 +275,7 @@ that transport in simulation too. The AFG panel stays local during USB control.
 | What the class needs | What the family supplies |
 |---|---|
 | Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
-| Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. |
+| Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. Override `range_problem` for a model from its manual, whose ranges can depend on other settings: nobody has seen it refuse a value outside them. |
 | Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries. The class also calls `read_output` before a restart. If that interrupts your family's panel, say so in its guide page, as [the load's](guide/load.md#the-loads-panel) does. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
 | Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `panel_stop` gives the physical stop action. |
 | Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
@@ -426,6 +428,50 @@ What holds for both, whoever writes the sequence:
 Don't set `instrument_label` in `SupplyDriver` or `MainSwitchSupply`: it would change what the
 Keithley's reports call the instrument.
 
+#### A supply with a switch for each output
+
+Subclass `SeparateSwitchSupply` and follow `RigolDP800` in `src/beamfind/instruments/rigol_dp800.py`.
+The class owns the eight tools, the order of everything they send, the approval's text, the timer and
+every turn-off. Your family translates. It never decides whether something may go out.
+
+`check_class` wants a `local_key` (the panel key that ends remote), `no_class_requests` with the
+reason, a `check_wire` of your own and `SupplyModelRow` entries, and refuses an override of the
+class's own methods. Leave `limits_model` alone. A row without `channels` is a model that Beamfind
+only recognises.
+
+Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last four in this table have a
+default, for a supply without shutoffs of its own or without anything that restarts an output.
+
+| Hooks | What they do |
+|---|---|
+| `rated` | The ratings, steps and shutoffs of an output on the identified model, as a `Rated`. No I/O |
+| `connected` | What's read once per connection, such as the options. A full status calls it again |
+| `read_output`, `send_off`, `send_on` | One switch each. `send_off` and `send_on` send the commands and ask nothing |
+| `read_setpoints`, `write_setpoint`, `read_measured` | The settings, and what an output gives |
+| `movers` | Each thing that could change an output by itself, such as tracking or a timer in the supply, and whether it's on, off or unknown |
+| `read_error`, `release_panel` | One error from the supply's list, and the command that gives the panel back |
+| `panel_stop`, `fixed_outputs` | How a person stops it, and what no turn-off reaches. No I/O |
+| `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. Clear one only by a command that leaves the output off |
+| `restarters` | Those of the `movers` that can turn an output on again after an OFF |
+
+What a family has to keep to:
+
+- **Unread is `None` or unknown.** For every reply of the wrong form, call `misread` with the command as
+  it was sent. The link may be a reply behind, so a turn-on then stops, and a stop calls every output unknown.
+- **`check_wire` is the last guard.** It sees every command. Refuse there what the model lacks, and
+  everything that can energize unless `energizing` is true. Always let an OFF pass.
+- **Every command names its output.** If one acts on whichever output is selected at the panel, as the
+  DP800's timer query does, select the output, ask, and see that it's still selected.
+- **A mover that you leave out is a way past the approval.** Look in the manual for tracking, coupled
+  switches, timers, delays, sequences and trigger inputs.
+
+**The checks.** Follow `tests/instruments/test_rigol_dp.py`. Build an `Adapter` from
+`tests/supply/conformance.py`, parametrize over `CHECKS` and await
+`run_conformance(ADAPTER, tmp_path=tmp_path, monkeypatch=monkeypatch, only=check)`. Every one of these
+tests is also judged by the supply check, `tests/supply_check.py`. It reads the wire, the simulated
+supply and the journal, never asks the driver, and holds them to the nine rules in its docstring. It's
+written for the DP800's commands, so a second family has to give it its own.
+
 ### Share what the output classes share
 
 The generator and load classes use five shared modules. Use them for a new class with outputs.
@@ -475,6 +521,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
+  If the maker doesn't publish the IDs of the family's other models, say so in `unlisted_ids`: setup adds it
+  about a device with your `vid` that no driver lists.
 - Set `name_seen` only for a name reported by a real instrument. Start `bench_checked` at `frozenset()`
   until you have evidence for that model.
 - Set `from_manual=True` for a model whose commands you could only take from its manual. See
@@ -515,6 +563,8 @@ confirmed models beside it. For the driver they mean this:
   profile counts too, but `verified_on_bench` names no profile, so it doesn't.
 - **Every command that a stop sends must be cited,** its error read too, or the stop fails in the middle.
   Run each kind of stop in the simulator.
+- **The name in `*IDN?` is often a guess too.** Override `unlisted` if the manual gives another name than
+  the row's, so that the refusal asks for the reply. `src/beamfind/instruments/tek_afg3000.py` does.
 - **Declare these on the class,** or `check_driver` refuses it: a `profile` on the row,
   `identity_sequence = IdentitySequence()`, `no_class_requests` with the reason, for USBTMC, and `idle_read`
   if it has outputs. Leave `reauthorize_on_quarantine` false.
@@ -1074,7 +1124,8 @@ A model whose commands come from its manual (`from_manual`) is confirmed on one 
 
 1. Read the last line. **Only "Every cited query was answered, with no error" confirms the model.**
    "Every other" means that a line above names queries that weren't seen and that `command_query` doesn't
-   take: only a tool may send them, or the catalog cites them without their argument. Look at each.
+   take: only a tool may send them, the catalog cites them without their argument, or the supply
+   lacks the option they need. Look at each.
    Otherwise it says INCOMPLETE and why, such as an error, a gap in the log or a query that's missing, and
    it takes another run.
 2. Check the steps, and read the line "Settings not tried". Nobody has seen those work on this model: they
