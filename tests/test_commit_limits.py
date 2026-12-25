@@ -861,19 +861,25 @@ async def test_bench_safe_ends_the_grants_only_after_every_epoch_moved(
 async def two_supplies(request, tmp_path, session, clock):
     """A started bench with two supplies of the parameter's layout, "aux" and
     "supply" (in the order bench_safe takes them)."""
-    names = ("aux", "supply")
+    names = {"aux": "7654321", "supply": "1234567"}
     unit = unit_for(request.param)
     config = BenchConfig(
-        units={name: unit.model_copy(update={"name": name}) for name in names},
+        units={
+            name: unit.model_copy(update={"name": name, "instrument_serial": serial})
+            for name, serial in names.items()
+        },
         state_dir=tmp_path / "state",
     )
     sims = {
         name: set_up(
             Sim2230(
-                loads={"CH1": 10.0}, clock=clock.monotonic, model=MODELS[request.param]
+                loads={"CH1": 10.0},
+                clock=clock.monotonic,
+                model=MODELS[request.param],
+                serial=serial,
             )
         )
-        for name in names
+        for name, serial in names.items()
     }
     built = App(
         config,

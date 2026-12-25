@@ -4,6 +4,7 @@ transport and a pretend adapter in memory."""
 import re
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -510,6 +511,11 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
 
 # What is wrong with the entry -> what the check says.
 ANOTHER = ENTRY.replace("units.dvm", "units.dvm2")
+METER = (Path(__file__).parents[1] / "fixtures" / "meter.toml").read_text()
+# One meter under both names of its driver, on another cable.
+TWICE = METER + METER.replace("units.meter", "units.meter2").replace(
+    '"fluke45"', '"dmm4020"'
+).replace("A1B2C3D4", "SECOND")
 WRONG = {
     f'address = "192.0.2.10"\nlink = "{LINK}"': ("", "leaves out address, link"),
     '"192.0.2.10"': ('"adapter.example"', "address: .*IPv4 address"),
@@ -524,6 +530,10 @@ WRONG = {
         "can't give address, link, gateway_serial",
     ),
     ENTRY: (ENTRY + ANOTHER, "two instruments have address 192.0.2.10, link gpib0,1"),
+    "[units.dvm]\n": (
+        TWICE + "[units.dvm]\n",
+        "meter and meter2 are the same instrument",
+    ),
 }
 
 

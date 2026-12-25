@@ -143,6 +143,7 @@ async def test_an_edit_moves_an_instrument_to_another_port(tmp_path):
     install_port_driver(path)
     meter = with_cable('usb_port = "1-6.5"')
     spare = with_cable('usb_port = "1-6.4"').replace("units.meter", "units.spare")
+    spare = spare.replace("1234567", "7654321")
     path.write_text(path.read_text() + meter + spare)
     async with served(path) as (app, client):
         after = {"usb_port": PORT}
@@ -243,7 +244,12 @@ async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
         assert "for meter" in notes and "ask" not in notes.lower()
 
         duplicate = await client.call_tool(
-            "bench_file_edit", {**args, "instrument": "spare"}
+            "bench_file_edit",
+            {
+                **args,
+                "instrument": "spare",
+                "after": after | {"instrument_serial": "7654321"},
+            },
         )
         assert duplicate.is_error and "meter already uses USB port 1-6.6" in text(
             duplicate
