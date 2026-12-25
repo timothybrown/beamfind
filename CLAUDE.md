@@ -1,6 +1,6 @@
 # Beamfind
 
-Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, Tektronix AFG2021 generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, then `guide/safety.md`: the safety model and the bench safety rules.
+Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 and Rigol DP800 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, Tektronix AFG2021 generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, then `guide/safety.md`: the safety model and the bench safety rules.
 
 ## Layout
 
@@ -8,7 +8,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 - `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py`.
 - `src/beamfind/generator/` holds `GeneratorDriver`, the family hooks, signed limits and live changes.
 - `src/beamfind/output/`: what the classes with outputs share: what each output last read (`readings.py`) and the frame of an approved change (`approved.py`).
-- `src/beamfind/supply/`: the supply class (`SupplyDriver`), the family hooks (`hooks.py`), its limits and what it says about voltage. `instruments/_rigol_dp.py` is its first family, which the loader doesn't offer yet, and `sim/rigol_dp800.py` its simulator.
+- `src/beamfind/supply/`: the base of every supply (`SupplyDriver` in `base.py`) and its two types. `MainSwitchSupply` (`main_switch.py`) is for one switch that lights every enabled output, as on the Keithley. `SeparateSwitchSupply` (`driver.py`, with its hooks in `hooks.py`) is for a switch for each output. `instruments/rigol_dp800.py` is its first family, and `sim/rigol_dp800.py` the simulator.
 - `src/beamfind/meter/`: the meter class (`MeterDriver`), the current-path effect table (`effects.py`), the wiring-mismatch record (`mismatch.py`) and readings (`readings.py`).
 - `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). `instruments/owon_oel.py` is its family, `transports/owon_oel.py` its serial link and `sim/owon_oel.py` its simulator.
 - `src/beamfind/service_timer.py`, `cover.py` and `limit_changes.py`: what the generator and load classes share, which is the timer Beamfind runs, a session's approval to make live changes, and the steps of a limits change.
@@ -69,7 +69,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
   - AFG2021: the link's bounded resync, `*IDN?` once, then the error-list read every connection makes.
   - Fluke 45 family: on one opening of the port, one Ctrl-C at each approved speed in the order shown, with a wait for `=>` after each. `*IDN?` goes only at the first speed that gave `=>`, and nothing at any other speed after it. No `=>` at any speed means close.
   - OWON OEL: `*IDN?`, once more only if a fault message spoiled the reply.
-  - A model from its manual: `*IDN?` once, with no clear and no status request. Its family is added here by name when it's built.
+  - Rigol DP800, and any other model from its manual: `*IDN?` once, with no clear and no status request. A new family is added here by name when it's built.
 
   The device is checked to be the one named before the first byte. A USB instrument that doesn't answer isn't asked again until it's replugged or power-cycled. A new driver takes part only once it declares its sequence, and a built-in one is added to this list.
 - **Only verified commands.** What is sent is the catalog form's own wire text with its arguments rendered, and a query only once the bench has verified its exact text. After ambiguous I/O, nothing more is sent on that descriptor until it is cleared or reopened.

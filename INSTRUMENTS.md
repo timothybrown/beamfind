@@ -34,6 +34,23 @@ The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't fi
 - **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](guide/supply.md#series-and-parallel). In track mode it can turn outputs off and leave the mode.
 - **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
 
+### Rigol DP800 (`rigol_dp800` driver)
+
+**This driver is written from Rigol's manuals, and nobody has tried it on a real supply yet.** It takes a USB cable to the supply's USB DEVICE port. The [Rigol page](guide/rigol-dp800.md) says how to use it.
+
+| Model | CH1 | CH2 | CH3 | Commands | Bench-checked firmware |
+|---|---|---|---|---|---|
+| `DP832`, `DP832A` | 30 V, 3 A | 30 V, 3 A | 5 V, 3 A | From its manual | — |
+| `DP822`, `DP822A` | 20 V, 5 A | 5 V, 16 A | — | From its manual | — |
+| `DP821`, `DP821A` | 60 V, 1 A | 8 V, 10 A | — | From its manual | — |
+
+The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
+
+- **It needs your word first.** Until somebody has confirmed a model and its firmware, Beamfind takes no call but a turn-off without [`unconfirmed = true`](guide/bench-file.md) in the bench file. [Stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it, too. Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/rigol-dp800.md) with Claude. The short version takes about 15 minutes.
+- **The DP831, DP813 and DP811 aren't supported,** with or without an A. Beamfind recognises them and refuses to add them. The DP831 has a negative output, and the other two have one output with two ranges.
+- **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, and recalling saved settings. Beamfind changes no output that one of them could move.
+
 ## Oscilloscopes
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)

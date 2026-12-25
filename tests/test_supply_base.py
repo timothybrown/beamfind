@@ -3,7 +3,6 @@
 import pytest
 
 from beamfind.effects import Effect
-from beamfind.instruments._rigol_dp import RigolDP800
 from beamfind.instruments.base import (
     CallContext,
     IdentitySequence,
@@ -12,6 +11,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.limits import FieldKind, LimitField, LimitsModel
 from beamfind.supply.base import SupplyDriver
 from beamfind.supply.limits import SUPPLY_FIELDS

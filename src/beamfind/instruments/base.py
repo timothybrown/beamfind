@@ -127,6 +127,7 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
 MAX_TOOL_NAME = 49
 # A driver's model: what a unit's ``driver`` names in the bench file.
 MODEL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+SHEET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # A key of a unit's wiring table that a driver declares (``wiring_keys``).
 WIRING_KEY = re.compile(r"[a-z][a-z0-9_]*")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
@@ -2150,7 +2151,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "bench_sheet": (
         "None or the name of a file in bench-sheets, without .md",
-        lambda v: v is None or (isinstance(v, str) and bool(MODEL_NAME.fullmatch(v))),
+        lambda v: v is None or (isinstance(v, str) and bool(SHEET_NAME.fullmatch(v))),
     ),
     "direct_sequence_s": (
         "a positive, finite number of seconds",

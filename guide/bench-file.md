@@ -28,13 +28,14 @@ CH3 = "nothing"
 ```
 
 - **Names.** Each instrument takes its name from its table key. Use 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<instrument>_<tool>`, so the supply's are `supply_status`, `supply_output_on` and so on.
-- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
+- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230|1ab1:0e11) cat "$d/serial" ;; esac; done`.
 - **Meter.** The [five-instrument example](../deploy/bench.example.toml)'s `[units.meter]` uses `driver = "fluke45"`. Take `usb_vid`, `usb_pid` and `usb_serial` from the cable and `instrument_serial` from the meter. Match `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` to the meter. Set `flow_control = "none"`. A meter takes no output limits or timer.
 - **Scope.** The same example adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
 - **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits).
 - **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port).
+- **Rigol supply.** A DP832, DP822 or DP821 has [an entry of its own kind](#limits-for-a-rigol-dp800).
 - **Supply channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
-- **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
+- **Combined outputs.** Both Keithley layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
 - **Supply high-voltage line.** Each supply row's optional `high_voltage_v` defaults to 30 V. Set it to a number at least zero or to `"none"` for the row's rated voltage. Lower it with `supply_limits_lower` to require [confirmation](supply.md#the-high-voltage-line) more often. Raising it or setting it to `"none"` needs approval through `supply_limits_raise`.
 - **Supply limits.** Give both `volts` and `amps` for each channel. Each can be a number from zero through the channel's rating or the exact string `"none"`. Beamfind checks setpoints against these limits. The supply's current setpoint is separate from the bench limit on what you can set.
 - **Wiring** is your description of each channel's connections, in your own words. `fixture_revision` and `wiring_date` are your record of which setup the limits and wiring describe. For a meter, `current_jack` and `wiring_date` determine whether a saved wiring mismatch still applies. Update all of them, and the limits, whenever you rewire.
@@ -99,11 +100,45 @@ INPUT = "supply CH1"
 
 Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, Beamfind warns you and won't turn the input on until you lower it with `load_limits_lower`.
 
+## Limits for a Rigol DP800
+
+Start from the [small example](../deploy/examples/supply-rigol.toml). It's for a DP832. For a DP822 or DP821, take CH3 out of both tables. A DP822's CH2 is rated for 5 V, so give it at most that.
+
+```toml
+[units.supply]
+driver = "rigol_dp800"
+usb_serial = "2345678"          # the USB device's serial number
+instrument_serial = "2345678"   # the supply's own
+timer_default_s = 600           # the timer the preview proposes, 30 to 60000 s
+wiring_date = 2026-12-24        # the date you checked the wiring below
+unconfirmed = true              # you accept that nobody has tried this on a real one
+
+[units.supply.limits]
+CH1 = { volts = 6, amps = 1, supply_volts_cap = true, supply_amps_cap = true }
+CH2 = { volts = 6, amps = 1, supply_volts_cap = true, supply_amps_cap = true }
+CH3 = { volts = 5, amps = 1 }
+
+[units.supply.wiring]
+CH1 = "nothing"
+CH2 = "nothing"
+CH3 = "nothing"
+```
+
+- **`volts` and `amps`** are the most Claude can set and turn on. `"none"` allows the output's rating. There are no rows for combined outputs. If you've wired two together, choose limits whose sum is safe. On a DP832 Rigol allows only CH1 with CH2 or with CH3 (UGH04109-1110, p. 2-8).
+- **`supply_volts_cap` and `supply_amps_cap`** ask for the supply's own shutoffs, which the panel calls OVP and OCP. Each needs a number as its limit. Beamfind sets them to your limits as it turns an output on, and never loosens a tighter one.
+  - **They can act early or late:** by 0.5% and 0.5 V, or 0.5% and 0.5 A (Rigol *DP800 User's Guide*, UGH04109-1110, p. 5-3). For the DP822 Rigol gives no figure. So an over-current shutoff under about 0.5 A tells little, though the current you set still limits the output. And with a volts limit close to the voltage you use, the output can shut off at once. We suggest 1 V of room.
+  - **They aren't the Keithley's cap,** which bounds the voltage that can be set. These turn the output off.
+- **`high_voltage_v`** is the voltage above which a prompt says so in a line of its own. It's 30 V unless you give another.
+
+Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#changing-limits-through-beamfind). Neither changes anything on the supply. [The Rigol page](rigol-dp800.md#limits) has the rest.
+
 ## Optional limits and voltage caps
+
+This section is about the Keithley.
 
 **With `"none"`, only the channel rating bounds that quantity in the bench file.** In the supply example at the top of this page, CH2 has no volts or amps limit below 30 V and 1.5 A. `bench_status` and `supply_status` warn which limits are missing and give the ratings. The output-on preview warns too if that channel would go live. A warning alone doesn't block a turn-on.
 
-On CH1, Beamfind enforces 5.5 V and 0.5 A in software. On CH3 it also manages the supply's own voltage cap because `supply_volts_cap = true`. The flag takes a boolean and defaults to `false`. Requesting a cap requires a numeric voltage. This family has no corresponding current cap and rejects `supply_amps_cap`.
+On CH1, Beamfind enforces 5.5 V and 0.5 A in software. On CH3 it also manages the supply's own voltage cap because `supply_volts_cap = true`. The flag takes a boolean and defaults to `false`. Requesting a cap requires a numeric voltage. The Keithley has no corresponding current cap and rejects `supply_amps_cap`.
 
 Check `supply_status` for the actual cap value (`vlimit`) and whether it's active (`vlimit_on`). An active cap the file doesn't request appears as `found, not managed by Beamfind`. Beamfind leaves it alone and respects it when checking voltage, even with `volts = "none"`.
 
@@ -135,6 +170,8 @@ If you change the load and tighten either endpoint, split this mixed change into
 **Supply.** Start with the channel's `limits` in `bench_status` or `supply_status`. The tools keep file comments and save the previous file in `bench-history/` in the state directory. Split changes that tighten one field and loosen another into two calls.
 
 **Load.** Use `load_limits_lower` for the fields to tighten, for example `load_limits_lower(limits={"INPUT": {"amps": 1}})`. It needs no approval. The input must read off, or read on with all three shutoff settings already inside the new limits. Use `load_limits_raise` to increase a number or change it to `"none"`. Give `load_status` the proposed `after` table and copy its `change` line, with complete `before` and `after` tables. Every raise prompts. Neither tool changes the load: its shutoff settings change at the next `load_input_on`.
+
+The rest of this section is about the Keithley. For a Rigol, see [its page](rigol-dp800.md#limits).
 
 **Lower without a safety prompt.** Give `supply_limits_lower` just the fields to change. Reduce a number, replace `"none"` with a number or request a voltage cap. For example, with CH1 set to 5 V and 0.2 A or less, you can tighten the example's limits and request a cap in one call.
 

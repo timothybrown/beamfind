@@ -19,7 +19,7 @@ import pytest
 import xdist
 from xdist.scheduler import LoadGroupScheduling
 
-from beamfind.config import UnitConfig
+from beamfind.config import BenchConfig, UnitConfig, load_bench
 from beamfind.instruments.base import Identity, ModelRow, ToolError, untested_notice
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -38,6 +38,15 @@ from beamfind.workers import IDN_ENTRY, Health
 # check builds its machine runs from it.
 PROPERTY_SETTINGS = ("full", "light")
 LIGHT_DIVISOR = 5
+
+
+def every_family(state_dir: Path) -> BenchConfig:
+    """The example bench and a Rigol DP832 named psu: an instrument of each family."""
+    deploy = Path(__file__).resolve().parents[1] / "deploy"
+    psu = load_bench(deploy / "examples" / "supply-rigol.toml").units["supply"]
+    units = load_bench(deploy / "bench.example.toml").units
+    units = {**units, "psu": psu.model_copy(update={"name": "psu"})}
+    return BenchConfig(units=units, state_dir=state_dir)
 
 
 def property_setting() -> str:

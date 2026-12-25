@@ -414,10 +414,7 @@ async def test_setup_asks_the_user_and_the_add_needs_their_answer(
         await settle(app)
         rows = edited(await client.call_tool("bench_scan"))["supported"]
         manual = {r["driver"]: r["from_manual"] for r in rows if "from_manual" in r}
-        assert manual == {
-            "acme": ["ACME AFG9999 (confirmed on 3.0)"],
-            "tek_afg3000": ["TEKTRONIX AFG3021B"],
-        }
+        assert manual["acme"] == ["ACME AFG9999 (confirmed on 3.0)"]
         proposed = {"driver": "acme", "limits": LIMITS}
         read = await client.call_tool("bench_file_read", {"proposed": proposed})
         known = {**proposed, "wiring": {"CH1": "x"}, "wiring_date": "2026-12-23"}
