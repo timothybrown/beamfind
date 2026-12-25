@@ -10,6 +10,9 @@ does the opening go out once at each, on one opening of the port, until one answ
 A failure closes the link, and is one of three, since each means something else for the
 next try: ``NothingSent``, ``NoFullAnswer`` and ``AnswerRefused``.
 
+``adapter_contact`` is the same for an instrument behind a network adapter, which can't
+say who it is: the adapter is asked, and then Beamfind listens to the instrument once.
+
 It needs no bench file entry, so it can't tell whose instrument it is, or whether it may
 be asked. Its one caller decides that (``setup_tools._ask``), and gives a transport to the
 one device it means, which checks that with the port open (``checked_open``).
@@ -20,12 +23,14 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import NoReturn
 
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.catalog.scpi import CommandRefused, render
-from beamfind.config import ConfigError
+from beamfind.config import IDN_FIELD, ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
+    SUPPORT_FORM,
     Driver,
     ErrorsRemain,
     Identity,
@@ -36,16 +41,19 @@ from beamfind.instruments.base import (
 from beamfind.transports.base import (
     AmbiguousIO,
     ClearAttempt,
-    DeadlineExceeded,
     NoAccess,
+    NothingHeard,
+    NotSent,
     ReplyContract,
     ReplyKind,
     Transport,
+    TransportError,
 )
 from beamfind.transports.serial import NO_ANSWER, LineSettings, SerialTransport
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode, _without_class_requests
-from beamfind.workers import IDN_ENTRY, PREPARE_S
+from beamfind.transports.vxi11 import Vxi11Transport
+from beamfind.workers import IDN_ENTRY, LISTENED, PREPARE_S
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +81,7 @@ class FirstContact:
 # makes of a byte, and a prompt of its own such as ?>, are shorter.
 _READABLE = re.compile(rb"[ -~]{8,}")
 SHOWN_BYTES = 32  # the most that's shown of what came back
+SHOWN_REPLY = 120  # and of an adapter's answer
 
 
 @dataclass
@@ -171,27 +180,7 @@ def first_contact(
         audit(text, reply, errors)
 
     def ask(question: tuple[str, ReplyContract]) -> str:
-        text, contract = question
-        end = deadline
-        # One line deadline, as the worker's. A DMM4020 at 300 baud with echo on takes
-        # 1.73 s of the 2 s that its catalog gives *IDN? (bench, 2026-12-24).
-        if contract.kind is ReplyKind.PROMPT:
-            end = min(end, clock() + contract.deadline_s)
-        try:
-            transport.send(text, end)
-        except DeadlineExceeded:  # nothing was sent
-            raise
-        except BaseException as error:
-            if not getattr(error, "write_not_started", False):
-                record(text, None, [_describe(error)])
-            raise
-        try:
-            reply = transport.receive(contract, end)
-        except BaseException as error:  # it was sent, whatever this says
-            record(text, None, [_describe(error)])
-            raise
-        record(text, reply, [])
-        return reply.decode("latin-1")
+        return _ask(transport, question, deadline, clock, record)
 
     transport = waiting = unread = None
     try:
@@ -248,6 +237,161 @@ def first_contact(
         except Exception as error:  # noqa: BLE001 - what was found matters more
             log.warning("closing a first contact: %s", _describe(error))
 
+
+def _ask(
+    transport: Transport,
+    question: tuple[str, ReplyContract],
+    end: float,
+    clock: Callable[[], float],
+    record: Audit,
+) -> str:
+    text, contract = question
+    # One line deadline, as the worker's. A DMM4020 at 300 baud with echo on takes
+    # 1.73 s of the 2 s that its catalog gives *IDN? (bench, 2026-12-24).
+    if contract.kind is ReplyKind.PROMPT:
+        end = min(end, clock() + contract.deadline_s)
+    try:
+        transport.send(text, end)
+    except NotSent:  # nothing was sent
+        raise
+    except BaseException as error:
+        if not getattr(error, "write_not_started", False):
+            record(text, None, [_describe(error)])
+        raise
+    try:
+        reply = transport.receive(contract, end)
+    except BaseException as error:  # it was sent, whatever this says
+        record(text, None, [_describe(error)])
+        raise
+    record(text, reply, [])
+    return reply.decode("latin-1")
+
+
+@dataclass
+class AdapterContact:
+    """What came of asking an adapter who it is, and listening once to the instrument
+    behind it, however far that got. ``reply`` is the adapter's, for the entry's own
+    ``check_identity``, and ``maker``, ``model`` and ``serial`` are its fields. ``heard``
+    is the instrument's own reading, as text."""
+
+    reply: str = ""
+    maker: str | None = None
+    model: str | None = None
+    serial: str | None = None
+    heard: str | None = None
+
+
+def adapter_contact(
+    cls: type[Driver],
+    transport: Vxi11Transport,
+    found: AdapterContact,
+    *,
+    audit: Audit,
+    before_each: Callable[[], None],
+    clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """Ask the adapter that ``transport``, unopened, leads to who it is. Only if it gives
+    a serial number, listen once at the instrument's link, for a reply in the form that
+    ``cls`` knows (``FirstListen``). The instrument is sent no message. ``found`` keeps what
+    was learned. ``before_each`` runs before opening and before listening, and what it
+    raises ends it there.
+
+    NothingSent if ``*IDN?`` didn't go out, NoFullAnswer if the adapter didn't answer it or
+    the instrument said nothing, AnswerRefused for an answer that Beamfind can't use."""
+    listen = cls.first_listen
+    assert listen is not None  # check_driver
+    link, asked = transport.link, False
+
+    def record(text: str, reply: bytes | None, errors: list[str]) -> None:
+        nonlocal asked
+        asked = True
+        audit(text, reply, errors)
+
+    try:
+        identify = _question(
+            load_catalog(cls.catalog_path()), IDN_ENTRY, Effect.PASSIVE
+        )
+        before_each()
+        transport.open()
+        end = clock() + identify[1].deadline_s
+        found.reply = _ask(transport, identify, end, clock, record)
+        _read_adapter(found)
+        before_each()
+        try:
+            heard = transport.listen(
+                ReplyContract(ReplyKind.LINE, deadline_s=listen.wait_s),
+                clock() + listen.wait_s,
+            )
+        except BaseException as error:
+            audit(LISTENED, None, [_describe(error)])
+            raise
+        audit(LISTENED, heard, [])
+        found.heard = listen.knows(heard)
+        if found.heard is None:
+            what = f"What {link} sent isn't one reading of an {cls.family_label}:"
+            shown = heard[:SHOWN_BYTES]
+            _refuse(found, f"{what} {shown!r}.", listen.instead(heard))
+    except AnswerRefused, NoFullAnswer:
+        raise
+    except NothingHeard as error:
+        raise NoFullAnswer(
+            f"The adapter answered, but nothing came from {link} within"
+            f" {listen.wait_s:g} s.",
+            next_step=listen.if_silent,
+        ) from error
+    except Exception as error:
+        what = error.what if isinstance(error, ToolError) else _in_words(error)
+        what = what.rstrip(".")
+        if found.serial is not None:
+            raise NoFullAnswer(
+                f"The adapter answered, but Beamfind heard nothing from {link}: {what}."
+            ) from error
+        if asked or isinstance(error, AmbiguousIO):
+            what = _no_full_answer(error, ["*IDN?"])
+            raise NoFullAnswer(what, next_step=CHECK_ADAPTER) from error
+        step = CHECK_ADAPTER if isinstance(error, TransportError) else None
+        raise NothingSent(f"Nothing was asked: {what}.", next_step=step) from error
+    finally:
+        try:
+            transport.close()
+        except Exception as error:  # noqa: BLE001 - what was found matters more
+            log.warning("closing a first contact: %s", _describe(error))
+
+
+def _read_adapter(found: AdapterContact) -> None:
+    """Take the fields of the adapter's reply. AnswerRefused if there aren't four, or the
+    serial number says nothing: the bench file knows the adapter by it alone."""
+    fields = [field.strip() for field in found.reply.split(",")]
+    what = f"It answered *IDN? with {found.reply.strip()[:SHOWN_REPLY]!r}."
+    if len(fields) != 4 or not IDN_FIELD.fullmatch(fields[2]):
+        _refuse(
+            found,
+            what,
+            "Beamfind can use only an adapter that gives four fields, with a serial number"
+            f" of printable characters and no spaces as the third. {ASK_FOR_IT}",
+        )
+    if not fields[2].strip("0"):
+        _refuse(
+            found,
+            what,
+            "The third field, its serial number, is 0. Another adapter could say the same,"
+            " so setup can't offer an entry. The user can write it by hand: see \"An"
+            ' instrument behind a network adapter" in guide/bench-file.md.',
+        )
+    found.maker, found.model, found.serial, _ = fields
+
+
+def _refuse(found: AdapterContact, what: str, step: str) -> NoReturn:
+    error = ToolError(what, next_step=step)
+    raise AnswerRefused(error, found.reply, error_left=False)
+
+
+CHECK_ADAPTER = (
+    "Have the user check the address, and that the adapter is on and on the same network."
+    " It has to speak VXI-11 and answer *IDN? by itself. Some take only one connection, so"
+    " close other programs that use it."
+)
+ASK_FOR_IT = f"The user can ask for this one at {SUPPORT_FORM}."
 
 # What the user is told of a failure: the error in its own words, never its class.
 NO_ACCESS = (

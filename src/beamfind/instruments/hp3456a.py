@@ -56,6 +56,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
+    FirstListen,
     Identity,
     ToolError,
     ToolInput,
@@ -99,6 +100,9 @@ _SWITCH = re.compile(rb"[01]\r")  # the answer to SW1 (p. 3-27)
 # send before that.
 FIRST_S = 5.0
 SILENT_S = 1.0
+# How long setup listens: a reading at 100 power line cycles in AC, 0.8 s more, and what
+# the transport keeps back for the adapter's answer.
+SETUP_S = 6.0
 OLD_MAX = 5
 
 _VOLTS = {"100mV": "R2", "1V": "R3", "10V": "R4", "100V": "R5", "1000V": "R6"}
@@ -178,6 +182,35 @@ OVERWRITTEN = (
     " was."
 )
 LOCKED = "Its panel is locked but for the LOCAL key."
+
+
+def _own_reading(reply: bytes) -> str | None:
+    """What ``reply`` says if it's one reading of a 3456A, to show a user in setup."""
+    if _OVERLOAD.fullmatch(reply):
+        return "an overload"
+    number = _NUMBER.fullmatch(reply)
+    return None if number is None else number[1].decode()
+
+
+def _not_one(reply: bytes, link: str) -> tuple[str, str]:
+    """Why ``reply`` isn't one reading of a 3456A, and what to do."""
+    if b"," in reply:
+        return (
+            "It looks like several readings for one trigger.",
+            "have the user store 1 in the register N RDGS/TRIG at the panel",
+        )
+    step = (
+        f"have the user check the meter's address and {link}. If another program changed"
+        " its output format, switching the meter off and on puts that back, and clears its"
+        " stored readings and program"
+    )
+    return "Something else may be at that address.", step
+
+
+def _instead(reply: bytes) -> str:
+    """The same for setup."""
+    why, step = _not_one(reply, "link")
+    return f"{why} {step[:1].upper()}{step[1:]}. Then call again."
 
 
 class StatusResult(MeterResult):
@@ -273,6 +306,16 @@ class HP3456A(MeterDriver):
         " connection again"
     )
     wiring_keys = frozenset({"input"})
+    first_listen = FirstListen(
+        SETUP_S,
+        _own_reading,
+        _instead,
+        "Have the user check that the meter is on and its GPIB cable is in. They press"
+        " LOCAL if its REMOTE light is on, then INT in the trigger keys, and you call"
+        " again. A long settling delay looks the same: a reading has to be done within"
+        f" {SETUP_S:g} s. If it's still silent, RESET shows the meter's GPIB address for a"
+        " second (p. 3-3), but puts all its settings back.",
+    )
 
     # The connection on which a reply in the 3456A's own form came last.
     _known_on: int | None = None
@@ -330,16 +373,7 @@ class HP3456A(MeterDriver):
             self._known_on = ctx.unit.generation
             return None if overload or number is None else float(number[1])
         self._known_on = None
-        if b"," in reply:
-            why = "It looks like several readings for one trigger."
-            step = "have the user store 1 in the register N RDGS/TRIG at the panel"
-        else:
-            why = "Something else may be at that address."
-            step = (
-                "have the user check the meter's address and the bench file's link. If"
-                " another program changed its output format, switching the meter off and on"
-                " puts that back, and clears its stored readings and program"
-            )
+        why, step = _not_one(reply, "the bench file's link")
         what = f"What {self.unit.link} sent isn't one reading of a 3456A. {why}"
         if index > 1:  # those before it stand
             raise ConfigurationChanged(f"{what} Next, {step}.")

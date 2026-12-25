@@ -435,7 +435,7 @@ class Vxi11Transport(Transport):
             if refused:
                 raise NotSent(
                     f"{refused}. Nothing was read. Check that the instrument is on, and"
-                    " link in the bench file"
+                    " that this link is the right one"
                 )
         return self._read_message(core, self.link, contract, end, unasked=True)
 
