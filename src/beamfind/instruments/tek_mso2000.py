@@ -66,7 +66,6 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   ``limits`` and no combine mode (``validate_unit``).
 """
 
-import dataclasses
 import functools
 import json
 import math
@@ -75,7 +74,7 @@ from collections.abc import Mapping, Sequence
 from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from pathlib import Path
-from typing import ClassVar, Literal, NoReturn
+from typing import Any, ClassVar, Literal, NoReturn
 
 import numpy as np
 
@@ -83,10 +82,8 @@ from beamfind.catalog.model import WIRE_INFIX, Form
 from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.instruments._tek_scope import (
     _ACQ_MODES,
-    _COUPLINGS,
     _PREAMBLE_NUMBERS,
     _REPLY_SPACE,
-    _SET_COUPLING,
     _SET_SLOPE,
     _SET_TRIGGER_MODE,
     _SLOPES,
@@ -109,7 +106,7 @@ from beamfind.instruments._tek_scope import (
 )
 from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.numbers import parse_nr3
-from beamfind.scope.configure import check_averages, check_models, check_offset
+from beamfind.scope.configure import check_averages, check_models
 from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeModelRow,
@@ -120,8 +117,6 @@ from beamfind.scope.driver import (
 from beamfind.scope.types import (
     PNG_SIGNATURE,
     Bounds,
-    ChannelChange,
-    ChannelSettings,
     DigitalSamples,
     DigitalSettings,
     LearnCheck,
@@ -129,13 +124,11 @@ from beamfind.scope.types import (
     LineSettings,
     LogicChange,
     LogicSettings,
-    OffsetBasis,
     RawDigital,
     RawWaveform,
     SampleMeaning,
     Timebase,
     TimebaseChange,
-    TriggerChange,
     TriggerSettings,
 )
 from beamfind.scope.waveform import Waveform, signed_rails, validity
@@ -163,8 +156,7 @@ NOMINAL_LENGTHS = tuple(sorted(set(_NOMINAL_BY_ACTUAL.values())))
 _BANDWIDTH = {"0": 70e6, "1": 100e6, "2": 200e6}
 # At the input, across the family (Prog 2-102, bench 2026-12-09 and
 # 2026-12-13, 12:52Z). Multiply the probe-tip scale by gain (Prog 2-105).
-_MIN_INPUT_SCALE = Fraction(2, 1000)
-_MAX_INPUT_SCALE = Fraction(5)
+_INPUT_SCALES = (Fraction(2, 1000), Fraction(5))
 
 
 def _row(model: str, pid: str) -> ScopeModelRow:
@@ -249,7 +241,6 @@ _SET_CONDITION = {"true": "TRUe", "longer_than": "MOREThan", "shorter_than": "LE
 # Bench, 2026-12-22: a holdoff of 25 ns read back as 24, and a limit of 2.5 ns as 3.
 _HOLDOFF_STEP = Fraction(4, 10**9)
 _LIMIT_STEP = Fraction(1, 10**9)
-_SET_TRIGGER_TYPE = {"edge": "EDGe"}
 # The waveform composition each acquisition mode needs (Prog 2-126, B-2).
 _COMPOSITION = {"sample": "COMPOSITE_YT", "average": "SINGULAR_YT"}
 # Each composition's native width in bits: Sample's COMPOSITE_YT is 8-bit, and
@@ -351,18 +342,6 @@ def _reads_as(saved: float, read: float | None, bounds: Bounds | None) -> bool:
     )
 
 
-def _offset_basis(scale_bounds: Bounds, gain_bounds: Bounds) -> OffsetBasis | None:
-    """Project the possible input scales onto each reading's interval."""
-    sl, sh = scale_bounds
-    gl, gh = gain_bounds
-    if sh * gh < _MIN_INPUT_SCALE or sl * gl > _MAX_INPUT_SCALE:
-        return None
-    return OffsetBasis(
-        (max(gl, _MIN_INPUT_SCALE / sh), min(gh, _MAX_INPUT_SCALE / sl)),
-        (max(sl, _MIN_INPUT_SCALE / gh), min(sh, _MAX_INPUT_SCALE / gl)),
-    )
-
-
 # The form of each preamble field the transfer or conversion needs, whatever
 # its value: a word, a quoted string, a whole number or an NR3 number (a
 # sentinel included).
@@ -441,6 +420,10 @@ class TekMSO2000Family(TekScope):
     reached_by = (Usbtmc(),)
     models = TEK_ROWS
     trigger_state_notice = TRIGGER_STATE_NOTICE
+    input_scales = _INPUT_SCALES
+    set_bandwidth = _SET_BANDWIDTH
+    trigger_types = _TRIGGER_TYPES
+    set_edge = "EDGe"
     vid = "0699"
     catalog_file = "tek_mso2000.json"
     stb_mode = StbMode.NONE
@@ -493,64 +476,13 @@ class TekMSO2000Family(TekScope):
         step = Decimal(1).scaleb(scale.adjusted() - 2)
         return Fraction(scale.quantize(step, rounding=ROUND_DOWN))
 
-    @staticmethod
-    def _channel_inputs(
-        gain_reply: str, scale_reply: str
-    ) -> tuple[
-        float | None, float | None, Bounds | None, Bounds | None, OffsetBasis | None
-    ]:
-        gain = _positive(_setting_number(gain_reply))
-        scale = _positive(_setting_number(scale_reply))
-        scale_bounds = _reading_bounds(scale_reply) if scale else None
-        if gain is not None and not math.isfinite(1 / gain):
-            gain = None
-        gain_bounds = _reading_bounds(gain_reply) if gain is not None else None
-        basis = None
-        if scale_bounds is not None and gain_bounds is not None:
-            basis = _offset_basis(scale_bounds, gain_bounds)
-            if basis is None:
-                scale = None
-        return gain, scale, gain_bounds, scale_bounds, basis
-
-    def _check_live_offset(self, ctx: SequenceContext, ch: str, volts: float) -> None:
-        n = self._channel(ctx, ch)
-        gain, scale, *_ = self._channel_inputs(
-            self._q(ctx, "channel.gain", n), self._q(ctx, "channel.scale", n)
-        )
-        current = ChannelSettings(probe_gain=gain, volts_per_div=scale)
-        check_offset(self, ch, ChannelChange(offset_v=volts), current)
-
-    def channel_get(self, ctx: SequenceContext, ch: str) -> ChannelSettings:
-        n = self._channel(ctx, ch)
-        gain_reply = self._q(ctx, "channel.gain", n)
-        enabled = _switch(self._q(ctx, "select", n))
-        gain, scale, gain_bounds, scale_bounds, basis = self._channel_inputs(
-            gain_reply, self._q(ctx, "channel.scale", n)
-        )
-        offset, offset_bounds = _read_setting(self._q(ctx, "channel.offset", n))
-        if gain_bounds is not None and offset is not None:
-            smallest = offset_bounds[0] if offset_bounds else Fraction(0)
-            if basis is not None:
-                if not basis.possible(self.capabilities.offset_ranges, smallest):
-                    offset = None
-            else:
-                # No scale. Only the largest limit can rule out a reading.
-                limit = self.capabilities.offset_limit(None)
-                if limit is None or smallest * gain_bounds[0] > limit:
-                    offset = None
-        return ChannelSettings(
-            enabled=enabled,
-            volts_per_div=scale,
-            offset_v=offset,
-            position_div=_setting_number(self._q(ctx, "channel.position", n)),
-            coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
-            probe_gain=gain,
-            gain_bounds=gain_bounds,
-            scale_bounds=scale_bounds,
-            offset_bounds=offset_bounds,
-            probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
-            bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
-        )
+    def _channel_rest(self, ctx: SequenceContext, n: int) -> dict[str, Any]:
+        return {
+            "probe_type": _unquoted(self._q(ctx, "channel.probe_type", n)),
+            "bandwidth_limit": self._bandwidth(
+                ctx, self._q(ctx, "channel.bandwidth", n)
+            ),
+        }
 
     def _frequency(self, ctx: SequenceContext, reply: str) -> float | None:
         # Channel bandwidth and FilterVu are separate settings. Both top
@@ -573,48 +505,6 @@ class TekMSO2000Family(TekScope):
         if value == self._row(ctx).bandwidth_hz:
             return "full"
         return value
-
-    def channel_set(
-        self, ctx: SequenceContext, ch: str, change: ChannelChange
-    ) -> ChannelSettings:
-        n = self._channel(ctx, ch)
-        if change.probe_type is not None:
-            raise ToolError(
-                f"{ch}'s probe type is what the probe reports; it can't be set",
-                unit=self.unit.name,
-            )
-        if change.coupling is not None and change.coupling not in _SET_COUPLING:
-            raise ToolError(
-                f"{ch}'s coupling is ac, dc or gnd, not {change.coupling!r}",
-                unit=self.unit.name,
-            )
-        limit = change.bandwidth_limit
-        if limit is not None and limit not in _SET_BANDWIDTH:
-            raise ToolError(
-                f"{ch}'s bandwidth limit is 20mhz or full, not {limit!r}",
-                unit=self.unit.name,
-            )
-        if change.probe_ratio is not None:
-            self.require_probe_ratio(ctx, ch)
-        # The probe first: the scale and offset are at the probe tip.
-        if change.probe_ratio is not None:
-            ctx.send("channel.gain", {"x": n, "gain": 1.0 / change.probe_ratio})
-        if change.volts_per_div is not None:
-            ctx.send("channel.scale", {"x": n, "volts_per_div": change.volts_per_div})
-        if change.offset_v is not None:
-            self._check_live_offset(ctx, ch, change.offset_v)
-            ctx.send("channel.offset", {"x": n, "volts": change.offset_v})
-        if change.position_div is not None:
-            ctx.send("channel.position", {"x": n, "divisions": change.position_div})
-        if change.coupling is not None:
-            ctx.send(
-                "channel.coupling", {"x": n, "coupling": _SET_COUPLING[change.coupling]}
-            )
-        if limit is not None:
-            ctx.send("channel.bandwidth", {"x": n, "limit": _SET_BANDWIDTH[limit]})
-        if change.enabled is not None:
-            ctx.send("select", {"x": n, "state": "ON" if change.enabled else "OFF"})
-        return self.channel_get(ctx, ch)
 
     def require_probe_ratio(self, ctx: SequenceContext, ch: str) -> None:
         unread = f"couldn't read {ch}'s probe type, so its probe ratio wasn't set"
@@ -768,18 +658,6 @@ class TekMSO2000Family(TekScope):
         if text == "LINE":
             return "line"
         return text if self._row(ctx).source_number(text) is not None else None
-
-    def level_channel(self, ctx: SequenceContext) -> str:
-        # Even under a panel trigger such as video, the stored edge source
-        # decides which level to set when switching back to edge.
-        source = self._source(ctx, ctx.query("trigger.source"))
-        if source is None or source == "line":
-            raise ToolError(
-                f"the trigger level needs a channel source. The source is"
-                f" {source or 'not read'}",
-                unit=self.unit.name,
-            )
-        return source
 
     def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
         """Read the active settings. Keep the general type "logic" when the
@@ -993,86 +871,6 @@ class TekMSO2000Family(TekScope):
         read = self._read_trigger(ctx, verify=change)
         self._verify_logic("type", read.type, "state" if change.clock else "pattern")
         return read
-
-    def trigger_set(
-        self, ctx: SequenceContext, change: TriggerChange | LogicChange
-    ) -> TriggerSettings:
-        if isinstance(change, LogicChange):
-            return self._logic_set(ctx, change)
-        unit = self.unit.name
-        if change.type is not None and change.type not in _SET_TRIGGER_TYPE:
-            raise ToolError(
-                f"expected an edge change, got {change.type!r}",
-                unit=unit,
-            )
-        if change.mode is not None and change.mode not in _SET_TRIGGER_MODE:
-            raise ToolError(
-                f"the trigger mode is auto or normal, not {change.mode!r}", unit=unit
-            )
-        if change.slope is not None and change.slope not in _SET_SLOPE:
-            raise ToolError(
-                f"the trigger slope is rising or falling, not {change.slope!r}",
-                unit=unit,
-            )
-        source = change.source
-        if source is not None and source != "line":
-            self._level(ctx, source)
-        edge_fields = [
-            name
-            for name, value in (
-                ("source", source),
-                ("slope", change.slope),
-                ("level", change.level_v),
-            )
-            if value is not None
-        ]
-        if edge_fields and change.type is None:
-            # The edge settings set nothing active under another type.
-            kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
-            if kind != "edge":
-                raise ToolError(
-                    f"the trigger type is {kind or 'not read'}; the {', '.join(edge_fields)}"
-                    " set here are the edge trigger's, so they would change nothing"
-                    f" active; {unchanged(ctx)}",
-                    unit=unit,
-                    next_step="Set the type to edge with them.",
-                )
-        level_channel = None
-        if change.level_v is not None:
-            if source == "line":
-                raise ToolError(
-                    "a trigger level needs a channel source. The source is line",
-                    unit=unit,
-                )
-            level_channel = source or self.level_channel(ctx)
-            if (
-                change.expected_source is not None
-                and level_channel != change.expected_source
-            ):
-                raise ToolError(
-                    "the edge source changed before setting the level", unit=unit
-                )
-            entry, n = self._level(ctx, level_channel)
-            if entry == "trigger.digital_level" and not -20 <= change.level_v <= 20:
-                raise ToolError("the digital threshold must be within ±20 V", unit=unit)
-        if change.type is not None:
-            ctx.send("trigger.type", {"type": _SET_TRIGGER_TYPE[change.type]})
-        if change.mode is not None:
-            ctx.send("trigger.mode", {"mode": _SET_TRIGGER_MODE[change.mode]})
-        if source is not None:
-            ctx.send("trigger.source", {"source": source.upper()})
-        if change.slope is not None:
-            ctx.send("trigger.slope", {"slope": _SET_SLOPE[change.slope]})
-        if level_channel is not None:
-            ctx.send(entry, {"x": n, "volts": change.level_v})
-        if change.holdoff_s is not None:
-            ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
-        result = self.trigger_get(ctx)
-        if level_channel is not None and result.source != level_channel:
-            # The source write may have been ignored, or the panel changed it.
-            # The active channel's level says nothing about the one we set.
-            return dataclasses.replace(result, level_v=None)
-        return result
 
     # Acquisition
 
