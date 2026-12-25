@@ -9,9 +9,11 @@
 Identity: *IDN? gives TEKTRONIX, the model, a 0 for the serial number and the firmware, and
 *PUD? an empty block if nobody has written anything. Settled on the bench (2026-12-25).
 
-The other models, the TDS 540C and 754C, do everything as the 784C does. A guess: most tables
-of the manual have the same values for all three, but 200 ps a division is the 784's alone
-(p. 2-173), and the manual doesn't give their sample rates. Not yet settled on the bench.
+The other models, the TDS 540C and 754C, do everything as the 784C does, but for two things.
+They end at 500 ps a division, and their lower sample rates put the limits for one
+acquisition at 25, 50, 100 and 100 ns, and at 25, 25, 50 and 50 ns. The rates are from p. 2-10
+of the Performance Verification and Specifications, 070-9874-02, and that 50 points a
+division need them is what the bench's 784C showed. Not yet settled on the bench.
 
 One message can have several commands. A word that isn't known gets event 113, and the rest
 of that message is lost with it. A question that is lost that way is never answered, and

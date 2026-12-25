@@ -37,7 +37,20 @@ SCALES = (200e-12, 500e-12, 1e-9, 2e-9, 5e-9, 12.5e-9, 25e-9, 50e-9) + tuple(
     m * 10.0**p for p in range(-7, 2) for m in (1, 2, 5) if m * 10.0**p <= 10
 )
 # From here on, with 1, 2, 3 and 4 channels shown, one acquisition fills a record.
-REAL_TIME_FROM = (12.5e-9, 25e-9, 50e-9, 50e-9)
+REAL_TIME_FROM = {
+    "TDS 540C": (25e-9, 50e-9, 100e-9, 100e-9),
+    "TDS 754C": (25e-9, 25e-9, 50e-9, 50e-9),
+    "TDS 784C": (12.5e-9, 25e-9, 50e-9, 50e-9),
+}
+FASTEST = {"TDS 540C": 500e-12, "TDS 754C": 500e-12, "TDS 784C": 200e-12}
+
+MODE_NAMES = {
+    "SAMPLE": "Sample",
+    "AVERAGE": "Average",
+    "HIRES": "Hi Res",
+    "ENVELOPE": "Envelope",
+    "PEAKDETECT": "Pk Detect",
+}
 
 REPLY_S = 0.01
 RUN_S = (0.0, 0.25)  # what passes between a RUN and the next command of its message
@@ -85,6 +98,14 @@ class Answers:
 
 
 # --- The commands -----------------------------------------------------------------
+
+
+def _prefixed(value: float) -> str:
+    """As a record's description has it, such as ``200.0m`` for 0.2."""
+    thousands = min(math.floor(math.log10(value * 1.000001) / 3), 0)
+    number = value / 1000.0**thousands
+    places = 3 - math.floor(math.log10(number * 1.000001))
+    return f"{number:.{places}f}" + ("", *"munp")[-thousands]
 
 
 def _nr3(value: float) -> str:
@@ -301,6 +322,7 @@ class SimTekTDS:
         firmware: str = FIRMWARE,
         answers: Answers | None = None,
     ) -> None:
+        self.model = model
         self.identity = f"TEKTRONIX,{model},0,{firmware}"
         self.answers = answers or Answers()
         self.settings = {name: s.default for name, s in SETTINGS.items()}
@@ -408,7 +430,7 @@ class SimTekTDS:
         if self.settings["HORizontal:FASTframe:STATE"] == "ON":
             return 5
         assert isinstance(scale, float)
-        limit = REAL_TIME_FROM[max(len(self._shown), 1) - 1]
+        limit = REAL_TIME_FROM[self.model][max(len(self._shown), 1) - 1]
         if self.settings["ACQuire:REPEt"] == "OFF" or scale >= limit:
             return 1
         return math.ceil(8 * limit / scale)
@@ -599,6 +621,7 @@ class SimTekTDS:
         if name == "HORizontal:MAIn:SCAle":
             assert isinstance(value, float)
             value = min(SCALES, key=lambda s: abs(math.log(s / value)))
+            value = max(value, FASTEST[self.model])
         elif name in ("HORizontal:RECORDLength", "ACQuire:MODe"):
             mode = value if name.startswith("ACQ") else self.settings["ACQuire:MODe"]
             most = MOST.get(str(mode), 50_000)
@@ -759,12 +782,11 @@ class SimTekTDS:
         assert isinstance(position, int | float) and isinstance(width, int)
         finer = 256 if width == 2 else 1
         first, last = self._part(record)
-        mode = {"SAMPLE": "Sample", "AVERAGE": "Average", "HIRES": "Hi Res"}.get(
-            str(made["ACQuire:MODe"]), str(made["ACQuire:MODe"]).capitalize()
-        )
+        mode = MODE_NAMES[str(made["ACQuire:MODe"])]
         about = (
-            f"{ch.capitalize()}, {made[f'{ch}:COUPling']} coupling, {scale}Volts/div,"
-            f" {record.step_s * POINTS}s/div, {record.points} points, {mode} mode"
+            f"{ch.capitalize()}, {made[f'{ch}:COUPling']} coupling,"
+            f" {_prefixed(scale)}Volts/div, {_prefixed(record.step_s * POINTS)}s/div,"
+            f" {record.points} points, {mode} mode"
         )
         return [
             *fields,

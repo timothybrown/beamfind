@@ -1,0 +1,265 @@
+"""Tektronix's TDS 784C and its kin through the server, the real transport and a pretend
+adapter, with the simulated scope behind it."""
+
+import base64
+import struct
+import zlib
+from contextlib import asynccontextmanager
+from datetime import date
+
+import pytest
+import test_server as srv
+from conftest import FakeClock
+
+from beamfind import app as app_module
+from beamfind.app import App
+from beamfind.config import BenchConfig, UnitConfig
+from beamfind.instruments._tek_tds import TekTDS, png_of
+from beamfind.instruments.loader import load_drivers
+from beamfind.sim.tek_tds import Answers, Signal, SimTekTDS
+from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+
+pytestmark = pytest.mark.anyio
+SERIAL, LINK = "0123456789ABCDEF", "gpib0,4"
+
+
+@pytest.fixture(name="bench")
+def tds_bench(tmp_path, monkeypatch):
+    @asynccontextmanager
+    async def start(change=lambda sim: None, model="TDS 784C", **answers):
+        unit = UnitConfig(
+            name="scope",
+            driver=TekTDS.model,
+            address="192.0.2.10",
+            link=LINK,
+            gateway_serial=SERIAL,
+            wiring={},
+            wiring_date=date(2026, 12, 25),
+            unconfirmed=True,
+        )
+        drivers = load_drivers(None) | {TekTDS.model: TekTDS}
+        monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
+        clock = FakeClock()
+        sim = SimTekTDS(clock=clock.monotonic, model=model, answers=Answers(**answers))
+        sim.signals["CH1"] = Signal("sine", 0.5, 1000.0)
+        clock.sleep(1)
+        change(sim)
+        says = SimAnswerer({b"*IDN?\n": f"ACME,Adapter,{SERIAL},1.0\n".encode()})
+        server = SimGateway(
+            {"inst0": says, LINK: sim}, clock=clock.monotonic, sleep=clock.sleep
+        )
+        app = App(
+            BenchConfig(units={"scope": unit}, state_dir=tmp_path),
+            simulate=True,
+            sims={"scope": server},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            wall=clock.wall,
+            hand_back_poll_s=None,
+        )
+        session = srv.new_session()
+        async with srv.running(app, session):
+            await srv.settle(app)
+            async with srv.connected(app, "2026-07-28", session) as client:
+
+                async def call(tool, fails=False, **args):
+                    out = await client.call_tool(f"scope_{tool}", args)
+                    assert out.is_error is fails, srv.text(out)
+                    return srv.text(out) if fails else out
+
+                call.client = client
+                yield call, sim, app, clock
+
+    return start
+
+
+def fields(out, *names):
+    status = out.structured_content
+    for name in names:
+        status = status[name]
+    return status
+
+
+async def test_status_says_what_the_scope_has_and_what_it_couldnt_read(bench):
+    """What only the TDS has is there: the 50 ohms, the trigger's place in percent, who
+    chooses the holdoff, a level that reads as a word, and modes that Beamfind never sets."""
+
+    def panel(sim):
+        for header, value in (
+            ("CH1:IMPedance", "FIFty"),
+            ("CH1:BANdwidth", "TWOfifty"),
+            ("ACQuire:MODe", "HIRes"),
+            ("HORizontal:TRIGger:POSition", "20"),
+            ("TRIGger:MAIn:LEVel", "-1.3"),
+            ("DISplay:MODe", "INStavu"),
+        ):
+            sim.turn(header, value)
+        sim.probes["CH1"] = 10
+
+    async with bench(panel) as (call, sim, _, _):
+        out = await call("status")
+        ch1 = fields(out, "channels", "CH1")
+        shown = [ch1[k] for k in ("input_ohms", "bandwidth_limit", "probe_ratio")]
+        assert shown == [50, "250mhz", 10] and "probe_type" not in ch1
+        assert fields(out, "timebase") == {
+            "seconds_per_div": 1e-3,
+            "record_length_nominal": 500,
+            "record_length_actual": 500,
+            "trigger_percent": 20,
+        }
+        trigger = fields(out, "trigger")
+        assert (trigger["level_v"], trigger["holdoff_by"]) == (-1.3, "default")
+        assert fields(out, "acquisition", "mode") == "high_resolution"
+        assert fields(out, "trigger_state") == "instavu"
+        assert not any("set" in m.lower() and "?" not in m for m in sim.received[4:])
+        # What isn't in any known form is unread, and not left out.
+        sim.settings |= {"CH1:IMPedance": "?", "TRIGger:MAIn:HOLDOff:BY": "?"}
+        out = await call("status")
+        assert fields(out, "channels", "CH1")["input_ohms"] is None
+        assert fields(out, "trigger")["holdoff_by"] is None
+
+
+async def test_configure_shows_what_the_scope_made_of_it(bench):
+    async with bench() as (call, sim, _, _):
+        out = await call(
+            "configure",
+            channels={
+                "CH1": {"volts_per_div": 0.1, "offset_v": 0.2, "position_div": 1.234},
+                "CH2": {"enabled": True, "bandwidth_limit": "250mhz", "coupling": "ac"},
+            },
+            timebase={
+                "seconds_per_div": 1e-8,
+                "record_length": 500_000,
+                "trigger_percent": 20,
+            },
+            trigger={"source": "CH2", "level_v": 0.1, "holdoff_s": 1e-3},
+            acquisition={"mode": "average", "averages": 100},
+        )
+        accepted = {
+            name: {k: v["accepted"] for k, v in fields(out, *path).items()}
+            for name, path in {
+                "CH1": ("channels", "CH1"),
+                "CH2": ("channels", "CH2"),
+                "timebase": ("timebase",),
+                "trigger": ("trigger",),
+                "acquisition": ("acquisition",),
+            }.items()
+        }
+        assert accepted == {
+            "CH1": {"volts_per_div": 0.1, "offset_v": 0.2, "position_div": 1.24},
+            "CH2": {"enabled": True, "bandwidth_limit": "250mhz", "coupling": "ac"},
+            # The scope changed both without an error.
+            "timebase": {
+                "seconds_per_div": 12.5e-9,
+                "record_length": 250_000,
+                "trigger_percent": 20,
+            },
+            "trigger": {
+                "type": "edge",
+                "source": "CH2",
+                "level_v": 0.1,
+                "holdoff_s": 1e-3,
+            },
+            "acquisition": {"mode": "average", "averages": 100},
+        }
+        # The holdoff's time counts, and nothing touched the inputs' resistance.
+        assert fields(await call("status"), "trigger")["holdoff_by"] == "time"
+        assert not [m for m in sim.received if "IMP" in m.upper() and "?" not in m]
+
+
+@pytest.mark.parametrize(
+    "args,why",
+    [
+        ({"timebase": {"delay_s": 0}}, "trigger_percent"),
+        ({"timebase": {"record_length": 1000 + 1}}, "record length must be 500 or"),
+        ({"trigger": {"holdoff_s": 100e-9}}, "from 2.5e-07 to 12 s"),
+        ({"acquisition": {"averages": 10_001}}, "from 2 to 10000"),
+        ({"channels": {"CH1": {"probe_ratio": 10}}}, "no command sets it"),
+        ({"channels": {"CH1": {"offset_v": 11}}}, "±10.0 V at the scope input"),
+        ({"trigger": {"level_v": 0.1}}, "The source is aux"),
+    ],
+)
+async def test_what_it_cant_have_is_refused_before_any_change(bench, args, why):
+    aux = "TRIGger:MAIn:EDGE:SOUrce", "AUXiliary"
+    async with bench(lambda sim: sim.turn(*aux)) as (call, sim, _, _):
+        before = dict(sim.settings)
+        assert why in await call("configure", fails=True, **args)
+        assert sim.settings == before
+
+
+async def test_a_direct_command_is_checked_and_shows_the_setting_around_it(bench):
+    async with bench() as (call, *_):
+
+        async def send(command, fails=False):
+            out = await call.client.call_tool(
+                "command_set", {"instrument": "scope", "command": command}
+            )
+            assert out.is_error is fails, srv.text(out)
+            return srv.text(out) if fails else out.structured_content
+
+        shown = await send("ACQuire:REPEt OFF")
+        assert (shown["before"], shown["after"]) == (
+            {"ACQuire:REPEt?": "1"},
+            {"ACQuire:REPEt?": "0"},
+        )
+        assert "±10.0 V" in await send("CH1:OFFSet 11", fails=True)
+        assert "a 50-ohm input takes" in await send("CH1:IMPedance FIFty", fails=True)
+
+
+def pixels(png):
+    """A PNG's size, colors and rows, read as any viewer does."""
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    at, parts = 8, {}
+    while at < len(png):
+        size, kind = struct.unpack_from(">I4s", png, at)
+        data = png[at + 8 : at + 8 + size]
+        assert (
+            zlib.crc32(kind + data) == struct.unpack_from(">I", png, at + 8 + size)[0]
+        )
+        parts[kind], at = data, at + 12 + size
+    wide, high = struct.unpack_from(">II", parts[b"IHDR"])
+    rows = zlib.decompress(parts[b"IDAT"])
+    assert len(rows) == (wide + 1) * high and not any(rows[:: wide + 1])
+    return wide, high, parts[b"PLTE"], rows
+
+
+async def test_the_screenshot_is_the_scopes_bitmap_and_its_settings_go_back(bench):
+    """Even while a Single waits, which goes on waiting."""
+
+    def waits(sim):
+        sim.signals["CH1"] = Signal()
+        for command in ("STATE STOP", "STOPAfter SEQuence", "STATE RUN"):
+            sim.turn(*f"ACQuire:{command}".split())
+
+    async with bench(waits) as (call, sim, _, _):
+        sim.turn("TRIGger:MAIn:MODe", "NORMal")
+        before = dict(sim.settings)
+        out = await call("screenshot")
+        image = next(c for c in out.content if c.type == "image")
+        wide, high, colors, rows = pixels(base64.b64decode(image.data))
+        assert (wide, high) == (640, 480)
+        # The simulator's columns have the colors 0 to 255, each (blue n, green n/2, red).
+        assert rows[1:301] == bytes(n % 256 for n in range(300))
+        assert colors[3 * 200 : 3 * 200 + 3] == bytes((55, 100, 200))
+        assert sim.settings == before and fields(out, "running") is True
+        assert set(fields(out, "put_back")) == {"port", "format", "layout", "palette"}
+
+
+def test_a_bitmap_thats_cut_short_or_of_another_kind_is_refused():
+    whole = struct.pack("<2sIHHI", b"BM", 0, 0, 0, 1078)
+    whole += struct.pack("<IiiHHIIiiII", 40, 5, 2, 1, 8, 0, 0, 0, 0, 0, 0)
+    # A row of 5 points takes 8 bytes, and the lowest row comes first.
+    whole += bytes(1024) + b"abcde---" + b"fghij---"
+    assert pixels(png_of(whole))[3] == b"\0fghij\0abcde"
+    for bad in (whole[:-1], b"%!PS", whole[:28] + b"\x18" + whole[29:]):
+        with pytest.raises(ValueError):
+            png_of(bad)
+
+
+@pytest.mark.parametrize("model,taken", [("TDS 540C", True), ("TDS 644B", False)])
+async def test_only_the_models_with_the_same_commands(bench, model, taken):
+    async with bench(model=model) as (call, sim, _, _):
+        out = await call("status", fails=not taken)
+        assert (fields(out, "model") == model) if taken else (model in out)
+        if not taken:
+            assert set(sim.received) == {"*IDN?"}
