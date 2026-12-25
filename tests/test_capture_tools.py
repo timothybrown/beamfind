@@ -69,6 +69,7 @@ def save(
     dt="0.25",
     preamble=None,
     digital=None,
+    settings=None,
 ):
     with store.stage() as stage:
         for i in range(1, channels + 1):
@@ -86,7 +87,8 @@ def save(
                 | (preamble or {}),
                 points=len(codes),
                 filter_hz=20e6,
-                settings={"volts_per_div": 0.5, "sentinel_codes": [-127]},
+                settings={"volts_per_div": 0.5, "sentinel_codes": [-127]}
+                | (settings or {}),
             )
         if digital is not None:
             stage.add_digital(**digital)
@@ -105,6 +107,44 @@ def save(
             warnings=["forced trigger"],
             notes=["test capture"],
         )
+
+
+@pytest.mark.parametrize(
+    "said,line,tail",
+    [
+        ({"unit": "A"}, " (in A)", ", in A"),
+        ({"inverted": True}, " (inverted)", ", inverted"),
+        (
+            {"unit": "unknown", "inverted": True},
+            " (in an unknown unit, inverted)",
+            ", in an unknown unit, inverted",
+        ),
+        ({"inverted": False, "points": "screen"}, "", ""),
+    ],
+)
+async def test_a_channel_that_isnt_plain_volts_says_so(bench, said, line, tail):
+    """What a program takes for volts is volts, and nothing says raw of the screen."""
+    app, clock, client = bench
+    codes = np.arange(8, dtype=np.int8)
+    record = save(app.capture_store, clock, codes, settings=said)
+    unit, inverted = said.get("unit"), said.get("inverted", False)
+    screen = "points" in said
+    info, data = await read_capture(client, "capture_info", capture_id=record.id)
+    assert text(info).endswith(f"  CH1{line}")
+    channel = data["channels"]["CH1"]
+    assert (channel.get("unit"), channel.get("inverted", False)) == (unit, inverted)
+    args = {"capture_id": record.id, "channel": "CH1", "start_s": -1, "stop_s": 5}
+    for most, mode in ((8, "screen" if screen else "raw"), (4, "buckets")):
+        args["max_points"] = most
+        out, data = await read_capture(client, "capture_window", **args)
+        assert text(out).endswith(f"  8 points ({mode}){tail}")
+        assert (data["mode"], data.get("unit")) == (mode, unit)
+        assert ("volts" in data) is (unit is None)
+        if mode != "buckets":
+            assert data["values" if unit else "volts"][:3] == [-0.75, -0.25, 0.25]
+        notes = " ".join(data["notes"])
+        assert ("opposite sign" in notes) is inverted
+        assert ("not its own samples" in notes) is screen
 
 
 async def test_window_raw_or_buckets_by_max_points(bench):

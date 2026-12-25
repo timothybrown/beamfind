@@ -11,7 +11,7 @@ from functools import partial
 from typing import Annotated, Literal
 
 import anyio.to_thread
-from pydantic import MISSING, BaseModel, Field, FiniteFloat
+from pydantic import MISSING, BaseModel, Field, FiniteFloat, PrivateAttr
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolInput, ToolResult, ToolSpec
@@ -98,10 +98,14 @@ class ChannelPreview(BaseModel):
 
 @dataclass(frozen=True)
 class CaptureChannelInfo(CaptureChannel):
+    """``unit`` is only there if it isn't volts, and ``inverted`` if it is."""
+
     summary: ChannelSummary
     preview: Annotated[
         ChannelPreview | None, Field(exclude_if=lambda preview: preview is None)
     ] = None
+    unit: Annotated[str | None, Field(exclude_if=lambda unit: unit is None)] = None
+    inverted: Annotated[bool, Field(exclude_if=lambda inverted: not inverted)] = False
 
 
 @dataclass(frozen=True)
@@ -132,7 +136,10 @@ class CaptureInfoResult(ToolResult):
     job_id: str | None
 
     def summary(self) -> str:
-        names = list(self.channels)
+        names = []
+        for name, channel in self.channels.items():
+            said = ", ".join(_unusual(channel.settings))
+            names.append(f"{name} ({said})" if said else name)
         note = ""
         if self.digital:
             names.append("digital (paths on the machine running Beamfind)")
@@ -166,11 +173,14 @@ class CaptureWindowResult(ToolResult):
     capture_id: str
     channel: str
     points: int
-    mode: Literal["raw", "buckets", "digital"]
+    mode: Literal["raw", "screen", "buckets", "digital"]
     times_s: list[float] | None | MISSING = None
     volts: list[float | None] | None | MISSING = None
+    unit: str | MISSING = MISSING
+    values: list[float | None] | MISSING = MISSING
     buckets: WindowBuckets | None | MISSING = None
     digital: DigitalWindow | MISSING = MISSING
+    _unusual: tuple[str, ...] = PrivateAttr(default=())
 
     def summary(self) -> str:
         if self.digital is not MISSING:
@@ -179,7 +189,47 @@ class CaptureWindowResult(ToolResult):
             return " ".join(
                 [f"{self.capture_id}  digital  {count} {noun}.", *self.notes]
             )
-        return f"{self.capture_id}  {self.channel}  {self.points} points ({self.mode})"
+        what = ", ".join([f"{self.points} points ({self.mode})", *self._unusual])
+        return f"{self.capture_id}  {self.channel}  {what}"
+
+
+def _unit(settings: dict) -> str | None:
+    """A channel's unit, or None for volts."""
+    return None if settings.get("unit") in (None, "V") else settings["unit"]
+
+
+def _unusual(settings: dict) -> tuple[str, ...]:
+    """What a reader of a channel's numbers has to know first."""
+    said = []
+    if unit := _unit(settings):
+        said.append("in an unknown unit" if unit == "unknown" else f"in {unit}")
+    if settings.get("inverted"):
+        said.append("inverted")
+    return tuple(said)
+
+
+def _described(result: CaptureWindowResult, settings: dict) -> CaptureWindowResult:
+    """Name a unit other than volts, an inverted channel, and points that aren't the
+    scope's own samples but its screen's."""
+    result._unusual = _unusual(settings)
+    if unit := _unit(settings):
+        result.unit = unit
+        if result.volts is not None:
+            result.values = result.volts
+        result.volts = MISSING
+    if settings.get("inverted"):
+        result.notes.append(
+            f"The scope inverted {result.channel}, so its values have the opposite sign"
+            " of the signal."
+        )
+    if settings.get("points") == "screen":
+        if result.mode == "raw":
+            result.mode = "screen"
+        result.notes.append(
+            "These are the points that the scope's screen showed, not its own samples."
+            " What happened between two of them may not show."
+        )
+    return result
 
 
 def _load_waveform(store: CaptureStore, record: CaptureRecord, name: str) -> Waveform:
@@ -258,6 +308,8 @@ def _info(
                 **asdict(channel),
                 summary=channel_summary(wf),
                 preview=_channel_preview(wf) if preview else None,
+                unit=_unit(channel.settings),
+                inverted=bool(channel.settings.get("inverted")),
             )
     return CaptureInfoResult(
         **(asdict(record) | {"channels": channels, "digital": digital})
@@ -362,10 +414,8 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
                     message = f"{args.channel} was not saved. {message}"
                 raise CaptureRefused(message)
         wf = _load_waveform(store, record, args.channel)
-    preamble = {
-        key.upper(): value
-        for key, value in record.channels[args.channel].preamble.items()
-    }
+    channel = record.channels[args.channel]
+    preamble = {key.upper(): value for key, value in channel.preamble.items()}
     t0 = Fraction(preamble["XZERO"])
     dt = Fraction(preamble["XINCR"])
     # Include exact times that can round to either returned float endpoint.
@@ -392,7 +442,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
     if points <= args.max_points:
         volts = wf.volts()[start:stop]
         valid = wf.valid[start:stop]
-        return CaptureWindowResult(
+        result = CaptureWindowResult(
             capture_id=record.id,
             channel=args.channel,
             points=points,
@@ -403,6 +453,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
                 for value, good in zip(volts, valid)
             ],
         )
+        return _described(result, channel.settings)
     window = replace(
         wf,
         codes=wf.codes[start:stop],
@@ -410,7 +461,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
         t0=float(t0 + start * dt),
     )
     extrema = preview(window, buckets=max(1, args.max_points // 2))
-    return CaptureWindowResult(
+    result = CaptureWindowResult(
         capture_id=record.id,
         channel=args.channel,
         points=points,
@@ -428,6 +479,7 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
             ],
         ),
     )
+    return _described(result, channel.settings)
 
 
 def _store(call: CallContext) -> CaptureStore:
