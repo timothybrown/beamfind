@@ -1,4 +1,5 @@
-"""Scope tools on the simulated Tek, through the server and its worker."""
+"""Scope tools on the simulated Tek, through the server and its worker, on the Tek's
+driver or a made-up ``family`` (``scope.made_up``)."""
 
 from contextlib import asynccontextmanager
 
@@ -7,25 +8,31 @@ import test_server as srv
 from conftest import FakeClock
 from scope.conformance import SERIAL, DeviceTap
 
+from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.config import BenchConfig
+from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.sim.tek_mso2000 import SimMSO2000
 
 
 @pytest.fixture(name="bench")
-def scope_bench(tmp_path, unit_config):
-    unit = unit_config(
-        name="scope",
-        driver=TekMSO2000Family.model,
-        usb_serial=SERIAL,
-        instrument_serial=SERIAL,
-        limits={},
-        wiring={},
-    )
-
+def scope_bench(tmp_path, unit_config, monkeypatch):
     @asynccontextmanager
-    async def start(*, rewrite=None, **options):
+    async def start(*, family=TekMSO2000Family, line=False, rewrite=None, **options):
+        """``line`` is whether the entry says ``unconfirmed = true``."""
+        unit = unit_config(
+            name="scope",
+            driver=family.model,
+            usb_serial=SERIAL,
+            instrument_serial=SERIAL,
+            limits={},
+            wiring={},
+            unconfirmed=line,
+        )
+        if family is not TekMSO2000Family:
+            drivers = load_drivers(None) | {family.model: family}
+            monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
         clock = FakeClock()
         sim = SimMSO2000(serial=SERIAL, clock=clock.monotonic, **options)
         tap = DeviceTap(sim)

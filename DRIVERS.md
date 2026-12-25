@@ -155,7 +155,7 @@ It can serve many instruments and models.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/driver-tree-dark.svg">
-  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators and loads. Supplies split by how they switch their outputs, and meters by whether they measure current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
+  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators and loads. Supplies split by how they switch their outputs, oscilloscopes by how they show that a record is new, and meters by whether they measure current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
 </picture>
 
 A family goes as far right as it can: whatever a class above it does already, it doesn't do again. The
@@ -167,16 +167,14 @@ The picture comes from the code. After you add a family or a class, draw it agai
 ### Reuse the equipment class
 
 Put shared tools and rules in a `Driver` subclass decorated with `@equipment_class`. Leave `model`
-unset there. For a scope, subclass the existing `ScopeDriver` in `src/beamfind/scope/driver.py`.
-It owns the tools and their sequencing. The family supplies the operations they call, such as
-`channel_get`, `channel_set`, `arm_single` and `waveform_read`.
+unset there. For a scope, subclass one of the [scope types](#scope-families). It owns the tools and
+their sequencing. The family supplies the operations they call, such as `channel_get`, `channel_set`,
+`arm_single` and `waveform_read`.
 
-Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges,
-average counts and bandwidth limits. Implement every required hook. They include an acquisition
-counter, which the capture code in `src/beamfind/scope/capture.py` reads on every poll, the setup
-hooks and `screen_image`, so a family without one of those has to extend the class first, with tests.
-Leave the digital hooks raising `Unsupported` for a family with no digital lines.
-`ScopeDriver.check_class` checks the class.
+Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges, average
+counts, bandwidth limits and the divisions that a record covers. Implement every required hook. Leave the
+digital hooks raising `Unsupported` for a family with no digital lines. `check_class` checks the class, and
+each type's its own.
 
 An older driver may still give `ScopeCapabilities` the fields
 `clear_safe_when_busy`, `error_model`, `single_style`, `done_check`, `acq_counter`,
@@ -197,7 +195,7 @@ For other names the bench file can use, declare a tuple of unique driver names i
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
-- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
+- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(CountingScope)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
@@ -224,6 +222,35 @@ a meter called `my_meter`, use:
 The service needs access to an instrument on `usbtmc` that Beamfind didn't know before. Restart Beamfind so
 that it loads the driver, then run `beamfind doctor`. The udev rule it gives covers the USB IDs of every
 loaded driver, private ones too.
+
+### Scope families
+
+Every scope is a `ScopeDriver` (`src/beamfind/scope/driver.py`): the status and screenshot tools, the frame of a
+change of settings, the lease's rules, and how a recording's channels are kept. Pick what to subclass:
+
+- **`CountingScope`** (`src/beamfind/scope/counting.py`) if the scope has an acquisition counter that a new
+  recording restarts. Its capture code (`src/beamfind/scope/capture.py`) reads the counter on every poll,
+  since that's its proof that a recording is new. It has the capture, arm, fetch and setup tools, so the
+  family needs their hooks too. Its configure tool (`src/beamfind/scope/configure.py`) offers what the
+  Tektronix takes, its record lengths and holdoff included.
+- **`UncountedScope`** (`src/beamfind/scope/uncounted.py`) if it has none. Its capture only reads the screen, and
+  says that the age and the trigger of what's there aren't known. Its channels can be in amps or watts, and
+  inverted. Settings are read back in place of being checked first, so the family only gives the ratios that
+  a probe can have. `waveform_read` raises `Turned` if the numbers that scale the points changed while they
+  were read. **Never make up a count:** one that isn't the
+  scope's own satisfies every check, and an old recording passes as a new one.
+- **`ScopeDriver`** itself if neither fits. The family then has no capture, and declares a configure tool with
+  arguments of its own, which runs through `_configure`.
+
+**A type with recordings needs `sample_meaning`:** the codes at which a sample is clipped, the values' unit,
+and whether the scope inverted the channel. Nothing there has a default, since a wrong guess gives wrong
+data without an error. `capture_info` and `capture_window` read a recording's scaling under the names `XZERO`,
+`XINCR`, `YMULT`, `YOFF` and `YZERO` in its preamble, and its samples as signed. For a scope that sends
+unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes. A channel that
+wouldn't read back with the numbers it has in the capture isn't kept.
+
+A driver written before there were two types subclasses `CountingScope` now, and needs `record_divisions` in
+its `ScopeCapabilities` and `sample_meaning`.
 
 ### Meter families
 
@@ -534,7 +561,7 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - Set `from_manual=True` for a model whose commands you could only take from its manual. See
   [below](#a-model-from-its-manual).
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
-  analog channel count, bandwidth and record lengths.
+  analog channel count, bandwidth and record lengths, and a `profile` if the model needs one.
 - Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
   leaves it out of the supported models.
 - Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.
@@ -587,6 +614,10 @@ confirmed models beside it. For the driver they mean this:
 - **An output that never reads on or off leaves no way back after a lost reply.** Every stop then reports
   each output as unknown, a pending timer tries for good, and only `beamfind restart --force` helps. So a
   bench sheet reads each output on and off first.
+- **One without outputs, such as a scope, is absent after a lost reply,** and its next call opens it again,
+  with `*IDN?` first. A type's own work in the background, such as the watch on a scope's arm, must send
+  nothing either: see `by_itself` in `src/beamfind/scope/watch.py`. If only a power cycle ends a hang, say so in
+  `absent_next_step`: the usual text only asks whether the instrument is on and connected.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 
@@ -673,7 +704,9 @@ default deadline, and that the first speed, at 8N1, is the factory setting.
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
-`ScopeDriver.check_class` refuses an override. A load family likewise inherits every connection, write,
+`check_class` refuses an override. It can't refuse one in a private class marked `@equipment_class`, so
+such a class has to call the inherited method: without `ScopeDriver.begin_write` and `before_write`, a
+scope that the user took back would still be written to. A load family likewise inherits every connection, write,
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
@@ -965,9 +998,9 @@ hardware or use real bench state.
   setups and waveform transfers. The module docstring lists assumptions from the first
   family. Adapt those that do not hold for the next one.
 
-  The `bench` fixture in `tests/scope/bench.py` builds only the Tek family and its simulator.
-  The scope class suite in `tests/scope/` runs on Tek alone until the new family's plan makes
-  `bench` take a family.
+  The `bench` fixture in `tests/scope/bench.py` takes a `family`, on the simulated Tek.
+  `tests/scope/made_up.py` has some that nobody owns: use it to test what a type or the base asks of
+  one. The rest of the scope class suite in `tests/scope/` runs on Tek alone.
 - Add family tests for identity mismatches, unavailable channels, malformed replies and lost
   connections. For outputs, test a stop during a lease, drain and quarantine. Verify the commands
   sent and the reported states.

@@ -1,4 +1,8 @@
-"""Scope configuration requests, checks and read-backs (Design 5.2)."""
+"""``CountingScope``'s configuration requests, checks and read-backs (Design 5.2).
+
+The arguments have what the Tektronix takes built in, such as its record lengths. Another
+type has a configure tool with arguments of its own, in the same frame
+(``ScopeDriver._configure``) and with the same result, ``ConfigureOut``."""
 
 import dataclasses
 import math
@@ -30,6 +34,7 @@ from beamfind.scope.types import (
 )
 
 if TYPE_CHECKING:
+    from beamfind.scope.counting import CountingScope
     from beamfind.scope.driver import ScopeDriver, ScopeModelRow
     from beamfind.workers import SequenceContext
 
@@ -424,7 +429,7 @@ def _level_pod(args: ConfigureIn, source: str, unit: str) -> Pod | None:
 
 
 def check_request(
-    driver: ScopeDriver, args: ConfigureIn, row: ScopeModelRow | None
+    driver: CountingScope, args: ConfigureIn, row: ScopeModelRow | None
 ) -> None:
     """All checks that need no live readings, including later sections."""
     caps = driver.capabilities
@@ -475,7 +480,7 @@ def check_request(
 
 
 def _check_live(
-    driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
+    driver: CountingScope, ctx: SequenceContext, args: ConfigureIn
 ) -> str | None:
     """Check every dependency before writing even the first channel."""
     for ch, change in args.channels.items():
@@ -491,7 +496,7 @@ def _check_live(
 
 
 def apply_changes(
-    driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
+    driver: CountingScope, ctx: SequenceContext, args: ConfigureIn
 ) -> ConfigureOut:
     source = _check_live(driver, ctx, args)
     level_pod = _level_pod(args, source, driver.unit.name) if source else None

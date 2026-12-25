@@ -32,16 +32,21 @@
 <text x="252" y="86.0" font-size="16" fill="#15231C" font-weight="600">Power supply</text>
 <text x="252" y="105.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">SupplyDriver</text>
 <text x="252" y="124.0" font-size="13" fill="#4A5B50">limits, turn-on, turn-off</text>
-<path d="M450 224.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M450 224.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
+<path d="M694 224.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <rect x="734" y="188" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="748" y="212" font-size="16" fill="#15231C" font-weight="600">Tek MSO/DPO2000</text>
 <text x="748" y="231" font-size="13" fill="#4A5B50">18 models</text>
 <circle cx="753" cy="245.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
 <text x="765" y="250" font-size="13" fill="#087E24">MSO2024B tried on a real bench</text>
+<rect x="490" y="188.0" width="204" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
+<text x="504" y="212.0" font-size="16" fill="#15231C" font-weight="600">Counts its records</text>
+<text x="504" y="231.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CountingScope</text>
+<text x="504" y="250.0" font-size="13" fill="#4A5B50">settings, captures, setups</text>
 <rect x="238" y="188.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="252" y="212.0" font-size="16" fill="#15231C" font-weight="600">Oscilloscope</text>
 <text x="252" y="231.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">ScopeDriver</text>
-<text x="252" y="250.0" font-size="13" fill="#4A5B50">captures, screenshots</text>
+<text x="252" y="250.0" font-size="13" fill="#4A5B50">status, screenshots</text>
 <path d="M450 350.0H462Q470 350.0 470 342.0V316.0Q470 308.0 478 308.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <path d="M450 350.0H462Q470 350.0 470 358.0V384.0Q470 392.0 478 392.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <path d="M694 308.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>

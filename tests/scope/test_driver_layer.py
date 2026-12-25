@@ -30,6 +30,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.scope import driver as scope_driver
+from beamfind.scope.counting import CountingScope
 from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeDriver,
@@ -43,6 +44,7 @@ from beamfind.scope.types import (
     ChannelSettings,
     LearnCheck,
     RawWaveform,
+    SampleMeaning,
     ScreenImage,
     Timebase,
     TimebaseChange,
@@ -76,6 +78,7 @@ CAPABILITIES = ScopeCapabilities(
     offset_ranges=((0.2, 1.0), (math.inf, 25.0)),
     average_counts=(2, 4, 8, 16),
     bw_limits=("20mhz", "full"),
+    record_divisions=10,
 )
 PNG = b"\x89PNG\r\n\x1a\n" + b"rest"
 
@@ -93,7 +96,7 @@ def scope_unit(**overrides) -> UnitConfig:
     return make_unit_config(**fields)
 
 
-class MiniScope(ScopeDriver):
+class MiniScope(CountingScope):
     """A family for these tests: every required hook, plain values, no I/O."""
 
     model = "mini_scope"
@@ -163,6 +166,9 @@ class MiniScope(ScopeDriver):
         return RawWaveform(ch, {}, b"", width, None)
 
     def to_waveform(self, raw: RawWaveform) -> Waveform:
+        raise NotImplementedError
+
+    def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
         raise NotImplementedError
 
     def outputs_inventory(self) -> list[str]:
@@ -348,7 +354,7 @@ def test_every_layers_check_class_is_a_sync_classmethod(body, as_classmethod):
 
 
 def test_capabilities_must_be_given_and_be_scope_capabilities():
-    missing = type("NoCaps", (ScopeDriver,), dict(vars(MiniScope)))
+    missing = type("NoCaps", (CountingScope,), dict(vars(MiniScope)))
     del missing.capabilities
     with pytest.raises(TypeError, match="capabilities"):
         check_driver(missing)
@@ -384,7 +390,7 @@ def test_required_hooks_are_abstract():
         "screen_image",
     ):
         namespace = {k: v for k, v in vars(MiniScope).items() if k != hook}
-        missing = type("Missing", (ScopeDriver,), namespace)
+        missing = type("Missing", (CountingScope,), namespace)
         with pytest.raises(TypeError, match=hook):
             check_driver(missing)
         with pytest.raises(TypeError):
