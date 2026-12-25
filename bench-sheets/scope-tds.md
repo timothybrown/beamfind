@@ -47,7 +47,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
        run=true)
    ```
 
-   The offset and the position are there on purpose: nobody has seen yet what a recording says of a trace that was moved. **Expect:** each `accepted` is what was asked, or close to it. If a capture later says that InstaVu is on, do what it says.
+   The offset and the position are there on purpose: the volts have to be right for a trace that was moved, too. **Expect:** each `accepted` is what was asked, or close to it. If a capture later says that InstaVu is on, do what it says.
 6. `scope_screenshot()`. **Expect:** a square wave, with these settings.
 7. `scope_configure(timebase={"record_length": 500000})`. **Expect:** `accepted` may be less, and `scope_status()` says the same. Then `5000` again.
 

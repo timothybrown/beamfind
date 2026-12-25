@@ -97,8 +97,9 @@ as is the lack of an event for it. Not yet settled on the bench.
 
 A record: CURVe? gives the last one, new or not, also while a Single waits. The time of point n
 is XZERO + XINCR times (n - PT_OFF), and its volts are YZERO + YMULT times (code - YOFF). 25
-codes are a division, or 6,400 with two bytes. Sample leaves the low byte 0. Settled on the bench
-(2026-12-25), but for YOFF and YZERO, which were always read as 0.
+codes are a division, or 6,400 with two bytes. YOFF is that for each division of the position, and
+can have a half. YZERO is the offset. Sample leaves the low byte 0. Settled on the bench
+(2026-12-25), at six pairs of position and offset.
 
 Part of a record, from DATa:STARt on: NR_PT counts only its points, and PT_OFF counts from the
 first of them (pp. 2-346, 2-350). Not yet settled on the bench.
