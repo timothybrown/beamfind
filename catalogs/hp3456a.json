@@ -1,0 +1,695 @@
+{
+  "model": "hp3456a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "notes": "<unit>_measure sends these program codes together, in one message for each reading. None goes out by itself as a direct command. <unit>_read takes a reading and sends the meter nothing, and <unit>_status checks its network adapter.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "10.14",
+      "group": "IEEE 488.2",
+      "description": "Reads the maker, model, serial and firmware of the network adapter. The meter has no such command.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it goes to the adapter, not to the meter: use <unit>_status",
+        "verified_by_profile": {
+          "hp3456a": {
+            "*IDN?": "2026-12-24 a VXI-11 adapter, asked at inst0"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.sw1",
+      "header": "SW1",
+      "page": "3-27",
+      "group": "Program codes",
+      "description": "Asks which input terminals the FRONT/REAR switch has chosen. The next message from the meter is 1 for front or 0 for rear.",
+      "pattern": "SW1",
+      "set": {
+        "wire": "SW1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "SW1": "HP 3456A OSM p. 3-27"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.t4",
+      "header": "T4",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Hold: starts no more measurements.",
+      "pattern": "T4",
+      "set": {
+        "wire": "T4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "T4": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.t3",
+      "header": "T3",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Single trigger: starts one measurement.",
+      "pattern": "T3",
+      "set": {
+        "wire": "T3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "T3": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.t1",
+      "header": "T1",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Internal trigger: measures again and again by itself.",
+      "pattern": "T1",
+      "set": {
+        "wire": "T1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "T1": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.f1",
+      "header": "F1",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "DC volts, with the shifted functions off.",
+      "pattern": "F1",
+      "set": {
+        "wire": "F1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "F1": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.f2",
+      "header": "F2",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "AC volts, with the shifted functions off.",
+      "pattern": "F2",
+      "set": {
+        "wire": "F2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "F2": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.f3",
+      "header": "F3",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "AC+DC volts, with the shifted functions off.",
+      "pattern": "F3",
+      "set": {
+        "wire": "F3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "F3": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.f4",
+      "header": "F4",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Resistance with 2 wires, with the shifted functions off.",
+      "pattern": "F4",
+      "set": {
+        "wire": "F4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "F4": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.f5",
+      "header": "F5",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Resistance with 4 wires, with the shifted functions off.",
+      "pattern": "F5",
+      "set": {
+        "wire": "F5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "F5": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.s0",
+      "header": "S0",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Shifted functions (ratio and offset-compensated ohms) off.",
+      "pattern": "S0",
+      "set": {
+        "wire": "S0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "S0": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r1",
+      "header": "R1",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Autorange.",
+      "pattern": "R1",
+      "set": {
+        "wire": "R1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R1": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r2",
+      "header": "R2",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "100 mV or 100 ohm range.",
+      "pattern": "R2",
+      "set": {
+        "wire": "R2",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R2": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r3",
+      "header": "R3",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "1 V or 1 kohm range.",
+      "pattern": "R3",
+      "set": {
+        "wire": "R3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R3": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r4",
+      "header": "R4",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "10 V or 10 kohm range.",
+      "pattern": "R4",
+      "set": {
+        "wire": "R4",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R4": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r5",
+      "header": "R5",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "100 V or 100 kohm range.",
+      "pattern": "R5",
+      "set": {
+        "wire": "R5",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R5": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r6",
+      "header": "R6",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "1000 V or 1 Mohm range.",
+      "pattern": "R6",
+      "set": {
+        "wire": "R6",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R6": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r7",
+      "header": "R7",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "10 Mohm range.",
+      "pattern": "R7",
+      "set": {
+        "wire": "R7",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R7": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r8",
+      "header": "R8",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "100 Mohm range.",
+      "pattern": "R8",
+      "set": {
+        "wire": "R8",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R8": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.r9",
+      "header": "R9",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "1 Gohm range.",
+      "pattern": "R9",
+      "set": {
+        "wire": "R9",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "R9": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.z1",
+      "header": "Z1",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Autozero on.",
+      "pattern": "Z1",
+      "set": {
+        "wire": "Z1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "Z1": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.fl0",
+      "header": "FL0",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Analog filter off.",
+      "pattern": "FL0",
+      "set": {
+        "wire": "FL0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "FL0": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.fl1",
+      "header": "FL1",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Analog filter on, for AC below 400 Hz (p. 3-9).",
+      "pattern": "FL1",
+      "set": {
+        "wire": "FL1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "FL1": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.m0",
+      "header": "M0",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Math off.",
+      "pattern": "M0",
+      "set": {
+        "wire": "M0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "M0": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.rs0",
+      "header": "RS0",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Reading storage off.",
+      "pattern": "RS0",
+      "set": {
+        "wire": "RS0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "RS0": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.so0",
+      "header": "SO0",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "System output mode off.",
+      "pattern": "SO0",
+      "set": {
+        "wire": "SO0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "SO0": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.p0",
+      "header": "P0",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Readings as text, not packed.",
+      "pattern": "P0",
+      "set": {
+        "wire": "P0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "P0": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.o1",
+      "header": "O1",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "The end signal (EOI) goes with the last byte of a message.",
+      "pattern": "O1",
+      "set": {
+        "wire": "O1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "O1": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w1stn",
+      "header": "W1STN",
+      "page": "3-23",
+      "group": "Program codes",
+      "description": "One reading for each trigger.",
+      "pattern": "W1STN",
+      "set": {
+        "wire": "W1STN",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W1STN": "HP 3456A OSM p. 3-23"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w-1std",
+      "header": "W-1STD",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "The settling delay that the meter chooses by itself.",
+      "pattern": "W-1STD",
+      "set": {
+        "wire": "W-1STD",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W-1STD": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w0.01sti",
+      "header": "W0.01STI",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Integrates over 0.01 power line cycles.",
+      "pattern": "W0.01STI",
+      "set": {
+        "wire": "W0.01STI",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W0.01STI": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w0.1sti",
+      "header": "W0.1STI",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Integrates over 0.1 power line cycles.",
+      "pattern": "W0.1STI",
+      "set": {
+        "wire": "W0.1STI",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W0.1STI": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w1sti",
+      "header": "W1STI",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Integrates over 1 power line cycles.",
+      "pattern": "W1STI",
+      "set": {
+        "wire": "W1STI",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W1STI": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w10sti",
+      "header": "W10STI",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Integrates over 10 power line cycles.",
+      "pattern": "W10STI",
+      "set": {
+        "wire": "W10STI",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W10STI": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w100sti",
+      "header": "W100STI",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Integrates over 100 power line cycles.",
+      "pattern": "W100STI",
+      "set": {
+        "wire": "W100STI",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W100STI": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w4stg",
+      "header": "W4STG",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Shows 4 digits.",
+      "pattern": "W4STG",
+      "set": {
+        "wire": "W4STG",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W4STG": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w5stg",
+      "header": "W5STG",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Shows 5 digits.",
+      "pattern": "W5STG",
+      "set": {
+        "wire": "W5STG",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W5STG": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.w6stg",
+      "header": "W6STG",
+      "page": "3-11",
+      "group": "Program codes",
+      "description": "Shows 6 digits.",
+      "pattern": "W6STG",
+      "set": {
+        "wire": "W6STG",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "W6STG": "HP 3456A OSM pp. 3-11 and 3-24"
+          }
+        }
+      }
+    }
+  ]
+}

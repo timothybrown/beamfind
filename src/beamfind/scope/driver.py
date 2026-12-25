@@ -124,7 +124,7 @@ from beamfind.scope.types import (
     TriggerState,
 )
 from beamfind.scope.watch import ArmView
-from beamfind.scope.waveform import Waveform
+from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.stores import StoreRefused
 from beamfind.transports.base import ContractViolation
 from beamfind.transports.usbtmc import StbMode
@@ -1091,7 +1091,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> Waveform:
         """Stage a transferred channel with its ``settings``, to which this adds what
         the family says of its samples, and return its waveform with them. A unit
-        other than volts and a reading of the inversion are kept with the settings."""
+        other than volts and a reading of the inversion are kept with the settings. A
+        channel that ``capture_info`` would read back with other numbers isn't kept."""
         meaning = self.sample_meaning(raw)
         settings["rails"] = list(meaning.clipped)
         settings["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
@@ -1099,6 +1100,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             settings["unit"] = meaning.unit
         if meaning.inverted is not None:
             settings["inverted"] = meaning.inverted
+        if not _reads_back(raw, wf, settings):
+            raise ToolError(
+                f"{raw.channel} wouldn't read back with the numbers it has now, so it"
+                " isn't kept. That's a mistake in Beamfind's driver for this scope",
+                unit=self.unit.name,
+            )
         stage.add_channel(
             raw.channel,
             raw.codes,
@@ -1157,6 +1164,32 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             writes=True,
             arm_permit="screenshot",
         )
+
+
+def _reads_back(raw: RawWaveform, wf: Waveform, settings: dict) -> bool:
+    """Whether what is kept of a channel gives the numbers of ``wf``, read as
+    ``capture_info`` does. A scope that sends unsigned bytes needs 128 taken off its
+    samples, their offset and both clipping codes, and one left out shows nowhere else."""
+    import numpy as np
+
+    from beamfind.instruments.tek_mso2000 import calibration
+
+    codes = np.frombuffer(raw.codes, dtype=f">i{raw.width}")
+    low, high = settings["rails"]
+    lowest, highest = signed_rails(raw.width)
+    if not (lowest <= low < high <= highest and np.array_equal(codes, wf.codes)):
+        return False
+    try:
+        numbers = calibration(raw.preamble)
+    except ValueError:
+        return False
+    names = ("XZERO", "XINCR", "YMULT", "YOFF", "YZERO")
+    scaling = [wf.t0, wf.dt, wf.y_mult, wf.y_off, wf.y_zero]
+    inside = (codes > low) & (codes < high)
+    kept = validity(codes, rails=(low, high), sentinel_codes=settings["sentinel_codes"])
+    return [numbers[name] for name in names] == scaling and np.array_equal(
+        kept, wf.valid & inside
+    )
 
 
 # What a type that takes recordings needs of a family beside the abstract hooks.

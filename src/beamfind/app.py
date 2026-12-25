@@ -200,6 +200,7 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
+from beamfind.sim.vxi11 import SimGateway
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb, UsbAccess
@@ -209,6 +210,7 @@ from beamfind.transports.usbtmc import (
     UsbtmcTransport,
     _without_class_requests,
 )
+from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
@@ -274,7 +276,7 @@ class App:
         config: BenchConfig,
         *,
         simulate: bool = False,
-        sims: dict[str, SimDevice | SimLineDevice] | None = None,
+        sims: dict[str, SimDevice | SimLineDevice | SimGateway] | None = None,
         sim_state_dir: Path | None = None,
         sim_kill_after: str | None = None,
         sim_stall_after: str | None = None,
@@ -389,7 +391,7 @@ class App:
         # Each unit's catalog: the instance its worker uses, which direct commands
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
-        self.sims: dict[str, SimDevice | SimLineDevice] = {}
+        self.sims: dict[str, SimDevice | SimLineDevice | SimGateway] = {}
         # Each session's newest stimulus stamp on each unit (``_stamp``),
         # unit -> (stimulus_wall, recorded, label), where ``recorded`` counts the
         # stamps kept, so that of two at one time the later one wins; and the label
@@ -452,7 +454,7 @@ class App:
         unit: UnitConfig,
         kill_after: str | None,
         stall_after: str | None,
-    ) -> SimDevice | SimLineDevice:
+    ) -> SimDevice | SimLineDevice | SimGateway:
         """The unit's simulated device, built once (it reads a state file that
         exists, but writes nothing until it is used), on the App's clock if its
         builder takes one."""
@@ -2014,7 +2016,7 @@ def _check_manual(cls: type[Driver], catalog: Catalog) -> None:
 
 
 def _sim_opener(
-    sim: SimDevice | SimLineDevice,
+    sim: SimDevice | SimLineDevice | SimGateway,
     cls: type[Driver],
     unit: UnitConfig,
     clock: Callable[[], float],
@@ -2026,8 +2028,15 @@ def _sim_opener(
 
     A family can choose its own ``sim_transport`` for either kind of port. Serial
     drivers get the bench file's line settings and the family's stream test
-    where it has one. The simulated USB link supplies ``usb_path`` if present.
+    where it has one. The simulated USB link supplies ``usb_path`` if present. One behind
+    a network adapter has a pretend adapter in memory, never a socket.
     """
+    if isinstance(sim, SimGateway):
+        assert unit.address is not None and unit.link is not None
+        where = (unit.address, unit.link)
+        return partial(
+            Vxi11Transport, *where, adapter=ADAPTER, connect=sim.connect, clock=clock
+        )
     if cls.transport_kind == "serial":
         settings = cls.line_settings_for(unit)
         serial_transport = getattr(cls, "sim_transport", SerialTransport)

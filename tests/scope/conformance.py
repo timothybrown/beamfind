@@ -109,6 +109,12 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   sentinel's size).
 - ``outputs_inventory``: the scope's own outputs, described, with no I/O.
 
+An ``UncountedScope`` has no counter, no Single, no saved setups and no averages, and
+reads only the screen, one byte a point. A check that needs one of the first three is
+skipped there, naming what's missing (``_needs_a_counter``). In the others the type has a
+branch of its own, which asks for what it does in their place: a refusal of averages, the
+scope's own status word, and 1200 points where there's no whole record.
+
 These three run only on a family with digital lines (``digital_channels``):
 
 - ``digital_capture_returns_the_lines``: with two lines driven differently, one in
@@ -212,8 +218,8 @@ from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
 from beamfind.scope.capture import CaptureIn, CaptureOut, capture_new
 from beamfind.scope.captures import CaptureStore
-from beamfind.scope.counting import CountingScope, SetupRestoreArgs
-from beamfind.scope.driver import ScopeModelRow
+from beamfind.scope.counting import SetupRestoreArgs
+from beamfind.scope.driver import ScopeDriver, ScopeModelRow
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -226,6 +232,7 @@ from beamfind.scope.types import (
     TriggerChange,
     TriggerSettings,
 )
+from beamfind.scope.uncounted import ChannelDetails, ScopeDetails, UncountedScope
 from beamfind.scope.waveform import Waveform
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.transports.usbtmc import UsbtmcTransport
@@ -394,7 +401,7 @@ class ScopeRig:
 
     def __init__(
         self,
-        family: type[CountingScope],
+        family: type[ScopeDriver],
         make_sim: MakeSim,
         journal_dir: Path,
         *,
@@ -588,8 +595,9 @@ class ScopeRig:
             assert not thread.is_alive()
 
 
-def scope_unit(family: type[CountingScope], **overrides: Any) -> UnitConfig:
-    """A scope unit on ``family``: no limits or wiring (a scope has no outputs)."""
+def scope_unit(family: type[ScopeDriver], **overrides: Any) -> UnitConfig:
+    """A scope unit on ``family``: no limits or wiring (a scope has no outputs). The
+    user has accepted a model from its manual."""
     fields = {
         "name": "scope",
         "driver": family.model,
@@ -597,6 +605,7 @@ def scope_unit(family: type[CountingScope], **overrides: Any) -> UnitConfig:
         "instrument_serial": SERIAL,
         "limits": {},
         "wiring": {},
+        "unconfirmed": any(row.from_manual for row in family.models),
     } | overrides
     return make_unit_config(**fields)
 
@@ -606,7 +615,7 @@ _rigs = itertools.count()
 
 @asynccontextmanager
 async def scope_rig(
-    family: type[CountingScope],
+    family: type[ScopeDriver],
     make_sim: MakeSim,
     tmp_path: Path,
     *,
@@ -651,6 +660,19 @@ def garbled(rig: ScopeRig, only: Collection[str] | None = None) -> Iterator[None
 
 def channels(rig: ScopeRig) -> list[str]:
     return [f"CH{n}" for n in range(1, rig.row.analog_channels + 1)]
+
+
+def _uncounted(family: type[ScopeDriver]) -> bool:
+    return issubclass(family, UncountedScope)
+
+
+def _needs_a_counter(family: type[ScopeDriver], what: str) -> None:
+    if _uncounted(family):
+        pytest.skip(f"{family.family_label} is an UncountedScope, with no {what}")
+
+
+def _widths(family: type[ScopeDriver]) -> tuple[int, ...]:
+    return (1,) if _uncounted(family) else (1, 2)
 
 
 # --- The checks ----------------------------------------------------------------------
@@ -700,14 +722,16 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> 
         before = await rig.call("channel_get", ch)
         assert isinstance(before, ChannelSettings)
         # An awkward value, which the scope may round: the read-back is what counts.
+        # An UncountedScope takes only its steps, and its tool refuses any other.
+        scale = 0.2 if _uncounted(family) else 0.1234
         result, writes = await rig.writes(
-            "channel_set", ch, ChannelChange(volts_per_div=0.1234)
+            "channel_set", ch, ChannelChange(volts_per_div=scale)
         )
         _one_write_a_field(writes, 1)
         after = await rig.call("channel_get", ch)
         assert result == after
         assert after.volts_per_div is not None
-        assert math.isclose(after.volts_per_div, 0.1234, rel_tol=0.02)
+        assert math.isclose(after.volts_per_div, scale, rel_tol=0.02)
         unchanged = dataclasses.replace(after, volts_per_div=before.volts_per_div)
         assert unchanged == before, "only the field given is written"
 
@@ -768,6 +792,14 @@ async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> 
                     )
 
         averages = family.capabilities.average_counts[0]
+        if _uncounted(family):  # nothing tells how many of an average are done
+            with pytest.raises(ToolError, match="averages"):
+                await rig.call(
+                    "acquisition_set",
+                    AcquisitionChange(mode="average", averages=averages),
+                )
+            assert not [message for message in rig.sent if "?" not in message]
+            return
         result_acq, writes = await rig.writes(
             "acquisition_set", AcquisitionChange(mode="average", averages=averages)
         )
@@ -791,11 +823,13 @@ def _one_write_a_field(writes: list[str], fields: int) -> None:
 
 async def check_plain_hooks_answer(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        for hook in ("read_errors", "panel_release", "acquisition_counter"):
+        counter = () if _uncounted(family) else ("acquisition_counter",)
+        for hook in ("read_errors", "panel_release", *counter):
             await rig.counted(hook)  # answers, raising nothing
 
 
 async def check_setups(family, make_sim, tmp_path, **_) -> None:
+    _needs_a_counter(family, "saved setups")
     async with scope_rig(family, make_sim, tmp_path) as rig:
         text = await rig.call("setup_text")
         check = rig.driver.learn_check(text)
@@ -805,6 +839,7 @@ async def check_setups(family, make_sim, tmp_path, **_) -> None:
 async def check_learn_check_refuses_unknown_headers_and_queries(
     family, make_sim, tmp_path, *, learn_add: LearnAdd, **_
 ) -> None:
+    _needs_a_counter(family, "saved setups")
     async with scope_rig(family, make_sim, tmp_path) as rig:
         text = await rig.call("setup_text")
         check = rig.driver.learn_check(text)
@@ -887,6 +922,7 @@ def _find(messages: list[str], run: list[str]) -> int | None:
 
 
 async def check_writing_hooks_save_first(family, make_sim, tmp_path, **_) -> None:
+    _needs_a_counter(family, "saved setups")
     async with scope_rig(family, make_sim, tmp_path) as rig:
         _, reading = await rig.counted("setup_text")
         assert reading, "setup_text sent nothing"
@@ -920,6 +956,7 @@ async def check_screen_image(family, make_sim, tmp_path, **_) -> None:
 async def check_arm_single_then_running_turns_false(
     family, make_sim, tmp_path, **_
 ) -> None:
+    _needs_a_counter(family, "Single")
     async with scope_rig(family, make_sim, tmp_path) as rig:
         clock = rig.clock
 
@@ -963,6 +1000,8 @@ async def check_run_and_stop_take_effect(family, make_sim, tmp_path, **_) -> Non
         assert await rig.call("stop_after") == "runstop"
         await rig.call("stop")
         assert await rig.call("running") is False, "stopped, but reads as running"
+        if _uncounted(family):
+            return  # it has no Single
         await rig.call("arm_single")
         assert await rig.call("stop_after") == "sequence"
         await rig.call("stop")
@@ -971,7 +1010,11 @@ async def check_run_and_stop_take_effect(family, make_sim, tmp_path, **_) -> Non
 
 async def check_poll_hooks_send_one_query(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        for hook in ("running", "trigger_state", "acquisition_counter"):
+        hooks = ("running", "trigger_state", "acquisition_counter")
+        if _uncounted(family):  # its trigger state is never known, and asks nothing
+            assert await _poll(rig, "trigger_state") == ("unknown", [], [])
+            hooks = ("running", "status_word")
+        for hook in hooks:
             value, sent, waits = await _poll(rig, hook)
             assert len(sent) == 1, (hook, sent)
             assert waits == [], f"{hook} waited {waits}"
@@ -998,12 +1041,18 @@ async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -
             # channel_on answers bool, and unknown is never off: it refuses.
             with pytest.raises(ToolError):
                 await rig.call("channel_on", ch)
-            assert await rig.call("probe_ratio_settable", ch) is False
             polls = {
                 "running": None,
                 "trigger_state": "unknown",
                 "acquisition_counter": None,
             }
+            if _uncounted(family):
+                assert await rig.call("channel_details", ch) == ChannelDetails()
+                edge = TriggerSettings(type="edge", source=ch)
+                assert await rig.call("scope_details", edge) == ScopeDetails()
+                polls = {"running": None, "status_word": None}
+            else:
+                assert await rig.call("probe_ratio_settable", ch) is False
             for hook, unread in polls.items():
                 # One query, and back at once: no retry, no wait (the class's
                 # poll_* wrappers treat the unknown as ambiguous I/O).
@@ -1023,7 +1072,10 @@ async def check_probe_ratio_refused_when_not_settable(
         # A scale the channel isn't at, given with the ratio: a write of it would
         # show in the channel's settings too.
         scale = 0.5 if before.volts_per_div != 0.5 else 1.0
-        _, probe_read = await rig.counted("probe_ratio_settable", ch)
+        settable, probe_read = await rig.counted("probe_ratio_settable", ch)
+        if _uncounted(family):
+            assert settable and not probe_read
+            pytest.skip(f"{family.family_label} has no probe that sets its own ratio")
         assert probe_read, "probe_ratio_settable read nothing"
         with garbled(rig, only=probe_read):
             assert await rig.call("probe_ratio_settable", ch) is False, (
@@ -1334,8 +1386,15 @@ async def _check_the_channel_going_off(
 
 
 async def _a_record(rig: ScopeRig, ch: str) -> None:
-    """``ch`` on, then one Single, forced once ready."""
+    """``ch`` on, then one Single, forced once ready. An ``UncountedScope`` runs for a
+    while and is stopped."""
     await rig.call("channel_set", ch, ChannelChange(enabled=True))
+    if _uncounted(rig.family):
+        await rig.call("run")
+        rig.clock.sleep(1)
+        await rig.call("stop")
+        assert await rig.call("running") is False
+        return
 
     def single(ctx) -> bool | None:
         driver = rig.driver
@@ -1360,7 +1419,7 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
         await _a_record(rig, ch)
         read = {}
         raws = []
-        for width in (1, 2):
+        for width in _widths(family):
             raw = await rig.call("waveform_read", ch, width=width)
             assert isinstance(raw, RawWaveform)
             assert (raw.channel, raw.width) == (ch, width)
@@ -1375,6 +1434,9 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
             raws.append(raw)
             _check_byte_order(rig.driver, raw)
         assert rig.health is Health.OK
+        if _uncounted(family):  # the screen's points, whatever the record has
+            assert [len(raw.codes) for raw in raws] == [1200]
+            return
         timebase = await rig.call("timebase_get")
         for raw in raws:
             _check_the_whole_record(raw, timebase)
@@ -1409,7 +1471,7 @@ async def check_waveform_read_is_marked_busy(family, make_sim, tmp_path, **_) ->
         ch = channels(rig)[0]
         _, on_check = await rig.counted("channel_on", ch)
         await _a_record(rig, ch)
-        for width in (1, 2):
+        for width in _widths(family):
             await _check_the_transfer_is_marked(rig, ch, width, on_check)
         assert rig.health is Health.OK
 
@@ -1518,11 +1580,14 @@ async def check_to_waveform_marks_rails_and_sentinels_invalid(
         ch = channels(rig)[0]
         averages = family.capabilities.average_counts[0]
         for mode in ("sample", "average"):
+            if _uncounted(family):
+                mode = {"sample": "sample", "average": "high_resolution"}[mode]
+                averages = None
             await rig.call(
                 "acquisition_set", AcquisitionChange(mode=mode, averages=averages)
             )
             await _a_record(rig, ch)
-            for width in (1, 2):
+            for width in _widths(family):
                 raw = await rig.call("waveform_read", ch, width=width)
                 _check_rails(rig.driver, raw, mode)
                 _check_sentinels(family, rig.driver, raw)
@@ -1571,7 +1636,7 @@ def _format(raw: RawWaveform, wf: Waveform) -> _Format:
     return _Format(width, "little" if order == "LSB" else "big", bits)
 
 
-def _with_codes(driver: CountingScope, raw: RawWaveform, codes: list[int]) -> Waveform:
+def _with_codes(driver: ScopeDriver, raw: RawWaveform, codes: list[int]) -> Waveform:
     """``raw`` with its first codes replaced by ``codes``, written in the transfer's
     own format, decoded by the family; each decoded code is checked against the
     one written."""
@@ -1588,7 +1653,7 @@ def _with_codes(driver: CountingScope, raw: RawWaveform, codes: list[int]) -> Wa
     return wf
 
 
-def _check_byte_order(driver: CountingScope, raw: RawWaveform) -> None:
+def _check_byte_order(driver: ScopeDriver, raw: RawWaveform) -> None:
     """``to_waveform`` decodes a known block exactly, whatever the record held. The
     block is in the transfer's own format, so a code with fewer bits than its
     width keeps its low bits zero."""
@@ -1600,7 +1665,7 @@ def _check_byte_order(driver: CountingScope, raw: RawWaveform) -> None:
     )
 
 
-def _check_rails(driver: CountingScope, raw: RawWaveform, mode: str) -> None:
+def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
     """The family applies the rails and sentinel codes it states: a code at either
     rail (``sample_meaning``'s ``clipped``, which a recording keeps and its readers go
     by) or at a sentinel code (``sentinel_codes``, in the
@@ -1644,7 +1709,7 @@ def _encode(codes: list[int], fmt: _Format) -> bytes:
     return b"".join(code.to_bytes(fmt.width, fmt.order, signed=True) for code in codes)
 
 
-def _check_sentinels(family, driver: CountingScope, raw: RawWaveform) -> None:
+def _check_sentinels(family, driver: ScopeDriver, raw: RawWaveform) -> None:
     """A sentinel in any numeric preamble field never decodes as a plain number."""
     for name, text in raw.preamble.items():
         if not _is_number(text):
@@ -1875,7 +1940,7 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
 
 
 async def run_conformance(
-    family: type[CountingScope],
+    family: type[ScopeDriver],
     make_sim: MakeSim,
     *,
     tmp_path: Path,

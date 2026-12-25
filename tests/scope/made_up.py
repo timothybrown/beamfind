@@ -89,6 +89,34 @@ class Clamp(TekMSO2000Family):
         return SampleMeaning((-20, 30), "A", True)
 
 
+class Unsigned(Clamp):
+    """Its samples run from 0 to 255, 128 above what a recording keeps. It takes that off
+    everywhere, except from what it ``forgets``."""
+
+    model = "unsigned_scope"
+    forgets = None
+
+    def waveform_read(self, ctx, ch, *, width):
+        raw = super().waveform_read(ctx, ch, width=width)
+        if self.forgets == "samples":
+            return replace(raw, codes=bytes(code ^ 128 for code in raw.codes))
+        if self.forgets == "offset":
+            yoff = str(float(raw.preamble["YOFF"]) + 128)
+            return replace(raw, preamble=raw.preamble | {"YOFF": yoff})
+        return raw
+
+    def to_waveform(self, raw):
+        """The right numbers, whatever it forgot in what is kept."""
+        if self.forgets == "samples":
+            raw = replace(raw, codes=bytes(code ^ 128 for code in raw.codes))
+        wf = super().to_waveform(raw)
+        return replace(wf, y_off=wf.y_off - 128) if self.forgets == "offset" else wf
+
+    def sample_meaning(self, raw):
+        clipped = (0, 255) if self.forgets == "clipping" else (-128, 127)
+        return SampleMeaning(clipped, "V", None)
+
+
 class Manual(TekMSO2000Family):
     """It counts its records too, on commands from its manual that nobody has confirmed.
     ``catalog_in`` writes its catalog first."""

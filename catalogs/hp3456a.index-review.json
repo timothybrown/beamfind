@@ -1,0 +1,14 @@
+{
+  "alphabetical": 38,
+  "group_tables": 38,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-24",
+  "notes": {
+    "method": "Written by hand. *IDN? goes to the network adapter, and IEEE 488.2 defines it (section 10.14). The rest are the meter's program codes, checked against images of the pages (Operating and Service Manual 03456-90006, Table 3-9A on p. 3-24, and pp. 3-11, 3-23 and 3-27).",
+    "scope": "Only the codes that Beamfind sends are listed. W, a number, ST and a letter store the number in a register (pp. 3-23 to 3-25)."
+  }
+}

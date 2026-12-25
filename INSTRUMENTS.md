@@ -94,22 +94,9 @@ Beamfind can't trigger on a bus, or on setup-and-hold, pulse width or runts on a
 
 #### What the bench has shown
 
-These come from an MSO2024B with firmware v1.56: test scripts on 2026-12-21, and Beamfind itself on 2026-12-22.
+On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itself (2026-12-22) got these to work: line, label and threshold settings, edge triggers on D0 and D8, pattern and state triggers, digital records of 125,000 and 1,250,000 samples, and restoring a setup with a state trigger. One GPIB conversation, decoded from all sixteen lines, matched what was sent and received.
 
-- **Seen to work:** line, label and threshold settings, edge triggers on D0 and D8, and reading a digital record of 125,000 or 1,250,000 samples. The longest took 7.5 to 9 s to transfer.
-- **Pattern and state triggers fire.** `"true"` triggered 4 ns after the edge that started the pattern, and a state trigger 2 ns after its clock's edge. `"longer_than_s"` with 200 µs triggered 2 ns after the edge that ended the pattern, and didn't trigger with 1 ms, longer than the pattern lasted. `"shorter_than_s"` with 0.7 ms triggered 16 ns after the end of a pattern that lasted 0.51 ms, and didn't trigger with 0.3 ms.
-- **A setup with a state trigger restores exactly,** its clock included. The result warns if the clock line reads back different.
-- **A restore can cut an offset short at first** (2026-12-19 and 2026-12-22). The saved setup sends a channel's offset before its volts per division, so 1.5 V on CH2 at 1 V/div came back as 1 V, the limit at the reset scale. If the scope reads stopped and time allows, `scope_setup_restore` then sends that offset once more. The result says so, and warns if the offset still differs. Tried once on a stopped scope (2026-12-22): the offset came back as 1.5 V, the record on screen stayed, and the acquisition count read 0.
-- **A digital record can be half as long as the analog one.** 500,000 samples came beside a channel's 1,000,000. With all sixteen lines on, the scope's settings gave half the length and rate at 10 ns/div and 1 µs/div. With `record_length` `"1m"` that also happened at 100 µs/div, but not at 1 ms/div.
-- **D0 and D8 were told apart one at a time.** The others follow the programmer manual (p. 2-131). On 2026-12-22 a GPIB conversation decoded from all sixteen lines matched what was sent and received.
-- **One GPIB conversation has been decoded on the bench** (2026-12-22): all sixteen lines, triggered by an edge on ATN, with the bytes worked out from `digital-changes.csv`. They were exactly those sent and received. Its lines were wired in another order than in the [scope guide](guide/scope.md#decoding-gpib-from-a-digital-record), and the guide's exact steps haven't been run.
-- **Every acquisition records all sixteen lines, on or off** (2026-12-22). A Single was taken with every line off, and D0 was turned on at the panel after it. The record on screen held D0's real signal, and those of D7, D8 and D15, which were still off. With the time/div changed from 1 ms to 0.2 ms after another record, a line turned on then still had the record's 80 ns between samples.
-- **An edge can sit a sample away from time 0.** In one record triggered on D0, its rising edge was one sample before the trigger.
-- **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322). Limits round to the nearest nanosecond: 2.5 ns read back as 3, and 123.4 as 123. `holdoff_s` has 4 ns steps: 25 ns read back as 24, and 125 as 124.
-- **A change of acquisition mode sets the count to 0** within about a second. Read sooner, it still shows the old count. Once, after a change from Sample to Average while running, the count stayed 0 and the trigger READY for over 4 s.
-- **An Average cut short keeps real data in its lines.** One was cut at 4 of 16 and the mode then changed to Sample. The lines on screen were real, and Beamfind warned that the count reads 0. While the mode is still Average, a channel of a cut Average can't be read: the scope offers only `COMPOSITE_YT`, and Beamfind refuses it. After a change to Sample it can't be read either: for one cut at 3 of 16, the scope then offered only `SINGULAR_YT`, and Beamfind refused it.
-- **A Single that ends before one acquisition is complete can leave no recording** (2026-12-22), whether the panel's Run/Stop or a cancelled `scope_arm` ended it. The screen is empty and the count reads 0, but the scope still sends samples: lines all high and 0.4 ns apart, faster than it can sample, or a channel off the scale throughout. Beamfind refuses the lines. For a channel it can't be sure, since a real record at 10 µs/div or faster can look the same, so it refuses and says both. If the lines show that there is a recording, it says so, and to read them without that channel. A continuous run cut short keeps the older recording.
-- **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Three later captures started at once after all sixteen were turned on went well, so the cause isn't known. A power cycle loses the record on screen.
+**The scope guide has [the details and the surprises](guide/scope.md#what-the-bench-has-shown),** such as when a Single leaves no recording, how a restore can cut an offset short, and the one time the scope hung.
 
 ## Meters
 
@@ -132,6 +119,28 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - With current on either display on `fluke45`, no tool sends `FIXED`, `REL`, `RELSET`, `MIN`, `MAX`, `MINSET`, `MAXSET`, `DB` or `DBPOWER`. Use the meter's panel or leave current measurement with `meter_current_path` first. The marked tool can clear REL, MIN MAX or dB. `SET` appears only as a suffix in these commands. `MNMX` and `MNMXSET` are unavailable on this profile even after leaving current. Use the panel for MIN MAX or use supported commands when out of current (pp. 5-23 to 5-25).
 - Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. `DIODE2` is specific to `fluke45` (p. 5-22).
 - Set trigger types 1 to 3 only. Types 4 and 5 allow `latest` reads only. Disable print-only mode at the panel before use. No tool saves or recalls a meter setup, resets the meter or runs its self-test.
+
+### Keysight 34461A (`keysight34461a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| Keysight or Agilent 34461A | USB, ID `2a8d:1301` | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| 34460A, 34465A, 34470A | | No | — |
+
+**Nobody has tried this driver on a real 34461A.** It was written from Keysight's manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. To help get it confirmed, run its [bench sheet](bench-sheets/meter34461a.md).
+
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status`, the last reading and direct queries work. [The guide](guide/meter.md#the-keysight-34461a) says why.
+- **Its USB ID is inferred.** The manual doesn't give it. Several projects on GitHub use this one. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use.
+- **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
+- **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
+
+### HP 3456A (`hp3456a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| HP 3456A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Volts and ohms, from its manual | — |
+
+**Nobody has tried this driver on a real 3456A.** It needs `unconfirmed = true` in its bench-file entry, which [you write by hand](guide/bench-file.md#an-instrument-behind-a-network-adapter). The meter can't say who it is, so Beamfind checks the adapter and takes your word for the meter. [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm them.
 
 ## Function generators
 
@@ -202,4 +211,4 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 There are no dates.
 
 - **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes, a shared set of conformance tests and strict type checking.
-- **After 1.0:** network instruments, over VXI-11 and plain TCP sockets. VXI-11 also reaches GPIB instruments through a gateway; Beamfind has no GPIB support of its own.
+- **Network instruments:** VXI-11 works now for one meter behind a GPIB adapter. More follow before 1.0. Plain TCP sockets come later. Beamfind has no GPIB support of its own.

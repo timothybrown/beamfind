@@ -22,7 +22,8 @@ it can reach the other instruments too. **Don't turn anything on with a new driv
   [a private driver, just for you](#a-private-driver-just-for-you).
 - **Others could use it too:** [a new family to contribute](#a-new-family-to-contribute).
 
-The instrument has to connect through Linux's `usbtmc` driver or a serial port. For loads, generators,
+The instrument has to connect through Linux's `usbtmc` driver or a serial port. One without outputs can
+also be [behind a network adapter](#reach-an-instrument-behind-a-network-adapter). For loads, generators,
 scopes, meters and supplies with a switch for each output, a shared equipment class holds most of the
 safety rules. A supply with one main switch brings its own sequences, so it's a bigger job:
 see [supply families](#supply-families).
@@ -233,15 +234,21 @@ change of settings, the lease's rules, and how a recording's channels are kept. 
   since that's its proof that a recording is new. It has the capture, arm, fetch and setup tools, so the
   family needs their hooks too. Its configure tool (`src/beamfind/scope/configure.py`) offers what the
   Tektronix takes, its record lengths and holdoff included.
-- **`ScopeDriver`** itself if it has none. The family then has no capture, and declares a configure tool with
-  arguments of its own, which runs through `_configure`. **Never make up a count:** one
-  that isn't the scope's own satisfies every check, and an old recording passes as a new one.
+- **`UncountedScope`** (`src/beamfind/scope/uncounted.py`) if it has none. Its capture only reads the screen, and
+  says that the age and the trigger of what's there aren't known. Its channels can be in amps or watts, and
+  inverted. Settings are read back in place of being checked first, so the family only gives the ratios that
+  a probe can have. `waveform_read` raises `Turned` if the numbers that scale the points changed while they
+  were read. **Never make up a count:** one that isn't the
+  scope's own satisfies every check, and an old recording passes as a new one.
+- **`ScopeDriver`** itself if neither fits. The family then has no capture, and declares a configure tool with
+  arguments of its own, which runs through `_configure`.
 
 **A type with recordings needs `sample_meaning`:** the codes at which a sample is clipped, the values' unit,
 and whether the scope inverted the channel. Nothing there has a default, since a wrong guess gives wrong
 data without an error. `capture_info` and `capture_window` read a recording's scaling under the names `XZERO`,
 `XINCR`, `YMULT`, `YOFF` and `YZERO` in its preamble, and its samples as signed. For a scope that sends
-unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes.
+unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes. A channel that
+wouldn't read back with the numbers it has in the capture isn't kept.
 
 A driver written before there were two types subclasses `CountingScope` now, and needs `record_divisions` in
 its `ScopeCapabilities` and `sample_meaning`.
@@ -257,6 +264,14 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 - **`MeterDriver`** itself if it never does, with the family's own tools. It still needs `read_sample`, which
   `take_readings` (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
+  If the bench file has to say where the current lead is, declare `current_jacks` here too. The base has no
+  approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
+  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example: its `_guard` asks for
+  the function right before each setting and each measurement.
+
+`src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
+the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
+own `read_sample` for that.
 
 A driver written before there were two types, with `current_jacks` and the five hooks, subclasses
 `CurrentPathMeter` now. `ConfigureArgs` and the other argument classes moved with it.
@@ -542,6 +557,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
+  For a device that's probably one of the family but isn't served, put its IDs in `named_ids`, with what
+  `bench_scan` should say about it. It's never sent anything.
   If the maker doesn't publish the IDs of the family's other models, say so in `unlisted_ids`: setup adds it
   about a device with your `vid` that no driver lists.
 - Set `name_seen` only for a name reported by a real instrument. Start `bench_checked` at `frozenset()`
@@ -642,6 +659,47 @@ Anything else counts as not plugged in. The port says nothing about what is behi
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
 accepts, so setup can show proposed limits. `bench_scan` names the family as a hint for a cable
 with those USB IDs.
+
+### Reach an instrument behind a network adapter
+
+`transport_kind = "vxi11"` is for an old instrument that has no `*IDN?`, behind an adapter that speaks
+VXI-11. `src/beamfind/instruments/hp3456a.py` is the example, and `src/beamfind/transports/vxi11.py` says what
+the transport sends and what it never does.
+
+- **The adapter stands in for the instrument.** The entry gives `address`, `link` and `gateway_serial`. The
+  base class opens the connection and accepts the adapter's `*IDN?` by its serial number. So the driver
+  has exactly one model row, no `vid`, no `identity_sequence` and no `no_class_requests`, and overrides neither
+  `open_transport` nor `check_identity`. The firmware reads `not reported`.
+- **Check the form of every reply,** since nothing else tells you that another instrument is at that address.
+- **`ctx.listen(contract)`** takes a reading that the instrument sends unasked. It passes the same identity
+  gate as a query, and the audit log says `listened, nothing sent`. `NothingHeard` means that none came in
+  time, which is no fault: say what to do at the panel.
+- **`*IDN?` goes to the adapter, and every other message to the instrument.** The transport sees to that. It sends
+  the instrument nothing until `ctx.listen` has opened its link on this connection. Before the first message on a
+  connection, hear a reply in the instrument's own form, as `_check_it_is_one` does, since the adapter's
+  serial number says nothing about what is behind it.
+- **An instrument from before SCPI takes program codes,** such as `F1`. Give each one an entry whose `pattern`
+  is the code itself, or `W10STI` for a number stored in a register, with its page, and send those that belong
+  together as one message with `ctx.send_codes([...])`. Leave out of the catalog what must never go out.
+- **An ordered reading comes with `ctx.listen` too.** Then a reading that doesn't come leaves the connection usable, and
+  you can still put the instrument back.
+- **There's no clear.** After a lost reply the worker opens a new connection, and the instrument may still
+  hold an old reply. Allow for it.
+- **Setup doesn't know these entries.** The user writes them by hand.
+- **For the simulator,** put your device behind a `SimGateway` (`src/beamfind/sim/vxi11.py`), as
+  `sim_adapter` in `src/beamfind/sim/hp3456a.py` does.
+
+**`check_driver` refuses one with outputs.** Before that can change, solve these first:
+
+- **A cut connection doesn't stop a call.** The server may still carry out what it already had, even after
+  the off that a newer connection sent. So after a write that may have arrived, one reading of off on a
+  new connection doesn't prove that the output stays off.
+- **A lock can refuse a stop.** An earlier connection of Beamfind's own can hold the lock until the server
+  lets go of it. So a stop has to try again within its time.
+- **`NotSent` isn't handled everywhere.** `NOT_SENT` in `src/beamfind/supply/driver.py`, the timer in
+  `src/beamfind/service_timer.py` and `src/beamfind/load/driver.py` name only `DeadlineExceeded`. So they'd
+  judge a turn-on that a lock refused as one that may have arrived.
+- **Whose output is it?** The adapter's serial number doesn't say which instrument is behind it.
 
 ### Declare the identity sequence
 
@@ -969,7 +1027,8 @@ Use `tests/conftest.py`'s `unit_config` fixture, put `state_dir` under `tmp_path
 fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must never open real
 hardware or use real bench state.
 
-- Run the equipment class's conformance suite first. For a `CurrentPathMeter`, follow
+- Run the equipment class's conformance suite first. A meter on USBTMC runs its `USBTMC_CHECKS`, as
+  `tests/instruments/test_keysight34461a.py` does. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`

@@ -28,7 +28,7 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 
 **3. Ask each who it is.** For USB, give `bench_identify` up to 16 `devices`, each with
-its `usb_path` and `devnum`. For a meter or a load, see "On a serial port". Say what
+its `usb_path` and `devnum`. For a meter or a load on a serial cable, see "On a serial port". Say what
 each is, and whether Beamfind was tried on a real one. This empties an AFG2021's error
 list: tell the user what was in it, and if any may be left.
 
@@ -234,6 +234,9 @@ Each call needs another approval. **Try several speeds only through `other_speed
 
 ## Meter
 
+A Keysight 34461A connects by USB and has its own points at the end of this section. The
+others are for a meter on a serial cable.
+
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
 - Its cable must have a single port and a unique USB serial number.
@@ -257,6 +260,14 @@ Each call needs another approval. **Try several speeds only through `other_speed
   USB-serial cable to the DB-9.
 - It has no limits or timer. **`bench_safe` skips it, and it has no off tool. Have the
   user isolate the circuit before moving any lead.**
+
+For a Keysight 34461A (`keysight34461a`):
+
+- `current_jack` is `3A`, `10A` or `none`: have the user look, front and rear.
+- `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a
+  3.3 V pulse after each measurement,** so ask what's connected to it.
+- Beamfind never selects current on it. In current it sends no setting and starts no
+  measurement, so have the user choose another function at the panel first.
 
 ## Load
 

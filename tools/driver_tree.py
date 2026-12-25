@@ -26,6 +26,7 @@ CLASSES = {
     "SeparateSwitchSupply": ("A switch per output", "each turned on by itself"),
     "ScopeDriver": ("Oscilloscope", "status, screenshots"),
     "CountingScope": ("Counts its records", "settings, captures, setups"),
+    "UncountedScope": ("Doesn't count them", "settings, what's on screen"),
     "MeterDriver": ("Meter", "readings"),
     "CurrentPathMeter": ("Measures current too", "can open the circuit"),
     "GeneratorDriver": ("Generator", "signal limits, live changes"),
