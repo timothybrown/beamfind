@@ -460,6 +460,9 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
     elif drivers and can_open is None:
         trying = found or "bench_identify can try to ask it who it is."
         about = [trying, _no_access(Path(node.node), None)]
+    known = (cls.named_ids for cls in dict.fromkeys(app.driver_classes.values()))
+    ids = f"{node.vid}:{node.pid}".lower()
+    about += [named[ids] for named in known if ids in named]
     scanned = partial(
         ScannedDevice,
         **asdict(node),
