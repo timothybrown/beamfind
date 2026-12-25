@@ -3613,10 +3613,9 @@ class InstrumentWorker:
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
-        by = "by hand" if self._networked else "with bench_file_edit"
         how = (
             "is refused until the user accepts that. If they do, add `unconfirmed = true`"
-            f" to its entry {by} and restart Beamfind."
+            " to its entry with bench_file_edit and restart Beamfind."
         )
         if not self._output_bearing:
             return f"Every call {how}"

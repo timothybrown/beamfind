@@ -102,7 +102,6 @@ async def test_only_what_was_agreed_ever_reaches_the_adapter(tmp_path):
         filed = (await b.call("bench_file_read")).structured_content
         entry = filed["units"]["dvm"]
         assert entry["address"] == "192.0.2.10" and "instrument_serial" not in entry
-        assert "by hand" in str(filed["notes"])
         written = b.path.read_bytes()
         for fault in faults:
             fault()
@@ -122,7 +121,7 @@ async def test_only_what_was_agreed_ever_reaches_the_adapter(tmp_path):
             {"instrument": "dvm2", "after": driver},
         ):
             refused = await b.call("bench_file_edit", reason="a test", **edit)
-            assert "by hand" in text(refused) and b.path.read_bytes() == written
+            assert refused.is_error and b.path.read_bytes() == written
         assert {(c.procedure, c.link) for c in b.server.calls} == {
             ("create_link", "inst0"),
             ("device_write", "inst0"),
@@ -504,6 +503,7 @@ def test_a_driver_with_outputs_cant_be_known_by_its_adapter():
         (Framed, {"models": (row,), "vid": None, "checked_text": None}, "has outputs"),
         (HP3456A, {"models": (row, replace(row, idn_model="B"))}, "one model"),
         (HP3456A, {"identity_sequence": IdentitySequence()}, "one model"),
+        (HP3456A, {}, "must declare first_listen"),
     ):
         attributes = {"model": "bad", "transport_kind": "vxi11", **attributes}
         with pytest.raises(TypeError, match=says):
