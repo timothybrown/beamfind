@@ -592,11 +592,14 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         the first look at it. Left out, the class waits to see the 0 after RUN."""
         raise Unsupported("This scope's count restarts only as it starts")
 
-    def check_single(self, ctx: SequenceContext, base: Timebase) -> None:
+    def check_single(
+        self, ctx: SequenceContext, base: Timebase, asked: Sequence[str]
+    ) -> None:
         """Refuse a capture or an arm, with a ToolError and before anything is written, if
         the scope wouldn't make its record in one acquisition, or in the average's count of
-        them, at the settings it has. ``base`` is the timebase just read. The base
-        refuses nothing."""
+        them. ``base`` is the timebase just read, and ``asked`` the channels and lines
+        that the call turns on if they're off, beside those that are on. The base refuses
+        nothing."""
 
     def record_place(self, ctx: SequenceContext, base: Timebase) -> RecordPlace | None:
         """How long the record at these settings takes, and how much of it comes before

@@ -257,7 +257,7 @@ doesn't need:
   the count to 0 with a write that changes nothing, such as a channel's position as it was just read. The class
   calls it with the scope stopped and every other setting made, waits until the count reads 0, and then starts.
 - `check_single` to refuse a recording before anything is written, if the scope wouldn't make it in one
-  acquisition, or in the average's count of them. Say how to get around it.
+  acquisition, or in the average's count of them. Go by the channels that will be on, and say how to get around it.
 - `record_place` if a record is longer than the screen, or the scope says where in it the trigger is.
 
 **A scope behind a network adapter** has `quarantine_exit = "safe"` and `no_class_requests = None`, since there's

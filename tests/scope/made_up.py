@@ -130,8 +130,9 @@ class Zeroing(TekMSO2000Family):
         if self.writes_position:
             self.channel_set(ctx, "CH1", ChannelChange(position_div=here))
 
-    def check_single(self, ctx, base):
-        if base.seconds_per_div < 100e-9:
+    def check_single(self, ctx, base, asked):
+        on = {ch for ch in ("CH1", "CH2") if self.channel_on(ctx, ch)}
+        if base.seconds_per_div < (20e-9 if len(on.union(asked)) == 1 else 100e-9):
             raise ToolError(
                 "this would take many acquisitions here", unit=self.unit.name
             )

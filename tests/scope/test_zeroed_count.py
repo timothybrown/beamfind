@@ -93,17 +93,17 @@ async def test_nothing_starts_unless_the_count_went_to_0(bench, monkeypatch, too
 
 @pytest.mark.parametrize("tool", ["capture", "arm"])
 async def test_the_family_refuses_before_anything_is_written(bench, tool):
+    """It goes by the channels that will be on, not by those that are."""
     async with bench(family=Zeroing, **PROMPT) as (client, sim, tap, _, _):
-        sim.time_scale = 10e-9
+        sim.time_scale = 40e-9
+        sim.channels["CH1"].on, sim.channels["CH2"].on = True, False
         tap.received.clear()
         refused = await call(client, tool, channels=["CH2"])
         assert refused.bad and "many acquisitions" in refused.said
         assert all("?" in text or text == "HEADer OFF" for text in tap.received)
-        # What's on screen can still be read.
-        sim.channels["CH1"].on = True
-        sim.acquire()
-        shown = await call(client, "capture", channels=["CH1"], record="on_screen")
-        assert not shown.bad, shown.said
+        assert not sim.channels["CH2"].on
+        alone = await call(client, "capture", channels=["CH1"], if_no_trigger="force")
+        assert not alone.bad, alone.said
 
 
 @pytest.mark.parametrize("tool", ["capture", "arm"])

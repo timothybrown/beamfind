@@ -945,7 +945,7 @@ def _preflight(
         raise ToolError(
             "couldn't read the time per division and record length", unit=unit
         )
-    driver.check_single(ctx, base)
+    driver.check_single(ctx, base, asked.names)
     plan = _Plan(
         points,
         1 if count == 1 else 2,
@@ -1795,8 +1795,8 @@ def _arm_plan(
         raise ToolError(
             "couldn't read the time per division and record length", unit=unit
         )
-    driver.check_single(ctx, base)
     asked = _asked(driver, ctx, args.channels)
+    driver.check_single(ctx, base, asked.names)
     spans = _placed(driver, ctx, base)
     plan = _Plan(points, 1, 1, 10, False, spans, ctx.deadline, asked=asked)
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
