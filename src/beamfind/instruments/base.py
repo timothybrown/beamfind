@@ -1420,9 +1420,13 @@ class Driver:
         """Check that the instrument is the one the bench file names, from
         ``*IDN?`` (``check_identity``), and return its identity. Nothing is written
         to it before this passes (Design 5.2)."""
+
+        def quiet() -> None:
+            ctx.clear()
+            ctx._ambiguous = None  # dealt with, so a later fault is named by its own
+
         ask = partial(ctx.query, IDN_ENTRY)
-        reply = ask_identity(self.identity_sequence, ask, lambda: ctx.clear())
-        return self.check_identity(reply)
+        return self.check_identity(ask_identity(self.identity_sequence, ask, quiet))
 
     def check_identity(self, reply: str) -> Identity:
         """The identity an ``*IDN?`` reply names, if it is this unit's: four fields,

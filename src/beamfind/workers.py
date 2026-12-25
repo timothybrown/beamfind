@@ -315,9 +315,9 @@ NEXT_STEPS: dict[Health, str] = {
 # The same for a quarantined instrument that only a stop opens again
 # (``InstrumentWorker._reopens``).
 A_STOP_OPENS_IT = (
-    "call bench_safe, which opens the connection again and turns every output off. Once"
-    " each reads off, it's back in use. No other call opens it, and power-cycling it"
-    " doesn't end the quarantine"
+    "call its own turn-off for every output, or bench_safe, which stops the other"
+    " instruments too. Either opens the connection again. Once each output reads off, it's"
+    " back in use. No other call opens it, and power-cycling it doesn't end the quarantine"
 )
 
 
