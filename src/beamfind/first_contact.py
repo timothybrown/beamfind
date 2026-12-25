@@ -138,7 +138,6 @@ def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
     ways = [
         (
             declared_sequence(cls),
-            cls.transport_to.__func__,
             usb_link(cls),
             cls.no_class_requests is None,
         )

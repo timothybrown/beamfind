@@ -2,9 +2,8 @@
 
 A driver says in ``reached_by`` which links lead to its instrument, and with which transport
 if its wire isn't the plain one. Which of them leads to one instrument, its entry in the
-bench file says, by the fields it gives (``link_of``). ``links_of`` gives them, also for a driver that says it the
-older way (``transport_kind`` and its own ``open_transport``). A link makes an unopened
-transport from any of three:
+bench file says, by the fields it gives (``link_of``). A link makes an unopened transport
+from any of three:
 
 - ``to_unit``: the entry in the bench file. It looks for the device each time.
 - ``to_node``: a device that setup has found, checked again once its port is open.
@@ -13,7 +12,7 @@ transport from any of three:
 
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from beamfind.config import (
@@ -46,7 +45,7 @@ class Usbtmc:
     def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
         if cls.vid is None:
             raise NotImplementedError(
-                f"the {cls.model} driver lists no USB IDs: it opens its own transport"
+                f"the {cls.model} driver lists no USB IDs to find its instrument by"
             )
         return self._own(
             open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
@@ -168,60 +167,14 @@ class Vxi11:
 Link = Usbtmc | Serial | Vxi11
 
 
-def declares_links(cls: type[Driver]) -> bool:
-    """Whether ``reached_by`` holds for ``cls``, its own or an inherited one. It doesn't if
-    a class nearer to it names another kind of link in the older way (``transport_kind``),
-    or puts the base's own openers back, which once undid a family's. An
-    ``open_transport`` of its own may still call the inherited one."""
-    from beamfind.instruments.base import Driver  # it imports this module
-
-    if not cls.reached_by:
-        return False
-    names = ("open_transport", "transport_to")
-    plain = {vars(Driver)[name].__func__ for name in names}
-    for klass in cls.__mro__:
-        own = vars(klass)
-        if "reached_by" in own:
-            return True
-        openers = {getattr(own.get(name), "__func__", None) for name in names}
-        if openers & plain or own.get("transport_kind") not in (
-            None,
-            cls.reached_by[0].kind,
-        ):
-            return False
-    return False
-
-
-def links_of(cls: type[Driver], *, simulated: bool = False) -> tuple[Link, ...]:
-    """The links that lead to ``cls``' instrument, the first the usual one. For a driver of
-    the older way they're made from what it says. A ``sim_transport`` nearer to it than the
-    links takes the first one's place, for the simulator alone: a real instrument is opened
-    by ``open_transport``."""
-    own = getattr(cls, "sim_transport", None) if simulated else None
-    if declares_links(cls):
-        first, *others = cls.reached_by or ()
-        return (first if own is None else replace(first, transport=own), *others)
-    if cls.transport_kind == "vxi11":
-        return (Vxi11(behind_adapter=True),)
-    if cls.transport_kind == "serial":
-        if not simulated:
-            raise NotImplementedError(f"the {cls.model} driver opens its own transport")
-        return (Serial() if own is None else Serial(own),)
-    return (Usbtmc() if own is None else Usbtmc(own),)
-
-
 def usb_link(cls: type[Driver]) -> Link | None:
     """The link to ``cls``' instrument by USB, if there is one."""
-    if "usbtmc" not in kinds_of(cls):
-        return None
-    return next(link for link in links_of(cls) if link.kind == "usbtmc")
+    return next((link for link in cls.reached_by if link.kind == "usbtmc"), None)
 
 
 def kinds_of(cls: type[Driver]) -> tuple[Kind, ...]:
-    """The kinds of the links that lead to ``cls``' instrument."""
-    if declares_links(cls):
-        return tuple(link.kind for link in cls.reached_by or ())
-    return (cls.transport_kind,)
+    """The kinds of the links that lead to ``cls``' instrument, the usual one first."""
+    return tuple(link.kind for link in cls.reached_by)
 
 
 def kind_for(cls: type[Driver], given: Iterable[str]) -> Kind:
@@ -246,8 +199,7 @@ def kind_of(unit: UnitConfig, cls: type[Driver]) -> Kind:
     return kind_for(cls, [name for name in own if getattr(unit, name) is not None])
 
 
-def link_of(cls: type[Driver], unit: UnitConfig, *, simulated: bool = False) -> Link:
+def link_of(cls: type[Driver], unit: UnitConfig) -> Link:
     """The one of ``cls``' links that the entry ``unit`` picks."""
-    links = links_of(cls, simulated=simulated)
     kind = kind_of(unit, cls)
-    return next(link for link in links if link.kind == kind)
+    return next(link for link in cls.reached_by if link.kind == kind)

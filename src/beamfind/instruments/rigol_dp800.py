@@ -22,6 +22,7 @@ from beamfind.supply.hooks import SupplyWords
 from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.transports.base import ContractViolation
+from beamfind.transports.open import Usbtmc
 from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
@@ -87,6 +88,7 @@ _ROWS = tuple(
 
 class RigolDP800(SeparateSwitchSupply):
     model = "rigol_dp800"
+    reached_by = (Usbtmc(),)
     models = _ROWS
     vid = "1ab1"
     catalog_file = "rigol_dp800.json"

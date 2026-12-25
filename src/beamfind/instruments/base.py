@@ -90,13 +90,16 @@ from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.open import (
     Link,
     Serial,
-    declares_links,
     kind_of,
     kinds_of,
     link_of,
-    links_of,
 )
-from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
+from beamfind.transports.serial import (
+    LineFraming,
+    LineSettings,
+    SerialTransport,
+    _clear_name,
+)
 from beamfind.transports.usbtmc import StbMode
 from beamfind.words import described, listed
 from beamfind.workers import (
@@ -812,19 +815,16 @@ class Driver:
       usual one first: ``Usbtmc()``, ``Serial()`` or ``Vxi11(behind_adapter=True)``, each
       with the family's own transport if its wire isn't the plain one. With several, the
       fields of the entry in the bench file pick one. It opens the instrument for the
-      worker, setup and the simulator alike. None for a driver that says it by what
-      follows.
-    - ``transport_kind``: ``"usbtmc"`` (the default), found by the table's USB IDs
-      and the instrument's ``usb_serial``, ``"serial"``, through a USB-serial cable
-      named by its USB IDs and serial or port, at the configured line settings, or
-      ``"vxi11"``, behind a network adapter that answers ``*IDN?`` in its place
-      (``config.NETWORK_FIELDS``). That last one is only for a driver without outputs.
-      A serial driver without ``reached_by`` opens its own transport (``open_transport``).
-      Each sets
-      ``line_framing``, has no ``vid`` and no row with a ``pid`` (the IDs are the
-      cable's), and uses ``StbMode.NONE``. A serial instrument needs every cable
-      and line field in ``config.SERIAL_FIELDS``. A USBTMC instrument takes none
-      of them, and a ``current_jack`` only if it's a meter with ``current_jacks``.
+      worker, setup and the simulator alike.
+      USBTMC finds it by the table's USB IDs and the instrument's ``usb_serial``. A
+      serial link goes through a USB-serial cable named by its USB IDs and serial or
+      port, at the configured line settings, and needs every cable and line field in
+      ``config.SERIAL_FIELDS``. A driver with only that one sets ``line_framing``, has no
+      ``vid`` and no row with a ``pid`` (the IDs are the cable's), and uses
+      ``StbMode.NONE``. A USBTMC instrument takes none of those fields, and a
+      ``current_jack`` only if it's a meter with ``current_jacks``. A network adapter
+      answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``), and is only
+      for a driver without outputs.
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
     - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
@@ -911,8 +911,7 @@ class Driver:
     absent_next_step: ClassVar[str | None] = None
     reopens_after_lost_reply: ClassVar[bool] = False
     limits_model: ClassVar[LimitsModel | None] = None
-    reached_by: ClassVar[tuple[Link, ...] | None] = None
-    transport_kind: ClassVar[Literal["usbtmc", "serial", "vxi11"]] = "usbtmc"
+    reached_by: ClassVar[tuple[Link, ...]] = ()  # every driver names its own
     allow_usb_port: ClassVar[bool] = False
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
@@ -932,13 +931,6 @@ class Driver:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        links = vars(cls).get("reached_by")
-        if isinstance(links, tuple) and links and isinstance(links[0], Link):
-            # As a driver derived from this one may read them.
-            if "transport_kind" not in vars(cls):
-                cls.transport_kind = links[0].kind
-            if "sim_transport" not in vars(cls):
-                cls.sim_transport = getattr(links[0], "transport", None)
         simulator = vars(cls).get("simulator")
         if simulator is not None and not isinstance(simulator, staticmethod):
             if isinstance(simulator, classmethod) or not callable(simulator):
@@ -1009,8 +1001,9 @@ class Driver:
     @classmethod
     def open_transport(cls, unit: UnitConfig) -> Transport:
         """The transport seam: find the instrument now, over the link that leads to it
-        (``reached_by``), and return a transport to it, unopened (Task 5). A driver that
-        reaches it another way overrides it."""
+        (``reached_by``), and return a transport to it, unopened. No driver overrides
+        it or ``transport_to``: one that reaches its instrument another way names a link
+        or a transport of its own."""
         return link_of(cls, unit).to_unit(cls, unit)
 
     @classmethod
@@ -1024,11 +1017,9 @@ class Driver:
         already found, so one that isn't in the bench file is reached the same way.
         ``settings`` is a serial line's, and None for USBTMC. ``check`` raises if the
         port turns out to be another device's: its ``open`` must run it with the port
-        open and nothing sent (``checked_open``). A family that declares an
-        ``identity_sequence`` overrides both or neither. ``open_transport`` never calls
-        this one, since a driver that declares none may use its name."""
+        open and nothing sent (``checked_open``)."""
         kind = "usbtmc" if settings is None else "serial"
-        links = {link.kind: link for link in links_of(cls)}
+        links = {link.kind: link for link in cls.reached_by}
         return links[kind].to_node(cls, node, settings, check)
 
     @classmethod
@@ -1888,11 +1879,20 @@ def _check_framework(cls: type[Driver]) -> None:
 
 
 def _check_transport(cls: type[Driver], name: str) -> None:
-    """How the instrument is reached: a serial driver opens its own transport over
-    its framing, with no USB IDs of its own (a unit's are its cable's) and no status
-    byte (RS-232 has none); a USBTMC driver has no line framing. One behind a network
-    adapter has neither, one model, which nothing but the bench file names, and so no
+    """How the instrument is reached, which only ``reached_by`` says. A serial driver has
+    a framing, no USB IDs of its own (a unit's are its cable's) and no status byte
+    (RS-232 has none); a USBTMC driver has no line framing. One behind a network adapter
+    has neither, one model, which nothing but the bench file names, and so no
     outputs."""
+    for opener in ("open_transport", "transport_to"):
+        if not inherits(cls, Driver, opener):
+            raise TypeError(
+                f"{name} has its own {opener}, and Beamfind opens every instrument"
+                " itself. For replies that need their own handling, name your transport"
+                " in the link: reached_by = (Usbtmc(MyTransport),). For another way to"
+                " find the instrument, name a link of your own, derived from Usbtmc or"
+                " Serial"
+            )
     kinds = kinds_of(cls)
     if len(set(kinds)) != len(kinds):
         raise TypeError(f"{name}.reached_by has two links of one kind: {kinds}")
@@ -1931,22 +1931,11 @@ def _check_transport(cls: type[Driver], name: str) -> None:
             )
         return
     problems = []
-    opener = inspect.getattr_static(cls, "open_transport")
-    if inherits(cls, Driver, "open_transport") and declares_links(cls):
-        pass  # its Serial opens it
-    elif inherits(cls, Driver, "open_transport"):
-        problems.append("override open_transport, to open the instrument's cable")
-    elif not _opens_a_unit(opener):
-        problems.append(
-            "make open_transport a classmethod taking (cls, instrument), as the base's is:"
-            f" the worker opens each connection with it, not {opener!r}"
-        )
     if cls.line_framing is None:
         problems.append("set line_framing")
-    elif (
-        not cls.line_framing.prompts
-        and declares_links(cls)
-        and Serial() in links_of(cls)
+    elif not cls.line_framing.prompts and any(
+        isinstance(link, Serial) and link.transport is SerialTransport
+        for link in cls.reached_by
     ):
         problems.append(
             "name Serial(LineTransport): plain Serial() needs a prompt after each line"
@@ -1979,11 +1968,11 @@ def _check_transport(cls: type[Driver], name: str) -> None:
 def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     """What a driver that declares its own ``identity_sequence`` must be, so that setup
     reaches and reads an instrument as a connection does, and sends what is declared.
-    A driver that declares none may use the names of setup's methods for its own."""
+    A driver that declares none may use the names of setup's hooks for its own."""
     sequence = declared_sequence(cls)
     if sequence is None:
         return
-    check_hooks(cls, Driver, ("transport_to", "found_identity", "line_problem"))
+    check_hooks(cls, Driver, ("found_identity", "line_problem"))
     problems = []
     if cls.line_framing is not None:
         byte = cls.line_framing.clear_byte
@@ -2003,9 +1992,10 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")
-    if len(_first_defined(cls, "open_transport", "transport_to")) == 1:
-        problems.append("override open_transport and transport_to together")
-    if _first_defined(cls, "check_identity", "found_identity") == {"check_identity"}:
+    hooks = {"check_identity", "found_identity"}
+    if next(own for c in cls.__mro__ if (own := vars(c).keys() & hooks)) == {
+        "check_identity"
+    }:
         problems.append("override found_identity with check_identity")
     if problems:
         raise TypeError(
@@ -2047,23 +2037,6 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
         raise TypeError(
             f"{name} has a model from its manual, so it must {'; '.join(problems)}"
         )
-
-
-def _first_defined(cls: type[Driver], *names: str) -> set[str]:
-    """Which of ``names`` the nearest class that defines any of them defines."""
-    return next(found for c in cls.__mro__ if (found := vars(c).keys() & set(names)))
-
-
-def _opens_a_unit(opener: object) -> bool:
-    """Whether ``opener`` is ``open_transport`` as the worker calls it: a classmethod
-    whose plain function takes ``(cls, unit)`` and returns plainly."""
-    if not isinstance(opener, classmethod) or not _returns_plainly(opener.__func__):
-        return False
-    try:
-        _signature(opener.__func__).bind(None, None)
-    except TypeError:
-        return False
-    return True
 
 
 def flow_problem(cls: type[Driver], flow_control: str | None) -> str | None:
@@ -2356,15 +2329,13 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         lambda v: v is None or isinstance(v, LimitsModel),
     ),
     "reached_by": (
-        "None or a tuple of links of beamfind.transports.open",
-        lambda v: (
-            v is None
-            or (type(v) is tuple and v and all(isinstance(each, Link) for each in v))
+        (
+            "a tuple of links of beamfind.transports.open: say in it which link leads to"
+            " the instrument, such as reached_by = (Usbtmc(),)"
         ),
-    ),
-    "transport_kind": (
-        '"usbtmc", "serial" or "vxi11"',
-        lambda v: v in ("usbtmc", "serial", "vxi11"),
+        lambda v: (
+            type(v) is tuple and bool(v) and all(isinstance(each, Link) for each in v)
+        ),
     ),
     "allow_usb_port": ("True or False", lambda v: type(v) is bool),
     "serial_preview_settings": (

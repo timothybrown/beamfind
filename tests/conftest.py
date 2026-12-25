@@ -29,6 +29,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.discovery import DeviceNode, find_usbtmc
+from beamfind.transports.open import Serial, Usbtmc
 from beamfind.transports.usbtmc import MAV
 from beamfind.workers import IDN_ENTRY, Health
 
@@ -448,6 +449,25 @@ class FakeTransport(Transport):
             raise TransportError("not open")
         if self.poisoned:
             raise TransportError("needs recovery")
+
+
+def opened_by(make: Callable[[], Transport]) -> tuple[Usbtmc]:
+    """A driver's ``reached_by``, whose link finds what ``make`` returns."""
+
+    class Found(Usbtmc):
+        def to_unit(self, cls, unit):
+            return make()
+
+    return (Found(),)
+
+
+class NeverOpened(Serial):
+    """The serial link of a driver that tests only simulate, if at all: a route that
+    reaches the real cable is a wrong turn, so it fails at once rather than searching
+    sysfs."""
+
+    def to_unit(self, cls, unit):
+        raise AssertionError(f"{unit.name} is only ever simulated: nothing opens it")
 
 
 class FakeDriver:

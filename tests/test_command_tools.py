@@ -51,6 +51,7 @@ from beamfind.instruments.base import SUMMARY_MAX, Driver, ModelRow, ToolError
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.server import build_server
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.transports.open import Usbtmc
 from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
@@ -252,6 +253,7 @@ class FakeMini(Driver):
     text in ``checked`` and refuses one naming CH3, as a two-channel model would."""
 
     model = "fake"
+    reached_by = (Usbtmc(),)
     models = (ModelRow("Fake", "Mini", "5678", True, frozenset({"1.0"})),)
     vid = "1234"
     catalog_file = "fake.json"

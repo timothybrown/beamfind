@@ -29,6 +29,7 @@ from beamfind.meter.current_path import (
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.types import MeterModelRow
 from beamfind.transports.serial import LineFraming
+from tests.conftest import NeverOpened
 
 ROW = MeterModelRow("ACME", "M1", None, False, frozenset(), profile="acme")
 
@@ -45,14 +46,10 @@ class TestMeter(CurrentPathMeter):
     family_label = "test meter"
     checked_text = None
     untested_sentence = "Only for tests."
-    transport_kind = "serial"
+    reached_by = (NeverOpened(),)
     line_framing = LineFraming()
     wiring_keys = frozenset({"volts", "current", "connector"})
     current_jacks = frozenset({"front"})
-
-    @classmethod
-    def open_transport(cls, unit):
-        raise AssertionError("the test meter is never opened")
 
     def _never(self, *args):
         raise AssertionError("no tool of the test meter runs")

@@ -38,6 +38,7 @@ from beamfind.scope.incident import (
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.transports.discovery import DiscoveryError, SysfsUsb, find_usbtmc
+from beamfind.transports.open import Usbtmc
 from beamfind.workers import (
     NEXT_STEPS,
     TAKEN_BACK,
@@ -1184,6 +1185,7 @@ class Quiet(Driver):
     """A driver with no outputs and no tools."""
 
     model = "quiet"
+    reached_by = (Usbtmc(),)
     models = (ModelRow("TEKTRONIX", "MSO2024B", "03a4", True, frozenset({"v1.56"})),)
     vid = "0699"
     catalog_file = "keithley2230.json"

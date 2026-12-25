@@ -16,6 +16,7 @@ from beamfind.generator.live import TimerBook, approval_notes, describe
 from beamfind.generator.types import ChannelStatus, OutputOnArgs
 from beamfind.instruments.base import Driver, ToolError, check_driver, tool_effects
 from beamfind.limits import FieldKind, LimitsError
+from beamfind.transports.open import Usbtmc
 from beamfind.workers import Authority, Refused
 from tests.conftest import FakeClock
 from tests.generator.test_levels import ROW
@@ -25,6 +26,7 @@ class ExampleFamily(GeneratorDriver):
     """A concrete family for checks that must work without a connection."""
 
     model = "wave"
+    reached_by = (Usbtmc(),)
     models = (ROW,)
     vid = None
     catalog_file = "wave.json"

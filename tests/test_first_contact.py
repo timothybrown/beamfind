@@ -31,7 +31,7 @@ from beamfind.transports import discovery, owon_oel
 from beamfind.transports import open as opening
 from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DeviceNode
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, kinds_of
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode
@@ -492,7 +492,7 @@ def ask(
     monkeypatch.setattr(opening, "open_serial_port", serial)
     monkeypatch.setattr(owon_oel, "open_serial_port", serial)
     settings = None
-    if cls.transport_kind == "serial":
+    if kinds_of(cls) == ("serial",):
         baud = BAUD["load" if cls.model == "owon_oel" else "meter"]
         settings = LineSettings(baud, 8, "none", 1, "none", cls.line_framing)
 
@@ -628,11 +628,8 @@ class Refusal(NamedTuple):
 
 
 REFUSED = {
-    # A subclass may reach its instrument another way, and use any name for that.
     "inherited": Refusal(
-        "supply",
-        "declares no identity sequence",
-        {"transport_to": classmethod(lambda cls, serial: None)},
+        "supply", "declares no identity sequence", {"family_label": "Mine"}
     ),
     "resync not declared": Refusal(
         "afg", "sends AFG resync", {"identity_sequence": IdentitySequence()}

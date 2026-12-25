@@ -93,7 +93,7 @@ App is built once, before the first is accepted (Design 5.1).
   grants and service timers. A test can pass its one fake clock for both readings.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
-  every open, as a replug would: for a serial driver (``transport_kind``), a
+  every open, as a replug would: for a serial driver, a
   ``SerialTransport`` over a simulated serial port at the unit's line settings,
   with the instrument at the cable's far end. Simulators are refused without
   simulate mode: a test that forgot it must not open the real instruments. A
@@ -2052,15 +2052,14 @@ def _sim_opener(
 ) -> Callable[[], Transport]:
     """Build a fresh transport and port around the same simulator on every open.
 
-    The transport is the one that the family's link makes (``transports.open``), and one
-    of the older way can choose its own ``sim_transport``. The simulated USB link supplies
-    ``usb_path`` if present. One behind a network adapter has a pretend adapter in memory,
-    never a socket.
+    The transport is the one that the family's link makes (``transports.open``). The
+    simulated USB link supplies ``usb_path`` if present. One behind a network adapter has
+    a pretend adapter in memory, never a socket.
     """
     how: dict[str, Any] = {"clock": clock}
     if isinstance(sim, SimGateway):
         return partial(Vxi11().to_unit, cls, unit, connect=sim.connect, **how)
-    link = link_of(cls, unit, simulated=True)
+    link = link_of(cls, unit)
     how |= {"sleep": sleep, "usb_path": usb_path}
     if isinstance(link, Serial):
         settings = cls.line_settings_for(unit)
