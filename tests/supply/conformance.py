@@ -480,8 +480,8 @@ async def a_reading_that_is_not_one_is_never_a_value(r):
 
 @check
 async def the_panel_is_given_back_last(r):
-    """Also while a session holds the supply, as it does after a write. Until then
-    bench_status calls every output unknown."""
+    """Also while a session holds the supply, as it does after a write, and after a
+    refused call. Until then bench_status calls every output unknown."""
     a = r.adapter
     calls = (
         ("psu_status", {}),
@@ -490,14 +490,34 @@ async def the_panel_is_given_back_last(r):
         ("bench_safe", {}),
     )
     write = "psu_configure", {"channel": "CH1", "volts": 1.0}
-    for name, arguments in (*calls, write, *calls):
-        found = await r.call(name, **arguments)
-        assert not found.error, found.text
-        assert found.sent[-1] == a.local and found.sent.count(a.local) == 1
-        assert not a.is_remote(r.sim), name
-        # The panel could be used since, so none is off in bench_status.
-        last = dict.fromkeys(OUTPUTS, "last_read_off")
-        assert (await r.bench())["outputs"] == last, name
+    # One is refused before it asks anything, and one by what it reads.
+    refused = (
+        ("psu_configure", {"channel": "CH1", "volts": 31.0}, []),
+        (
+            "psu_limits_lower",
+            {"limits": {"CH1": {"amps": 1}}},
+            [fill(a.state), a.local],
+        ),
+    )
+    for writes in ((), (write,)):
+        for name, arguments in (*writes, *calls):
+            found = await r.call(name, **arguments)
+            assert not found.error, found.text
+            assert found.sent[-1] == a.local and found.sent.count(a.local) == 1
+            assert not a.is_remote(r.sim), name
+            # The panel could be used since, so none is off in bench_status.
+            last = dict.fromkeys(OUTPUTS, "last_read_off")
+            assert (await r.bench())["outputs"] == last, name
+        r.answer(fill(a.state), "?!")
+        for name, arguments, sent in refused:
+            found = await r.call(name, **arguments)
+            assert found.error and found.sent == sent, (name, found.sent, found.text)
+            assert not a.is_remote(r.sim), name
+        r.answer(None, None)
+        await r.call("psu_status")
+        # A refused call neither takes nor ends the session's hold.
+        held = (await r.call("bench_status")).data["leases"]
+        assert bool(held) is bool(writes), held
 
 
 # Writing
