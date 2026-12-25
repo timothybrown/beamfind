@@ -161,7 +161,7 @@ their sequencing. The family supplies the operations they call, such as `channel
 `arm_single` and `waveform_read`.
 
 Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges,
-average counts and bandwidth limits. Implement every required hook. Leave the digital hooks raising
+average counts, bandwidth limits and the divisions that a record covers. Implement every required hook. Leave the digital hooks raising
 `Unsupported` for a family with no digital lines. `check_class` checks the class, and each type's its own.
 
 An older driver may still give `ScopeCapabilities` the fields
@@ -223,7 +223,14 @@ the lease's rules, and how a recording's channels are kept. Pick what to subclas
 - **`ScopeDriver`** itself if it has none. The family then has no capture. **Never make up a count:** one
   that isn't the scope's own satisfies every check, and an old recording passes as a new one.
 
-A driver written before there were two types subclasses `CountingScope` now.
+**A type with recordings needs `sample_meaning`:** the codes at which a sample is clipped, the values' unit,
+and whether the scope inverted the channel. Nothing there has a default, since a wrong guess gives wrong
+data without an error. `capture_info` and `capture_window` read a recording's scaling under the names `XZERO`,
+`XINCR`, `YMULT`, `YOFF` and `YZERO` in its preamble, and its samples as signed. For a scope that sends
+unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes.
+
+A driver written before there were two types subclasses `CountingScope` now, and needs `record_divisions` in
+its `ScopeCapabilities` and `sample_meaning`.
 
 ### Meter families
 

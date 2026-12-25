@@ -113,6 +113,7 @@ from beamfind.scope.types import (
     OffsetBasis,
     RawDigital,
     RawWaveform,
+    SampleMeaning,
     Timebase,
     TimebaseChange,
     TriggerChange,
@@ -699,6 +700,7 @@ class TekMSO2000Family(CountingScope):
         # Prog 2-61.
         average_counts=(2, 4, 8, 16, 32, 64, 128, 256, 512),
         bw_limits=("20mhz", "full"),
+        record_divisions=10,
     )
 
     # Identity
@@ -1855,7 +1857,7 @@ class TekMSO2000Family(CountingScope):
         if composition not in _NATIVE_BITS:
             raise refuse("COMPOSITION", "isn't COMPOSITE_YT or SINGULAR_YT")
         codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
-        rails = _CLIP_RAILS[composition, width]
+        rails = self.sample_meaning(raw).clipped
         valid = validity(codes, rails=rails)
         bits = min(8 * width, _NATIVE_BITS[composition])
         return Waveform(
@@ -1878,6 +1880,12 @@ class TekMSO2000Family(CountingScope):
                 "preamble": dict(p),
             },
         )
+
+    def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
+        """``to_waveform`` takes volts alone. Whether the channel is inverted isn't
+        read."""
+        composition = _upper(raw.preamble["COMPOSITION"])
+        return SampleMeaning(_CLIP_RAILS[composition, raw.width], "V", None)
 
     def may_be_placeholder(self, waveform: Waveform) -> bool:
         return (

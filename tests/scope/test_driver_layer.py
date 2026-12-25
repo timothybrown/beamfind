@@ -44,6 +44,7 @@ from beamfind.scope.types import (
     ChannelSettings,
     LearnCheck,
     RawWaveform,
+    SampleMeaning,
     ScreenImage,
     Timebase,
     TimebaseChange,
@@ -77,6 +78,7 @@ CAPABILITIES = ScopeCapabilities(
     offset_ranges=((0.2, 1.0), (math.inf, 25.0)),
     average_counts=(2, 4, 8, 16),
     bw_limits=("20mhz", "full"),
+    record_divisions=10,
 )
 PNG = b"\x89PNG\r\n\x1a\n" + b"rest"
 
@@ -164,6 +166,9 @@ class MiniScope(CountingScope):
         return RawWaveform(ch, {}, b"", width, None)
 
     def to_waveform(self, raw: RawWaveform) -> Waveform:
+        raise NotImplementedError
+
+    def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
         raise NotImplementedError
 
     def outputs_inventory(self) -> list[str]:

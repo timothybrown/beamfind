@@ -5,10 +5,11 @@ from dataclasses import replace
 import pytest
 import test_server as srv
 from scope.bench import read, scope_bench  # noqa: F401 - the bench fixture
-from scope.made_up import Plain
+from scope.made_up import Clamp, Plain
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import tool_effects
+from beamfind.sim.tek_mso2000 import Signal
 
 pytestmark = pytest.mark.anyio
 
@@ -39,3 +40,21 @@ async def test_a_scope_that_doesnt_count_has_the_shared_tools(bench):
         out = await client.call_tool("scope_configure", off)
         assert out.is_error and "bench_reclaim" in srv.text(out)
         assert sim.channels["CH2"].on
+
+
+async def test_a_recording_goes_by_what_its_family_says(bench):
+    async with bench(family=Clamp) as (client, sim, _, app, _):
+        sim.signals["CH1"] = Signal("sine", 1, 3000)
+        out = await client.call_tool("scope_capture", {"channels": ["CH1"]})
+        assert not out.is_error, srv.text(out)
+        taken = out.structured_content
+        kept = taken["settings"]["channels"]["CH1"]
+        assert (kept["rails"], kept["unit"], kept["inverted"]) == ([-20, 30], "A", True)
+        codes = app.capture_store.load(taken["capture_id"], "CH1")
+        clipped = int(((codes <= -20) | (codes >= 30)).sum())
+        assert 0 < clipped == taken["summaries"]["CH1"]["clipped"]
+        # At 10 s/div its twelve divisions last 120 s, half of them after the trigger.
+        slow = {"timebase": {"seconds_per_div": 10.0, "delay_s": 0.0}}
+        await client.call_tool("scope_configure", slow)
+        out = await client.call_tool("scope_capture", {"channels": ["CH1"]})
+        assert "61.5 s pre-trigger + 60 s fill" in srv.text(out)

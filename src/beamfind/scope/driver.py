@@ -98,7 +98,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.numbers import Sentinel
-from beamfind.scope.captures import CaptureStore
+from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
@@ -118,6 +118,7 @@ from beamfind.scope.types import (
     LogicChange,
     LogicSettings,
     RawWaveform,
+    SampleMeaning,
     ScreenImage,
     Source,
     Timebase,
@@ -266,6 +267,8 @@ class ScopeCapabilities:
     - ``average_counts``: the average counts the family takes, ascending.
     - ``bw_limits``: the family's bandwidth limit words, such as ``"20mhz"`` and
       ``"full"``.
+    - ``record_divisions``: how many horizontal divisions a record covers. Every wait
+      for a recording goes by it.
     """
 
     header_mode: Literal["off_command", "none"]
@@ -274,6 +277,7 @@ class ScopeCapabilities:
     offset_ranges: tuple[tuple[float, float], ...]
     average_counts: tuple[int, ...]
     bw_limits: tuple[str, ...]
+    record_divisions: int
 
     def __new__(cls, *args: object, **fields: object) -> Self:
         if gone := sorted(fields.keys() - cls.__dataclass_fields__.keys()):
@@ -320,6 +324,11 @@ class ScopeCapabilities:
         ):
             raise ValueError(
                 f"bw_limits must be a tuple of distinct words, not {limits!r}"
+            )
+        if not (_whole(self.record_divisions) and self.record_divisions >= 1):
+            raise ValueError(
+                "record_divisions must be a whole number of at least 1, not"
+                f" {self.record_divisions!r}"
             )
 
     def offset_limit(self, input_scale: Fraction | None) -> Fraction | None:
@@ -381,6 +390,7 @@ _CLASS_LAYER = (
     "configure",
     "screenshot",
     "_channels_check",
+    "keep_channel",
     "_prune",
 )
 
@@ -843,6 +853,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Turn a transferred record into the calibrated waveform. No I/O."""
         raise Unsupported(NO_RECORDINGS)
 
+    def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
+        """Which of a transferred record's codes are clipped, its values' unit and
+        whether the scope inverted it. No I/O: ``waveform_read`` keeps what this
+        needs in ``raw.preamble``."""
+        raise Unsupported(NO_RECORDINGS)
+
     # Screen
 
     @abstractmethod
@@ -1081,6 +1097,31 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
         return check_model
 
+    def keep_channel(
+        self, stage: CaptureStaging, raw: RawWaveform, wf: Waveform, settings: dict
+    ) -> Waveform:
+        """Stage a transferred channel with its ``settings``, to which this adds what
+        the family says of its samples, and return its waveform with them. A unit
+        other than volts and a reading of the inversion are kept with the settings."""
+        meaning = self.sample_meaning(raw)
+        settings["rails"] = list(meaning.clipped)
+        settings["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
+        if meaning.unit != "V":
+            settings["unit"] = meaning.unit
+        if meaning.inverted is not None:
+            settings["inverted"] = meaning.inverted
+        stage.add_channel(
+            raw.channel,
+            raw.codes,
+            dtype="int8" if raw.width == 1 else ">i2",
+            preamble=raw.preamble,
+            points=wf.codes.size,
+            filter_hz=raw.filter_hz,
+            settings=settings,
+        )
+        kept = {"rails": settings["rails"], "settings": settings}
+        return dataclasses.replace(wf, provenance=wf.provenance | kept)
+
     async def _prune(self, call: CallContext, store: CaptureStore) -> None:
         try:
             await anyio.to_thread.run_sync(
@@ -1130,7 +1171,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
 
 # What a type that takes recordings needs of a family beside the abstract hooks.
-RECORD_HOOKS = ("channel_on", "waveform_read", "to_waveform")
+RECORD_HOOKS = ("channel_on", "waveform_read", "to_waveform", "sample_meaning")
 
 
 def check_record_hooks(cls: type[ScopeDriver]) -> None:

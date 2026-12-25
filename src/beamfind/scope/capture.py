@@ -609,13 +609,13 @@ class _Spans:
     rearm_s: float = REARM_S
 
 
-def _spans(base: Timebase, unit: str) -> _Spans:
+def _spans(base: Timebase, unit: str, divisions: int) -> _Spans:
     """With the delay on, the record's centre is the delay after the trigger (Prog
     2-167, 2-168). With it off, HORizontal:POSition (Prog 2-169), which isn't read,
     can put the trigger anywhere in the record. Unread, the delay mode can be
-    either. A record takes 10 divisions however it lies."""
+    either. A record takes its ``divisions`` however it lies."""
     assert base.seconds_per_div is not None
-    record = 10 * base.seconds_per_div
+    record = divisions * base.seconds_per_div
     cases = []
     if base.delay_on is not False:
         if base.delay_s is None:
@@ -944,7 +944,7 @@ def _preflight(
         count,
         10 if args.timeout_s is None else args.timeout_s,
         args.if_no_trigger == "force",
-        _spans(base, unit),
+        _spans(base, unit, driver.capabilities.record_divisions),
         ctx.deadline,
         asked=asked,
     )
@@ -1328,20 +1328,7 @@ def _fetch(
             raise ToolError(PANEL, unit=ctx.unit.name)
         if plan.expected == 0 and driver.may_be_placeholder(wf):
             suspects.append(ch)
-        channel["rails"] = list(wf.provenance["rails"])
-        channel["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
-        stage.add_channel(
-            ch,
-            raw.codes,
-            dtype="int8" if plan.width == 1 else ">i2",
-            preamble=raw.preamble,
-            points=wf.codes.size,
-            filter_hz=raw.filter_hz,
-            settings=channel,
-        )
-        waves.channels[ch] = replace(
-            wf, provenance=wf.provenance | {"settings": channel}
-        )
+        waves.channels[ch] = driver.keep_channel(stage, raw, wf, channel)
     if plan.asked.lines:
         check("the digital lines", 3 * plan.lines_s + LINES_TRANSFER_S)
         raw = driver.digital_read(transfer, plan.asked.lines)
@@ -1768,7 +1755,8 @@ def _arm_plan(
             "couldn't read the time per division and record length", unit=unit
         )
     asked = _asked(driver, ctx, args.channels)
-    plan = _Plan(points, 1, 1, 10, False, _spans(base, unit), ctx.deadline, asked=asked)
+    spans = _spans(base, unit, driver.capabilities.record_divisions)
+    plan = _Plan(points, 1, 1, 10, False, spans, ctx.deadline, asked=asked)
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
     plan.check_fetch(unit)
     # The arm's own wait must fit too: 5 s preparation, the pre-trigger fill
