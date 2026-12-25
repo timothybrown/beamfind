@@ -3451,8 +3451,9 @@ class InstrumentWorker:
                 ):
                     raise
                 failed = error
+            # Four fields and no quotes: a late list of names can have four, too.
             fields = self._refused_reply.split(",")
-            if len(fields) == 4 and all(field.strip() for field in fields):
+            if len(fields) == 4 and all(f.strip() and '"' not in f for f in fields):
                 said = "says that it's another instrument"
                 break
             clear = getattr(self._transport, "clear_for_stop", None)

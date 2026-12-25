@@ -1164,11 +1164,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def _everything_off(self, ctx: SequenceContext, *, emergency: bool) -> SafeReport:
         report = self._turn_off(ctx, list(self.unit.limits), emergency=emergency)
-        if live := [ch for ch, state in report.outputs.items() if state == "on"]:
-            ctx.note(
-                f"{', '.join(live)} still reads on after the turn-off."
-                f" {self.panel_stop()}"
-            )
+        for channel, state in report.outputs.items():
+            if state != "off":
+                ctx.note(f"{channel} reads {state} after this. {self.panel_stop()}")
         return report
 
     @tool(
