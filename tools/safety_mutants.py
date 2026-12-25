@@ -678,7 +678,7 @@ _LOAD_CABLE_IDS = (
     "        ):\n"
 )
 _SUPPLY_DRIVER = "src/beamfind/supply/driver.py"
-_RIGOL = "src/beamfind/instruments/_rigol_dp.py"
+_RIGOL = "src/beamfind/instruments/rigol_dp800.py"
 _RIGOL_CATALOG = "catalogs/rigol_dp800.json"
 # How a test on the supply's rig fails by what the supply check found.
 _SUPPLY_FINDS = 'assert not findings, "\\n".join(findings)'
@@ -3775,7 +3775,7 @@ MUTANTS = (
         None,
         (
             (
-                "src/beamfind/instruments/_rigol_dp.py",
+                "src/beamfind/instruments/rigol_dp800.py",
                 '            found[f"{output}\'s tracking"] = state\n',
                 "",
             ),

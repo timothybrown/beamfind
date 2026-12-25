@@ -5,8 +5,8 @@ from functools import partial
 
 import pytest
 
-from beamfind.instruments._rigol_dp import RigolDP800
 from beamfind.instruments.base import ToolError, live_in
+from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.workers import Authority, Health
 from tests.supply.conformance import (

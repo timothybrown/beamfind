@@ -1,0 +1,31 @@
+# One Rigol DP832 supply with nothing connected.
+#
+# An EXAMPLE to adapt, not a configuration to use as it is. Copy it into
+# ~/.config/beamfind/bench.toml and put in your own serial numbers, wiring and limits.
+# For more instruments, copy in the file for each. Then check the result with
+#   beamfindd --check --config ~/.config/beamfind/bench.toml
+
+[units.supply]
+driver = "rigol_dp800"          # for a DP821 or DP822 too: take CH3 out of both tables
+usb_serial = "2345678"          # the USB device's serial number, from bench_scan
+instrument_serial = "2345678"   # the supply's own, from its label or menus
+timer_default_s = 600           # the timer the preview proposes, in seconds
+wiring_date = 2026-12-24        # the date you checked the wiring below
+# The driver is written from Rigol's manuals, and nobody has tried it on a real supply.
+# That includes the turn-off, so stay within reach of the supply's keys. With this line
+# you accept that. Without it, Beamfind only turns outputs off.
+unconfirmed = true
+
+# The most Claude may set on each output. "none" allows the output's full rating.
+# supply_volts_cap and supply_amps_cap ask for the supply's own shutoffs at the limit.
+# They can act half a volt or half an amp early or late.
+[units.supply.limits]
+CH1 = { volts = 6, amps = 1, supply_volts_cap = true, supply_amps_cap = true }
+CH2 = { volts = 6, amps = 1, supply_volts_cap = true, supply_amps_cap = true }
+CH3 = { volts = 5, amps = 1 }
+
+# What each output is wired to, in your own words. Say so if two are wired together.
+[units.supply.wiring]
+CH1 = "nothing"
+CH2 = "nothing"
+CH3 = "nothing"

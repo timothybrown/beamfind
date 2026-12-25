@@ -54,7 +54,7 @@ pytestmark = pytest.mark.anyio
 
 SCOPE = {"vid": "0699", "pid": "03a4", "product": "MSO2024B"}
 AFG = {"vid": "0699", "pid": "0349", "product": "AFG2021"}
-RIGOL = {"vid": "1ab1", "pid": "0e11", "product": "DP832 R0001", "serial": "R0001"}
+RIGOL = {"vid": "1ab1", "pid": "04ce", "product": "DS1054Z R0001", "serial": "R0001"}
 SHARES_THE_SCOPES_IDS = """\
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 
@@ -529,7 +529,7 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
         bus.plug(5, "2-6", supply(), serial="A6"),
     ]
     bus.set_attribute("2-3", "manufacturer", "RIGOL TECHNOLOGIES")
-    bus.set_attribute("2-3", "product", "DP832 r0001")
+    bus.set_attribute("2-3", "product", "DS1054Z r0001")
     bus.dev.mkdir()
     for minor in range(6):
         (bus.dev / f"usbtmc{minor}").touch()
@@ -560,7 +560,7 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
     refused, rigol = requests[1:3]
     assert "2231A-30-3" in refused and "1.15-1.03" in refused
     assert "7000001" not in refused and "A2" not in refused
-    assert "1ab1:0e11" in rigol and "RIGOL TECHNOLOGIES, DP832" in rigol
+    assert "1ab1:04ce" in rigol and "RIGOL TECHNOLOGIES, DS1054Z" in rigol
     assert "r0001" not in rigol.casefold()
     assert scanned["bench_file"].startswith("The bench file lists scope, supply")
     assert [len(sim.received) for sim in sims] == [0, 1, 0, 0, 0, 0]

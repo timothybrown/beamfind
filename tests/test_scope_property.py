@@ -59,9 +59,9 @@ from beamfind.config import load_bench
 from beamfind.daemon import check_bench
 from beamfind.generator.levels import Levels
 from beamfind.generator.live import approval_notes
-from beamfind.instruments._rigol_dp import RigolDP800
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.meter import mismatch as jack_record
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.service_timer import TIMER_LABEL, Wakeup

@@ -2,19 +2,21 @@
 
 Nobody on the project owns one. Every command is from Rigol's DP800 Programming Guide,
 PGH03109-1110 (DP800 PG), and what holds at the panel from its DP800 User's Guide,
-UGH04109-1110 (DP800 UG). The module's name keeps the loader from offering the driver
-until setup and the guides know it."""
+UGH04109-1110 (DP800 UG)."""
 
 import re
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import render
+from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
+from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.supply.driver import SeparateSwitchSupply
 from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
@@ -101,6 +103,19 @@ class RigolDP800(SeparateSwitchSupply):
     # connection too, where nothing has asked yet.
     _options = None
     _sent = None  # the last command's form and arguments (``check_wire``)
+
+    @staticmethod
+    def simulator(
+        unit: UnitConfig,
+        state_file: object,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SimRigolDP800:
+        """A DP832 if the bench file gives three outputs, else a DP821."""
+        model = "DP832" if "CH3" in unit.limits else "DP821"
+        return SimRigolDP800(model, serial=unit.instrument_serial, clock=clock)
 
     def rated(self, output: str) -> Rated:
         """The coarser steps until the options are read. They fit either way."""
