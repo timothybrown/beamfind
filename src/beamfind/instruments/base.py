@@ -406,7 +406,10 @@ class IdentitySequence:
     1. what opening the link sends by itself: ``opening``, the text the transport
        reports it by (``opening_clear``), or None for nothing;
     2. ``*IDN?``, once, and once more only if the reply raised one of ``again_after``,
-       which are replies read to their end, so nothing is left unread;
+       which are replies read to their end, so nothing is left unread, or, with
+       ``again_if_silent``, if no whole reply came. Between the two there's only silence,
+       so that is for a link whose clear sends nothing (a serial line without a clear
+       byte);
     3. the error list, if ``error_list`` names its catalog entry: ``read_errors``
        asks until it is empty, and yields each error from before as it takes it out,
        so none is lost if a later one can't be read (``ErrorsRemain``).
@@ -418,6 +421,7 @@ class IdentitySequence:
 
     opening: str | None = None
     again_after: tuple[type[ContractViolation], ...] = ()
+    again_if_silent: bool = False
     error_list: str | None = None
     read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
 
@@ -448,13 +452,23 @@ def declared_sequence(cls: type[Driver]) -> IdentitySequence | None:
     return vars(cls).get("identity_sequence")
 
 
-def ask_identity(sequence: IdentitySequence | None, ask: Callable[[], str]) -> str:
+def ask_identity(
+    sequence: IdentitySequence | None,
+    ask: Callable[[], str],
+    quiet: Callable[[], None] | None = None,
+) -> str:
     """The reply to ``*IDN?``, which each ``ask`` sends once, repeated only as
-    ``sequence`` declares. A driver that declares none asks once."""
+    ``sequence`` declares. A driver that declares none asks once. ``quiet`` is the link's
+    clear, for one that asks again if nothing came."""
     again_after = () if sequence is None else sequence.again_after
     try:
         return ask()
     except again_after:
+        return ask()
+    except AmbiguousIO:
+        if quiet is None or sequence is None or not sequence.again_if_silent:
+            raise
+        quiet()
         return ask()
 
 
@@ -852,6 +866,9 @@ class Driver:
       once per quarantine, to reset its link (``"reenumeration"`` only);
     - ``quarantine_next_step``: what the user can do about the quarantine, in place of
       the worker's generic words (``"reenumeration"`` only);
+    - ``reopens_after_lost_reply``: after a lost reply nothing goes out, a stop included,
+      before the link is opened again and ``*IDN?`` has been answered, whatever the
+      firmware. For a driver with outputs that has no recovery of its own;
     - ``absent_next_step``: what the user can check when the instrument doesn't answer,
       in place of the worker's generic words.
 
@@ -892,6 +909,7 @@ class Driver:
     reauthorize_on_quarantine: ClassVar[bool] = False
     quarantine_next_step: ClassVar[str | None] = None
     absent_next_step: ClassVar[str | None] = None
+    reopens_after_lost_reply: ClassVar[bool] = False
     limits_model: ClassVar[LimitsModel | None] = None
     reached_by: ClassVar[tuple[Link, ...] | None] = None
     transport_kind: ClassVar[Literal["usbtmc", "serial", "vxi11"]] = "usbtmc"
@@ -1410,7 +1428,8 @@ class Driver:
         ``*IDN?`` (``check_identity``), and return its identity. Nothing is written
         to it before this passes (Design 5.2)."""
         ask = partial(ctx.query, IDN_ENTRY)
-        return self.check_identity(ask_identity(self.identity_sequence, ask))
+        reply = ask_identity(self.identity_sequence, ask, lambda: ctx.clear())
+        return self.check_identity(reply)
 
     def check_identity(self, reply: str) -> Identity:
         """The identity an ``*IDN?`` reply names, if it is this unit's: four fields,
@@ -1973,6 +1992,15 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
             problems.append(f"declare opening={sent!r}, what its line_framing sends")
         if cls.menu_speeds and (byte is None or not cls.line_framing.prompts):
             problems.append("give menu_speeds only with a clear_byte and prompts")
+    if sequence.again_if_silent and (
+        kinds_of(cls) != ("serial",)
+        or cls.line_framing is None
+        or cls.line_framing.clear_byte is not None
+    ):
+        problems.append(
+            "give again_if_silent only over a serial line with no clear_byte, where"
+            " nothing but silence comes between the two questions"
+        )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")
     if len(_first_defined(cls, "open_transport", "transport_to")) == 1:
@@ -1994,7 +2022,8 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
     problems = []
     # Setup can't ask over a network, and a connection there sends *IDN? alone.
     networked = cls.first_listen is not None
-    if not networked and declared_sequence(cls) != IdentitySequence():
+    alone = IdentitySequence(), IdentitySequence(again_if_silent=True)
+    if not networked and declared_sequence(cls) not in alone:
         problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
     others = {getattr(row, "profile", None) for row in cls.models if row not in rows}
     for row in rows:
@@ -2321,6 +2350,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "None or non-empty text",
         lambda v: v is None or _words(v),
     ),
+    "reopens_after_lost_reply": ("True or False", lambda v: type(v) is bool),
     "limits_model": (
         "None or a LimitsModel",
         lambda v: v is None or isinstance(v, LimitsModel),

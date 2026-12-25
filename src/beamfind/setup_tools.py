@@ -1359,6 +1359,8 @@ def _port_words(cls: type[Driver], driver: str) -> dict[str, str] | None:
     asks = "*IDN? once"
     if sequence.again_after:
         asks += ", and once more only if another message garbles the reply"
+    if sequence.again_if_silent:
+        asks += ", and once more only if no whole reply comes"
     if sequence.error_list is not None:
         asks += ". Then it reads the instrument's error list, which empties it"
     sends = f"{asks}. Nothing else."

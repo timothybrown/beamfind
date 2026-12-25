@@ -765,6 +765,8 @@ without checking the entry against it, and says so.
   and lets the instrument be asked again.
 - `again_after` lists the errors after which `*IDN?` is sent once more. Each must mean that the spoiled
   reply was read to its end.
+- `again_if_silent=True` asks `*IDN?` once more if no whole reply came, after silence. Only over a serial line
+  without a clear byte, and a model from its manual may have it too. Such an instrument may just have woken up.
 - `error_list` and `read_errors` empty the error list afterwards. `read_errors` yields each error as it
   takes it out, and raises `ErrorsRemain` if it can't read the list to its end. Use them only if
   identifying leaves an error there that the next connection would report. A family whose connection empties an error list for

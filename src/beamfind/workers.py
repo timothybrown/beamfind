@@ -2174,6 +2174,8 @@ class InstrumentWorker:
         self._output_bearing = driver.output_bearing
         # Whether the driver has every transport to it barred from a clear.
         self._barred = getattr(driver, "no_class_requests", None) is not None
+        # Or says itself that a lost reply takes a new connection.
+        self._barred |= getattr(driver, "reopens_after_lost_reply", False) is True
         # Whether the running stop opened the link again after a fault, or gave up on it.
         # What it reads is shown, but ends no timer (``TimerBook.in_doubt``). Once one such
         # stop has read every output, the link has proved itself for the next.
@@ -2200,7 +2202,8 @@ class InstrumentWorker:
     def _reopens(self) -> bool:
         """Whether nothing is sent after a lost reply until the link is opened again, for
         a stop if it has outputs (``_identify_for_stop``): an instrument that nobody has
-        confirmed, one with outputs whose driver bars the clear, and any on a network,
+        confirmed, one with outputs whose driver bars the clear or says so itself
+        (``Driver.reopens_after_lost_reply``), and any on a network,
         whose transport has none, since then no recovery or stop of the driver's own could
         go on. The last two don't go by the firmware, so a model that gets confirmed
         keeps its way back."""
@@ -3537,6 +3540,9 @@ class InstrumentWorker:
         Another instrument's whole answer (``_names_another``) isn't a link in trouble, so
         it gets no clear."""
         tried, said = "", "still didn't say who it is"
+        hurry = getattr(self._transport, "hurry", None)
+        if hurry is not None and ctx._opened:
+            hurry(asks=True)
         while True:
             self._refused_reply = ""
             try:
@@ -3577,7 +3583,7 @@ class InstrumentWorker:
         again = " again" if ctx._opened else ""
         raise ToolError(
             f"Beamfind {how} {name}'s connection{again}{tried}, and it {said} ({failed})."
-            " Its outputs are unknown.",
+            " Its outputs are unknown and may be on.",
             unit=name,
             next_step=self._by_hand(),
         ) from failed

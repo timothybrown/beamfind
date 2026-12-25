@@ -218,7 +218,9 @@ def first_contact(
             _open(transport, sequence.opening, record)
         else:
             _open_at_each(transport, sequence.opening, record, speeds, before_next)
-        reply = ask_identity(sequence, lambda: ask(identify))
+        reply = ask_identity(
+            sequence, lambda: ask(identify), lambda: transport.clear(deadline)
+        )
         # Nothing but *IDN? goes to an instrument these drivers don't know.
         driver, identity = _known_to(drivers, reply)
         if errors is not None:

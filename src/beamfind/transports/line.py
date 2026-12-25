@@ -103,13 +103,14 @@ class LineTransport(Transport):
     def read_stb(self, deadline: float) -> int:
         raise TransportError("a serial line has no status byte")
 
-    def hurry(self) -> None:
+    def hurry(self, *, asks: bool = False) -> None:
         """The next message is a stop, which gets no reply. It waits only ``after_reply_s``
         behind the last byte either way, and not for silence after a stray one, which
-        could spoil nothing. What's sent after it waits as long as ever."""
+        could spoil nothing. What's sent after it waits as long as ever. With ``asks`` it's
+        the question before a stop: a stray byte could spoil its reply."""
         soon = self._last_byte + self._framing.after_reply_s
         self._next_send = min(self._next_send, soon)
-        self._hurried = True
+        self._hurried = not asks
 
     def send(self, command: str, deadline: float) -> None:
         port = self._usable()

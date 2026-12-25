@@ -126,8 +126,11 @@ def test_nothing_goes_out_while_strays_keep_coming_but_a_stop():
     began = clock.now
     link.send("OUT0", clock.now + 9)
     assert port.writes == [b"OUT0"] and clock.now - began <= 0.1
-    with pytest.raises(DeadlineExceeded):  # what comes after it waits again
-        link.send("Q?", clock.now + 1)
+    link.hurry(asks=True)  # but a question before a stop has a reply to spoil
+    for _ in range(2):  # and what comes after a stop waits as ever
+        clock.sleep(0.07)
+        with pytest.raises(DeadlineExceeded):
+            link.send("Q?", clock.now + 1)
 
 
 def test_a_link_is_blocked_also_without_a_poison_of_its_own():
