@@ -120,7 +120,7 @@ class Preview:
     max_index: list[int | None]
 
 
-def _clipped(wf: Waveform):
+def clipped_codes(wf: Waveform):
     """Use the record's inclusive clipping thresholds, including saved rails."""
     low, high = wf.provenance.get("rails", signed_rails(wf.codes.itemsize))
     return (wf.codes <= low) | (wf.codes >= high)
@@ -130,7 +130,7 @@ def channel_summary(wf: Waveform) -> ChannelSummary:
     """Summarize valid readings across the record in volts and seconds."""
     import numpy as np
 
-    at_rail = _clipped(wf)
+    at_rail = clipped_codes(wf)
     clipped = int(np.count_nonzero(at_rail))
     volts = wf.volts()[wf.valid & ~at_rail]
     points = wf.codes.size
@@ -172,7 +172,7 @@ def preview(wf: Waveform, buckets: int = 100) -> Preview:
     if type(buckets) is not int or buckets < 1:
         raise ValueError("preview buckets must be a positive integer")
     volts = wf.volts()
-    valid = wf.valid & ~_clipped(wf)
+    valid = wf.valid & ~clipped_codes(wf)
     result = Preview(min=[], max=[], min_index=[], max_index=[])
     count = min(buckets, volts.size)
     for bucket in range(count):
