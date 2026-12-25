@@ -105,10 +105,15 @@ _OTHERS = tuple(
     for name, count in _CHANNELS.items()
 )
 
-# What a sweep, FSK and PM take (PM pp. 2-53, 2-58 and 2-65). PM p. 2-60 and TR pp. 14 to
-# 16 have more shapes.
-_MODE_SHAPES = ("sine", "square", "ramp", *_STORED)
-_MODES = (("sweep", "a sweep"), ("fsk", "FSK"), ("pm", "PM"))
+# The shapes that each mode takes (PM p. 2-60). For a sweep, FSK and PM their own pages have
+# fewer than that table (PM pp. 2-53, 2-58 and 2-65). Any other shape ends the mode.
+_FEW = ("sine", "square", "ramp", *_STORED)
+_MODE_SHAPES = {
+    **dict.fromkeys(("sweep", "fsk", "pm"), _FEW),
+    **dict.fromkeys(("am", "fm"), (*_FEW, *_SLOW)),
+    "pwm": ("pulse",),
+    "burst": (*_FEW, *_SLOW, "pulse"),
+}
 _SWEEP_TIMES = ("sweep_time", "sweep_hold", "sweep_return")
 _PULSE = {"pulse_period", "pulse_width", "pulse_duty", "pulse_leading"}
 _PULSE |= {"pulse_trailing", "pulse_delay", "pwm_deviation", "pwm"}
@@ -221,9 +226,9 @@ class TekAFG3000(TekAFGFamily):
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
-        """Leave a burst before a frequency that it doesn't take, shorten a sweep's times
-        before the others grow, and lower its stop first if the old one is past the
-        shape's highest frequency."""
+        """Leave a mode before a frequency or shape that it doesn't take, shorten a sweep's
+        times before the others grow, and lower first what is past the shape's highest
+        frequency of a sweep's old ends."""
 
         def grows(name: str) -> bool:
             return current[name] is None or changes[name] >= current[name]
@@ -231,14 +236,16 @@ class TekAFG3000(TekAFGFamily):
         order = super().setting_order(changes, current)
         times = iter(sorted((n for n in order if n in _SWEEP_TIMES), key=grows))
         order = [next(times) if name in _SWEEP_TIMES else name for name in order]
-        if changes.get("burst") is False:
-            order.sort(key=lambda name: name != "burst")
-        if {"sweep_start", "sweep_stop"} <= changes.keys():
-            stop = current["sweep_stop"]
+        ends = ("sweep_stop", "sweep_start")
+        if changes.keys() >= set(ends):
             highest = self._highest(changes.get("shape", current["shape"]))
-            if stop is None or stop > highest:
-                order.remove("sweep_stop")
-                order.insert(order.index("sweep_start"), "sweep_stop")
+            past = [n for n in ends if current[n] is None or current[n] > highest]
+            if past:
+                first = iter(sorted(ends, key=lambda name: name != past[0]))
+                order = [next(first) if name in ends else name for name in order]
+            if len(past) == 2:  # the old shape takes the new ends, but not the reverse
+                order.sort(key=lambda name: name not in ends)
+        order.sort(key=lambda n: n not in _MODE_SHAPES or changes[n] is not False)
         return order
 
     # The printed ranges that depend on other settings
@@ -265,17 +272,25 @@ class TekAFG3000(TekAFGFamily):
         return None
 
     def _shape_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
-        if not asked & {"shape", *(name for name, _ in _MODES)}:
+        """A mode has to take the shape. A mode that's on already ends by itself with a
+        shape that no page gives it, but where the pages disagree nobody knows."""
+        if not asked & {"shape", "phase", *_MODE_SHAPES}:
             return None
-        if (shape := after["shape"]) in _MODE_SHAPES:
-            return None
-        for name, mode in _MODES:
-            if asked & {name, "shape"} and after[name]:
-                return (
-                    f"{mode} takes a sine, a square, a ramp or a stored waveform, not the"
-                    f" shape {shape}"
-                )
+        shape = after["shape"]
+        if "phase" in asked and shape in ("pulse", "noise", "dc"):
+            return f"the shape {shape} has no phase"  # PM p. 2-61
+        for mode, shapes in _MODE_SHAPES.items():
+            unclear = "shape" in asked and shapes == _FEW and shape in _SLOW
+            if (mode in asked or unclear) and shape not in shapes and after[mode]:
+                off = "" if mode in asked else f". Turn {mode} off first"
+                return f"{mode} doesn't go with the shape {shape}{off}"
         return None
+
+    def _stays(self, asked: AbstractSet[str], after: _After, mode: str) -> bool:
+        """Whether a mode is on after a change of the mode or of the shape."""
+        if not asked & {mode, "shape"} or not after[mode]:
+            return False
+        return after["shape"] in _MODE_SHAPES[mode]
 
     def _frequency_problem(self, asked: AbstractSet[str], after: _After) -> str | None:
         """TR pp. 6 to 8 and 15. No manual gives a range for the FSK hop, and TR says that
@@ -283,13 +298,13 @@ class TekAFG3000(TekAFGFamily):
         given = []
         if "frequency" in asked or ("burst" in asked and after["burst"]):
             given.append(("frequency", after.exact("frequency")))
-        if "fsk_frequency" in asked or (asked & {"fsk", "shape"} and after["fsk"]):
+        if "fsk_frequency" in asked or self._stays(asked, after, "fsk"):
             given.append(("fsk_frequency", after.exact("fsk_frequency")))
         ends = asked & {"sweep_start", "sweep_stop"}
         if asked & {"sweep_center", "sweep_span"}:
             center, half = after.exact("sweep_center"), after.exact("sweep_span") / 2
             given += [("sweep_start", center - half), ("sweep_stop", center + half)]
-        elif ends or (asked & {"sweep", "shape"} and after["sweep"]):
+        elif ends or self._stays(asked, after, "sweep"):
             ends = {"sweep_start", "sweep_stop"}
         given += [(name, after.exact(name)) for name in sorted(ends)]
         for name, hz in given:

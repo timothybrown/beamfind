@@ -105,7 +105,27 @@ BURST = {"burst": True}
             {"shape": "square"},
             "FUNC RAMP",
         ),
+        (
+            {"sweep_start": 5e6, "sweep_stop": 6e6},
+            {"shape": "ramp", "sweep_start": 1e3, "sweep_stop": 3e5},
+            {"shape": "ramp", "sweep_start": 1e3, "sweep_stop": 2e5},
+            None,
+        ),
         ({"shape": "sinc"}, {"pm": True}, {"am": True}, "PM:STAT ON"),
+        (
+            {},
+            {"frequency": 2000, "pwm": True},
+            {"frequency": 2000, "am": True},
+            "PWM:STAT ON",
+        ),
+        (PULSE, {"phase": 1}, {"shape": "sine", "phase": 1}, "PHAS 1"),
+        (
+            {"pm": True},
+            {"shape": "gaussian"},
+            {"shape": "gaussian", "pm": False},
+            "FUNC GAUS",
+        ),
+        ({"fsk": True}, {"shape": "sinc"}, {"shape": "noise"}, "FUNC SINC"),
         (
             {"shape": "ramp"},
             {"fsk_frequency": 251e3},
@@ -187,6 +207,34 @@ async def test_a_live_change_past_a_printed_range_is_refused_with_nothing_sent(
         assert preview["arguments"] is None
         assert "manual doesn't allow" in str(preview["blocked"])
         assert conformance._writes(r, mark) == [] and r.adapter.is_on(r.sim)
+
+
+async def test_a_stop_that_does_nothing_leads_to_the_panel(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        r.adapter.turn_on(r.sim)
+        r.tap.drop = lambda message: message.startswith("OUTPut1 ")
+        for stop in (r.bench_safe, lambda: r.tool("output_off")):
+            report = await stop()
+            assert report.outputs == {"CH1": "on"}
+            assert any(r.driver.panel_stop() in note for note in report.notes)
+            assert "up to 5 V" in report.cannot_switch[0]
+        [notice] = r.driver.always_live()
+        assert "Trigger Out" in notice and "may run with the main output off" in notice
+
+
+async def test_a_stop_sends_another_model_on_its_usb_id_only_the_question(tmp_path):
+    """One page on the web gives this USB ID to an AFG3102."""
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        cleared = []
+        r.sim.name, r.sim.clear = "TEKTRONIX,AFG3102", lambda: cleared.append(1)
+        report = await r.bench_safe()
+        assert report.outputs == {"CH1": "unknown"}
+        with pytest.raises(ToolError) as refused:
+            await r.tool("output_off")
+        for said in (str(report), str(refused.value)):
+            assert "says that it's another instrument" in said
+            assert r.driver.panel_stop() in said
+        assert set(r.tap.received) == {"*IDN?"} and not cleared
 
 
 async def test_a_name_it_doesnt_drive_is_refused_in_words_that_help(
