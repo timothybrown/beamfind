@@ -1163,3 +1163,72 @@ def test_wires_that_differ_only_in_case_or_the_leading_colon_are_the_same(
     change = setting("status.operation.instrument.event", "query.wire", wire)
     with pytest.raises(ConfigError, match="same query wire"):
         load_changed(tmp_path, change)
+
+
+def test_a_value_glued_to_its_command():
+    """``VSET1:5.00``: a set whose wire ends in a colon takes its one number right after
+    it, always with the decimals that its catalog gives. ``OUT1`` needs only an infix."""
+    volts = {"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 31}
+    volts |= {"safety": True, "decimals": 2}
+    entry = {"page": "1", "group": "Output", "description": "A test entry."}
+    internal = {"effect": "CONFIGURE", "internal": "use another tool"}
+    cited = {"manual_by_profile": {"a": {"VSET1:": "Acme PG p. 7"}}}
+    level = entry | {"id": "volts", "header": "VSET<X>:<NR2>", "pattern": "VSET<x>"}
+    level |= {"infixes": {"x": [1, 1]}}
+    level["set"] = {"wire": "VSET{x}:", "args": [volts]} | internal | cited
+    level["query"] = {"wire": "VSET{x}?", "effect": "PASSIVE", "reply": "count"}
+    switch = entry | {"id": "output", "header": "OUT<Boolean>", "pattern": "OUT<on>"}
+    switch |= {"infixes": {"on": [0, 1]}, "set": {"wire": "OUT{on}"} | internal}
+    data = {"model": "glued", "dialect": "scpi", "entries": [level, switch]}
+    data["queries_require_verification"] = True
+    cat = Catalog.model_validate(data)
+    form = cat.entry("volts").set
+    for value, text in (
+        *((5, "VSET1:5.00"), (20.5, "VSET1:20.50"), (0.07, "VSET1:0.07")),
+        *((0, "VSET1:0.00"), (-0.0, "VSET1:0.00"), (31, "VSET1:31.00")),
+    ):
+        assert render(form, {"x": 1, "volts": value}) == text
+        parsed = parse(cat, text)
+        assert (parsed.form, parsed.args) == (form, {"x": 1, "volts": value})
+        assert cat.unverified(form, text, "a", manual=True) is None
+    for value in (5.005, 0.001, 31.01, -0.01, float("nan"), float("inf")):
+        with pytest.raises(CommandRefused):
+            render(form, {"x": 1, "volts": value})
+    # Nothing else parses, not even what means the same.
+    for value in (
+        "5",
+        "5.0",
+        "5.000",
+        "05.00",
+        "+5.00",
+        " 5.00",
+        "",
+        "5.00,1",
+        "5.00?",
+    ):
+        refused(cat, f"VSET1:{value}")
+    for text in ("VSET1 5.00", "VSET1 :5.00", "VSET1", "VSET1::5.00", "vset1:5.00"):
+        refused(cat, text)
+    for text in (
+        "VSET01:5.00",
+        "VSET2:5.00",
+        "VSET:5.00",
+        "OUT1:5.00",
+        "OUT 1",
+        "OUT2",
+    ):
+        refused(cat, text)
+    assert parse(cat, "VSET1?").form is cat.entry("volts").query
+    assert [parse(cat, text).args for text in ("OUT1", "OUT0")] == [
+        {"on": 1},
+        {"on": 0},
+    ]
+    # The decimals and the colon come together, with the one number and nothing else.
+    for change in (
+        *({"wire": "VSET{x}", "manual_by_profile": {}}, {"args": [volts, volts]}),
+        *({"args": [volts | {"optional": True}]}, {"args": [volts | {"type": "int"}]}),
+        *({"args": [volts | {"decimals": None}]}, {"args": []}),
+    ):
+        wrong = level | {"set": level["set"] | change}
+        with pytest.raises(ValidationError):
+            Catalog.model_validate(data | {"entries": [wrong]})
