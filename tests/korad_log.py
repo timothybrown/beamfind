@@ -131,10 +131,11 @@ class KoradLog(SupplyLog):
                 self._link = link
                 self.seen.append(Seen("reach", now, link))
             at = len(self.seen)
-            if kind == "took":  # its call can end in the 10 ms until a command is over
-                new = range(max(self._at, self._judged), at)
-                ends = (i for i in new if self.seen[i].kind == "end")
-                at = next(ends, at)
+            if kind == "write":
+                self._at = at + 1
+            elif kind == "took":  # right behind its write, as a DP800 takes it
+                at = max(self._at, self._judged)
+                now = self.seen[at - 1].t
             self.seen.insert(at, Seen(kind, now, detail))
 
     def _watch_transport(self, transport: Any) -> None:
@@ -194,7 +195,6 @@ class KoradLog(SupplyLog):
             self.note("write", text=f"{in_its_words(sent)}\n")
             size = write(data)
             self.note("wrote", late=False)
-            self._at = len(self.seen)
             return size
 
         def read_(size: int) -> bytes:
