@@ -4,9 +4,9 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **For:** the HP 3456A behind a VXI-11 adapter. Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of its *Operating and Service Manual* (03456-90006). The steps call the meter `dvm`: use the name in the bench file.
 
-**What it shows:** Beamfind finds the right adapter, its readings match the display, "fresh" really is fresh, and the panel stays free. It takes about 15 minutes. No step has an approval prompt, since Beamfind sends this meter nothing.
+**What it shows:** Beamfind finds the right adapter, its readings match the display, "fresh" really is fresh, and the panel stays free. Then, that a reading it orders has the right unit and is new. It takes about 30 minutes. No step has an approval prompt: in part 1 Beamfind sends this meter nothing, and in part 2 only settings.
 
-**You need** clip leads, a battery of a few volts, and a resistor of a known value. For 0 V, take the leads off the battery first, then touch them to each other. If you use a supply that Beamfind controls, its turn-on has a prompt of its own, which you answer in Claude Code, never in the chat.
+**You need** clip leads, a battery of a few volts, and a resistor of about 1 kΩ whose value you know. For 0 V, take the leads off the battery first, then touch them to each other. If you use a supply that Beamfind controls, its turn-on has a prompt of its own, which you answer in Claude Code, never in the chat.
 
 ## How to stop
 
@@ -20,7 +20,7 @@ Make one call at a time, and ask the question before you go on. A reading has no
 
 Ask the person to check that no other program is using the adapter, and to press **RESET** on the meter. That gives DC volts, autorange and the internal trigger (p. 3-1).
 
-## The steps
+## Part 1: readings without a unit
 
 1. `dvm_status()`. **Expect:** the adapter's serial number as in the bench file, and `lock` unknown.
 2. Put a steady voltage on the input. `dvm_read()`. **Expect:** the number on the display, and "No unit". **Ask:** "What does the display show? **Is the REMOTE light off?**"
@@ -31,6 +31,20 @@ Ask the person to check that no other program is using the adapter, and to press
 7. Have the person press **HOLD**. `dvm_read()`. **Expect:** an error after 10 to 20 s that names Hold and **INT**. Then **INT**, and `dvm_read()` again. **Expect:** a reading.
 8. Have the person choose the 100 mV range, with more than 0.2 V on the input. `dvm_read()`. **Expect:** `validity` is `overload`, and no value. Then **AUTO** again.
 9. Leads off. Have the person choose 2-wire ohms and put a known resistor on the input, connected to nothing else. `dvm_read()`. **Write down** the number and the resistor's value. That shows whether the reading is in ohms (p. 3-15).
+
+## Part 2: readings that Beamfind orders
+
+**This overwrites what's set at the panel.** The meter then stays in the function, range and speed of the last call. After each step, ask: "Does the display show an E and a number?" That's an error (p. 3-4), and Beamfind can't see it.
+
+10. Leads on the battery. `dvm_measure(function="VDC", range="10V")`. **Expect:** the number on the display, in V. **Ask:** "Is the REMOTE light on now? Do the function, range and trigger lights show DC volts, not autorange, and INT?"
+11. Have the person press **LOCAL**. **Ask:** "Is the REMOTE light off, and do the keys work again?"
+12. With the leads still on the battery, have them choose 2-wire ohms at the panel. A few volts do that input no harm (p. 1-4). Wait a minute, then `dvm_measure(function="VDC")`. **Expect:** the battery's voltage, in V.
+13. Change to the other voltage and at once `dvm_measure(function="VDC")`. **Expect:** the new value. Do this three times, once with `speed=100`.
+14. Leads off the battery, and on the resistor, connected to nothing else. `dvm_measure(function="OHMS_2WIRE")`. **Write down** the value. **Is it about 1000, or about 1?** Beamfind says ohms.
+15. `dvm_measure(function="OHMS_2WIRE", range="1kohm", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s`. It should be about 12 s.
+16. Have the person press **LOCAL**, then **HOLD**. Restart Beamfind if they agree, with `bench_restart()`, and `dvm_measure(function="VDC")` with the leads touching each other. **Expect:** about 0 V, after some 7 s. That tries the question for a meter in Hold.
+17. `dvm_read()`. **Expect:** a reading with "No unit": the meter measures by itself again.
+18. `bench_log(limit=50)`. **Copy** the lines that begin with `T4`, `T1` and `SW1` into the result: the report itself can't show them.
 
 ## Put it back
 
