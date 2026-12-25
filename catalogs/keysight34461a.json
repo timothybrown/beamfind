@@ -2049,9 +2049,9 @@
       "header": "CONFigure?",
       "page": "241",
       "group": "CONFigure",
-      "description": "Sets a function with every other setting at its default.",
+      "description": "Gives the function, its range and its resolution.",
       "pattern": "CONFigure",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because <unit>_status gives the function and the range"
     },
     {
       "id": "refused.configure.capacitance",
@@ -2060,7 +2060,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:CAPacitance",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.continuity",
@@ -2069,7 +2069,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:CONTinuity",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.current.ac",
@@ -2078,7 +2078,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:CURRent:AC",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.current.dc",
@@ -2087,7 +2087,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:CURRent:DC",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.diode",
@@ -2096,7 +2096,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:DIODe",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.frequency",
@@ -2105,7 +2105,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:FREQuency",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.period",
@@ -2114,7 +2114,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:PERiod",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.resistance",
@@ -2123,7 +2123,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:RESistance",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.fresistance",
@@ -2132,7 +2132,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:FRESistance",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.temperature",
@@ -2141,7 +2141,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure:TEMPerature",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.voltage.ac",
@@ -2150,7 +2150,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure[:VOLTage]:AC",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.voltage.dc",
@@ -2159,7 +2159,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure[:VOLTage]:DC",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.configure.voltage.dc.ratio",
@@ -2168,7 +2168,7 @@
       "group": "CONFigure",
       "description": "Sets a function with every other setting at its default.",
       "pattern": "CONFigure[:VOLTage][:DC]:RATio",
-      "refused": "never sent because it sets every measurement and trigger setting back: use <unit>_configure"
+      "refused": "never sent because it chooses a function and sets its range, trigger and more to their defaults: use <unit>_configure"
     },
     {
       "id": "refused.measure.capacitance",
@@ -2177,7 +2177,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:CAPacitance",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.continuity",
@@ -2186,7 +2186,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:CONTinuity",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.current.ac",
@@ -2195,7 +2195,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:CURRent:AC",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.current.dc",
@@ -2204,7 +2204,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:CURRent:DC",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.diode",
@@ -2213,7 +2213,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:DIODe",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.frequency",
@@ -2222,7 +2222,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:FREQuency",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.period",
@@ -2231,7 +2231,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:PERiod",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.resistance",
@@ -2240,7 +2240,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:RESistance",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.fresistance",
@@ -2249,7 +2249,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:FRESistance",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.temperature",
@@ -2258,7 +2258,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure:TEMPerature",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.voltage.ac",
@@ -2267,7 +2267,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure[:VOLTage]:AC",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.voltage.dc",
@@ -2276,7 +2276,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure[:VOLTage]:DC",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.measure.voltage.dc.ratio",
@@ -2285,7 +2285,7 @@
       "group": "MEASure",
       "description": "Configures and measures in one step.",
       "pattern": "MEASure[:VOLTage][:DC]:RATio",
-      "refused": "never sent because it sets every measurement and trigger setting back and starts a measurement: use <unit>_configure and <unit>_read"
+      "refused": "never sent because it chooses a function, sets its range, trigger and more to their defaults and starts a measurement: use <unit>_configure and <unit>_read"
     },
     {
       "id": "refused.current.ac.bandwidth",
@@ -2618,7 +2618,7 @@
       "group": "IEEE 488.2 common",
       "description": "Stores a state.",
       "pattern": "*SAV",
-      "refused": "never sent because it can change the measuring function with every other setting"
+      "refused": "never sent because Beamfind doesn't manage the meter's stored states"
     },
     {
       "id": "refused.mmemory.catalog.all",
@@ -2753,7 +2753,7 @@
       "group": "IEEE 488.2 common",
       "description": "Restores the factory settings.",
       "pattern": "*RST",
-      "refused": "never sent because it can change the measuring function with every other setting"
+      "refused": "never sent because it chooses another measuring function and sets most settings to their defaults"
     },
     {
       "id": "refused.tst",
@@ -2762,7 +2762,7 @@
       "group": "IEEE 488.2 common",
       "description": "Runs the short self-test.",
       "pattern": "*TST",
-      "refused": "never sent because a self-test needs every lead off the meter, and the full one drives its current shunts"
+      "refused": "never sent because Beamfind runs no self-test"
     },
     {
       "id": "refused.lxi.identify.state",
@@ -2843,7 +2843,7 @@
       "group": "SYSTem",
       "description": "Presets the meter.",
       "pattern": "SYSTem:PRESet",
-      "refused": "never sent because it can change the measuring function with every other setting"
+      "refused": "never sent because it chooses another measuring function and sets most settings to their defaults"
     },
     {
       "id": "refused.system.security.count",
@@ -2852,7 +2852,7 @@
       "group": "SYSTem",
       "description": "Belongs to the security functions.",
       "pattern": "SYSTem:SECurity:COUNt",
-      "refused": "never sent because it erases the meter's memory"
+      "refused": "never sent because Beamfind doesn't manage the meter's security"
     },
     {
       "id": "refused.system.security.immediate",
@@ -2888,7 +2888,7 @@
       "group": "SYSTem",
       "description": "Manages the interface lock, which takes the panel too.",
       "pattern": "SYSTem:LOCK:NAME",
-      "refused": "never sent because it can lock the panel, even as a query"
+      "refused": "never sent because Beamfind never locks the panel, so it has no use for this"
     },
     {
       "id": "refused.system.lock.owner",
@@ -2897,7 +2897,7 @@
       "group": "SYSTem",
       "description": "Manages the interface lock, which takes the panel too.",
       "pattern": "SYSTem:LOCK:OWNer",
-      "refused": "never sent because it can lock the panel, even as a query"
+      "refused": "never sent because Beamfind never locks the panel, so it has no use for this"
     },
     {
       "id": "refused.system.lock.release",
@@ -2906,7 +2906,7 @@
       "group": "SYSTem",
       "description": "Manages the interface lock, which takes the panel too.",
       "pattern": "SYSTem:LOCK:RELease",
-      "refused": "never sent because it can lock the panel, even as a query"
+      "refused": "never sent because Beamfind never locks the panel, so it has no use for this"
     },
     {
       "id": "refused.system.lock.request",

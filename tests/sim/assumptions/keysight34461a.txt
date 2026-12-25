@@ -2,8 +2,8 @@
 # this list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once
 # whether the bench has settled it. A line break reads as a space. It's a 34461A by its
 # manual, the Truevolt Series Operating and Service Guide (34460-90901, Edition 13), with
-# the pages as printed. What the manual doesn't say is marked as a guess. It's the one
-# that's harder for a driver, except where the entry says otherwise.
+# the pages as printed. What the manual doesn't say is marked as a guess. Where a harder
+# guess was at hand, it's that one. Timing and signals are simpler than a real meter's.
 
 Identity: *IDN? gives Keysight Technologies, 34461A, the serial number and the revisions
 (pp. 265 and 266). The revisions are made up. Not yet settled on the bench.
@@ -39,7 +39,8 @@ two larger sisters. Not yet settled on the bench.
 
 Local: SYST:LOC and the Local key give the panel back (pp. 150 and 397), and that clears
 the stored readings (pp. 98 and 99). Guess: the panel then measures again by itself, so a
-new last reading is there when the next message comes. Not yet settled on the bench.
+new last reading is there when the next message comes. In current that isn't counted as
+Beamfind disturbing the circuit. Not yet settled on the bench.
 
 Stored readings: every setting clears them (p. 252). Page 99 says that a range doesn't.
 Only the last one is kept here. Not yet settled on the bench.
@@ -64,7 +65,7 @@ as its value (p. 373), and that can be the panel's own. Not yet settled on the b
 
 Scaling: dBm is against 600 ohms unless set otherwise, and dB is the difference from a
 reference that can be the next reading (pp. 218 to 222). A result out of bounds is 9.9E37
-or -9.9E37 (p. 220). Not yet settled on the bench.
+or -9.9E37 (p. 220). It can also be 0, which isn't modelled. Not yet settled on the bench.
 
 Errors: the list holds 20, first in first out, and then says -350 (p. 394). An unknown
 header is -113 (p. 394). Guess: -222 and -224 for values that aren't taken, and -410 for a

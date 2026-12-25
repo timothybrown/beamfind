@@ -3,13 +3,15 @@
 The pages are those of the Truevolt Series Operating and Service Guide (34460-90901,
 Edition 13).
 
-**Beamfind never puts this meter into a current function, never takes it out of one and
-never starts a measurement in one.** The manual doesn't say whether a circuit in an amps
-jack stays closed when the function, the range or the control changes. So ``_guard`` asks
+**Beamfind has no command that puts this meter into a current function. It sends no
+setting and starts no measurement when the meter's last answer is current.** The manual
+doesn't say whether a circuit in an amps jack stays closed when the function, the range or
+the control changes. So ``_guard`` asks
 ``FUNC?`` right before each setting (``before_write``, which direct commands pass too)
 and each single measurement (``_measure``). An answer it doesn't know counts as current.
-No command says "only if", so somebody can still choose current in the milliseconds
-between the answer and the command.
+No command says "only if", so somebody can still choose current between the answer and the
+command. The settings are read again after each measurement, and one during which they
+changed isn't given.
 
 Any query may put the meter in remote (p. 81 says so of its two larger sisters), so each
 call gives the panel back at its end, except in current or while a session holds the
@@ -226,8 +228,8 @@ class ConfigureArgs(ToolInput):
 
 
 class ConfigureResult(MeterResult):
-    """The settings before and after. ``sent`` has the requested settings that went out,
-    and ``stopped`` says why the call stopped, if it did."""
+    """The settings before and after. ``sent`` has the requested settings that read back
+    as asked, and ``stopped`` says why the call stopped, if it did."""
 
     before: Settings
     after: Settings
@@ -274,7 +276,10 @@ def _state_notes(now: Settings) -> list[str]:
         value = "an unknown value" if now.null_value is None else f"{now.null_value:g}"
         notes.append(f"Null is on: the meter takes {value} off each reading.")
     if now.scaling not in ("off", None):
-        notes.append(f"Scaling is on: readings are in {now.scaling}, not in volts.")
+        notes.append(
+            f"Scaling is on: readings are in {now.scaling}, not in volts, and 0 can also"
+            " mean a result out of bounds."  # p. 220
+        )
     if now.null is None or now.scaling is None:
         notes.append("Beamfind couldn't read whether null or scaling changes readings.")
     return notes
@@ -294,6 +299,10 @@ def _reading_notes(readings: list[Reading], now: Settings) -> list[str]:
         notes.append(f"The meter's 9.9E37 isn't a number. Here it means {why}.")
     if now.function in ("FREQ", "PER") and any(r.value == 0 for r in readings):
         notes.append("0 can mean that the meter found no signal.")  # p. 282
+    if now.function == "TEMP":  # p. 168
+        notes.append(
+            "Beamfind can't tell whether the probe set in the meter is the one connected."
+        )
     return notes
 
 
@@ -306,8 +315,9 @@ class Keysight34461A(MeterDriver):
     bench_sheet = "meter34461a"
     checked_text = None
     untested_sentence = (
-        "Check the first readings against another meter. Resistance, continuity and"
-        " diode tests pass current through the circuit. Report any refused command."
+        "Check the first readings against another meter. Before hazardous voltages, the"
+        " manual asks for a full self-test at the panel with every lead off (p. 15)."
+        " Report any refused command."
     )
     # No instructions_paragraph: a bench with every family has no room for one more
     # (``beamfind.server``), so the tools' descriptions say it all.
@@ -405,7 +415,7 @@ class Keysight34461A(MeterDriver):
             words = [_CURRENT[function].words, *filter(None, at)]
             where = f"The meter is in {', '.join(words)}."
         sent = (
-            "It sent nothing more after that."
+            "It sent no further setting and no further measurement."
             if begun
             else "It sent no change of function and no new measurement."
         )
@@ -425,6 +435,11 @@ class Keysight34461A(MeterDriver):
         self._seen = None  # until it's read again
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
+        gates = (0.01, 0.1, 1)  # p. 333. The meter would round another one.
+        if form.wire == "FREQuency:APERture" and args.get("value") not in gates:
+            raise ToolError(
+                "The gate time can be 0.01, 0.1 or 1 second", unit=self.unit.name
+            )
         if form.wire == "FUNCtion" and args.get("value") not in _SELECTS.values():
             raise ToolError(
                 f"Beamfind never selects {args.get('value')!r} on this meter",
@@ -533,8 +548,8 @@ class Keysight34461A(MeterDriver):
         old, self._seen = self._seen, self._settings(ctx)
         if old is not None and (changed := _differences(old, self._seen)):
             detail = (
-                f"{self.unit.name}'s settings changed at its panel since Beamfind last"
-                f" read them: {'; '.join(changed)}."
+                f"{self.unit.name}'s settings changed at its panel, or from another"
+                f" program, since Beamfind last read them: {'; '.join(changed)}."
             )
             ctx.note(detail)
             if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
@@ -641,6 +656,18 @@ class Keysight34461A(MeterDriver):
             raise ConfigurationChanged("The meter's function changed.")
         return ctx.query("read")
 
+    def _unchanged(self, ctx: SequenceContext, before: Settings) -> Settings:
+        """The settings after a measurement, if they are those from before it."""
+        now = self._seen = self._settings(ctx)
+        if changed := _differences(before, now):
+            maybe = " It may have been taken in current."
+            raise ConfigurationChanged(
+                "The meter's settings changed during a measurement, so Beamfind doesn't"
+                f" give its reading: {'; '.join(changed)}."
+                f"{'' if now.function in _FUNCTIONS else maybe}"
+            )
+        return now
+
     def read_sample(
         self,
         ctx: SequenceContext,
@@ -649,13 +676,8 @@ class Keysight34461A(MeterDriver):
         index: int,
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
-        now = self._seen if index == 1 else self._settings(ctx)
-        assert now is not None and self._seen is not None  # read as the call began
-        changed = _differences(self._seen, now)
-        if changed and now.function in _FUNCTIONS:  # the guard has more on current
-            raise ConfigurationChanged(
-                f"The meter's settings changed during the readings: {'; '.join(changed)}."
-            )
+        now = self._seen
+        assert now is not None  # read as the call began, or after the last sample
         try:
             if latest:
                 reply = ctx.query("data.last")
@@ -669,17 +691,15 @@ class Keysight34461A(MeterDriver):
         match = _VALUE.fullmatch(reply.strip())
         if match is None or bool(match[2]) > latest:
             ctx.poison(f"{reply!r} isn't one reading")
+        if not latest:
+            now = self._unchanged(ctx, now)
         value, unit = float(match[1]), match[2] if latest else now.unit
         validity: Validity = "ok"
         if math.isclose(value, _NO_DATA, rel_tol=1e-6):
             validity = "no_data"
         elif abs(value) >= _TOO_FAR:
             validity = "overload" if value > 0 else "underload"
-        reach = None
-        if not latest:
-            kind, reach = _FUNCTIONS[now.function or ""], now.range
-            if now.autorange:  # the one that it chose for this reading
-                reach = _number(ctx.query(f"{kind.ranges}.range"))
+        reach = None if latest else now.range
         plain = now.scaling == "off"
         part = _RESOLUTION.get(now.nplc or 0) if now.function in _JUDGED else None
         reading = Reading(
@@ -741,6 +761,10 @@ class Keysight34461A(MeterDriver):
             f"The rear VM Comp connector ({self.unit.wiring['vm_comp']}) gives a 3.3 V"
             " pulse after each measurement, the panel's own ones too."  # p. 457
         )
+        if self.last_sample and self.last_sample[0].modifiers != 0:
+            ctx.note(
+                "Null or scaling was on, or unknown, when the last reading was taken."
+            )
         jack = self.unit.current_jack
         if jack in ("3A", "10A") and now.function not in _CURRENT:  # p. 18
             ctx.note(
@@ -771,7 +795,8 @@ class Keysight34461A(MeterDriver):
         In a current function, or if the function can't be read, only "latest" works.
         A fresh reading is refused if the meter waits for a trigger or has a null that
         waits for its first reading.
-        Resistance, continuity and diode tests pass up to 1 mA through the circuit.
+        Resistance, continuity and diode tests pass up to about 1 mA through the circuit.
+        A reading isn't given if the settings changed while it was taken.
         Each measurement gives a 3.3 V pulse at the rear VM Comp connector, as the panel's
         own ones do.
         The call may put the meter in remote. It gives the panel back at its end unless a
@@ -787,10 +812,10 @@ class Keysight34461A(MeterDriver):
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
         """Set the function, then the range, the speed and the trigger, and read each back.
-        Check the wiring first. Resistance, continuity and diode tests pass up to 1 mA
-        through the circuit.
-        The input takes up to 1000 V DC or 750 V AC rms, and 300 V AC on the mains. The
-        1000 V range is no permission to go beyond that on AC.
+        Check the wiring first. Resistance, continuity and diode tests pass up to about
+        1 mA through the circuit, depending on the range.
+        Before hazardous voltages, go through the input's limits in guide/meter.md with
+        the user. No range is a permission.
         It never selects current, and refuses every change while the meter is in current:
         then the user chooses another function at the panel first.
         Each function keeps its own settings and null. 2-wire and 4-wire ohms share theirs.
@@ -851,11 +876,11 @@ class Keysight34461A(MeterDriver):
                     ctx.check_cancelled()
                     ctx.send(entry, {"value": value})
                     shown = value if isinstance(value, str) else f"{value:g}"
-                    sent.append(f"{entry} {shown}")
                     reply = ctx.query(entry).strip()
                     if not _reads_as(reply, value):
                         stopped = f"{entry} reads {reply}, not {shown}."
                         break
+                    sent.append(f"{entry} {shown}")
                 after = self._seen = self._settings(ctx)
             errors = self.collect_errors(ctx)
             if errors:

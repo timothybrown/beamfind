@@ -23,15 +23,21 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 **Nobody has confirmed this driver on a real 34461A yet.** It was written from Keysight's manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The pages here are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13). The meter connects by USB. The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
 
-**Beamfind never selects current on this meter and never measures in it.** The manual doesn't say whether a circuit in an amps jack stays closed when the function, the range or the control changes. So if the meter is in current, or its function can't be read, `meter_status` and `meter_read` with `{"mode":"latest"}` still work, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it. The amps jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may conduct whatever the meter shows.
+**Beamfind has no command that selects current on this meter, and it doesn't measure in it.** The manual doesn't say whether a circuit in an amps jack stays closed when the function, the range or the control changes. So if the meter is in current, or its function can't be read, `meter_status` and `meter_read` with `{"mode":"latest"}` still work, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it. The amps jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may conduct whatever the meter shows.
 
 - **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts or ohms or `"auto"`, `nplc` and `trigger`. Period, temperature and ratio can be read once you've chosen them at the panel.
-- **The input's limits:** 1000 V DC or 750 V AC rms, and 300 V AC on the mains (pp. 18, 19 and 374). The 1000 V range is no permission to go beyond that. Ohms, continuity and diode tests pass up to 1 mA through the circuit (pp. 162, 242 and 244).
+- **The input's limits** (pp. 15 to 20). No range is a permission to go up to them, and your leads may allow less:
+  - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak.
+  - LO to earth: 500 V peak. HI to earth: 1500 V peak.
+  - Between the sense inputs, or from one of them to LO: 200 V peak.
+  - On the mains: 300 V AC, and only at an outlet or something plugged in to one (CAT II), never in a distribution panel or fixed wiring. Above 300 V AC, only circuits isolated from the mains.
+- **Before you measure hazardous voltages,** the manual asks for a full self-test at the panel with every lead off (p. 15). Beamfind never starts one.
+- **Ohms, continuity and diode tests** pass up to about 1 mA through the circuit, more on the low ranges than on the high ones (pp. 162, 242 and 244).
 - **A fresh reading is refused if it might never come,** with an external trigger, an endless count or a long delay. `{"trigger":"immediate"}` puts that right. It's also refused while null or dB scaling waits for its first reading, which would become the new zero (pp. 222 and 373).
 - **Null and scaling change the number.** The result says when either is on. The meter's 9.9E37 is never given as a number: the result says whether it's an overload, an open diode or a scaled result out of bounds. 0 Hz can mean no signal (p. 282).
 - **Every measurement gives a 3.3 V pulse at the rear VM Comp connector** (p. 457), the panel's own ones too, and no command stops that. Say in the bench file's `vm_comp` what's connected there.
 - **The panel.** Any call may put the meter in remote and end readings running at the panel. Beamfind gives the panel back after each call unless a session holds the meter, and that clears the stored readings (p. 99). In current it doesn't, since the panel might then start measuring by itself. Press **Local** when the circuit can take it. After Beamfind has connected by itself, press **Local** too if the panel doesn't react.
-- **Beamfind notices that somebody used the panel only if a setting changed.** Never use the panel, or another program on the meter's network port, during a call. Beamfind asks for the function right before each setting and each measurement, but a change to current in the milliseconds after that goes unseen.
+- **Beamfind notices that somebody used the panel only if a setting changed.** Never use the panel, or another program on the meter's network port, during a call. Beamfind asks for the function right before each setting and each measurement, but nothing stops a change to current just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed.
 
 ## Take a reading
 

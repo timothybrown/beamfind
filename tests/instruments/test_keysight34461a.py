@@ -133,11 +133,12 @@ async def test_current_chosen_in_the_middle_ends_the_call(tmp_path):
 
             return act
 
-        rig.after_reply("read", to_current(2))
+        # Between two samples: the second one's settings have just been read.
+        rig.after_reply("voltage.dc.null", to_current(3))
         burst = await rig.read(mode="burst", count=5)
         assert burst.partial and burst.samples == 2 and REFUSED in burst.reason
-        assert "sent nothing more after that" in burst.reason
-        assert rig.lines.count("READ?") == 2
+        assert "no further measurement" in burst.reason
+        assert rig.lines.count("READ?") == 2 and rig.sim.touched == []
         # Here once the first setting has gone and has been read back.
         rig.sim.panel(function="VOLT")
         rig.after_reply("voltage.dc.range", to_current(2))
@@ -146,6 +147,30 @@ async def test_current_chosen_in_the_middle_ends_the_call(tmp_path):
         assert "voltage" in notes(refused.value).lower()
         assert acted(rig.lines[-30:])[-1] == "VOLTage:DC:RANGe 10"
         assert rig.sim.touched == []
+
+
+@pytest.mark.parametrize(
+    "change,said",
+    [
+        (
+            {"function": "CURR"},
+            "function VOLT -> CURR. It may have been taken in current",
+        ),
+        ({"VOLT_NULL": True, "VOLT_NULL_VAL": 5.0}, "null False -> True"),
+    ],
+    ids=["current", "null"],
+)
+async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change, said):
+    """Nothing can stop it, but 0 V from a nulled or a current reading would mislead."""
+    async with rig_for(tmp_path) as rig:
+        await rig.status()
+        rig.sim.running, rig.sim.signal["VOLT"] = False, 5.0
+        count = len(rig.lines)
+        rig.after_reply("function", lambda n: n == 2 and rig.sim.panel(**change))
+        result = await rig.read(mode="burst", count=3)
+        assert result.partial and result.readings == [] and said in result.reason
+        assert acted(rig.lines[count:])[0] == "READ?"
+        assert rig.lines[count:].count("READ?") == 1
 
 
 # Each setting that can be sent: by the driver alone, or by command_set too.
@@ -182,6 +207,8 @@ async def test_no_command_in_the_catalog_reaches_current(tmp_path):
     first = {wire.split(":")[0] for wire in sent["query", False]}
     assert first == set(ASKS.split())
     async with rig_for(tmp_path) as rig:
+        with pytest.raises(ToolError, match="gate time"):
+            await rig.set("FREQ:APER 0.05")
         start = len(rig.lines)
         for name in ("CURR", "CURR:AC", "VOLT:RAT", "TEMP", "CAP"):
             with pytest.raises(ToolError, match="never selects"):
@@ -278,7 +305,7 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
         ("DIOD", {}, 6.0, "overload", None, "V DC", "open"),
         ("CONT", {}, 9.9e37, "overload", None, "ohm", "an open circuit"),
         ("FREQ", {}, 0.0, "ok", 0.0, "Hz", "found no signal"),
-        ("TEMP", {"UNIT:TEMP": "F"}, 70.0, "ok", 70.0, "°F", ""),
+        ("TEMP", {"UNIT:TEMP": "F"}, 70.0, "ok", 70.0, "°F", "the one connected"),
         (
             "RES",
             {"RES:NULL": True, "RES:NULL:VAL": 0.5},
@@ -307,6 +334,12 @@ async def test_what_a_number_means(
         assert (reading.validity, reading.unit) == (validity, unit)
         assert reading.value == pytest.approx(value, abs=1e-6)
         assert said in notes(result) and bool(said) is bool(result.notes)
+        # The number stays in the status when what made it what it is has been changed.
+        rig.sim.values |= {"CALC:SCAL": False, "RES:NULL": False}
+        shifted = values.keys() >= {"CALC:SCAL"} or values.keys() >= {"RES:NULL"}
+        assert (
+            "when the last reading was taken" in notes(await rig.status())
+        ) is shifted
 
 
 async def test_the_panel_is_given_back_unless_held_or_in_current(tmp_path):
@@ -379,7 +412,7 @@ async def test_each_setting_and_error_is_read_back(tmp_path):
         rig.sim.garbled = {"VOLT:RANG": "+1.00000000E+03"}
         wrong = await configure(rig, function="dc_volts", range=10, nplc=1)
         assert "reads +1.00000000E+03, not 10" in wrong.stopped
-        assert wrong.sent == ["function VOLT", "voltage.dc.range 10"]
+        assert wrong.sent == ["function VOLT"]
         rig.sim.garbled = {}
         conflict = '-221,"Settings conflict"'
         rig.after_reply(
