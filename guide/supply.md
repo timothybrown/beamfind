@@ -1,5 +1,7 @@
 # Using the supply
 
+**This page is for the Keithley 2220 and 2230.** A Rigol DP832, DP822 or DP821 works differently, and so do its keys: see [Using a Rigol DP800 supply](rigol-dp800.md).
+
 ## Read this first
 
 **Learn this before you turn anything on. Output is a toggle: pressed while the outputs are off, it turns them on.** Menu doesn't switch the outputs.

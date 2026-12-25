@@ -52,16 +52,13 @@ from scope_oracle import (
 from supply_check import SupplyLog, assert_supply_safe
 from test_safety_property import SETTINGS, _call_as, machine_settings
 
-from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.benchfile import BenchFile
 from beamfind.config import load_bench
 from beamfind.daemon import check_bench
 from beamfind.generator.levels import Levels
 from beamfind.generator.live import approval_notes
-from beamfind.instruments._rigol_dp import RigolDP800
 from beamfind.instruments.fluke45 import Fluke45Family
-from beamfind.instruments.loader import load_drivers
 from beamfind.meter import mismatch as jack_record
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.service_timer import TIMER_LABEL, Wakeup
@@ -1007,7 +1004,7 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _start_service(self, usb=None):
         clock = self.clock
-        bench_file = self._dp800_offered()
+        bench_file = self._bench_writer()
         self.app = app = App(
             self.config,
             simulate=True,
@@ -2044,12 +2041,8 @@ class ScopeBench(RuleBasedStateMachine):
             else:
                 getattr(self, f"_dp800_{action}")(data)
 
-    def _dp800_offered(self):
-        """Hand its driver to the service, since the loader doesn't offer it. Returns the
-        writer of the bench file, with the limits as they are by now."""
-        patch = self.service.enter_context(pytest.MonkeyPatch.context())
-        drivers = load_drivers(None) | {RigolDP800.model: RigolDP800}
-        patch.setattr(app_module, "load_drivers", lambda drivers_dir: drivers)
+    def _bench_writer(self):
+        """The writer of the bench file, with the limits as they are by now."""
         self.config = load_bench(self.bench_path)
         check = partial(check_bench, drivers_dir=None)
         writer = BenchFile(
