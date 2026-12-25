@@ -409,11 +409,10 @@ class HangRecovery:
         vendor, one of the driver's product IDs and the bench serial). Otherwise the
         probe counts against the link it opened: only an on_connect that completes,
         with no fault met on the way, makes the unit OK, under the new connection's
-        generation, and ends the incident. If the set-up has to wait
-        (``_may_set_up``), the identity alone does. Anything else closes the connection and
-        leaves the unit quarantined, with that link counted as probed: only a new
-        devnum gets the next probe. The item it runs in (``ctx``) gets the outcome
-        as a note."""
+        generation, and ends the incident. If the set-up has to wait (``_may_set_up``),
+        the identity alone does. Anything else closes the connection and leaves the unit
+        quarantined, with that link counted as probed: only a new devnum gets the next
+        probe. The item it runs in (``ctx``) gets the outcome as a note."""
         worker = self._worker
         with worker._lock:
             draining = worker.draining

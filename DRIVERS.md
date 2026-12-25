@@ -160,9 +160,10 @@ unset there. For a scope, subclass one of the [scope types](#scope-families). It
 their sequencing. The family supplies the operations they call, such as `channel_get`, `channel_set`,
 `arm_single` and `waveform_read`.
 
-Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges,
-average counts, bandwidth limits and the divisions that a record covers. Implement every required hook. Leave the digital hooks raising
-`Unsupported` for a family with no digital lines. `check_class` checks the class, and each type's its own.
+Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges, average
+counts, bandwidth limits and the divisions that a record covers. Implement every required hook. Leave the
+digital hooks raising `Unsupported` for a family with no digital lines. `check_class` checks the class, and
+each type's its own.
 
 An older driver may still give `ScopeCapabilities` the fields
 `clear_safe_when_busy`, `error_model`, `single_style`, `done_check`, `acq_counter`,

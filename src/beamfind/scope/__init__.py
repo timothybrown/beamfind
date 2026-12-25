@@ -2,7 +2,8 @@
 
 ``driver`` holds ``ScopeDriver``, what every scope shares, with its model rows,
 capabilities and hooks; ``counting`` the type whose acquisition counter shows that a
-record is new, with ``capture`` and ``watch`` for its recordings; ``types`` the settings and records the hooks pass;
-``waveform`` the calibrated waveform a record becomes; ``incident`` the recovery from a
-hang, which the worker runs. Nothing here imports numpy until a waveform is used.
+record is new, with ``capture`` and ``watch`` for its recordings; ``types`` the settings
+and records the hooks pass; ``waveform`` the calibrated waveform a record becomes;
+``incident`` the recovery from a hang, which the worker runs. Nothing here imports numpy
+until a waveform is used.
 """
