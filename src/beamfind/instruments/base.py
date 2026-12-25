@@ -90,6 +90,8 @@ from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.open import (
     Link,
     Serial,
+    Usbtmc,
+    Vxi11,
     kind_of,
     kinds_of,
     link_of,
@@ -100,7 +102,7 @@ from beamfind.transports.serial import (
     SerialTransport,
     _clear_name,
 )
-from beamfind.transports.usbtmc import StbMode
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.words import described, listed
 from beamfind.workers import (
     ASKS_EACH_TIME,
@@ -1877,6 +1879,24 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     kinds = kinds_of(cls)
     if len(set(kinds)) != len(kinds):
         raise TypeError(f"{name}.reached_by has two links of one kind: {kinds}")
+    for link in cls.reached_by:
+        if isinstance(link, Vxi11):
+            continue
+        by_usb = isinstance(link, Usbtmc)
+        if issubclass(link.transport, UsbtmcTransport) is not by_usb:
+            raise TypeError(
+                f"{name}.reached_by has {link.transport.__name__} on the wrong link: it's"
+                f" for {'a serial line' if by_usb else 'USBTMC'}"
+            )
+        if (
+            by_usb
+            and cls.no_class_requests is not None
+            and link.transport is not UsbtmcTransport
+        ):
+            raise TypeError(
+                f"{name} has no_class_requests, so it must name plain Usbtmc(): Beamfind"
+                f" can't keep class requests from {link.transport.__name__}"
+            )
     if "vxi11" in kinds:
         if len(kinds) > 1:
             raise TypeError(
