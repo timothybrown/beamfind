@@ -1,9 +1,12 @@
 """The simulated Rigol DS1000Z, against what its programming guide says and against the
-guesses made where the guide says nothing (``SIM_ASSUMPTIONS``)."""
+guesses made where the guide says nothing, and the judge that goes by what it knows."""
+
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from conftest import FakeClock
+from scope_truth import Claim, ClaimedChannel, Judge
 
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.rigol_ds1000z import MODELS, Answers, Signal, SimRigolDS1000Z
@@ -343,3 +346,81 @@ def test_reading_a_record_and_what_is_not_there():
     setup = scope.block(":SYST:SET?")
     scope.send(":CHAN2:OFFS 1")
     assert len(setup) == 2077 and scope.block(":SYST:SET?") != setup
+
+
+def test_the_judge_finds_each_wrong_word():
+    scope = Scope().ready(":CHAN2:DISP 1", ":ACQ:MDEP 6000", ":SING")
+    sim = scope.sim
+    sim.put("CHAN2", Signal("level", 1.0, noise=2))
+    old = scope.record(3.0)
+    call = scope.clock.now
+    new = scope.record(3.0)
+    sim.panel_set(time_scale=0.5)
+    forced_from = scope.clock.now
+    scope.write(":SING")
+    scope.clock.sleep(3.5)
+    scope.write(":TFOR")
+    scope.clock.sleep(1)
+    sim.panel_run_stop()
+    cut = sim.memory
+    assert cut.pieces[-1].source is old or cut.pieces[-1].source is new
+
+    def says(record, **changes):
+        true = record.settings
+        channels = {
+            name: ClaimedChannel(
+                record.volts(name), true.start_s, 1 / true.rate, {"scale": 1.0}
+            )
+            for name in ("CHAN1", "CHAN2")
+        }
+        claim = Claim(
+            channels, True, "trigger or key", True, {"time_scale": true.time_scale}
+        )
+        return replace(claim, **changes)
+
+    def channel(claim, name="CHAN1", **changes):
+        changed = {name: replace(claim.channels[name], **changes)}
+        return replace(claim, channels=dict(claim.channels) | changed)
+
+    right, volts = says(new), new.volts("CHAN1")
+    start = new.settings.start_s
+    swapped = volts.copy()
+    swapped[[0, 5000]] = volts[[5000, 0]]
+    vague = {"new": False, "triggered": None, "whole": False}
+    forced = {"triggered": "forced by Beamfind", "whole": False}
+    rows = [
+        (right, call, []),
+        (says(cut, **forced), forced_from, []),
+        (says(old, new=False), call, []),
+        (says(old), call, ["new"]),
+        (says(new, triggered="forced by Beamfind"), call, ["triggered"]),
+        (says(cut, whole=False), forced_from, ["triggered"]),
+        (says(cut, triggered="forced by Beamfind"), forced_from, ["whole"]),
+        (says(cut, triggered=None, open_s=2.1), forced_from, []),  # 2 s were missing
+        (says(cut, triggered=None, open_s=1.9), forced_from, ["whole"]),
+        (channel(right, volts=volts[:-1]), call, ["whole"]),
+        (says(new, settings={"time_scale": 2e-4}), call, ["settings"]),
+        (channel(right, settings={"scale": 2.0}), call, ["settings"]),
+        (channel(right, start_s=start + 1e-6), call, ["times"]),
+        (channel(right, step_s=2.001e-7), call, ["times"]),
+        (channel(right, start_s=start + 1e-6, step_s=2e-7 - 1e-6 / 5999), call, ["times"]),
+        (channel(right, volts=volts * 1.1), call, ["samples"]),
+        (channel(right, volts=swapped), call, ["samples"]),
+        (channel(right, volts=old.volts("CHAN1")), call, ["samples"]),
+        (channel(says(new, **vague), volts=old.volts("CHAN1")), call, ["samples"]),
+        (says(new, channels={}), call, ["samples"]),
+        (says(new, channels={}, **vague), call, []),
+    ]  # fmt: skip
+    for row, (claim, began, wrong) in enumerate(rows):
+        found = Judge().judge(sim.acquisitions, began, claim)
+        assert [text.split(":")[0] for text in found] == wrong, row
+
+    judge = Judge()
+    for claim in (right, says(old, **vague), says(old, new=False)):
+        judge.judge(sim.acquisitions, call, claim, signal="noise", sequence="plain")
+    assert judge.claims == {("noise", "plain"): 3}
+    assert judge.not_known == {
+        ("noise", "plain", "new"): 2,
+        ("noise", "plain", "triggered"): 1,
+        ("noise", "plain", "whole"): 1,
+    }
