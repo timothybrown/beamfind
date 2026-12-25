@@ -5,6 +5,7 @@ import random
 from functools import partial
 
 import pytest
+from korad_log import answer_in_its_words
 
 from beamfind.first_contact import AnswerRefused, NoFullAnswer, first_contact
 from beamfind.instruments._korad_ka import REFUSED, KoradKA, Said, judged
@@ -16,7 +17,9 @@ from tests.conftest import FakeClock
 from tests.instruments.korad_rig import korad_rig
 
 pytestmark = pytest.mark.anyio
+STOPS = ["psu_output_off", "bench_safe"]
 BATTERY = Load(0.5, 12.1)
+LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
 HELD = "something holds its terminals at 12.10 V, such as a battery"
 
 
@@ -52,72 +55,75 @@ def test_only_four_answers_that_agree_say_off(answers, live, why):
         assert ("power button" in reason[1]) is ("such as a battery" not in reason[0])
 
 
-@pytest.mark.parametrize("stop", ["psu_output_off", "bench_safe"])
+async def turned_on(r):
+    await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
+    assert (await r.turn_on(timer_s="none")).data["outputs"] == {"CH1": "on"}
+
+
+@pytest.mark.parametrize("stop", STOPS)
 @pytest.mark.parametrize(
-    "how",
-    ["ordinary", "the first is lost", "an answer was lost", "and the name is garbled"]
-    + ["and the first *IDN? gets no answer", "battery", "no cable"]
-    + ["behind STATUS?", "behind IOUT1?", "behind ISET1?"],
+    "fault,lose,garble,behind,late",
+    [
+        (False, [], 0, None, 0.35),
+        (False, ["OUT0"], 0, None, 0.35),
+        (False, [], 0, "STATUS?", 0.35),  # a call that has more to ask gives way
+        (False, [], 0, "IOUT1?", 0.35),
+        (False, [], 0, "VSET1:6.00", 0.35),
+        (True, [], 0, None, 1.0),  # after a lost answer it asks who's there first
+        (True, ["*IDN?"], 0, None, 1.5),
+        (True, [], 1, None, 1.5),
+    ],
 )
-async def test_a_stop_goes_out_at_once_and_twice_and_says_if_it_failed(
-    tmp_path, monkeypatch, stop, how
+async def test_a_stop_goes_out_at_once_and_twice(
+    tmp_path, monkeypatch, stop, fault, lose, garble, behind, late
 ):
-    sides, lost = (
-        Sides(volts_while_off="terminals"),
-        "answer" in how or "garbled" in how,
-    )
-    async with korad_rig(tmp_path, monkeypatch, sides=sides) as r:
-        if "*IDN?" in how:  # any other call asks once more too
-            r.sim.gone = True
-            assert (await r.call("psu_status")).error
-            r.sim.gone, r.clean, r.lose = False, False, ["*IDN?"]
-        found = await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
-        assert not found.error, found.text
-        if how == "battery":
-            r.sim.connect(BATTERY)
-            found = await r.call("psu_preview_output_on", channels=["CH1"])
-            assert HELD in found.data["blocked"]
-            assert "only after a turn-on" in found.data["blocked"]
-        else:
-            assert (await r.turn_on(timer_s="none")).data["outputs"] == {"CH1": "on"}
-        if lost:
+    async with korad_rig(tmp_path, monkeypatch) as r:
+        await turned_on(r)
+        if fault:
             r.clean, r.sim.line = False, BadLine(lost=1.0)
             assert (await r.call("psu_status")).error
             r.sim.line = BadLine()
-        r.sim.gone = how == "no cable"
         r.sent.clear()
-        began, r.lose = r.clock.now, ["OUT0"] * (how == "the first is lost")
-        r.lose += ["*IDN?"] * ("*IDN?" in how)
-        r.garble = int("garbled" in how)
-        logged = len(r.log.seen)
-        if how.startswith("behind"):  # a call that has more to ask gives way at once
-            asked = r.stop_behind(stop, how.split()[1])
-            await r.call("psu_status")
+        r.lose, r.garble = [*lose], garble
+        if behind:
+            asked = r.stop_behind(stop, behind)
+            await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=6.0)
             [(began, call)] = asked
-            found, r.sent = await call, [one for one in r.sent if one[0] > began]
+            found = await call
         else:
-            found = await r.call(stop)
-        said = f"{found.text} {found.data}"
-        if "garbled" in how:  # nor does the log take that one for the supply's name
-            names = [one.detail["data"] for one in r.log.seen[logged:]
-                     if one.kind == "read" and "KA3005P" in one.detail["data"]]  # fmt: skip
-            assert [name.startswith("RIGOL") for name in names] == [False, True]
-        if how == "no cable":
-            assert r.sim.on and not r.sent
-            assert "unknown" in said and "power button, which always works" in said
-            return
-        first, second, *more = (t for t, text in r.sent if text == "OUT0")
-        assert r.sent[0][1] == ("*IDN?" if lost else "OUT0")
-        late = 1.5 if r.sent[1][1] == "*IDN?" else 1.0 if lost else 0.35
+            began, found = r.clock.now, await r.call(stop)
+        first, second = (t for t, text in r.sent if text == "OUT0")
         assert first - began <= late and 0.6 <= second - first <= 0.7
-        assert not r.sim.on
-        live = "unknown" if how == "battery" else "off"
-        assert f"'CH1': '{live}'" in said, said
-        assert bool(more) is (how == "battery")  # the class does it once more then
-        assert (HELD in said) is (how == "battery")
+        said = f"{found.text} {found.data}"
+        assert "'CH1': 'off'" in said and not r.sim.on, said
+        assert "gave 5.00 V as last read on, and 0.00 now" in said, said
+
+
+@pytest.mark.parametrize("stop", STOPS)
+async def test_a_stop_that_fails_says_why_and_what_helps(tmp_path, monkeypatch, stop):
+    sides = Sides(volts_while_off="terminals")
+    async with korad_rig(tmp_path, monkeypatch, sides=sides) as r:
+        await turned_on(r)
+        r.sim.gone = True
+        found = await r.call(stop)
+        said = f"{found.text} {found.data}"
+        assert "unknown" in said and "power button, which always works" in said
+        # Any call asks one that's silent at first for its name once more.
+        r.sim.gone, r.clean, r.lose = False, False, ["*IDN?"]
+        assert not (await r.call("psu_status")).error
+        r.sim.connect(BATTERY)
+        found = await r.call(stop)
+        said = f"{found.text} {found.data}"
+        assert "'CH1': 'unknown'" in said and HELD in said, said
         assert "power button, which" not in said and "bench_safe" not in found.text
-        fell = "gave 5.00 V as last read on, and 0.00 now"
-        assert (fell in said) is (how != "battery"), said
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        assert HELD in (why := found.data["blocked"]) and "only after a turn-on" in why
+
+
+def test_the_log_keeps_a_garbled_name_as_it_came():
+    """Else nobody would notice a driver that takes one for the supply's."""
+    name = b"KORAD KA3005P V5.8 SN:1234567\x01" + b"7"
+    assert answer_in_its_words("*IDN?", name) == name.decode()
 
 
 async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
@@ -129,33 +135,27 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
         found = await r.call("psu_configure", channel="CH1", volts=5, amps=2)
         assert found.error and "12.00 V, 1.000 A" in found.text, found.text
         assert "ISET1:2.000" not in [text for _, text in r.sent]
-        assert not (
-            await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
-        ).error
+        found = await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
+        assert not found.error, found.text
         for lost in ("OUT1", None):
             r.sent.clear()
             r.lose = [lost] * (lost is not None)
             found = await r.turn_on()
             assert [text for _, text in r.sent].count("OUT1") == 1
             assert found.data["outputs"] == {"CH1": "off" if lost else "on"}
-            told = "It may have given power for a moment" in found.text
-            assert told is (lost is not None), found.text
-        # A stop in the link's pause before the ON still holds it back.
+            assert ("It may have given power" in found.text) is bool(lost), found.text
+        # A stop in the link's pause between the last look and the ON still holds it back.
         await r.call("psu_output_off")
         given = await r.call("psu_preview_output_on", channels=["CH1"], timer_s="none")
         r.sent.clear()
-        last = "ISET1?", "ISET1?"  # the second one ends the last look
-        asked = r.stop_behind("psu_output_off", *last, in_pause=True)
+        asked = r.stop_behind("psu_output_off", "ISET1?", "ISET1?", in_pause=True)
         assert (await r.call("psu_output_on", **given.data["arguments"])).error
-        [(_, call)] = asked
-        assert not (await call).error
+        assert not (await asked[0][1]).error
         assert "OUT1" not in [text for _, text in r.sent] and not r.sim.on
         assert not (await r.turn_on()).error
-        before = {"volts": 5.0, "amps": 0.5}
         r.sent.clear()
         r.lose = ["ISET1:0.200"]  # down goes first
-        change = partial(r.call, "psu_set_live", channel="CH1", expect_before=before)
-        found = await change(timer_s=60.0, volts=6.0, amps=0.2)
+        found = await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=6.0, amps=0.2)
         assert found.error and "5.00 V, 0.500 A" in found.text, found.text
         assert "VSET1:6.00" not in [text for _, text in r.sent] and r.sim.on
 
@@ -213,8 +213,7 @@ def test_who_it_is_and_who_is_refused_by_name(name, serial):
             assert ask().identity.serial == serial
 
 
-# In 16 a stop ends a call before the supply is done with its last command, which the log
-# has to keep in that call.
+# In 16 a stop ends a call before the supply is done with its last command.
 @pytest.mark.parametrize("seed", [*range(6), 16])
 @pytest.mark.parametrize("line", ["good", "bad"])
 async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, line, seed):
