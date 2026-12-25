@@ -163,7 +163,11 @@ class Rig:
         return await self.call("psu_output_on", **given)
 
     async def wait(self, seconds):
-        """Let this much time pass, and what comes due with it finish."""
+        """Let this much time pass, and what comes due with it finish. Ten seconds at a
+        time, or the timer couldn't try again as soon as a cable is back."""
+        while seconds > 10:
+            seconds -= 10
+            await self.wait(10)
         book = self.driver.timer
         self.clock.sleep(seconds)
         self.log.note("chance")

@@ -213,7 +213,9 @@ def test_who_it_is_and_who_is_refused_by_name(name, serial):
             assert ask().identity.serial == serial
 
 
-@pytest.mark.parametrize("seed", range(6))
+# In 16 a stop ends a call before the supply is done with its last command, which the log
+# has to keep in that call.
+@pytest.mark.parametrize("seed", [*range(6), 16])
 @pytest.mark.parametrize("line", ["good", "bad"])
 async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, line, seed):
     """Whatever Claude, a person and the line do, in any order. The supply check judges it."""
