@@ -453,7 +453,16 @@
       "set": {
         "wire": ":CHANnel{n}:BWLimit",
         "effect": "CONFIGURE",
-        "refused": "never sent because Beamfind can't write the value 20M yet. Set the limit at the scope's panel"
+        "args": [{"name": "limit", "type": "enum", "values": ["20M", "OFF"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:BWLimit": "DS1000Z PG p. 2-9",
+            ":CHANnel2:BWLimit": "DS1000Z PG p. 2-9",
+            ":CHANnel3:BWLimit": "DS1000Z PG p. 2-9",
+            ":CHANnel4:BWLimit": "DS1000Z PG p. 2-9"
+          }
+        }
       },
       "query": {
         "wire": ":CHANnel{n}:BWLimit?",
