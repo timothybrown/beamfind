@@ -1340,6 +1340,7 @@ class SequenceContext:
         identity reply there. A reply by count or silence on a serial line can be read
         either way: here a status byte, there a number in text."""
         _check_read_deadline(deadline_s)
+        self._yield_to_turn_off(f"{entry_id}?", args)
         self._check_not_identity(entry_id)
         form = self._form(entry_id, "query")
         if form.reply not in _BYTES:
@@ -1456,7 +1457,10 @@ class SequenceContext:
         a turn-off waits behind, such as the service timer's, which makes no call stale.
         Never clean-up, recovery, the worker's own set-up, what frames the sequence, or
         a write that takes energy away (``taking_energy_away``). A note says what the
-        call had already sent."""
+        call had already sent.
+
+        A pause that the link needs before its next message comes first, so that a stop
+        accepted during it still holds the write back."""
         exempt = (
             self._cleaning
             or self._recovering
@@ -1466,6 +1470,7 @@ class SequenceContext:
         )
         if exempt or not self._item.stale_after_stop:
             return
+        self._worker._wait_out_pause(self.deadline)
         if self._worker._overtaken(self._item):
             why, then = STOP_RAN, ""
         elif waiting := self._worker._turn_off_waiting():
@@ -2435,6 +2440,13 @@ class InstrumentWorker:
         (``App.begin_safe``, which moves every unit's epoch in one step)."""
         self.state.safe_epoch += 1
         return self.state.safe_epoch
+
+    def _wait_out_pause(self, deadline: float) -> None:
+        """Wait as long as the link still would before its next message, or not at all if
+        the deadline comes first, which the link then says."""
+        pause_s = getattr(self._transport, "pause_s", None)
+        if pause_s is not None and 0 < (left := pause_s()) < deadline - self._clock():
+            self._sleep(left)
 
     def _overtaken(self, item: _Item) -> bool:
         """Whether a stop was accepted since a call that it makes stale was made."""

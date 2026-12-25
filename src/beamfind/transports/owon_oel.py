@@ -190,6 +190,10 @@ class OwonOELTransport(Transport):
     def read_stb(self, deadline: float) -> int:
         raise TransportError("the load has no serial status byte")
 
+    def pause_s(self) -> float:
+        """What's left of the pause before the next message (``Transport``)."""
+        return max(0.0, self._next_send - self._clock())
+
     def send(self, command: str, deadline: float) -> None:
         port = self._usable()
         line = _encode_line(command, LINE_FRAMING)
