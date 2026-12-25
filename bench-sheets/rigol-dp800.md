@@ -234,7 +234,7 @@ This part gets no report of its own. The person adds what it showed to the issue
 ## Put it back
 
 1. `supply_output_off()`. Every output reads `off`. Nothing is connected.
-2. `supply_configure` for each output, with its volts and amps from step 2. If a value is over a bench limit, Beamfind refuses it: ask the person to press **Back** and set it at the panel.
+2. `supply_configure` for each output, with its volts and amps from step 2. If a value is over a bench limit, Beamfind refuses it: ask the person to set it at the panel.
 3. **Tell the person that the shutoffs of the outputs you turned on have changed,** and what OVP and OCP were in step 2. Beamfind can't put them back. They set them at the panel: select the output, press **OVP** or **OCP**, type the value and press **OK** briefly. Pressing **OVP** or **OCP** again switches it on or off. This goes for the short version too.
 4. **If step 1 raised a limit,** lower it to what you wrote down with `supply_limits_lower`. If step 1 asked for the shutoffs or gave a limit of `"none"` a number, the bench file has that from now on. If the person doesn't want that, `supply_limits_raise` changes it, with its own prompt.
 5. `supply_status()`: everything is off, and the settings match step 2.
