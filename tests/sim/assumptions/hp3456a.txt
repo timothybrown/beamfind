@@ -60,8 +60,9 @@ W, spaces, CR, LF and small letters but e mean nothing (pp. 3-23 and 3-29). Gues
 takes no time. Not yet settled on the bench.
 
 A code that the meter refuses, a range that the function lacks, the filter in ohms, or
-autozero off in a shifted function puts an error on the display (p. 3-4). Guess: the rest of that message isn't carried out, and no reading comes
-until a message that's valid. If a real one ignored the code and measured all the same, the
+autozero off in a shifted function puts an error on the display (p. 3-4). Guess: the rest of that message isn't carried out, and nothing
+is measured until a message that's valid. If Hold came before it, the last reading comes once
+more. If a real one ignored the code and measured all the same, the
 reading would be in other settings than asked. Not yet settled on the bench.
 
 A number stored in a register holds until another is stored: power line cycles, digits,

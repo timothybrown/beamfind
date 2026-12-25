@@ -201,6 +201,7 @@ async def test_the_meters_link_waits_for_the_adapters_serial(
         (b"1.234567", "Something else"),
         (b"+1.00\x00121E+0", "came damaged"),  # both as a real one sent them
         (b"+1>00#122E+0", "came damaged"),
+        (b"+1999>99.E9", "came damaged"),
         (b"+1.234567E+0 V", "Something else"),
     ],
 )
@@ -459,6 +460,7 @@ async def test_no_setting_goes_out_before_a_reply_in_the_meters_own_form(
         ("another form", "isn't one reading of a 3456A"),
         ("a lost reply", "ambiguous read"),
         ("a lost order", "ambiguous write"),
+        ("a lost setting", "ambiguous write"),  # with a reading waiting
     ],
 )
 async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
@@ -469,7 +471,8 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
         hear, say, connection = b.meter.hear, b.meter.say, b.state.generation
 
         def hears(data, end):
-            if what == "a lost order" and data.endswith(b"T3\n"):
+            ordered = data.endswith(b"T3\n")
+            if what == ("a lost order" if ordered else "a lost setting"):
                 b.server.spoil = lambda answer: None
             return hear(data, end)
 
@@ -483,8 +486,11 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
             return say(size, wait_s)
 
         b.meter.hear, b.meter.say = hears, says_it
+        b.clock.sleep(1)
         if what == "a refused code":
             b.meter.refuses = {b"R3"}
+        if what == "another form":
+            b.meter.spoils = b"\x00"
         failed = await b.call("dvm_measure", function="VDC", range="1V")
         assert failed.is_error and says in text(failed)
         assert "1.23" not in text(failed) and "is overwritten" in text(failed)
@@ -493,8 +499,10 @@ async def test_a_failed_order_gives_no_number_and_leaves_the_meter_measuring(
         assert ("press LOCAL, then INT" in text(failed)) is lost
         b.meter.hear, b.meter.say, b.meter.refuses = hear, say, set()
         b.meter.shows = b"+1.500000E+0"
-        if not lost:  # what waited when T1 came may be spoilt
-            assert value(await b.read("latest")) == 1.5
+        if lost:  # as the error says: LOCAL, then INT
+            b.meter.panel(running=True)
+        # What waited when a message came may be spoilt, and may come twice.
+        assert value(await b.read("latest")) == 1.5
         assert value(await b.call("dvm_measure", function="VDC")) == 1.5
         assert b.state.generation == connection + lost
 
