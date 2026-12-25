@@ -152,7 +152,7 @@ async def test_a_record_read_from_the_screen_says_what_its_count_does_not_show(b
         await call(client, "configure", channels={"CH2": {"enabled": True}})
         both = {"channels": ["CH1", "CH2"], "record": "on_screen"}
         shown = await call(client, "capture", **both)
-        assert "turned on since then can hold an older record" in str(
+        assert "whether they were changed after the record" in str(
             shown.out["warnings"]
         )
         # An Average cut short, whose count then passes for a whole one of fewer.

@@ -415,7 +415,8 @@ def calls_in(page):
 async def test_every_tool_and_argument_that_a_sheet_names_exists(tmp_path):
     async with example_bench(tmp_path) as b:
         tools = {spec.name: spec for spec in b.app.registry.specs()}
-    for unit, sheet in SHEETS.items():
+    # A scope of the same type has a sheet of its own.
+    for unit, sheet in (*SHEETS.items(), ("scope", "scope-tds")):
         said = (ROOT / "bench-sheets" / f"{sheet}.md").read_text(encoding="utf-8")
         said += (ROOT / "bench-sheets" / "result.md").read_text(encoding="utf-8")
         name = rf"\b{CALLED.get(unit, unit)}_(?!(?:volts|amps)_cap)"

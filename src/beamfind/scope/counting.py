@@ -61,6 +61,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.journal import public_id
+from beamfind.scope.base import unchanged
 from beamfind.scope.capture import (
     COUNT_SETTLE_S,
     LEASE_ENDED,
@@ -94,7 +95,6 @@ from beamfind.scope.driver import (
     Unsupported,
     _whole,
     check_record_hooks,
-    unchanged,
 )
 from beamfind.scope.setups import (
     SetupReason,
@@ -110,6 +110,7 @@ from beamfind.scope.types import (
     Timebase,
     TriggerChange,
     TriggerState,
+    shown,
 )
 from beamfind.scope.watch import ArmView, PendingArm, by_itself, start_watch
 from beamfind.scope.waveform import Waveform
@@ -361,6 +362,7 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         stopped, as a clean-up's put-back, so it goes on a call cancelled
         meanwhile."""
         with ctx.cleanup():
+            self.end_single(ctx)
             accepted = self.trigger_set(ctx, TriggerChange(mode=mode))
         if accepted.mode != mode:
             raise ToolError(
@@ -584,6 +586,11 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         (not read) at once, sending nothing more: in a wait loop the class reads it
         with ``poll_acquisition_counter``, which treats that as ambiguous I/O."""
 
+    def end_single(self, ctx: SequenceContext) -> None:
+        """Put back what ``arm_single`` set beside starting the scope, now that it's
+        stopped again, if there was one since the last time. The base has nothing to put
+        back."""
+
     def zero_count(self, ctx: SequenceContext) -> None:
         """Set the stopped scope's acquisition count to 0 with a write that changes
         nothing else, such as a channel's position as it was just read. The class then
@@ -613,8 +620,10 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         return None
 
     def may_be_placeholder(self, waveform: Waveform) -> bool:
-        """Whether ``waveform``, read with an acquisition count of 0, has all the
-        marks of what the scope sends when it has no recording. No I/O."""
+        """Whether ``waveform`` has all the marks of what the scope sends when it has no
+        recording. It's asked about one read with an acquisition count of 0, and with a
+        ``zero_count`` about any that's read from the screen, since a channel turned on
+        after the recording isn't part of it. No I/O."""
         return False
 
     def digital_read(self, ctx: SequenceContext, lines: Sequence[Line]) -> RawDigital:
@@ -1199,11 +1208,12 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         setup. If it reads stopped and time allows, Beamfind then sends that
         offset once more, and a note says so. Notes warn when saved values
         still differ from the last readings. Every header is checked before
-        anything is sent. The setup requests a stop, an unlocked panel
-        and aliases off. Check running after the restore. The scope may still
-        be running or its state may be unknown. On the bench, a scope already
-        stopped kept the record on screen when the restore sent its run state
-        stopped. The scope is silent about 11 s afterwards. Reports each setting
+        anything is sent. The restore requests a stop. Check running after it. The
+        scope may still be running or its state may be unknown. An MSO2000 gets the
+        whole setup, also with an unlocked panel and aliases off, and is silent
+        about 11 s afterwards. On the bench, a scope already stopped kept the record
+        on screen when the restore sent its run state stopped. A TDS gets only the
+        settings that differ. Reports each setting
         that differs, or that wasn't read, as read before and after ("not read",
         or "doesn't apply" for a setting with no value on that side, such as
         an edge trigger's level on LINE)."""
@@ -1459,6 +1469,7 @@ _COUNTING_HOOKS = frozenset(
         *(CountingScope.__abstractmethods__ - DigitalScope.__abstractmethods__),
         "may_be_placeholder",
         "zero_count",
+        "end_single",
         "check_single",
         "record_place",
     }
@@ -1524,15 +1535,15 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
     flat: dict[str, object] = {}
     inputs = status.inputs()
     for ch, settings in inputs.items():
-        for f in dataclasses.fields(settings):
-            flat[f"{ch}.{f.name}"] = getattr(settings, f.name)
+        for name, value in shown(settings).items():
+            flat[f"{ch}.{name}"] = value
     for name, part in (
         ("timebase", status.timebase),
         ("trigger", status.trigger),
         ("acquisition", status.acquisition),
     ):
-        for f in dataclasses.fields(part):
-            flat[f"{name}.{f.name}"] = getattr(part, f.name)
+        for field, value in shown(part).items():
+            flat[f"{name}.{field}"] = value
     del flat["acquisition.numacq"]
     if status.trigger.type != "edge":
         for f in ("source", "slope", "level_v"):

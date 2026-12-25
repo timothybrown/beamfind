@@ -4,7 +4,7 @@
 import time
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, Field
@@ -34,6 +34,7 @@ from beamfind.scope.types import (
     Source,
     Timebase,
     TriggerChange,
+    shown,
 )
 from beamfind.scope.watch import PendingArm, WatchRecord, by_itself, verdict
 from beamfind.transports.base import ContractViolation
@@ -109,9 +110,8 @@ COUNT_ZERO = (
     "record, and the scope gives no sign of it."
 )
 COUNT_SAYS_NOTHING = (
-    "This scope's acquisition count doesn't show whether settings were changed after this "
-    "record was taken. A channel turned on since then can hold an older record, and the "
-    "scope gives no sign of it."
+    "The volts and times are the record's own. The settings shown are the scope's now, "
+    "and its acquisition count doesn't show whether they were changed after the record."
 )
 NOT_WATCHED = (
     "Beamfind asked the scope nothing between the arm and this fetch. A Single pressed "
@@ -871,7 +871,8 @@ class _Plan(_Transfer):
         # natural edge can trigger overlaps the force wait.
         return max(FORCE_S, self.spans.longest + 0.35)
 
-    def budget(self, ctx: SequenceContext) -> None:
+    def budget(self, ctx: SequenceContext, slow_s: float) -> None:
+        """``slow_s`` is what a slow scope needs beyond the preparation's 5 s."""
         if self.force or self.expected == 1:
             extra = self.force_gap_s * (self.expected - 1) if self.force else 0
             more = f"{extra:g} s for forces, {self.expected} acquisitions"
@@ -893,7 +894,7 @@ class _Plan(_Transfer):
                 f"for the record, the trigger's place in it unread, "
                 f"+ {FILL_MARGIN_S:g} s)"
             )
-        seconds = 5 + self.timeout_s + pre + fill + 3 * transfer + 10 + extra
+        seconds = 5 + slow_s + self.timeout_s + pre + fill + 3 * transfer + 10 + extra
         if seconds > MAX_SECONDS:
             # Keep enough precision to show why a near-limit call was refused.
             duration = (
@@ -902,7 +903,7 @@ class _Plan(_Transfer):
             raise ToolError(
                 f"capture needs {duration} s, over the 120 s limit "
                 f"({self.carries}, "
-                f"5 s preparation + {self.timeout_s:g} s timeout + {filling} "
+                f"{5 + slow_s:g} s preparation + {self.timeout_s:g} s timeout + {filling} "
                 f"+ 3 × {transfer:.3f} s transfer + 10 s margin + {more})",
                 unit=ctx.unit.name,
             )
@@ -982,7 +983,12 @@ def _preflight(
         asked=asked,
     )
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
-    plan.budget(ctx)
+    caps = driver.capabilities
+    slow_s = caps.setup_s
+    if caps.turn_on_s:
+        off = [ch for ch in asked.channels if not driver.channel_on(ctx, ch)]
+        slow_s += caps.turn_on_s * len(off)
+    plan.budget(ctx, slow_s)
     return plan
 
 
@@ -1226,11 +1232,11 @@ def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
     ):
         raise ToolError(NOT_NEW, unit=ctx.unit.name)
     return {
-        "trigger": asdict(trigger),
-        "acquisition": asdict(acq),
-        "timebase": asdict(base),
+        "trigger": shown(trigger),
+        "acquisition": shown(acq),
+        "timebase": shown(base),
         "channels": {
-            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+            ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
         },
     }
 
@@ -1243,10 +1249,10 @@ def _settings_now(
     if not driver.zeroes_count:
         return None
     return {
-        "timebase": asdict(driver.timebase_get(ctx)),
-        "trigger": asdict(driver.trigger_get(ctx)),
+        "timebase": shown(driver.timebase_get(ctx)),
+        "trigger": shown(driver.trigger_get(ctx)),
         "channels": {
-            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+            ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
         },
     }
 
@@ -1409,8 +1415,14 @@ def _fetch(
                 )
         elif wf.codes.size != plan.points:
             raise ToolError(PANEL, unit=ctx.unit.name)
-        if plan.expected == 0 and driver.may_be_placeholder(wf):
+        unsure = plan.screen_target is not None and driver.zeroes_count
+        if (plan.expected == 0 or unsure) and driver.may_be_placeholder(wf):
             suspects.append(ch)
+        elif driver.zeroes_count and driver.may_be_placeholder(wf):
+            ctx.note(
+                f"All of {ch}'s samples are the lowest there is. Either the signal lay below"
+                " the screen throughout, or the channel was off as the record was taken."
+            )
         waves.channels[ch] = driver.keep_channel(stage, raw, wf, channel)
     if plan.asked.lines:
         check("the digital lines", 3 * plan.lines_s + LINES_TRANSFER_S)
@@ -1423,17 +1435,30 @@ def _fetch(
     if suspects:
         names, one = " and ".join(suspects), len(suspects) == 1
         again = f"read it again without {names}. A new capture would replace it"
-        if waves.digital is not None:  # their samples show that there is a recording
+        # The lines' samples show that there is a recording, and so does a count, or a
+        # channel that has one.
+        others = len(waves.channels) > len(suspects)
+        if (
+            waves.digital is not None
+            or plan.expected
+            or (others and driver.zeroes_count)
+        ):
             raise ToolError(
                 f"the scope has a recording, but {names} {'is' if one else 'are'} off"
                 f" the scale throughout in it, or {'isn' if one else 'aren'}'t part of"
                 " it",
                 unit=ctx.unit.name,
-                next_step=again,
+                next_step=(
+                    again
+                    if others or waves.digital is not None
+                    else "take a new capture, with the trace back on the screen"
+                ),
             )
+        was = "was" if one else "were"
+        later = f", or {names} {was} turned on after it" if driver.zeroes_count else ""
         raise ToolError(
-            f"either the scope has no recording, or {names}"
-            f" {'was' if one else 'were'} off the scale throughout",
+            f"either the scope has no recording{later}, or {names} {was} off the scale"
+            " throughout",
             unit=ctx.unit.name,
             next_step=again
             if len(waves.channels) > len(suspects)
@@ -1482,6 +1507,7 @@ def _cleanup(
         try:
             before = _stop(driver, ctx, seq)
             stopped = True
+            driver.end_single(ctx)
             return before
         finally:
             # A failed confirmation mustn't prevent the put-back. Ambiguous
@@ -1503,7 +1529,22 @@ def _cleanup(
                     driver.count_restarted()
 
 
-def _turn_on(driver: CountingScope, ctx: SequenceContext, names: list[str]) -> None:
+def _say_left(ctx: SequenceContext, unit: str, restore: str | None) -> None:
+    """After a lost reply nothing more is sent, so the trigger mode stays as the call set
+    it, and the next one would take that for the user's."""
+    lost = ctx.transport is None or ctx.transport.poisoned
+    if lost and ctx.wrote and restore not in (None, "normal"):
+        ctx.note(
+            f"{unit}'s trigger mode was {restore}, and this call may have left it at normal."
+            f" Set it with {unit}_configure before the next recording."
+        )
+
+
+def _turn_on(
+    driver: CountingScope, ctx: SequenceContext, names: list[str], points: int
+) -> None:
+    """Turn them on. On a scope where more channels can leave each a shorter record than
+    the ``points`` that the call was planned with, stop there if it did."""
     for name in names:
         if name in _LINES:
             read = driver.line_set(ctx, name, enabled=True)
@@ -1511,6 +1552,15 @@ def _turn_on(driver: CountingScope, ctx: SequenceContext, names: list[str]) -> N
             read = driver.channel_set(ctx, name, ChannelChange(enabled=True))
         if read.enabled is not True:
             raise ToolError(f"couldn't confirm {name} is on", unit=ctx.unit.name)
+    if not (names and driver.zeroes_count):
+        return
+    if (now := driver.timebase_get(ctx).record_length_actual) != points:
+        raise ToolError(
+            f"with {' and '.join(names)} on, the record length changed from {points} to"
+            f" {now or 'one that was not read'}. Nothing was recorded",
+            unit=ctx.unit.name,
+            next_step="call again. The channels stay on, and the scope is stopped",
+        )
 
 
 def capture_new(
@@ -1539,7 +1589,7 @@ def capture_new(
         before_stop = None
         seq = None
         try:
-            _turn_on(driver, ctx, turn_on)
+            _turn_on(driver, ctx, turn_on, plan.points)
             _stop(driver, ctx)
             restore = original
             if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
@@ -1576,6 +1626,7 @@ def capture_new(
         finally:
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, restore, seq)
+            _say_left(ctx, ctx.unit.name, restore)
 
         return _publish(
             ctx,
@@ -1664,14 +1715,14 @@ def capture_on_screen(
         if not channel.enabled:
             raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
         driver.check_restored_channel(ch)
-        channels[ch] = asdict(channel)
+        channels[ch] = shown(channel)
     lines = _line_settings(driver, ctx, asked, on_screen=True)
     for line in asked.lines:
         driver.check_restored_channel(line)
     settings = {
-        "trigger": asdict(driver.trigger_get(ctx)),
-        "acquisition": asdict(acq),
-        "timebase": asdict(driver.timebase_get(ctx)),
+        "trigger": shown(driver.trigger_get(ctx)),
+        "acquisition": shown(acq),
+        "timebase": shown(driver.timebase_get(ctx)),
         "channels": channels,
     }
     # A restore can change the live length without changing the record.
@@ -1859,12 +1910,13 @@ def _arm_plan(
     plan.check_fetch(unit)
     # The arm's own wait must fit too: 5 s preparation, the pre-trigger fill
     # with its margin, 3 s for a slow display, the READY hold, and 5 s left.
-    seconds = 5 + plan.pretrigger_s + 3 + HOLD_S + 5
+    display = 3 + driver.capabilities.run_s
+    seconds = 5 + plan.pretrigger_s + display + HOLD_S + 5
     left = ctx.remaining_s()
     if seconds > left:
         raise ToolError(
             f"the arm needs {seconds:g} s to show READY (5 s preparation +"
-            f" {plan.pretrigger_s:g} s pre-trigger fill + 3 s display + {HOLD_S:g} s"
+            f" {plan.pretrigger_s:g} s pre-trigger fill + {display:g} s display + {HOLD_S:g} s"
             f" hold + 5 s margin), more than the {left:.2f} s left of the 120 s"
             " limit; nothing armed",
             unit=unit,
@@ -1936,10 +1988,10 @@ def arm_new(
     armed = False
     seq = None
     try:
-        _turn_on(driver, ctx, turn_on)
+        _turn_on(driver, ctx, turn_on, plan.points)
         # What the fetch compares its record's settings with.
         channels = {
-            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+            ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
         }
         lines = _line_settings(driver, ctx, plan.asked)
         _stop(driver, ctx)
@@ -1965,8 +2017,9 @@ def arm_new(
                 "couldn't confirm the scope runs a Single; nothing armed", unit=unit
             )
         # The pre-trigger fill with its margin, and 3 s for a display slow to
-        # show READY, within the time admitted.
-        bound = min(ctx.deadline - 5, seq.started + plan.pretrigger_s + 3.0)
+        # show READY, or more on a slower scope, within the time admitted.
+        slow_s = 3.0 + driver.capabilities.run_s
+        bound = min(ctx.deadline - 5, seq.started + plan.pretrigger_s + slow_s)
         ready = wait_ready(seq, pretrigger_s=plan.pretrigger_s, deadline=bound)
         _check_arm(seq, unit)
         if ready.triggered_first:
@@ -1987,6 +2040,8 @@ def arm_new(
             and not ctx.transport.poisoned
         ):
             _cleanup(driver, ctx, restore, seq)
+        if not armed:
+            _say_left(ctx, unit, restore)
     assert seq.ready_at is not None and ready.ready_wall is not None
     assert seq.ready_request_wall is not None  # the hold confirmed a READY read
     armed_wall = driver.services.wall()
@@ -1997,8 +2052,8 @@ def arm_new(
         trigger_mode_to_restore=original,
         settings_at_arm={
             "acquisition_mode": mode,
-            "timebase": asdict(base),
-            "trigger": asdict(conditions),
+            "timebase": shown(base),
+            "trigger": shown(conditions),
             "channels": channels,
             "lines": {line: lines[line] for line in plan.asked.lines},
         },

@@ -151,7 +151,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from enum import IntEnum, StrEnum, auto
 from functools import partial
@@ -1478,6 +1478,8 @@ class SequenceContext:
             then = f"; once it has finished, check {self.unit.name}_status first"
         else:
             return
+        with suppress(ValueError):  # ``optional_io``'s list is of what went out
+            (self._optional or []).remove((entry_id, args))
         refusal = self._gave_way = Refused(f"{why}, so {text} wasn't sent{then}")
         self._first_refused = self._writes_at_commit == len(self._writes)
         if sent := self._writes:
