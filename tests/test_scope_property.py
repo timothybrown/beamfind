@@ -2068,6 +2068,8 @@ class ScopeBench(RuleBasedStateMachine):
                 and transaction["kind"] == "set"
                 and (ctx.authority.session == session.token or timer)
                 and (not timer or text.endswith(",OFF"))
+                # This only gives the panel its keys back (DP800 PG p. 2-121).
+                and text != ":SYSTem:LOCal"
                 and not (ctx._worker_io or ctx._framing)
                 and not (ctx.transport is not None and ctx.transport.poisoned)
             )
