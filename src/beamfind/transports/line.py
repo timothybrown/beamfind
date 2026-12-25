@@ -81,7 +81,8 @@ class LineTransport(Transport):
         self._last_byte = self._next_send = 0.0
         self._command = ""  # the last message, named in errors
         self._why = ""  # why it is poisoned
-        self._hurried = False  # the next message is a stop
+        # What the next message is, if it can't wait.
+        self._hurried: Literal["stop", "question"] | None = None
         self._aside: deque[bytes] = deque(maxlen=UNSOLICITED_KEPT)
 
     def open(self) -> None:
@@ -106,23 +107,26 @@ class LineTransport(Transport):
     def hurry(self, *, asks: bool = False) -> None:
         """The next message is a stop, which gets no reply. It waits only ``after_reply_s``
         behind the last byte either way, and not for silence after a stray one, which
-        could spoil nothing. What's sent after it waits as long as ever. With ``asks`` it's
-        the question before a stop: a stray byte could spoil its reply."""
-        soon = self._last_byte + self._framing.after_reply_s
-        self._next_send = min(self._next_send, soon)
-        self._hurried = not asks
+        could spoil nothing. What's sent after it waits as long as ever, also if the stop
+        didn't go out. With ``asks`` it's the question before a stop, and a stray byte could
+        spoil its reply."""
+        self._hurried = "question" if asks else "stop"
 
     def send(self, command: str, deadline: float) -> None:
+        hurried, self._hurried = self._hurried, None
         port = self._usable()
         message = _encode_line(command, self._framing)
-        if self._next_send >= deadline:
+        due = self._next_send
+        if hurried:
+            due = min(due, self._last_byte + self._framing.after_reply_s)
+        if due >= deadline:
             raise DeadlineExceeded("no time for the gap before the next command")
-        if (gap := self._next_send - self._clock()) > 0:
+        if (gap := due - self._clock()) > 0:
             self._sleep(gap)
         self._command = command
         self.poison(f"sending {command!r} broke off")
-        when, hurried, self._hurried = _BEFORE_SEND, self._hurried, False
-        if not self._take_strays(port, deadline, when, wait=not hurried):
+        when = _BEFORE_SEND
+        if not self._take_strays(port, deadline, when, wait=hurried != "stop"):
             self.poisoned = False  # nothing was sent, and the next send goes on waiting
             raise DeadlineExceeded("deadline passed before sending the command")
         try:

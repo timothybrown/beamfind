@@ -1376,8 +1376,8 @@ class App:
         outputs gets the notice alone, since nothing refuses a turn-off."""
         why = str(error).removeprefix(f"{name}: ")
         refusal = (
-            f"{name} takes no calls: {why}. Its driver's open_transport must return a"
-            " UsbtmcTransport over the real node's port; restart the service once it"
+            f"{name} takes no calls: {why}. The link in its driver's reached_by must open"
+            " a UsbtmcTransport over the real node's port; restart the service once it"
             " does"
         )
         log.error("%s", refusal)
@@ -1985,7 +1985,9 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
                 )
             else:
                 allowed = set(ReplyKind) - {ReplyKind.PROMPT}
-                if kinds_of(cls) != ("serial",):
+                if kinds_of(cls) == ("serial",):  # it can't tell where one ends
+                    allowed -= {ReplyKind.BLOCK, ReplyKind.BINARY}
+                else:
                     allowed -= {ReplyKind.COUNT, ReplyKind.QUIET}
             if form.reply not in allowed:
                 misfits.append(f"{entry.id}'s {kind} form {form.wire} ({form.reply})")
@@ -1994,7 +1996,8 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
             "a serial line whose lines each get a prompt: a query is read through its"
             " prompt (reply prompt), and a set declares none or prompt"
             if prompted
-            else "a link with no prompts to read: no form's reply is prompt"
+            else "a link with no prompts to read, so no form's reply is prompt, nor block"
+            " or binary on a serial line, nor count or quiet on any other"
         )
         raise ConfigError(
             f"{cls.catalog_path()}: the {cls.model} driver reaches its instrument over"

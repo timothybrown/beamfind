@@ -13,6 +13,7 @@ from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.line import LineTransport
 from beamfind.transports.open import Serial, Usbtmc, Vxi11, kind_of
 from beamfind.transports.serial import LineFraming, LineSettings
+from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport, _without_class_requests
 from tests.instruments.test_rigol_dp import BENCH
 from tests.test_app_swap import write_bench
@@ -128,6 +129,9 @@ async def test_an_entry_that_fits_no_link_is_refused_by_what_it_is_for(
         ((Usbtmc(), "serial"), "a tuple of links"),
         (Usbtmc(), "a tuple of links"),  # a comma forgotten
         ((Usbtmc(), Serial()), "needs a prompt after each line"),
+        ((Usbtmc(LineTransport),), "LineTransport on the wrong link"),
+        ((Usbtmc(), Serial(UsbtmcTransport)), "UsbtmcTransport on the wrong link"),
+        ((Usbtmc(TekAFGTransport),), "must name plain Usbtmc"),
     ],
 )
 def test_links_that_do_not_go_together_are_refused(links, says):

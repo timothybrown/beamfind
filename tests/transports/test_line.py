@@ -105,6 +105,10 @@ def test_each_message_waits_for_the_one_before_and_a_stop_less():
         ("Q?", False),
     ):
         sent(command, hurried)
+        if hurried:  # a stop that finds no time doesn't hurry what's next
+            link.hurry()
+            with pytest.raises(DeadlineExceeded):
+                link.send("OUT0", clock.now)
     # 0.6 s after the opening and each set, 0.1 s after a reply, also before a stop.
     assert script.sent_at == pytest.approx([0.6, 1.2, 1.35, 1.5, 1.6, 2.2])
     assert port.writes == [b"SET1", b"Q?", b"Q?", b"SET2", b"OUT0", b"Q?"]
