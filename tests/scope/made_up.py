@@ -7,6 +7,7 @@ from itertools import product
 from pydantic import Field
 
 from beamfind.effects import Effect
+from beamfind.instruments._tek_scope import TekScope
 from beamfind.instruments.base import (
     CallContext,
     IdentitySequence,
@@ -14,7 +15,6 @@ from beamfind.instruments.base import (
     ToolInput,
     tool,
 )
-from beamfind.instruments._tek_scope import TekScope
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope.configure import ConfigureOut, _setting
 from beamfind.scope.driver import DigitalScope
