@@ -713,7 +713,7 @@ async def test_a_stop_in_the_links_pause_holds_the_turn_on_back(
         sleep(self, seconds)
         if not stops and r.driver.energizing == "input":
             stops.append(seconds)
-            r.worker.begin_safe()
+            r.app.begin_safe()
 
     monkeypatch.setattr(type(clock), "sleep", pausing)
     r = bench()
