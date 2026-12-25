@@ -1747,14 +1747,17 @@ class App:
     def _arm_on(self, unit: str) -> PendingArm | None:
         """With the lock held: the pending arm on ``unit``. An arm is set a little after
         its last READY read, so the first look at it hands it what was sent elsewhere
-        in between. Every stamp looks here before it is kept, so none is missed."""
+        in between. Every stamp looks here before it is kept. But of two that a session
+        sent to one instrument before the arm was set, only the newer is still there."""
         driver = self.drivers.get(unit)
         arm = driver.pending_arm if isinstance(driver, CountingScope) else None
         if arm is not None and not arm.caught_up:
             arm.caught_up = True
             key = _session_hash(arm.session_key)
             for stimulus in self._newest_on_others(key, unit):
-                arm.keep(stimulus)
+                # One dated later was sent before the clock was set back.
+                if stimulus[0] <= arm.set_wall:
+                    arm.keep(stimulus)
         return arm
 
     def stimulus_snapshot(

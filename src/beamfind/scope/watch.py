@@ -110,8 +110,9 @@ class PendingArm:
     unit's lease number as ``scope_arm`` returned, its claim given up and its
     automatic lease set; ``plan`` the record as read at the arm, for the fetch
     (``capture._Plan``); ``stimuli`` what the session, or a timer, sent other units
-    from ``since`` on, oldest first, kept by the App under its own lock (``keep``),
-    and ``caught_up`` whether that has what was sent before the arm was set."""
+    from ``since`` on, oldest first, kept by the App under its own lock (``keep``);
+    ``set_wall`` when the arm was set, and ``caught_up`` whether ``stimuli`` has what
+    was sent before that."""
 
     session_key: str
     session_public_id: str
@@ -127,6 +128,7 @@ class PendingArm:
     plan: _Plan
     watch: WatchRecord
     stimuli: list[tuple[float, int, str, str]] = field(default_factory=list)
+    set_wall: float = 0.0
     caught_up: bool = False
 
     def keep(self, stimulus: tuple[float, int, str, str]) -> None:
