@@ -27,6 +27,7 @@ NAMES = {
 NOT_ACCESSIBLE, INVALID_LINK, LOCKED, IO_TIMEOUT, IO_ERROR = 3, 4, 11, 15, 17
 REQCNT, CHR, END = 1, 2, 4
 END_FLAG, TERMCHR_SET = 8, 0x80
+LF = 10
 
 
 class SimLinkDevice(Protocol):
@@ -111,6 +112,8 @@ class SimGateway:
         self.calls: list[SimCall] = []
         self.connections: list[SimStream] = []
         self._last_link = 0
+        # What a link's device has said beyond a character that a read stopped at.
+        self._rest: dict[str, tuple[bytes, bool]] = {}
 
     def connect(self, address: str, port: int, timeout_s: float) -> SimStream:
         if not self.reachable:
@@ -183,10 +186,11 @@ class SimGateway:
                 error = self.devices[link].hear(data, bool(flags & END_FLAG))
             return 0.0, struct.pack(">2I", error, 0 if error else length)
         if procedure == DEVICE_READ:
-            _, size, io_ms, _, flags, _ = struct.unpack(">6I", arguments)
-            assert not flags & TERMCHR_SET
-            self.calls.append(SimCall(name, link, (size, io_ms)))
-            return self._read(stream, link, size, io_ms / 1000)
+            _, size, io_ms, _, flags, stop = struct.unpack(">6I", arguments)
+            assert (flags, stop) in ((0, 0), (TERMCHR_SET, LF))
+            asked = (size, io_ms, stop) if flags else (size, io_ms)
+            self.calls.append(SimCall(name, link, asked))
+            return self._read(stream, link, size, io_ms / 1000, stop=bool(flags))
         if procedure == DESTROY_LINK:
             self.calls.append(SimCall(name, link, ()))
             stream.links.pop(link_id, None)
@@ -229,7 +233,7 @@ class SimGateway:
         )
 
     def _read(
-        self, stream: SimStream, link: str, size: int, timeout_s: float
+        self, stream: SimStream, link: str, size: int, timeout_s: float, *, stop: bool
     ) -> tuple[float, bytes]:
         def results(error: int, reason: int = 0, data: bytes = b"") -> bytes:
             padded = data + bytes(-len(data) % 4)
@@ -238,11 +242,17 @@ class SimGateway:
         error = self._refusal(stream, link)
         if error:
             return 0.0, results(error)
-        said = self.devices[link].say(size, timeout_s)
+        if link in self._rest:
+            said = (0.0, *self._rest.pop(link))
+        else:
+            said = self.devices[link].say(size, timeout_s)
         if said is None:
             return timeout_s, results(IO_TIMEOUT)
         delay, data, ended = said
-        reason = END * ended | REQCNT * (len(data) == size)
+        at = data.find(LF) + 1 if stop else 0
+        if at and at < len(data):
+            self._rest[link], data, ended = (data[at:], ended), data[:at], False
+        reason = END * ended | REQCNT * (len(data) == size) | CHR * bool(at)
         return delay, results(0, reason, data)
 
 
