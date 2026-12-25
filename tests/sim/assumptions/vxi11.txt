@@ -1,0 +1,18 @@
+# What the pretend server in src/beamfind/sim/vxi11.py assumes. Each paragraph after this
+# one is an entry, and says once whether the bench has settled it. A line break reads as
+# a space.
+
+A lock on a server that has none: the request gets error 11, which the specification
+gives to a device that another link has locked, or error 8. One adapter's own text
+says 11. Not yet settled on the bench.
+
+A read that runs out of time: error 15 comes when the call's own time is over, with no
+bytes. The specification lets it bring the bytes it got (B.6.27, B.6.30), and an adapter
+may answer much later, while it frees its bus. Not yet settled on the bench.
+
+A connection that ends takes its links and locks with it, but not a reply that the
+instrument still holds: the next connection's first read gets that. The specification
+frees the server's resources only (B.4.5) and leaves the instrument as it is (B.6.11).
+Not yet settled on the bench.
+
+Sending takes no time, and a call reaches the server whole. Not yet settled on the bench.

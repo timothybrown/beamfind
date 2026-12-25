@@ -1,0 +1,507 @@
+"""VXI-11: an instrument on a network, or one behind an adapter that speaks it.
+
+The protocol is TCP with ONC remote procedure calls. This is a client of our own, on the
+standard library alone, for the four calls it needs. Rules and tables are those of
+VXI-11 Revision 1.0; the calls' framing is RFC 5531's.
+
+- The server's portmapper says which port the core channel is on (B.1.4).
+- ``create_link`` opens a link to a device by name: ``inst0``, or ``gpib0,5`` behind an
+  adapter. It changes nothing on the device (B.6.8). The link ends with the connection.
+- ``device_write`` sends a message, in pieces if it's longer than the server takes at
+  once. Only the last piece has END (B.6.14).
+- ``device_read`` brings bytes until END, or as many as were asked for (B.6.23).
+
+**What it never sends:** ``device_clear``, ``device_trigger``, ``device_remote``,
+``device_local``, ``device_readstb``, ``device_docmd`` and ``device_abort``. Behind an
+adapter a clear is a device clear on the GPIB, which opens relays on some instruments and
+resets others, and ``device_remote`` locks panels. They aren't in this file at all.
+
+**A lost reply ends the connection,** at once and with a reset, so that bytes this
+computer still holds are dropped and can't arrive later. The transport is poisoned, as
+every transport is after ambiguous I/O, until it's opened again. Nothing is ever sent
+twice. What the server already had is out of reach: it may still carry out a call after
+the connection has gone, and even after a newer connection's. And the instrument may
+still hold a reply. Both are for whoever opens the next connection to allow for.
+
+**Locks.** A lock keeps other VXI-11 programs off the device while the connection lasts
+(B.6.77), but not anybody at its panel. The transport takes one where the
+server has them. A server without locks may answer error 11, which also means that
+another link has the lock. So on error 8 or 11 it asks again without one, which ignores
+other people's locks (B.6.6). If somebody does have it, the first call on the link says
+so, and nothing has reached the device (B.6.17, B.6.25). That can be an earlier
+connection of Beamfind's own, until the server has let go of it. An adapter may also
+answer 11 while its bus is in use another way. A connection opened without the lock
+doesn't take it later.
+
+**Reading without asking.** Some old instruments have a reading ready for whoever asks
+them to talk. ``listen`` takes it, and hearing nothing in time is no failure of the link.
+``receive`` is for a reply that something sent before is owed, so there every failure is
+ambiguous.
+
+**Time.** Each call gets the time left until its deadline. The server is told a little
+less, so that its own time-out still arrives here (B.4.4 and Observation B.4.6).
+"""
+
+import socket
+import struct
+import time
+from collections.abc import Callable
+from contextlib import suppress
+from typing import Literal, Protocol
+
+from beamfind.transports.base import (
+    AmbiguousIO,
+    DeadlineExceeded,
+    DeviceGone,
+    ReplyContract,
+    ReplyKind,
+    Transport,
+    TransportError,
+)
+from beamfind.transports.usbtmc import _unwrap
+
+_PORTMAPPER, _PORTMAPPER_PORT, _GETPORT, _TCP = 100000, 111, 3, 6
+_CORE = 395183
+_CREATE_LINK, _DEVICE_WRITE, _DEVICE_READ = 10, 11, 12
+_END_FLAG = 8  # of a write's flags: its last byte ends the message
+_END = 4  # of a read's reasons: the message has ended
+_LOCKED, _NOT_SUPPORTED, _TIMED_OUT = 11, 8, 15
+# Table B.2, in our words.
+_ERRORS = {
+    1: "a syntax error",
+    3: "the device can't be reached",
+    4: "the link is no longer valid",
+    5: "a parameter error",
+    8: "it doesn't support the call",
+    9: "it is out of resources",
+    11: "another program or an earlier connection has it locked, or its bus is in use",
+    15: "the device didn't finish in time",
+    17: "an I/O error",
+    21: "no such address",
+    23: "the call was aborted",
+}
+
+# Builder's numbers. How long opening may take, in all and for each connection; how much
+# sooner than Beamfind the server gives up; what an idle connection's keepalive asks.
+OPEN_S = 5.0
+CONNECT_S = 3.0
+SERVER_MARGIN_S = 0.5
+KEEPALIVE_S = 10
+# What is taken from a server at most: in an answer beside its data, in how many parts,
+# and in one read.
+_ANSWER_MAX = 1024
+_PARTS_MAX = 1024
+_READ_MAX = 1 << 20
+
+
+class Stream(Protocol):
+    """One TCP connection. Every call raises OSError when it fails, TimeoutError when
+    its time is over."""
+
+    def send(self, data: bytes, timeout_s: float) -> None: ...
+
+    def receive(self, size: int, timeout_s: float) -> bytes:
+        """At least one byte and at most ``size``; b"" once the other end has closed."""
+        ...
+
+    def quiet(self) -> bool:
+        """Whether it's open with nothing waiting to be read."""
+        ...
+
+    def close(self, *, reset: bool) -> None:
+        """With ``reset``, drop what hasn't been sent yet."""
+        ...
+
+
+class _TcpStream:
+    def __init__(self, sock: socket.socket) -> None:
+        self._socket = sock
+
+    def send(self, data: bytes, timeout_s: float) -> None:
+        self._socket.settimeout(timeout_s)
+        self._socket.sendall(data)
+
+    def receive(self, size: int, timeout_s: float) -> bytes:
+        self._socket.settimeout(timeout_s)
+        return self._socket.recv(size)
+
+    def quiet(self) -> bool:
+        try:
+            self._socket.setblocking(False)
+            self._socket.recv(1, socket.MSG_PEEK)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        return False  # closed by the other end, or bytes that nobody asked for
+
+    def close(self, *, reset: bool) -> None:
+        try:
+            if reset:
+                linger = struct.pack("ii", 1, 0)
+                self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+        finally:
+            self._socket.close()
+
+
+def tcp_connect(address: str, port: int, timeout_s: float) -> Stream:
+    """A connection that sends each call at once, and notices a dead one while idle."""
+    sock = socket.create_connection((address, port), timeout_s)
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (
+            ("TCP_KEEPIDLE", KEEPALIVE_S),
+            ("TCP_KEEPINTVL", KEEPALIVE_S // 2),
+            ("TCP_KEEPCNT", 3),
+        ):
+            if hasattr(socket, name):  # Linux has all three
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+    except BaseException:
+        sock.close()
+        raise
+    return _TcpStream(sock)
+
+
+class _Untrusted(Exception):
+    """An answer that isn't one to the call. The connection can't be used any more."""
+
+
+def _opaque(data: bytes) -> bytes:
+    """Bytes as an argument: their length, and zeros up to a whole word."""
+    return struct.pack(">I", len(data)) + data + bytes(-len(data) % 4)
+
+
+class _Program:
+    """Calls to one RPC program over one connection."""
+
+    def __init__(
+        self,
+        stream: Stream,
+        program: int,
+        version: int,
+        clock: Callable[[], float],
+    ) -> None:
+        self.stream = stream
+        self._program, self._version = program, version
+        self._clock = clock
+        self._xid = 0
+
+    def call(
+        self, procedure: int, arguments: bytes, end: float, data_max: int = 0
+    ) -> bytes:
+        """Send one call and return its results. Raises OSError or _Untrusted, and then
+        the call may have been carried out or not."""
+        self._xid = (self._xid + 1) & 0xFFFFFFFF
+        head = (self._xid, 0, 2, self._program, self._version, procedure)
+        # No credentials and no verifier (AUTH_NONE), which is all VXI-11 has.
+        body = struct.pack(">6I", *head) + bytes(16) + arguments
+        mark = struct.pack(">I", 0x80000000 | len(body))
+        self.stream.send(mark + body, self._left(end))
+        return self._results(self._record(end, _ANSWER_MAX + data_max))
+
+    def _left(self, end: float) -> float:
+        left = end - self._clock()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        return left
+
+    def _exactly(self, size: int, end: float) -> bytes:
+        got = bytearray()
+        while len(got) < size:
+            piece = self.stream.receive(size - len(got), self._left(end))
+            if not piece:
+                raise _Untrusted("the other end closed the connection")
+            got += piece
+        return bytes(got)
+
+    def _record(self, end: float, size_max: int) -> bytes:
+        """One answer, from its parts (RFC 5531, section 11)."""
+        got = bytearray()
+        for _ in range(_PARTS_MAX):
+            (mark,) = struct.unpack(">I", self._exactly(4, end))
+            size = mark & 0x7FFFFFFF
+            if len(got) + size > size_max:
+                raise _Untrusted(f"an answer of over {size_max} bytes")
+            got += self._exactly(size, end)
+            if mark >> 31:
+                return bytes(got)
+        raise _Untrusted(f"an answer in over {_PARTS_MAX} parts")
+
+    def _results(self, answer: bytes) -> bytes:
+        try:
+            xid, kind, denied, _, length = struct.unpack_from(">5I", answer)
+            if (xid, kind) != (self._xid, 1):
+                raise _Untrusted("an answer to another call")
+            if denied:
+                raise _Untrusted("the server refused the call")
+            start = 20 + length + -length % 4
+            (status,) = struct.unpack_from(">I", answer, start)
+        except struct.error:
+            raise _Untrusted("an answer cut short") from None
+        if status:
+            raise _Untrusted(f"the server didn't run the call (RPC status {status})")
+        return answer[start + 4 :]
+
+
+def _words(results: bytes, count: int) -> tuple[int, ...]:
+    if len(results) < 4 * count:
+        raise _Untrusted("an answer cut short")
+    return struct.unpack_from(f">{count}I", results)
+
+
+def _cut(stream: Stream) -> None:
+    """End the connection now. A failure to do so matters less than why."""
+    with suppress(OSError):
+        stream.close(reset=True)
+
+
+def _described(error: Exception) -> str:
+    return str(error) or type(error).__name__
+
+
+class Vxi11Transport(Transport):
+    """A Transport to the device ``link`` names, on the server at ``address``.
+
+    After any AmbiguousIO it is poisoned until it's opened again. ``locked`` says
+    whether this connection has the device's lock."""
+
+    def __init__(
+        self,
+        address: str,
+        link: str,
+        *,
+        connect: Callable[[str, int, float], Stream] = tcp_connect,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.address, self.link = address, link
+        self.usb_path = None
+        self.node = f"{address} {link}"
+        self.poisoned = False
+        self.locked = False
+        self._connect = connect
+        self._clock = clock
+        self._core: _Program | None = None
+        self._link_id = 0
+        self._piece_max = 0  # the most bytes the server takes in one write
+        self._command = ""  # the last command sent, named in errors
+        self._why = ""  # why it is poisoned
+
+    def open(self) -> None:
+        if self._core is not None:
+            raise TransportError("already open")
+        end = self._clock() + OPEN_S
+        try:
+            port = self._core_port(end)
+            stream = self._connected(port, end)
+        except (OSError, _Untrusted) as error:
+            raise self._unreachable(error) from error
+        core = _Program(stream, _CORE, 1, self._clock)
+        try:
+            error_code, link_id, piece_max = self._create_link(core, end)
+            if error_code:
+                raise TransportError(
+                    f"{self.address} didn't open {self.link}:"
+                    f" {_ERRORS.get(error_code, f'error {error_code}')}"
+                )
+        except (OSError, _Untrusted) as error:
+            _cut(stream)
+            raise self._unreachable(error) from error
+        except BaseException:
+            _cut(stream)
+            raise
+        self._core = core
+        self._link_id = link_id
+        self._piece_max = piece_max or _ANSWER_MAX  # B.6.3: at least 1024
+        self.poisoned = False
+        self._why = ""
+
+    def _connected(self, port: int, end: float) -> Stream:
+        left = end - self._clock()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        return self._connect(self.address, port, min(CONNECT_S, left))
+
+    def _core_port(self, end: float) -> int:
+        stream = self._connected(_PORTMAPPER_PORT, end)
+        try:
+            mapper = _Program(stream, _PORTMAPPER, 2, self._clock)
+            wanted = struct.pack(">4I", _CORE, 1, _TCP, 0)
+            (port,) = _words(mapper.call(_GETPORT, wanted, end), 1)
+        finally:
+            stream.close(reset=False)
+        if not 0 < port < 65536:
+            raise _Untrusted("there's no VXI-11 server")
+        return port
+
+    def _create_link(self, core: _Program, end: float) -> tuple[int, int, int]:
+        """(error, link, the most bytes in one write), with a lock if there is one."""
+        for lock in (True, False):
+            arguments = struct.pack(">3I", 0, lock, 0) + _opaque(
+                self.link.encode("ascii")
+            )
+            results = core.call(_CREATE_LINK, arguments, end)
+            error, link_id, _, piece_max = _words(results, 4)
+            if not (lock and error in (_NOT_SUPPORTED, _LOCKED)):
+                break
+        self.locked = lock and not error
+        return error, link_id, piece_max
+
+    def _unreachable(self, error: Exception) -> TransportError:
+        return TransportError(
+            f"no VXI-11 connection to {self.address}: {_described(error)}"
+        )
+
+    def close(self) -> None:
+        core, self._core = self._core, None
+        self.locked = False
+        if core is not None and not self.poisoned:  # poisoned, it's closed already
+            core.stream.close(reset=False)
+
+    def send(self, command: str, deadline: float) -> None:
+        core = self._ready(deadline)
+        try:
+            message = (command + "\n").encode("ascii")
+        except UnicodeEncodeError:
+            raise ValueError(f"command is not ASCII: {command!r}") from None
+        self._command = command
+        for start in range(0, len(message), self._piece_max):
+            piece = message[start : start + self._piece_max]
+            last = start + len(piece) == len(message)
+            flags = _END_FLAG if last else 0
+            try:
+                head = (self._link_id, self._server_ms(deadline), 0, flags)
+                arguments = struct.pack(">4I", *head) + _opaque(piece)
+                results = core.call(_DEVICE_WRITE, arguments, deadline)
+                error, written = _words(results, 2)
+            except (OSError, _Untrusted) as e:
+                raise self._ambiguous("write", _described(e)) from e
+            if error == _LOCKED and start + written == 0:
+                raise self._in_use()
+            if error or written != len(piece):
+                detail = (
+                    _ERRORS.get(error, f"error {error}") if error else "short write"
+                )
+                detail += f", after {start + written} of {len(message)} bytes"
+                raise self._ambiguous("write", detail)
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        core = self._usable()
+        end = min(deadline, self._clock() + contract.deadline_s)
+        # A reply is owed from here on, so failing to read all of it is ambiguous.
+        if self._clock() >= end:
+            raise self._ambiguous("read", "deadline passed before the reply was read")
+        return self._read_message(core, contract, end)
+
+    def listen(self, contract: ReplyContract, deadline: float) -> bytes:
+        """The next message of a device that sends one unasked. Nothing is owed yet, so
+        a deadline that has passed, a dead connection, another program's lock or a device
+        with nothing to say leaves everything as it was."""
+        end = min(deadline, self._clock() + contract.deadline_s)
+        core = self._ready(end)
+        self._command = "(a reading, with nothing sent)"
+        return self._read_message(core, contract, end, unasked=True)
+
+    def _read_message(
+        self,
+        core: _Program,
+        contract: ReplyContract,
+        end: float,
+        *,
+        unasked: bool = False,
+    ) -> bytes:
+        if contract.kind not in (ReplyKind.LINE, ReplyKind.BLOCK, ReplyKind.BINARY):
+            raise ValueError(f"no VXI-11 reply to read for a {contract.kind} contract")
+        data = bytearray()
+        while True:
+            error, reason, piece = self._read_piece(core, contract, len(data), end)
+            data += piece
+            if unasked and error == _LOCKED and not data:
+                raise self._in_use()
+            if unasked and error == _TIMED_OUT and not data:
+                raise TransportError(
+                    f"{self.link} at {self.address} had nothing to say in time. Nothing"
+                    " was sent to it"
+                )
+            if error:
+                detail = _ERRORS.get(error, f"error {error}")
+                raise self._ambiguous("read", f"{detail}, after {len(data)} bytes")
+            if reason & _END:
+                return _unwrap(contract, bytes(data))
+            if not piece:
+                raise self._ambiguous("read", "an empty answer that doesn't end")
+            if len(data) > contract.max_bytes:
+                detail = f"over {contract.max_bytes} bytes with no end of message"
+                raise self._ambiguous("read", detail)
+
+    def _read_piece(
+        self, core: _Program, contract: ReplyContract, got: int, end: float
+    ) -> tuple[int, int, bytes]:
+        """One device_read: its error, why it ended and its bytes."""
+        # One more than the cap allows, so a reply that fits exactly is told apart from
+        # one that runs over.
+        size = min(contract.max_bytes - got + 1, _READ_MAX)
+        try:
+            arguments = (self._link_id, size, self._server_ms(end), 0, 0, 0)
+            packed = struct.pack(">6I", *arguments)
+            results = core.call(_DEVICE_READ, packed, end, data_max=size)
+            error, reason, length = _words(results, 3)
+            piece = results[12 : 12 + length]
+            if length > size or len(piece) != length:
+                raise _Untrusted("its length doesn't match its bytes")
+        except (OSError, _Untrusted) as e:
+            detail = f"{_described(e)}, after {got} bytes"
+            raise self._ambiguous("read", detail) from e
+        return error, reason, piece
+
+    def read_stb(self, deadline: float) -> int:
+        raise TransportError("Beamfind doesn't send a status poll over VXI-11")
+
+    def clear(self, deadline: float) -> None:
+        raise TransportError(
+            "Beamfind doesn't send a clear over VXI-11: behind an adapter it would reset"
+            " the instrument. Open a new connection instead"
+        )
+
+    def poison(self, reason: str) -> None:
+        if self._core is not None and not self.poisoned:
+            _cut(self._core.stream)
+        self.poisoned = True
+        self._why = reason
+
+    def _usable(self) -> _Program:
+        if self._core is None:
+            raise TransportError("not open")
+        if self.poisoned:
+            raise TransportError(f"needs recovery: {self._why}")
+        return self._core
+
+    def _ready(self, deadline: float) -> _Program:
+        """The core channel, for a call that nothing sent before depends on."""
+        core = self._usable()
+        if self._clock() >= deadline:
+            raise DeadlineExceeded("deadline passed; nothing was sent")
+        if not core.stream.quiet():
+            raise DeviceGone(
+                f"the connection to {self.address} has ended or is out of step;"
+                " nothing was sent"
+            )
+        return core
+
+    def _server_ms(self, end: float) -> int:
+        """The time the server gets: what's left, less a margin for its answer."""
+        left = end - self._clock()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        return max(1, int(1000 * (left - min(SERVER_MARGIN_S, left / 4))))
+
+    def _in_use(self) -> TransportError:
+        return TransportError(
+            f"{self.link} at {self.address}: {_ERRORS[_LOCKED]}. Nothing reached the"
+            " instrument"
+        )
+
+    def _ambiguous(self, phase: Literal["write", "read"], detail: str) -> AmbiguousIO:
+        error = AmbiguousIO(phase, self._command, detail)
+        self.poison(str(error))
+        return error

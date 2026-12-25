@@ -98,10 +98,10 @@ from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
 from beamfind.meter import mismatch as jack_record
-from beamfind.meter.driver import (
+from beamfind.meter.current_path import (
     ConfigureArgs,
     CurrentPathArgs,
-    MeterDriver,
+    CurrentPathMeter,
     ReadArgs,
     StatusArgs,
 )
@@ -154,7 +154,7 @@ class Panel:
     select: Callable[[Any, str, str | None], object]
 
 
-def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
+def meter_unit(family: type[CurrentPathMeter], **overrides: Any) -> UnitConfig:
     """A meter unit on ``family``: an FTDI cable, the bench's 9600 8N1 line, the
     lead in the first of the family's current jacks, no limits, and the family's
     wiring keys."""
@@ -183,7 +183,7 @@ class MeterRig:
 
     def __init__(
         self,
-        family: type[MeterDriver],
+        family: type[CurrentPathMeter],
         make_sim: MakeSim,
         journal_dir: Path,
         *,
@@ -400,7 +400,7 @@ _rigs = itertools.count()
 
 @asynccontextmanager
 async def meter_rig(
-    family: type[MeterDriver],
+    family: type[CurrentPathMeter],
     make_sim: MakeSim,
     tmp_path: Path,
     *,
@@ -1087,7 +1087,7 @@ def _dmm4020(rig: MeterRig) -> None:
     assert rig.worker.state.profile == "dmm4020", rig.worker.state.profile
 
 
-def _lead(family: type[MeterDriver], jack: str, **overrides: Any) -> UnitConfig:
+def _lead(family: type[CurrentPathMeter], jack: str, **overrides: Any) -> UnitConfig:
     return meter_unit(family, current_jack=jack, **overrides)
 
 
@@ -1450,7 +1450,7 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
 
 
 async def run_conformance(
-    family: type[MeterDriver],
+    family: type[CurrentPathMeter],
     make_sim: MakeSim,
     *,
     tmp_path: Path,
