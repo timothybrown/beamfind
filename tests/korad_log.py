@@ -2,8 +2,8 @@
 (``supply_check``), which knows a DP800's. So its rules judge a Korad's driver as they are.
 
 It asks nothing of the driver. What was sent and answered comes from the port, and what the
-supply held, before and after each command, from the simulator. ``_FIXED`` has the words,
-and anything that isn't there goes in as it was sent, which the check calls a finding.
+supply held, before and after each command, from the simulator. A command without words of
+its own goes in as it was sent, which the check calls a finding.
 
 - **A command that the supply drops** never arrived, as one that the DP800's tests drop.
 - **An answer is whole** once the link says so. Its bytes are those that the port gave since
@@ -11,8 +11,7 @@ and anything that isn't there goes in as it was sent, which the check calls a fi
 - **A first ``*IDN?`` that nobody answers** is asked once more, after silence, by any call
   (``IdentitySequence.again_if_silent``). The check lets only a stop ask after a lost answer.
   So if the second follows at once, the first is noted as trouble with the link alone.
-- **A trip isn't noted.** The check asks for what the supply says of one, and a Korad says
-  nothing that counts.
+- **A trip isn't noted,** since a Korad says nothing of one that counts.
 
 A mistake in here could hide everything, so the rig checks the log too (``astray``).
 """
@@ -76,7 +75,7 @@ class KoradLog(SupplyLog):
         self._lock = threading.Lock()
         self._checker = _Checker(unit, serial)
         self.excused = self._checker.excused
-        self._judged = self._stops = self._inside = 0
+        self._judged = self._stops = self._inside = self._at = 0
         self._link, self._links, self._asked, self._came = {}, 1, "", b""
         # Whether a first *IDN? got no answer, which isn't noted yet, and a second went out.
         self._silent = self._again = False
@@ -105,9 +104,9 @@ class KoradLog(SupplyLog):
         sim._log = _Events(sim._log, self._event)
 
     def _event(self, event: Any) -> None:  # what somebody changed at the supply
-        names = {"on": "output", "volts": "volts", "amps": "amps"}
-        if (event.origin, event.kind) == ("panel", "change") and event.detail in names:
-            self.note("panel", setting=names[event.detail], channel="CH1")
+        if (event.origin, event.kind) == ("panel", "change"):
+            setting = {"on": "output"}.get(event.detail, event.detail)
+            self.note("panel", setting=setting, channel="CH1")
 
     def state(self) -> dict[str, Any]:
         sim = self.sim
@@ -131,7 +130,12 @@ class KoradLog(SupplyLog):
             if link != self._link:
                 self._link = link
                 self.seen.append(Seen("reach", now, link))
-            self.seen.append(Seen(kind, now, detail))
+            at = len(self.seen)
+            if kind == "took":  # its call can end in the 10 ms until a command is over
+                new = range(max(self._at, self._judged), at)
+                ends = (i for i in new if self.seen[i].kind == "end")
+                at = next(ends, at)
+            self.seen.insert(at, Seen(kind, now, detail))
 
     def _watch_transport(self, transport: Any) -> None:
         """The link is poisoned while it works, which is no fault."""
@@ -190,6 +194,7 @@ class KoradLog(SupplyLog):
             self.note("write", text=f"{in_its_words(sent)}\n")
             size = write(data)
             self.note("wrote", late=False)
+            self._at = len(self.seen)
             return size
 
         def read_(size: int) -> bytes:
