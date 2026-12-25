@@ -136,10 +136,10 @@ INTERNAL = {
     ":STOP": "scope_configure",
     ":TFOR": "scope_capture",
     ":CLE": "scope_capture",
-    ":SYST:LOCK ON": "never locks the panel",
+    ":SYST:LOCK ON": "only to release the lock",
     ":SYST:ERR?": "scope_status",
     ":DISP:DATA?": "scope_screenshot",
-    ":WAV:DATA?": "scope_capture and scope_fetch",
+    ":WAV:DATA?": "scope_capture or scope_fetch",
 }
 
 
@@ -168,12 +168,17 @@ def channels(text: str) -> list[str]:
 
 
 def spellings(header: str) -> set[str]:
-    """What a heading of the guide allows: short and long, each optional part in or
-    out, and with a number that a generator has, one that none has, or no number."""
+    """What a heading of the guide allows: long and short words and both mixed, each
+    optional part in or out, and with either number of a generator, one that none has,
+    or no number."""
     part = re.search(r"\[([^\[\]]*)\]", header)
     if part is None:
-        return {header, re.sub("[a-z]", "", header)}
-    choices = ("", "1", "9") if part[1] == "<n>" else ("", part[1])
+        words = [(word, re.sub("[a-z]", "", word)) for word in header.split(":")]
+        return {
+            ":".join(both[pick(i)] for i, both in enumerate(words))
+            for pick in (lambda i: 0, lambda i: 1, lambda i: i % 2, lambda i: 1 - i % 2)
+        }
+    choices = ("", "1", "2", "9") if part[1] == "<n>" else ("", part[1])
     return {
         text
         for choice in choices

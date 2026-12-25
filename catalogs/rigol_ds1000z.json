@@ -48,7 +48,7 @@
         "wire": ":SYSTem:LOCKed",
         "effect": "CONFIGURE",
         "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
-        "internal": "Beamfind never locks the panel. When it connects, it releases a lock that it finds",
+        "internal": "only the driver sends this, and only to release the lock. Nothing here locks the panel",
         "manual_by_profile": {"ds1000z": {":SYSTem:LOCKed": "DS1000Z PG p. 2-151"}}
       },
       "query": {
@@ -65,7 +65,7 @@
       "header": ":RUN",
       "page": "2-2",
       "group": "(no group)",
-      "description": "Lets the scope run, as its RUN/STOP key does. The scope ignores it while waveform recording is on or plays back.",
+      "description": "Lets the scope run, as its RUN/STOP key does. It is invalid while waveform recording is on or plays back.",
       "pattern": "RUN",
       "set": {
         "wire": ":RUN",
@@ -79,7 +79,7 @@
       "header": ":STOP",
       "page": "2-2",
       "group": "(no group)",
-      "description": "Stops the scope, as its RUN/STOP key does. The scope ignores it while waveform recording is on or plays back. The guide doesn't say what is left of a record that isn't finished.",
+      "description": "Stops the scope, as its RUN/STOP key does. It is invalid while waveform recording is on or plays back. The guide doesn't say what is left of a record that isn't finished.",
       "pattern": "STOP",
       "set": {
         "wire": ":STOP",
@@ -93,7 +93,7 @@
       "header": ":SINGle",
       "page": "2-3",
       "group": "(no group)",
-      "description": "Waits for one trigger, then stops, as the SINGLE key does. The scope ignores it while waveform recording is on or plays back.",
+      "description": "Waits for one trigger, then stops, as the SINGLE key does. It also changes the sweep to SINGle (p. 2-164). It is invalid while waveform recording is on or plays back.",
       "pattern": "SINGle",
       "set": {
         "wire": ":SINGle",
@@ -112,7 +112,7 @@
       "set": {
         "wire": ":TFORce",
         "effect": "CONFIGURE",
-        "internal": "use <unit>_capture, which can force a trigger",
+        "internal": "to force a trigger, use <unit>_capture",
         "manual_by_profile": {"ds1000z": {":TFORce": "DS1000Z PG p. 2-3"}}
       }
     },
@@ -121,7 +121,7 @@
       "header": ":CLEar",
       "page": "2-2",
       "group": "(no group)",
-      "description": "Wipes the waveforms off the screen, as the CLEAR key does. The guide doesn't say whether the record in memory goes too.",
+      "description": "Wipes the waveforms off the screen, as the CLEAR key does. While the scope runs, new ones still appear. The guide doesn't say whether the record in memory goes too.",
       "pattern": "CLEar",
       "set": {
         "wire": ":CLEar",
@@ -287,7 +287,7 @@
       "header": ":CHANnel<n>:SCALe",
       "page": "2-14",
       "group": ":CHANnel<n> Commands",
-      "description": "Channel <n>'s volts per division, or its own unit's. With a 1X probe it goes from 1 mV to 10 V, and with a 10X probe from 10 mV to 100 V. The limits here follow that up and down to every probe ratio. Without the fine adjustment the scope takes only steps of 1, 2 and 5.",
+      "description": "Channel <n>'s volts per division, or its own unit's. With a 1X probe it goes from 1 mV to 10 V, and with a 10X probe from 10 mV to 100 V. The limits here are worked out from that for the other ratios, which the guide doesn't give. Without the fine adjustment the scope takes only steps of 1, 2 and 5. The driver has to keep to the ratio's own range and to the steps.",
       "pattern": "CHANnel<n>:SCALe",
       "infixes": {"n": [1, 4]},
       "set": {
@@ -333,7 +333,7 @@
       "header": ":CHANnel<n>:OFFSet",
       "page": "2-11",
       "group": ":CHANnel<n> Commands",
-      "description": "Channel <n>'s offset in volts. The range depends on the scale and the probe ratio. With a 1X probe it is 2 V either way below 500 mV per division and 100 V from there on. With a 10X probe all three are ten times that. The limits here follow that up to the highest probe ratio.",
+      "description": "Channel <n>'s offset in volts. The range depends on the scale and the probe ratio. With a 1X probe it is 2 V either way below 500 mV per division and 100 V from there on. With a 10X probe all three are ten times that. The limits here are worked out from that for a 1000X probe, which the guide doesn't give. The driver has to keep to the range that goes with the scale and the ratio.",
       "pattern": "CHANnel<n>:OFFSet",
       "infixes": {"n": [1, 4]},
       "set": {
@@ -409,7 +409,7 @@
       "header": ":CHANnel<n>:PROBe",
       "page": "2-14",
       "group": ":CHANnel<n> Commands",
-      "description": "Channel <n>'s probe ratio, 10 for a 10X probe. The scope takes 1, 2 and 5 times a power of ten, from 0.01 to 1000. A change moves the limits of the scale.",
+      "description": "Channel <n>'s probe ratio, 10 for a 10X probe. The scope takes only 16 ratios, 1, 2 and 5 times a power of ten from 0.01 to 1000, and the driver has to keep to them. A change moves the limits of the scale.",
       "pattern": "CHANnel<n>:PROBe",
       "infixes": {"n": [1, 4]},
       "set": {
@@ -581,7 +581,7 @@
       "header": ":TIMebase[:MAIN]:SCALe",
       "page": "2-162",
       "group": ":TIMebase Commands",
-      "description": "Seconds per division, in steps of 1, 2 and 5. Roll mode starts at 0.2 s. From 0.2 s on, the scope ignores a change while it is coming to a stop.",
+      "description": "Seconds per division, only in steps of 1, 2 and 5, which the driver has to keep to. Roll mode starts at 0.2 s. In MAIN mode a change is invalid from 0.2 s on while the scope is coming to a stop.",
       "pattern": "TIMebase[:MAIN]:SCALe",
       "set": {
         "wire": ":TIMebase:SCALe",
@@ -613,7 +613,7 @@
       "header": ":TIMebase[:MAIN]:OFFSet",
       "page": "2-161",
       "group": ":TIMebase Commands",
-      "description": "How far the waveform is shifted in time, in seconds. The range depends on the time per division, the depth, the rate, the mode and whether the scope runs. The limits here are the widest, at 50 s per division. The scope ignores a change in roll mode while it runs, and from 0.2 s per division on while it is coming to a stop.",
+      "description": "How far the waveform is shifted in time, in seconds. The range depends on the time per division, the depth, the rate, the mode and whether the scope runs. The limits here are the widest, at 50 s per division. A change is invalid in roll mode while the scope runs, and in MAIN mode from 0.2 s per division on while it is coming to a stop.",
       "pattern": "TIMebase[:MAIN]:OFFSet",
       "set": {
         "wire": ":TIMebase:OFFSet",
@@ -645,7 +645,7 @@
       "header": ":TIMebase:MODE",
       "page": "2-162",
       "group": ":TIMebase Commands",
-      "description": "MAIN for voltage over time, XY for one channel over another, or ROLL. Beamfind sets only MAIN, the mode that a record needs.",
+      "description": "MAIN for voltage over time, XY for one channel over another, or ROLL. Beamfind sets only MAIN.",
       "pattern": "TIMebase:MODE",
       "set": {
         "wire": ":TIMebase:MODE",
@@ -735,7 +735,7 @@
       "header": ":TRIGger:HOLDoff",
       "page": "2-165",
       "group": ":TRIGger Commands",
-      "description": "How long the scope waits before it can trigger again, in seconds. Some trigger types have none, but the edge trigger does.",
+      "description": "How long the scope waits before it can trigger again, in seconds. Not for the types video, timeout, setup/hold, Nth edge, RS232, I2C and SPI.",
       "pattern": "TRIGger:HOLDoff",
       "set": {
         "wire": ":TRIGger:HOLDoff",
@@ -767,7 +767,7 @@
       "header": ":TRIGger:COUPling",
       "page": "2-164",
       "group": ":TRIGger Commands",
-      "description": "How an analog channel's signal reaches the edge trigger: AC, DC, LFR without low frequencies or HFR without high ones.",
+      "description": "How an analog channel's signal reaches the edge trigger: AC, DC, LFR without low frequencies or HFR without high ones. Only for the edge trigger, with an analog channel as its source.",
       "pattern": "TRIGger:COUPling",
       "set": {
         "wire": ":TRIGger:COUPling",
@@ -788,7 +788,7 @@
       "header": ":TRIGger:NREJect",
       "page": "2-165",
       "group": ":TRIGger Commands",
-      "description": "Whether noise rejection is on for the trigger, 1 or 0.",
+      "description": "Whether noise rejection is on for the trigger, 1 or 0. Not for a digital source.",
       "pattern": "TRIGger:NREJect",
       "set": {
         "wire": ":TRIGger:NREJect",
@@ -841,7 +841,7 @@
       "header": ":TRIGger:EDGe:SOURce",
       "page": "2-167",
       "group": ":TRIGger Commands",
-      "description": "The edge trigger's source: CHAN1 to CHAN4, or AC. The query can also read D0 to D15, which only models with digital channels have.",
+      "description": "The edge trigger's source: CHAN1 to CHAN4, or AC. The query can also read D0 to D15, which only models with digital channels have. There, CHAN4 can't be the source while one of D0 to D7 is on, nor CHAN3 while one of D8 to D15 is.",
       "pattern": "TRIGger:EDGe:SOURce",
       "set": {
         "wire": ":TRIGger:EDGe:SOURce",
@@ -893,7 +893,7 @@
       "header": ":TRIGger:EDGe:LEVel",
       "page": "2-168",
       "group": ":TRIGger Commands",
-      "description": "The edge trigger's level, in its source channel's unit. It can be 5 divisions either way of zero, less the channel's offset. The limits here fit every scale, offset and probe ratio. Only for an analog source.",
+      "description": "The edge trigger's level, in its source channel's unit, which can be amps or watts. It can be 5 divisions either way of zero, less the channel's offset. The limits here are worked out from the widest scale and offset, not the guide's. The driver has to keep to the range that goes with the present ones. Only for an analog channel as the source, so not for AC.",
       "pattern": "TRIGger:EDGe:LEVel",
       "set": {
         "wire": ":TRIGger:EDGe:LEVel",
@@ -928,7 +928,7 @@
             "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4"]
           }
         ],
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:SOURce": "DS1000Z PG p. 2-222"}}
       },
       "query": {
@@ -937,7 +937,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:SOURce?": "DS1000Z PG p. 2-222"}}
       }
     },
@@ -952,7 +952,7 @@
         "wire": ":WAVeform:MODE",
         "effect": "CONFIGURE",
         "args": [{"name": "mode", "type": "enum", "values": ["NORMal", "RAW"]}],
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:MODE": "DS1000Z PG p. 2-223"}}
       },
       "query": {
@@ -961,7 +961,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:MODE?": "DS1000Z PG p. 2-223"}}
       }
     },
@@ -976,7 +976,7 @@
         "wire": ":WAVeform:FORMat",
         "effect": "CONFIGURE",
         "args": [{"name": "format", "type": "enum", "values": ["BYTE"]}],
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:FORMat": "DS1000Z PG p. 2-223"}}
       },
       "query": {
@@ -985,7 +985,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:FORMat?": "DS1000Z PG p. 2-223"}}
       }
     },
@@ -1002,7 +1002,7 @@
         "reply": "block",
         "max_bytes": 250012,
         "deadline_s": 30.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:DATA?": "DS1000Z PG p. 2-224"}}
       }
     },
@@ -1011,7 +1011,7 @@
       "header": ":WAVeform:XINCrement?",
       "page": "2-227",
       "group": ":WAVeform Commands",
-      "description": "The time from one point to the next, in seconds.",
+      "description": "The time from one point to the next, in seconds for a channel. For an FFT it is hertz.",
       "pattern": "WAVeform:XINCrement",
       "query": {
         "wire": ":WAVeform:XINCrement?",
@@ -1019,7 +1019,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:XINCrement?": "DS1000Z PG p. 2-227"}}
       }
     },
@@ -1028,7 +1028,7 @@
       "header": ":WAVeform:XORigin?",
       "page": "2-227",
       "group": ":WAVeform Commands",
-      "description": "The first point's time in seconds, on the screen or in the memory.",
+      "description": "When the screen's waveform or the record in memory starts, in seconds for a channel. For an FFT it is hertz.",
       "pattern": "WAVeform:XORigin",
       "query": {
         "wire": ":WAVeform:XORigin?",
@@ -1036,7 +1036,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:XORigin?": "DS1000Z PG p. 2-227"}}
       }
     },
@@ -1053,7 +1053,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:XREFerence?": "DS1000Z PG p. 2-228"}}
       }
     },
@@ -1070,7 +1070,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:YINCrement?": "DS1000Z PG p. 2-228"}}
       }
     },
@@ -1087,7 +1087,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:YORigin?": "DS1000Z PG p. 2-228"}}
       }
     },
@@ -1104,7 +1104,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:YREFerence?": "DS1000Z PG p. 2-229"}}
       }
     },
@@ -1119,7 +1119,7 @@
         "wire": ":WAVeform:STARt",
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:STARt": "DS1000Z PG p. 2-229"}}
       },
       "query": {
@@ -1128,7 +1128,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:STARt?": "DS1000Z PG p. 2-229"}}
       }
     },
@@ -1143,7 +1143,7 @@
         "wire": ":WAVeform:STOP",
         "effect": "CONFIGURE",
         "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:STOP": "DS1000Z PG p. 2-229"}}
       },
       "query": {
@@ -1152,7 +1152,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:STOP?": "DS1000Z PG p. 2-229"}}
       }
     },
@@ -1161,7 +1161,7 @@
       "header": ":WAVeform:PREamble?",
       "page": "2-230",
       "group": ":WAVeform Commands",
-      "description": "Ten numbers about the waveform: format, mode, points, averages, then increment, origin and reference for time and for level. The guide doesn't say whether the averages are those set or those done.",
+      "description": "Ten numbers about the waveform: format, mode, points, averages, then increment, origin and reference for time and for level. The averages read 1 in every other acquisition type. The guide doesn't say whether they are those set or those done.",
       "pattern": "WAVeform:PREamble",
       "query": {
         "wire": ":WAVeform:PREamble?",
@@ -1169,7 +1169,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "internal": "only <unit>_capture and <unit>_fetch read a record. They check first what it is, and a direct read could hold the link for long",
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
         "manual_by_profile": {"ds1000z": {":WAVeform:PREamble?": "DS1000Z PG p. 2-230"}}
       }
     },
@@ -1178,12 +1178,12 @@
       "header": ":SYSTem:SETup",
       "page": "2-152",
       "group": ":SYSTem Commands",
-      "description": "All settings as one binary block, 2077 bytes in the guide's example. As a set, it puts them all back.",
+      "description": "The scope's settings as one binary block, 2077 bytes in the guide's example. The guide doesn't list what is in it. As a set, it puts them back.",
       "pattern": "SYSTem:SETup",
       "set": {
         "wire": ":SYSTem:SETup",
         "effect": "CONFIGURE",
-        "refused": "never sent because it replaces every setting at once, and Beamfind can't check what is in the block. To change settings, use <unit>_configure"
+        "refused": "never sent because it replaces many settings at once, and Beamfind can't check what is in the block. To change settings, use <unit>_configure"
       },
       "query": {
         "wire": ":SYSTem:SETup?",
@@ -1238,7 +1238,7 @@
       "header": "[:SOURce[<n>]]:PHASe:INITiate",
       "page": "2-138",
       "group": "[:SOURce[<n>]] Commands",
-      "description": "Brings the generator's two outputs into phase.",
+      "description": "Lines the generator's two outputs up again, at the phases that are set for them.",
       "pattern": "SOURce<n>:PHASe:INITiate",
       "infixes": {"n": [1, 2]},
       "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
@@ -1248,7 +1248,7 @@
       "header": "[:SOURce[<n>]]:PHASe:INITiate",
       "page": "2-138",
       "group": "[:SOURce[<n>]] Commands",
-      "description": "Brings the generator's two outputs into phase. Without a number it means the first generator.",
+      "description": "Lines the generator's two outputs up again, at the phases that are set for them. Without a number it means the first generator.",
       "pattern": "[SOURce:]PHASe:INITiate",
       "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
     },
@@ -1773,7 +1773,7 @@
       "header": "[:TRACe[<n>]]:DATA:POINts",
       "page": "2-156",
       "group": "[:TRACe[<n>]] Commands",
-      "description": "How many points the generator's waveform has.",
+      "description": "How many points the generator's waveform has. Setting it puts every point to 0 V.",
       "pattern": "TRACe<n>:DATA:POINts",
       "infixes": {"n": [1, 2]},
       "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
@@ -1783,7 +1783,7 @@
       "header": "[:TRACe[<n>]]:DATA:POINts",
       "page": "2-156",
       "group": "[:TRACe[<n>]] Commands",
-      "description": "How many points the generator's waveform has. Without a number it means the first generator.",
+      "description": "How many points the generator's waveform has. Setting it puts every point to 0 V. Without a number it means the first generator.",
       "pattern": "[TRACe:]DATA:POINts",
       "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
     },
@@ -1849,9 +1849,9 @@
       "header": "*RST",
       "page": "2-80",
       "group": "IEEE488.2 Common Commands",
-      "description": "Puts the scope back to its default state.",
+      "description": "Puts the scope back to its default state. The language stays as it is (p. 2-150).",
       "pattern": "*RST",
-      "refused": "never sent because it throws away every setting. To change settings, use <unit>_configure"
+      "refused": "never sent because it puts the settings back to their defaults. To change settings, use <unit>_configure"
     },
     {
       "id": "autoscale",
@@ -1923,7 +1923,7 @@
       "group": ":FUNCtion Commands",
       "description": "The last frame to record.",
       "pattern": "FUNCtion:WRECord:FEND",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "record.max",
@@ -1932,7 +1932,7 @@
       "group": ":FUNCtion Commands",
       "description": "How many frames fit at the present depth.",
       "pattern": "FUNCtion:WRECord:FMAX",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "record.interval",
@@ -1941,7 +1941,7 @@
       "group": ":FUNCtion Commands",
       "description": "The time between recorded frames.",
       "pattern": "FUNCtion:WRECord:FINTerval",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "record.prompt",
@@ -1950,7 +1950,7 @@
       "group": ":FUNCtion Commands",
       "description": "Whether the scope beeps when a recording is done.",
       "pattern": "FUNCtion:WRECord:PROMpt",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "record.operate",
@@ -1959,7 +1959,7 @@
       "group": ":FUNCtion Commands",
       "description": "Starts or stops a recording.",
       "pattern": "FUNCtion:WRECord:OPERate",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "record.enable",
@@ -1968,7 +1968,7 @@
       "group": ":FUNCtion Commands",
       "description": "Whether waveform recording is on.",
       "pattern": "FUNCtion:WRECord:ENABle",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.start",
@@ -1977,7 +1977,7 @@
       "group": ":FUNCtion Commands",
       "description": "The first frame to play back.",
       "pattern": "FUNCtion:WREPlay:FSTart",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.end",
@@ -1986,7 +1986,7 @@
       "group": ":FUNCtion Commands",
       "description": "The last frame to play back.",
       "pattern": "FUNCtion:WREPlay:FEND",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.max",
@@ -1995,7 +1995,7 @@
       "group": ":FUNCtion Commands",
       "description": "How many frames can be played back.",
       "pattern": "FUNCtion:WREPlay:FMAX",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.interval",
@@ -2004,7 +2004,7 @@
       "group": ":FUNCtion Commands",
       "description": "The time between frames in playback.",
       "pattern": "FUNCtion:WREPlay:FINTerval",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.mode",
@@ -2013,7 +2013,7 @@
       "group": ":FUNCtion Commands",
       "description": "Whether playback runs once or over and over.",
       "pattern": "FUNCtion:WREPlay:MODE",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.direction",
@@ -2022,7 +2022,7 @@
       "group": ":FUNCtion Commands",
       "description": "Whether playback runs forwards or backwards.",
       "pattern": "FUNCtion:WREPlay:DIRection",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.operate",
@@ -2031,7 +2031,7 @@
       "group": ":FUNCtion Commands",
       "description": "Starts, pauses or stops playback.",
       "pattern": "FUNCtion:WREPlay:OPERate",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "replay.current",
@@ -2040,7 +2040,7 @@
       "group": ":FUNCtion Commands",
       "description": "The frame that playback is at.",
       "pattern": "FUNCtion:WREPlay:FCURrent",
-      "refused": "never sent because the scope ignores Run, Stop and Single while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
     },
     {
       "id": "mask.enable",
@@ -2119,7 +2119,7 @@
       "header": ":MASK:CREate",
       "page": "2-116",
       "group": ":MASK Commands",
-      "description": "Makes the mask from the present waveform.",
+      "description": "Makes the mask with the two margins, X and Y. Only while the pass/fail test is on and isn't running.",
       "pattern": "MASK:CREate",
       "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
     },
