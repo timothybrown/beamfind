@@ -171,5 +171,5 @@ These are the rules the project is developed under. Adapt them to your bench.
 
 ## Limitations
 
-- **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly.
+- **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly. An instrument on a network can be reached by every computer on that network, without a password and without Beamfind's prompts. Where the other end offers a lock, Beamfind asks for it, but a lock binds only other VXI-11 programs.
 - **A Keithley supply's dead-man timer runs 1 to 60,000 s** (about 16.7 hours). An output that must stay on longer needs `timer_s` `"none"`, approved in the prompt, and then no timer turns it off: you have to. A channel turned on at the panel runs with whatever timer settings the 2230 already holds, which may be left from an earlier Beamfind call; Beamfind sets none for it until an approved `supply_set_live` does.

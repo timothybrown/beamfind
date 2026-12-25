@@ -147,6 +147,14 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
 
+### HP 3456A (`hp3456a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| HP 3456A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Readings without a unit, from its manual | — |
+
+**Nobody has tried this driver on a real 3456A.** It needs `unconfirmed = true` in its bench-file entry, which [you write by hand](guide/bench-file.md#an-instrument-behind-a-network-adapter). The meter can't say who it is, so Beamfind checks the adapter and takes your word for the meter. [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has what a reading does and doesn't say, and the [bench sheet](bench-sheets/meter3456a.md) would confirm them.
+
 ## Function generators
 
 ### Tektronix AFG2021 (`tek_afg` driver)
@@ -216,4 +224,4 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 There are no dates.
 
 - **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes, a shared set of conformance tests and strict type checking.
-- **After 1.0:** network instruments, over VXI-11 and plain TCP sockets. VXI-11 also reaches GPIB instruments through a gateway; Beamfind has no GPIB support of its own.
+- **Network instruments:** VXI-11 works now for one meter behind a GPIB adapter. More follow before 1.0. Plain TCP sockets come later. Beamfind has no GPIB support of its own.
