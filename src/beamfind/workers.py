@@ -172,6 +172,7 @@ from beamfind.transports.base import (
     DeadlineExceeded,
     DeviceGone,
     InstrumentRefused,
+    NotSent,
     ReplyContract,
     ReplyKind,
     Transport,
@@ -294,8 +295,7 @@ class Health(StrEnum):
 NEXT_STEPS: dict[Health, str] = {
     Health.OK: "check its state, then call again",
     Health.ABSENT: (
-        "check that it's switched on and its USB cable is in; the next call opens it"
-        " again"
+        "check that it's switched on and connected; the next call opens it again"
     ),
     Health.INITIALIZING: "wait for start-up to finish, then call again",
     Health.QUARANTINED: (
@@ -552,25 +552,31 @@ class TransportFault:
     tried: str  # what recovery tried
     kernel_lines: tuple[str, ...]
     next_step: str
+    # Reached over a network: ``node`` is its address, and no USB or kernel line applies.
+    networked: bool = False
 
     @property
     def hub(self) -> str | None:
         return None if self.usb_path is None else hub_path(self.usb_path)
 
     def lines(self, *, instrument: str = "instrument") -> list[str]:
-        where = self.usb_path or "unknown"
-        if self.hub is not None:
-            where += f" (hub {self.hub})"
+        node, kernel = self.node or "unknown", []
+        if self.networked:
+            place = [f"connection: {node}"]
+        else:
+            where = self.usb_path or "unknown"
+            if self.hub is not None:
+                where += f" (hub {self.hub})"
+            place = [f"device node: {node}", f"USB path: {where}"]
+            kernel = ["kernel log: no lines about the device or its hub"]
+            if self.kernel_lines:
+                kernel = ["kernel log:", *(f"  {line}" for line in self.kernel_lines)]
         return [
             f"{instrument}: {self.unit}",
-            f"device node: {self.node or 'unknown'}",
-            f"USB path: {where}",
+            *place,
             f"command in flight: {self.command or 'none'}",
             f"recovery: {self.tried}",
-            "kernel log:"
-            if self.kernel_lines
-            else "kernel log: no lines about the device or its hub",
-            *(f"  {line}" for line in self.kernel_lines),
+            *kernel,
             f"next step: {self.next_step}",
         ]
 
@@ -1417,7 +1423,7 @@ class SequenceContext:
         """Send a query and read its reply (``deadline_s`` as for ``query``). An
         ``*IDN?`` read that fails once sent, however it fails, leaves the connection
         unidentified: there is no reply to accept. One whose deadline passed before
-        it was sent (DeadlineExceeded: nothing went out) leaves the identity as it
+        it was sent (NotSent: nothing went out) leaves the identity as it
         was, so clean-up can still return the instrument to local."""
         try:
             reply = self._transact(
@@ -1427,7 +1433,7 @@ class SequenceContext:
                 expect=_reply(form),
                 deadline_s=deadline_s,
             )
-        except DeadlineExceeded:
+        except NotSent:
             raise
         except BaseException:
             if entry_id == IDN_ENTRY:
@@ -1822,7 +1828,9 @@ class SequenceContext:
             deadline = min(deadline, self._worker._clock() + contract.deadline_s)
         self._sent = True
         self._skip_errors = False
-        self._in_flight = text
+        # One that never leaves mustn't hide the command that was lost before it on this
+        # connection.
+        lost, self._in_flight = None if self._reopened else self._in_flight, text
         self._send_wall = self._worker._wall()
         try:
             send(message, deadline)
@@ -1834,10 +1842,16 @@ class SequenceContext:
             raise DeadlineExceeded(
                 f"deadline passed before sending {text!r}"
             ) from error
+        except NotSent:
+            self._in_flight = lost
+            raise
         except BaseException as e:
             self._note_fault(e)
-            self._count_write(kind, text, uncertain=True)
-            self._audit(text, None, [_describe(e)])
+            if getattr(e, "write_not_started", False):
+                self._in_flight = lost or text
+            else:
+                self._count_write(kind, text, uncertain=True)
+                self._audit(text, None, [_describe(e)])
             raise
         if contract is None:
             self._count_write(kind, text)
@@ -2030,6 +2044,7 @@ class InstrumentWorker:
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
         self._usb_path: str | None = None
+        self._networked = False  # as the last transport said
         self._last_good_wall: float | None = None
         self._startup_queued = False
         self._startup_waited = False
@@ -2119,10 +2134,12 @@ class InstrumentWorker:
     def _reopens(self) -> bool:
         """Whether nothing is sent after a lost reply until the link is opened again, for
         a stop if it has outputs (``_identify_for_stop``): an instrument that nobody has
-        confirmed, and one with outputs whose driver bars the clear, since then no
-        recovery or stop of the driver's own could go on. The second doesn't go by the
-        firmware, so a model that gets confirmed keeps its way back."""
-        return self.unconfirmed or (self._output_bearing and self._barred)
+        confirmed, one with outputs whose driver bars the clear, and any on a network,
+        whose transport has none, since then no recovery or stop of the driver's own could
+        go on. The last two don't go by the firmware, so a model that gets confirmed
+        keeps its way back."""
+        barred = self._output_bearing and self._barred
+        return self.unconfirmed or barred or self._networked
 
     @property
     def _accepted_by_user(self) -> bool:
@@ -3154,9 +3171,9 @@ class InstrumentWorker:
         # command the stale connection lost. The second attempt's commands replace it.
         ctx._stage = "start"
         message = (
-            f"{self.unit.name}'s connection was opened before the device was last"
-            f" unplugged or power-cycled ({_describe(gone)}). {item.label} is trying"
-            " to reopen it once"
+            f"Beamfind lost the connection to {self.unit.name}, which may have been"
+            f" unplugged or switched off ({_describe(gone)}). {item.label} is trying to"
+            " reopen it once"
         )
         log.warning("%s", message)
         ctx.note(message)
@@ -3591,6 +3608,9 @@ class InstrumentWorker:
         transport = self._open_transport()
         self._node = getattr(transport, "node", None) or self._node
         self._usb_path = getattr(transport, "usb_path", None) or self._usb_path
+        self._networked = getattr(transport, "networked", False) is True
+        if self._networked:
+            self._usb_path = None  # an earlier transport's
         try:
             with self._device_lock(getattr(transport, "usb_path", None)):
                 transport.open()
@@ -4015,7 +4035,7 @@ class InstrumentWorker:
                 else " until a stop verifies its outputs off"
             )
             self._notice(
-                f"{state.name} went away (unplugged or power-cycled) during"
+                f"{state.name} went away (unplugged, switched off or cut off) during"
                 f" {item.label} while quarantined; it stays quarantined{until}"
             )
             return "closed the transport; it stays quarantined"
@@ -4205,6 +4225,7 @@ class InstrumentWorker:
             tried=tried,
             kernel_lines=lines,
             next_step=self.next_step(health),
+            networked=self._networked,
         )
 
     def _set_health(self, health: Health, reason: str) -> None:
