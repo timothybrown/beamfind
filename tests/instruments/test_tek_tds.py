@@ -420,6 +420,25 @@ async def test_a_read_from_the_screen_gives_that_record_whatever_was_set_since(b
         assert "has 500 points" in await call("capture", fails=True, **screen)
 
 
+@pytest.mark.parametrize("mode", ["SAMple", "AVErage"])
+async def test_a_signal_below_the_screen_is_a_clipped_recording(bench, mode):
+    """Its samples look like those of a channel that isn't in the record. In a new capture
+    the channel was on, so they count as clipped. From the screen nobody can tell."""
+
+    def low(sim):
+        sim.signals |= {"CH1": Signal("dc", -3.0), "CH2": Signal("sine", 0.5, 1000.0)}
+        sim.turn("ACQuire:MODe", mode)
+        sim.turn("SELect:CH2", "ON")
+        sim.turn("TRIGger:MAIn:EDGE:SOUrce", "CH2")
+
+    async with bench(low) as (call, _, _, _):
+        out = await call("capture", channels=["CH1"])
+        assert fields(out, "summaries", "CH1")["clipped"] == 500
+        why = await call("capture", fails=True, channels=["CH1"], record="on_screen")
+        assert "off the scale throughout in it, or isn't part of it" in why
+        assert "new capture" in why and "back onto the screen" in why
+
+
 async def test_an_armed_scope_gives_its_record_to_the_fetch(bench):
     async with bench(lambda s: s.signals.update(CH1=Signal())) as (
         call,

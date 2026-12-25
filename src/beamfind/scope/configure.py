@@ -56,7 +56,9 @@ class ChannelIn(ToolInput):
     )
     coupling: Literal["ac", "dc", "gnd"] | None = None
     probe_ratio: Number | None = Field(None, gt=0)
-    bandwidth_limit: Literal["20mhz", "250mhz", "full"] | None = None
+    bandwidth_limit: Literal["20mhz", "250mhz", "full"] | None = Field(
+        None, description="250mhz: TDS only"
+    )
 
 
 Pod = Literal["D0-D7", "D8-D15"]
@@ -87,13 +89,13 @@ class TimebaseIn(ToolInput):
     seconds_per_div: Number | None = None
     delay_s: Number | None = None
     record_length: Literal["100k", "1m"] | StrictInt | None = Field(
-        None, description="In points, or 100k or 1m"
+        None, description="TDS: in points"
     )
     trigger_percent: Number | None = Field(
         None,
         ge=0,
         le=100,
-        description="Where the trigger lies in the record, on a scope without delay_s",
+        description="TDS: trigger's place",
     )
 
 

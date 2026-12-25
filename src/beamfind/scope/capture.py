@@ -1431,7 +1431,7 @@ def _fetch(
                 f" the scale throughout in it, or {'isn' if one else 'aren'}'t part of"
                 " it",
                 unit=ctx.unit.name,
-                next_step=again,
+                next_step=f"{again}: before that, move the trace back onto the screen",
             )
         raise ToolError(
             f"either the scope has no recording, or {names}"
