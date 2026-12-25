@@ -14,6 +14,7 @@ from beamfind.instruments.base import (
     ToolInput,
     tool,
 )
+from beamfind.instruments._tek_scope import TekScope
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope.configure import ConfigureOut, _setting
 from beamfind.scope.driver import DigitalScope
@@ -73,7 +74,7 @@ Plain = type(
     (DigitalScope,),
     {
         name: value
-        for name, value in vars(TekMSO2000Family).items()
+        for name, value in {**vars(TekScope), **vars(TekMSO2000Family)}.items()
         if not name.startswith(("__", "_abc")) and name not in LEFT_OUT
     }
     | {"__module__": __name__, "model": "plain_scope", "configure": configure},

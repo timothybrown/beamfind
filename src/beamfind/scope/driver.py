@@ -1171,7 +1171,7 @@ def _reads_back(raw: RawWaveform, wf: Waveform, settings: dict) -> bool:
     samples, their offset and both clipping codes, and one left out shows nowhere else."""
     import numpy as np
 
-    from beamfind.instruments.tek_mso2000 import calibration
+    from beamfind.instruments._tek_scope import calibration
 
     codes = np.frombuffer(raw.codes, dtype=f">i{raw.width}")
     low, high = settings["rails"]
