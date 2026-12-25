@@ -17,8 +17,17 @@ result has no unit, and says to ask the user.
 **How old a reading is.** The manual doesn't say how long a finished one waits, nor that
 the meter sends each only once. "Fresh" drops the first one that it hears and gives the
 second, which should have been finished after the call began. That takes a meter that goes
-on measuring by itself, as it does from power-on (p. 3-8). Until somebody has seen it on a
-real one, every reading is marked as one that may be old.
+on measuring by itself, as it does from power-on (p. 3-8). On a real one each reading came
+once (bench 2026-12-25), but nobody has changed the voltage during a call yet, so every
+reading is marked as one that may be old.
+
+**A reading that waits when the meter is sent settings is worth nothing, whatever it looks
+like.** The meter then writes its output anew, and can spoil it: 3 of 61 had a wrong
+character (``+1>00#122E+0``, or a NUL for a digit), and a scope on the bus showed that the
+meter sent it so. A wrong digit would look right. With no message in between 5,108 were all
+in order. After settings with Hold and no trigger it also sends its last reading once more,
+96 ms later, 29 times out of 29 (all bench 2026-12-25). So what comes between a message and
+the reading that a trigger ordered is thrown away, always.
 
 **``measure`` orders each reading, so it knows the unit and the age.** It's the only tool
 that writes to the meter, and only once a reply in the 3456A's own form has come on this
@@ -26,8 +35,8 @@ connection (``_check_it_is_one``, which in Hold has to ask for one). For each re
 (``_order``):
 
 1. every setting, with Hold;
-2. listen until nothing comes for a moment. The manual doesn't say that a message drops a
-   finished reading that nobody has fetched, so one may still be there;
+2. listen until nothing comes for a moment, and keep nothing of it: that's the last reading
+   once more, or one that the message may have spoilt (above). Never leave this step out;
 3. every setting again, since somebody may have pressed LOCAL, with a single trigger last.
    A measurement that Hold didn't stop starts anew with it (p. 3-8);
 4. listen for the reading.
@@ -146,8 +155,8 @@ NO_UNIT = "No unit: ask the user what the meter's panel shows."
 SHOULD_BE_NEW = (
     "Beamfind dropped the reading that waited in the meter, so this one should have been"
     " finished after the call began. It may have begun before: after a change, wait for one"
-    " measurement first. No one has checked this on a real 3456A yet, so compare it with the"
-    " display."
+    " measurement first. No one has checked this on a real 3456A with a changing voltage"
+    " yet, so compare it with the display."
 )
 WHAT_TO_PRESS = (
     "Have the user check that it's on, that its cable is in, and that its address is the"
@@ -191,8 +200,25 @@ def _own_reading(reply: bytes) -> str | None:
     return None if number is None else number[1].decode()
 
 
+class _Damaged(ToolError):
+    """One reading of the meter's that came with a wrong character."""
+
+
+def _damaged(reply: bytes) -> bool:
+    """Whether ``reply`` is a reading but for one or two characters."""
+    form = [b"+-", *[b"0123456789."] * 8, b"E", b"+-", b"0123456789", b"\r"]
+    wrong = sum(got not in right for got, right in zip(reply, form))
+    return len(reply) == len(form) and 1 <= wrong <= 2
+
+
 def _not_one(reply: bytes, link: str) -> tuple[str, str]:
     """Why ``reply`` isn't one reading of a 3456A, and what to do."""
+    if _damaged(reply):
+        why = (
+            "It's a reading that came damaged, as the meter has sent one just after it was"
+            " sent settings."
+        )
+        return why, "read again"
     if b"," in reply:
         return (
             "It looks like several readings for one trigger.",
@@ -319,6 +345,9 @@ class HP3456A(MeterDriver):
 
     # The connection on which a reply in the 3456A's own form came last.
     _known_on: int | None = None
+    # Whether it was sent a message since a reading was last dropped: what waits may be
+    # spoilt then (the module docstring), also for "latest".
+    _told = False
 
     @staticmethod
     def simulator(
@@ -377,9 +406,17 @@ class HP3456A(MeterDriver):
         what = f"What {self.unit.link} sent isn't one reading of a 3456A. {why}"
         if index > 1:  # those before it stand
             raise ConfigurationChanged(f"{what} Next, {step}.")
-        raise ToolError(
-            what, unit=self.unit.name, next_step=f"{step}. bench_log has it"
-        )
+        kind = _Damaged if _damaged(reply) else ToolError
+        raise kind(what, unit=self.unit.name, next_step=f"{step}. bench_log has it")
+
+    def _drop_one(self, ctx: SequenceContext) -> None:
+        """Hear one reading and throw it away, damaged ones too. Anything that isn't a
+        3456A's still ends the call."""
+        try:
+            self._hear(ctx, 1)
+        except _Damaged:
+            pass
+        self._told = False
 
     def read_sample(
         self,
@@ -389,8 +426,8 @@ class HP3456A(MeterDriver):
         index: int,
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
-        if index == 1 and not latest:
-            self._hear(ctx, index)  # it may have waited for any time
+        if index == 1 and (self._told or not latest):
+            self._drop_one(ctx)  # it may have waited for any time
         value = self._hear(ctx, index)
         reading = Reading(
             display="primary",
@@ -487,7 +524,16 @@ class HP3456A(MeterDriver):
         ctx.send_codes([*settings, "code.t3"])
         # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
         # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
+        began = ctx.clock()
         value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
+        # One measurement takes this long at least, at 60 Hz. Had the meter refused a code
+        # and with it the trigger, it might send its last reading once more, 96 ms after
+        # the message. That shows from 10 power line cycles up.
+        if ctx.clock() - began < args.speed / 60:
+            raise NothingHeard(
+                f"{self.unit.name} sent a reading sooner than it can measure one, so it"
+                f" isn't the one that was ordered. {LOOK_AT_IT}"
+            )
         reading = Reading(
             display="primary",
             function=args.function,
@@ -528,6 +574,7 @@ class HP3456A(MeterDriver):
         self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
     ) -> MeasureResult:
         self._check_it_is_one(ctx)
+        self._told = True
         try:
             taken = take_readings(
                 self,

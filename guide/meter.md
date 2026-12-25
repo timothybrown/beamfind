@@ -80,7 +80,7 @@ Turn off print-only mode and close the meter's menus. Beamfind sends `PRINT 0` d
 
 ## The HP 3456A, behind a network adapter
 
-Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **Nobody has confirmed this driver on a real meter yet.**
+Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **It has read one real meter,** in DC volts from 0.01 to 100 power line cycles (2026-12-25). Ohms, AC, overload and the panel's part in it haven't been checked yet, so the driver isn't confirmed.
 
 **There are two ways to get a reading:**
 
@@ -111,8 +111,9 @@ For 1 V to 10 V DC, ask for `dvm_measure` with `{"function":"VDC","range":"10V"}
 With `dvm_read` you set everything at the panel, which should stay yours the whole time. If its REMOTE light comes on without a `dvm_measure`, tell us.
 
 - **A reading is a number without a unit.** The meter sends `+1.234567E+0`, whether that's volts, ohms, a ratio or the result of its math (p. 3-25). So Claude asks you what the panel shows. If you change the function, say so: Beamfind can't notice.
-- **`dvm_read` with `fresh`** drops the reading that waits in the meter and gives the next one, so it takes two measurements. At 100 power line cycles that's 7 s or more. It may have begun before the call, so wait for one measurement after a change. **It should be a new one, but no one has checked that on a real 3456A yet,** so every result says that the value may be old. Compare it with the display. `latest` gives the one that waits, of unknown age. `burst` takes several fresh ones. `settled` is refused, since the meter doesn't say its range.
+- **`dvm_read` with `fresh`** drops the reading that waits in the meter and gives the next one, so it takes two measurements. At 100 power line cycles that's 7 s or more. It may have begun before the call, so wait for one measurement after a change. **It should be a new one:** on a real 3456A each reading came once (2026-12-25), but nobody has changed the voltage meanwhile yet, so every result says that the value may be old. Compare it with the display. `latest` gives the one that waits, of unknown age. `burst` takes several fresh ones. `settled` is refused, since the meter doesn't say its range.
 - **In Hold, or with a single or external trigger,** no new reading comes by itself. The call ends after 10 to 20 s and says so. Press **LOCAL** if the REMOTE light is on, then **INT** (p. 3-8). A long settling delay looks the same, and so does a meter that's off or at another address than `link` says.
 - **Overload** is reported as overload, never as a number.
+- **A reading can come damaged,** if one is waiting in the meter just when it's sent settings: 3 of 61 did, with a wrong character (2026-12-25). `dvm_measure` throws those away, and `dvm_read` drops one after it. If a damaged one still comes, the call says so: read again. **If another program sends the meter settings while you read,** a wrong digit could come too, and Beamfind couldn't notice.
 - **The output has to be as it is from power-on:** in text, with the end signal (EOI) on (p. 3-25). If a program has changed that, no reading gets through. Switching the meter off and on puts it back, and clears its stored readings and program.
 - **Several readings per trigger** are refused. Store 1 in the register N RDGS/TRIG at the panel (p. 3-11).
