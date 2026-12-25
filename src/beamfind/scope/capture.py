@@ -1888,6 +1888,7 @@ def arm_new(
         ):
             _cleanup(driver, ctx, restore, seq)
     assert seq.ready_at is not None and ready.ready_wall is not None
+    assert seq.ready_request_wall is not None  # the hold confirmed a READY read
     armed_wall = driver.services.wall()
     pending = PendingArm(
         session_key=session_key,
@@ -1901,6 +1902,7 @@ def arm_new(
             "channels": channels,
             "lines": {line: lines[line] for line in plan.asked.lines},
         },
+        since=seq.ready_request_wall,
         armed_wall=armed_wall,
         generation=ctx.unit.generation,
         lease_epoch=driver.services.lease_epoch(unit),

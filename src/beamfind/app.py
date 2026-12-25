@@ -178,6 +178,7 @@ from beamfind.registry import Registry
 from beamfind.report import report_tool_specs
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.counting import CountingScope
+from beamfind.scope.watch import PendingArm
 from beamfind.service_timer import (
     BOOTTIME_REQUIRED,
     TIMER_AUTHORITY,
@@ -1735,15 +1736,26 @@ class App:
         each pending arm on another unit that it counts for (its session's, or any
         with ``EVERY_SESSION``)."""
         self._recorded += 1
+        for armed in self.drivers:
+            arm = None if armed == unit else self._arm_on(armed)
+            if arm and key in (_session_hash(arm.session_key), EVERY_SESSION):
+                arm.keep((at, self._recorded, unit, label))
         units = self._writes.setdefault(key, {})
         if unit not in units or at >= units[unit][0]:
             units[unit] = (at, self._recorded, label)
-        for armed, driver in self.drivers.items():
-            if armed == unit or not isinstance(driver, CountingScope):
-                continue
-            arm = driver.pending_arm
-            if arm and key in (_session_hash(arm.session_key), EVERY_SESSION):
-                arm.keep((at, self._recorded, unit, label))
+
+    def _arm_on(self, unit: str) -> PendingArm | None:
+        """With the lock held: the pending arm on ``unit``. An arm is set a little after
+        its last READY read, so the first look at it hands it what was sent elsewhere
+        in between. Every stamp looks here before it is kept, so none is missed."""
+        driver = self.drivers.get(unit)
+        arm = driver.pending_arm if isinstance(driver, CountingScope) else None
+        if arm is not None and not arm.caught_up:
+            arm.caught_up = True
+            key = _session_hash(arm.session_key)
+            for stimulus in self._newest_on_others(key, unit):
+                arm.keep(stimulus)
+        return arm
 
     def stimulus_snapshot(
         self, session: str, unit: str, since_wall: float
@@ -1786,18 +1798,24 @@ class App:
         session hashed ``key``, the sessionless stamps (``EVERY_SESSION``) counted as
         its own. The ``recorded`` counter is shared, so a tie goes to the stamp
         recorded later."""
-        driver = self.drivers.get(unit)
-        arm = driver.pending_arm if isinstance(driver, CountingScope) else None
+        arm = self._arm_on(unit)
         if arm is not None and _session_hash(arm.session_key) == key:
             found = arm.stimuli
         else:
-            found = sorted(
-                (at, recorded, other, label)
-                for owner in (key, EVERY_SESSION)
-                for other, (at, recorded, label) in self._writes.get(owner, {}).items()
-                if other != unit
-            )[-1:]
+            found = self._newest_on_others(key, unit)[-1:]
         return [(other, at, label) for at, _, other, label in found if at >= since_wall]
+
+    def _newest_on_others(
+        self, key: str, unit: str
+    ) -> list[tuple[float, int, str, str]]:
+        """With the lock held: the newest stamp on each unit but ``unit``, of the session
+        hashed ``key`` and of ``EVERY_SESSION``, oldest first."""
+        return sorted(
+            (at, recorded, other, label)
+            for owner in (key, EVERY_SESSION)
+            for other, (at, recorded, label) in self._writes.get(owner, {}).items()
+            if other != unit
+        )
 
     def on_generation(self, unit: str, generation: int) -> None:
         """A new connection to ``unit``: end the grants covering it, and refuse a
