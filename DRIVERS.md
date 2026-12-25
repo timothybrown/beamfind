@@ -1052,7 +1052,8 @@ A model whose commands come from its manual (`from_manual`) is confirmed on one 
 
 1. Read the last line. **Only "Every cited query was answered, with no error" confirms the model.**
    "Every other" means that a line above names queries that weren't seen and that `command_query` doesn't
-   take: only a tool may send them, or the catalog cites them without their argument. Look at each.
+   take: only a tool may send them, the catalog cites them without their argument, or the supply
+   lacks the option they need. Look at each.
    Otherwise it says INCOMPLETE and why, such as an error, a gap in the log or a query that's missing, and
    it takes another run.
 2. Check the steps, and read the line "Settings not tried". Nobody has seen those work on this model: they

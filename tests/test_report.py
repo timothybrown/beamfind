@@ -215,6 +215,33 @@ async def test_what_keeps_a_model_unconfirmed(tmp_path, monkeypatch):
         assert ("command_query" in out.next) is ("Queries missing" in said)
 
 
+async def test_a_query_for_an_option_that_is_not_fitted_is_not_missing(tmp_path):
+    """The simulated DP832 has no trigger option, so no query about its trigger lines
+    ever goes out."""
+    async with example_bench(tmp_path) as b:
+        replies = {
+            "*IDN?": "RIGOL TECHNOLOGIES,DP832,2345678,00.01.17",
+            ":SYSTem:ERRor?": '0,"No error"',
+        }
+        cited = [
+            page
+            for entry in b.app.catalogs["psu"].entries
+            if entry.query and not entry.refused
+            for page in entry.query.manual_by_profile.get("dp832", ())
+        ]
+        asked = [page for page in cited if not page.startswith(":TRIGger")]
+        before = sent("psu", ":SOURce1:VOLTage 1", ago=40)
+        ends = []
+        for pages in (asked, [page for page in asked if page != "*OPT?"]):
+            said = (sent("psu", page, replies.get(page, "5")) for page in pages)
+            log(b.app, before, *said)
+            commands = (await reported(b, "psu")).report.split("\n### ")[-1]
+            ends.append(commands.splitlines()[-2])
+    assert len(cited) - len(asked) == 8
+    assert ends[0].startswith("Every other cited query"), ends[0]
+    assert "cited queries are missing (1)" in ends[1], ends[1]
+
+
 BENCH_OF_ANNA = (
     EXAMPLE.replace('"C000000"', '"C012345"')
     # It begins the scope's.
