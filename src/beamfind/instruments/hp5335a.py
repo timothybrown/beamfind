@@ -57,12 +57,11 @@ from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
     FirstListen,
-    Identity,
     ToolError,
     ToolInput,
     tool,
 )
-from beamfind.meter.adapter import StatusResult, adapter_status, on_trust
+from beamfind.meter.adapter import StatusResult, adapter_status
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
@@ -355,7 +354,7 @@ class HP5335A(MeterDriver):
 
     def limit_notices(self) -> list[str]:
         """It has no limits, but bench_status shows these lines at all times."""
-        return [on_trust(self), *self._warning()]
+        return self._warning()
 
     def _warning(self) -> list[str]:
         if self._left_at_50 is None:
@@ -367,9 +366,6 @@ class HP5335A(MeterDriver):
             f" {self.unit.name}_measure sets it back too, and ends this warning."
         )
         return [line]
-
-    def connection_notes(self, identity: Identity) -> list[str]:
-        return [on_trust(self)]
 
     # Readings
 

@@ -282,13 +282,17 @@ class AdapterContact:
     """What came of asking an adapter who it is, and listening once to the instrument
     behind it, however far that got. ``reply`` is the adapter's, for the entry's own
     ``check_identity``, and ``maker``, ``model`` and ``serial`` are its fields, a name
-    that can't be shown None. ``heard`` is the instrument's own reading, as text."""
+    that can't be shown None. ``heard`` is the reading of an instrument that can't say who
+    it is, as text. For one that can, ``said`` is its reply, and ``identity`` what its driver
+    reads in it."""
 
     reply: str = ""
     maker: str | None = None
     model: str | None = None
     serial: str | None = None
     heard: str | None = None
+    said: str | None = None
+    identity: Identity | None = None
 
 
 def adapter_contact(
@@ -301,15 +305,15 @@ def adapter_contact(
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Ask the adapter that ``transport``, unopened, leads to who it is. Only if it gives
-    a serial number, listen once at the instrument's link, for a reply in the form that
-    ``cls`` knows (``FirstListen``). The instrument is sent no message. ``found`` keeps what
-    was learned. ``before_each`` runs before opening and before listening, and what it
-    raises ends it there.
+    a serial number, turn to the instrument: ask it ``*IDN?`` once if ``cls`` is for one
+    that answers, and otherwise listen once at its link, for a reply in the form that
+    ``cls`` knows (``FirstListen``), and send it no message. ``found`` keeps what was
+    learned. ``before_each`` runs before opening and before the instrument's turn, and what
+    it raises ends it there.
 
     NothingSent if ``*IDN?`` didn't go out, NoFullAnswer if the adapter didn't answer it or
     the instrument said nothing, AnswerRefused for an answer that Beamfind can't use."""
     listen = cls.first_listen
-    assert listen is not None  # check_driver
     link, asked = transport.link, False
 
     def record(text: str, reply: bytes | None, errors: list[str]) -> None:
@@ -324,9 +328,27 @@ def adapter_contact(
         before_each()
         transport.open()
         end = clock() + identify[1].deadline_s
-        found.reply = _ask(transport, identify, end, clock, record)
+        adapter = _TheAdapter(transport) if listen is None else transport
+        found.reply = _ask(adapter, identify, end, clock, record)
         _read_adapter(found)
         before_each()
+        if listen is None:
+            transport.adapter_proved = True
+            end = clock() + identify[1].deadline_s
+            found.said = _ask(transport, identify, end, clock, record)
+            step = "Check the driver, and the GPIB address set on the instrument."
+            said = f"{link} answered *IDN? with {found.said.strip()[:SHOWN_REPLY]!r}."
+            try:
+                identity = cls.found_identity(found.said)
+            except ToolError:
+                _refuse(
+                    found, f"{said} The {cls.family_label} driver can't use it.", step
+                )
+            # Whoever answers has chosen it, and Claude reads it.
+            if _shown_name(identity.firmware) != identity.firmware:
+                _refuse(found, f"{said} Beamfind can't show its firmware.", step)
+            found.identity = identity
+            return
         try:
             heard = transport.listen(
                 ReplyContract(
@@ -368,6 +390,20 @@ def adapter_contact(
             transport.close()
         except Exception as error:  # noqa: BLE001 - what was found matters more
             log.warning("closing a first contact: %s", _describe(error))
+
+
+class _TheAdapter:
+    """``_ask``'s transport for the adapter itself, where ``*IDN?`` goes to the instrument
+    otherwise."""
+
+    def __init__(self, transport: Vxi11Transport) -> None:
+        self._transport = transport
+
+    def send(self, text: str, deadline: float) -> None:
+        self._deadline = deadline  # asked and read in one, by receive
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        return self._transport.ask_adapter(contract, deadline)
 
 
 def _read_adapter(found: AdapterContact) -> None:

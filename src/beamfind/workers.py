@@ -197,6 +197,7 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # The catalog entry for IEEE 488.2's *IDN?, in every catalog: the worker keeps the
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
+IDENTITY = "*IDN?"
 # How the audit log and a fault's report name a reading that nothing asked for.
 LISTENED = "listened, nothing sent"
 RESTARTING = "the service is restarting"
@@ -1301,6 +1302,29 @@ class SequenceContext:
         self._audit(LISTENED, heard, [])
         return heard
 
+    def prove_adapter(self) -> None:
+        """Before an instrument behind a network adapter is asked who it is: ask the adapter,
+        and go on only if it's the one in the bench file. Once on each connection. For any
+        other instrument, one that can't be asked included, this does nothing."""
+        from beamfind.instruments.base import check_adapter  # base imports this module
+
+        transport = self.transport
+        if not getattr(transport, "adapter_due", False):
+            return
+        contract = _reply(self._worker._catalog.entry(IDN_ENTRY).query)
+        deadline = self._io_deadline(IDENTITY)
+        self._sent, self._in_flight = True, IDENTITY
+        try:
+            reply = transport.ask_adapter(contract, deadline)
+        except BaseException as e:
+            self._note_fault(e)
+            self._audit(IDENTITY, None, [_describe(e)])
+            raise
+        self._in_flight = None
+        self._audit(IDENTITY, reply, [])
+        check_adapter(self._worker.unit, reply.decode("latin-1"))
+        transport.adapter_proved = True
+
     def query_bytes(
         self,
         entry_id: str,
@@ -2105,6 +2129,8 @@ class InstrumentWorker:
         # The last identity accepted on any connection (``unconfirmed``).
         self._last_identity: Identity | None = None
         self._identity_reply: str | None = None  # and its *IDN? reply
+        # Why the address behind an adapter isn't asked *IDN? again, if it isn't.
+        self._asked_in_vain: Callable[[], Exception] | None = None
         self._refused_reply = ""  # the last *IDN? reply that wasn't accepted
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
@@ -3504,9 +3530,46 @@ class InstrumentWorker:
         ctx._window = None
 
     def _identify(self, ctx: SequenceContext) -> None:
+        if self._asked_in_vain is not None:
+            raise self._asked_in_vain()
         with ctx._as_worker():
-            identity = self._driver.identify(ctx)
+            ctx.prove_adapter()
+            self._refused_reply = ""
+            try:
+                identity = self._driver.identify(ctx)
+            except Exception as error:
+                self._keep_from_asking(error)
+                raise
         self._confirm_identity(identity)
+
+    def _keep_from_asking(self, error: Exception) -> None:
+        """On a bus the address alone leads to an instrument, so a wrong one may be there,
+        which each ``*IDN?`` could disturb. If it took the first one and said that it's
+        another, or nothing, it isn't asked again before a restart of the service. One that
+        has said who it is since the last restart may just be busy, and is asked again. So is
+        one that didn't take the question, since it was probably off."""
+        if self.state.ever_identified or not getattr(
+            self._transport, "asks_behind", False
+        ):
+            return
+        lost = _find(error, AmbiguousIO)
+        if not self._refused_reply and (lost is None or lost.phase != "read"):
+            return
+        from beamfind.instruments.base import ToolError
+
+        said = "gave no answer that Beamfind could read"
+        if self._refused_reply:
+            said = f"answered {self._refused_reply.strip()[:80]!r}"
+        self._asked_in_vain = partial(
+            ToolError,
+            f"{self.unit.link} was asked *IDN? once and {said}, so another instrument may be"
+            f" at that address. Beamfind doesn't ask it again by itself. Nothing was sent"
+            " now",
+            unit=self.unit.name,
+            next_step="have the user check the GPIB address set on the instrument, and link"
+            " in the bench file. Once it's right, or if it was only starting up, call"
+            " bench_restart",
+        )
 
     def _note_standing_timers(
         self, ctx: SequenceContext, error: BaseException | None

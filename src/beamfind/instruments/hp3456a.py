@@ -66,12 +66,11 @@ from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
     FirstListen,
-    Identity,
     ToolError,
     ToolInput,
     tool,
 )
-from beamfind.meter.adapter import StatusResult, adapter_status, on_trust
+from beamfind.meter.adapter import StatusResult, adapter_status
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
@@ -347,15 +346,6 @@ class HP3456A(MeterDriver):
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )
-
-    # What nobody can check
-
-    def limit_notices(self) -> list[str]:
-        """It has no limits, but bench_status shows these lines at all times."""
-        return [on_trust(self)]
-
-    def connection_notes(self, identity: Identity) -> list[str]:
-        return [on_trust(self)]
 
     # Readings
 

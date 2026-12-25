@@ -1435,9 +1435,10 @@ class Driver:
         if self.first_listen is not None:  # it can't be asked itself
             return _behind_adapter(self, reply)
         expected = self.unit.instrument_serial
+        behind_adapter = self.unit.gateway_serial is not None  # which has been checked
 
         def serial_problem(serial: str) -> str | None:
-            if serial == expected:
+            if behind_adapter or serial == expected:
                 return None
             return f"serial: expected {expected!r}, found {serial!r}"
 
@@ -1771,12 +1772,18 @@ NOT_REPORTED = "not reported"
 
 def _behind_adapter(driver: Driver, reply: str) -> Identity:
     """The identity of an instrument that can't be asked: the driver's one model, if
-    ``reply`` has the serial number of the adapter that the bench file names. ``serial``
-    is that adapter's."""
-    unit = driver.unit
+    ``reply`` is from the adapter that the bench file names (``check_adapter``).
+    ``serial`` is that adapter's."""
+    serial = check_adapter(driver.unit, reply)
+    return Identity(driver.models[0], serial, NOT_REPORTED)
+
+
+def check_adapter(unit: UnitConfig, reply: str) -> str:
+    """The serial number in ``reply``, an adapter's to ``*IDN?``, if it's the one that the
+    bench file names. Otherwise ToolError."""
     fields = [field.strip() for field in reply.split(",")]
     if len(fields) == 4 and fields[2] == unit.gateway_serial:
-        return Identity(driver.models[0], fields[2], NOT_REPORTED)
+        return fields[2]
     raise ToolError(
         f"the adapter at {unit.address} isn't the one the bench file names for"
         f" {unit.name}: its *IDN? read {reply!r}, and the third of its four fields must be"
@@ -1926,17 +1933,24 @@ def _check_transport(cls: type[Driver], name: str) -> None:
                 f"{name} has outputs, so it can't be behind a network adapter: Beamfind"
                 " would only have the user's word for which instrument it turns on"
             )
-        unset = ("vid", "line_framing", "identity_sequence", "no_class_requests")
+        # One that answers *IDN? is asked once on each connection, and says its model.
+        asked = declared_sequence(cls) == IdentitySequence()
+        unset = ("vid", "line_framing", "no_class_requests")
+        unset = unset if asked else (*unset, "identity_sequence")
         given = [each for each in unset if getattr(cls, each) is not None]
-        if given or len(cls.models) != 1 or cls.stb_mode is not StbMode.NONE:
+        several = len(cls.models) != 1 and not asked
+        if given or several or cls.stb_mode is not StbMode.NONE:
             raise TypeError(
-                f"{name} is behind a network adapter, so it must have one model,"
-                f" StbMode.NONE and None for {', '.join(unset)}"
+                f"{name} is behind a network adapter, so it must have"
+                f"{'' if asked else ' one model,'} StbMode.NONE and None for"
+                f" {', '.join(unset)}"
             )
-        if not isinstance(vars(cls).get("first_listen"), FirstListen):
+        listens = isinstance(vars(cls).get("first_listen"), FirstListen)
+        if listens is asked or (asked and cls.first_listen is not None):
             raise TypeError(
-                f"{name} is behind a network adapter, so it must declare first_listen: it"
-                " can't say who it is, and setup needs a reply in its own form"
+                f"{name} is behind a network adapter, so it must declare first_listen if"
+                " it can't say who it is, since setup needs a reply in its own form, or"
+                " identity_sequence = IdentitySequence() if it answers *IDN?, not both"
             )
         return
     if cls.first_listen is not None:

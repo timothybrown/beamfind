@@ -149,7 +149,7 @@ wiring_date = 2026-12-24
 input = "supply CH1"
 ```
 
-- **The adapter is checked, not the instrument.** These instruments can't say who they are. On each connection Beamfind asks the adapter, and goes on only if its serial number is `gateway_serial`. It takes your word for what sits at `link`.
+- **The adapter's serial number and the GPIB address say which instrument it is.** On each connection Beamfind asks the adapter, and goes on only if its serial number is `gateway_serial`. It takes your word for what sits at `link`. An instrument that can say who it is also gets asked once on each connection, and its make and model have to fit the driver. Its serial number isn't checked, so there's no `instrument_serial` here.
 - **The adapter has to answer `*IDN?` by itself,** as the device `inst0`, with four fields.
 - **Give the adapter a fixed address,** in your router or on the adapter. If another device gets the address, Beamfind refuses it.
 - **No USB field, line setting or `instrument_serial`** goes with these. Two entries can't have the same `address` and `link`.

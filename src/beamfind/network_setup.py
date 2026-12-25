@@ -3,8 +3,9 @@ adapter.
 
 The user approves the adapter's address, the link and the driver in Claude Code's prompt,
 with Beamfind's own words on what is sent. ``adapter_contact`` then asks the adapter who
-it is and listens to the instrument once. Only a reply in the instrument's own form gives
-the values for an entry: the adapter's serial number says nothing of what is behind it.
+it is, and then asks the instrument the same or, if it can't answer that, listens to it
+once. Only a reply that the driver knows gives the values for an entry: the adapter's
+serial number says nothing of what is behind it.
 
 The answer is kept in memory (``App.network_answers``) until Beamfind restarts or the next
 try there. ``bench_file_edit`` adds no such instrument without it, and opens nothing itself
@@ -57,6 +58,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 TOOL = "bench_identify_network"
+TAKES_YOUR_WORD = (
+    "Beamfind checks only the adapter's serial number. It takes the user's word for which"
+    " instrument is set to that GPIB address: tell them so, once."
+)
 CLOCK = time.monotonic  # the transport's and the deadlines'
 
 
@@ -114,8 +119,10 @@ class AskedNetwork(ToolResult):
         " display. It may be from a while ago",
     )
     model: str | None = Field(
-        None, description="What the driver is for. The instrument itself can't say it"
+        None,
+        description="What the instrument says it is or, if it can't, what the driver is for",
     )
+    firmware: str | None = None
     suggested_name: str | None = None
     add: NewNetworkEntry | None = Field(None, description=COPY_INTO_AFTER)
     add_also_needs: list[str] = Field(
@@ -135,8 +142,20 @@ class AskedNetwork(ToolResult):
             return " ".join(
                 [f"{where}: {self.outcome.replace('_', ' ')}.", *parts, *self.notes]
             )
-        parts.append(f"From {self.link} came {self.heard}, as a {self.model} sends it.")
-        if self.add is not None:
+        if self.heard is None:
+            parts.append(
+                f"At {self.link} is a {self.model}, firmware {self.firmware or 'unread'}."
+            )
+        else:
+            parts.append(
+                f"From {self.link} came {self.heard}, as a {self.model} sends it."
+            )
+        if self.add is not None and self.heard is None:
+            parts.append(
+                f"Ask the user for its {', '.join(self.add_also_needs)}, and put them in"
+                " after beside the values in add."
+            )
+        elif self.add is not None:
             parts.append(
                 "Beamfind can't tell it from another instrument that sends numbers the same"
                 " way, and the number may be old. First have the user compare it with the"
@@ -225,13 +244,13 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             app.network_answers.pop(key, None)
             adapter_contact(
                 cls,
-                Vxi11Transport(*key, adapter=ADAPTER),
+                Vxi11Transport(*key, adapter=ADAPTER, answers=cls.first_listen is None),
                 found,
                 audit=audit,
                 before_each=still_wanted,
                 clock=CLOCK,
             )
-            app.network_answers[key] = (cls.model, found.reply)
+            app.network_answers[key] = (cls.model, found.reply, found.said)
     except (AnswerRefused, NoFullAnswer, NothingSent) as e:
         outcome = _OUTCOMES[type(e)]
         reason = " ".join(filter(None, (e.what, e.next_step)))
@@ -242,9 +261,9 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             reason += f" Beamfind itself has one for `{held}`."
         return answer(outcome, reason)
     assert found.serial is not None
-    row = cls.models[0]
-    identity = Identity(row, found.serial, NOT_REPORTED)
-    model = f"{row.idn_maker} {row.idn_model}"
+    identity = found.identity or Identity(cls.models[0], found.serial, NOT_REPORTED)
+    model = f"{identity.row.idn_maker} {identity.row.idn_model}"
+    notes.append(TAKES_YOUR_WORD)
     if moved := _same_instrument(app, found.serial, args.link):
         notes.append(
             f"It's `{moved}`, whose adapter had another address before, so don't add it"
@@ -257,6 +276,7 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         "identified",
         heard=found.heard,
         model=model,
+        firmware=None if found.identity is None else identity.firmware,
         suggested_name=_suggested_name(
             cls, {*app.config.units, *app.file_config.units}
         ),

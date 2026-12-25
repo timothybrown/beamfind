@@ -164,6 +164,7 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    check_adapter,
     declared_sequence,
     flow_problem,
     not_this_unit,
@@ -1398,14 +1399,19 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
 def network_words(cls: type[Driver]) -> dict[str, str] | None:
     """The same in a prompt to contact an instrument behind a network adapter, or None if
     ``cls`` isn't for one."""
-    if (listen := cls.first_listen) is None:
+    if "vxi11" not in kinds_of(cls):
         return None
+    if (listen := cls.first_listen) is None:
+        then = "*IDN? goes once to the instrument at link. Nothing else."
+    else:
+        then = (
+            f"Beamfind listens once at link, for up to {listen.wait_s:g} s: the adapter"
+            " asks the instrument there to talk. No message goes to that instrument."
+        )
     return {
         "sends": (
             "*IDN? once, to whatever answers at this address, which should be the adapter."
-            f" If that gives a serial number, Beamfind listens once at link, for up to"
-            f" {listen.wait_s:g} s: the adapter asks the instrument there to talk. No"
-            " message goes to that instrument."
+            f" If that gives a serial number, {then}"
         ),
         "note": (
             "Beamfind connects to this address on your network, whatever is there. If"
@@ -2534,8 +2540,11 @@ def _check_network(app: App, driver: Driver) -> Identity:
             next_step="call bench_identify_network with this address, link and driver,"
             " then try again",
         )
+    _, adapter, instrument = said
     try:
-        return driver.check_identity(said[1])
+        if instrument is not None:
+            check_adapter(entry, adapter)
+        return driver.check_identity(adapter if instrument is None else instrument)
     except ToolError as e:
         raise ToolError(
             f"{UNCHANGED} The entry's gateway_serial is {entry.gateway_serial!r}, and the"
