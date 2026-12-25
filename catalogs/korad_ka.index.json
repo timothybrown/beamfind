@@ -1,0 +1,14 @@
+[
+  {"header": "ISET<X>:<NR2>", "group": "Command Details", "page": "1"},
+  {"header": "VSET<X>:<NR2>", "group": "Command Details", "page": "1"},
+  {"header": "IOUT<X>?", "group": "Command Details", "page": "1"},
+  {"header": "VOUT<X>?", "group": "Command Details", "page": "1"},
+  {"header": "BEEP<Boolean>", "group": "Command Details", "page": "2"},
+  {"header": "OUT<Boolean>", "group": "Command Details", "page": "2"},
+  {"header": "STATUS?", "group": "Command Details", "page": "2"},
+  {"header": "*IDN?", "group": "Command Details", "page": "2"},
+  {"header": "RCL<NR1>", "group": "Command Details", "page": "2"},
+  {"header": "SAV<NR1>", "group": "Command Details", "page": "2"},
+  {"header": "OCP<Boolean>", "group": "Command Details", "page": "2"},
+  {"header": "OVP<Boolean>", "group": "Command Details", "page": "3"}
+]

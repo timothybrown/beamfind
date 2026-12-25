@@ -1,0 +1,234 @@
+{
+  "model": "korad_ka",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "KA Syntax V4.0",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. The keys are dead while a program asks. The commands are from the makers' sheets, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2",
+      "group": "Command Details",
+      "description": "Reads the maker, the model, the firmware and, on newer ones, the serial number, as one text without commas. Some firmware answers it only once after each power-up.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "quiet",
+        "max_bytes": 40,
+        "deadline_s": 0.5,
+        "manual_by_profile": {
+          "korad": ["*IDN?"],
+          "rnd": {"*IDN?": "RND 320-KA Syntax V3.0 p. 2"},
+          "tenma": {"*IDN?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      }
+    },
+    {
+      "id": "status",
+      "header": "STATUS?",
+      "page": "2",
+      "group": "Command Details",
+      "description": "Reads one bare byte, not text. Bit 6 (0x40) is the output, with 1 for on. Bit 0 is 1 in constant voltage and 0 in constant current. Bits 4, 5 and 7 are the beep, OCP and OVP. One answer that says off is no proof that it's off: a stray byte can look the same. After a trip it can be 0xFF, which says nothing about the output. <unit>_status asks for more than this.",
+      "pattern": "STATUS",
+      "query": {
+        "wire": "STATUS?",
+        "effect": "PASSIVE",
+        "reply": "count",
+        "max_bytes": 1,
+        "deadline_s": 0.3,
+        "manual_by_profile": {
+          "korad": ["STATUS?"],
+          "rnd": {"STATUS?": "RND 320-KA Syntax V3.0 p. 2"},
+          "tenma": {"STATUS?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      }
+    },
+    {
+      "id": "source.voltage",
+      "header": "VSET<X>:<NR2>",
+      "page": "1",
+      "group": "Command Details",
+      "description": "The voltage setpoint in volts, always with two decimals. No model here goes above 60 V. On some firmware a new value also goes into the memory that's selected.",
+      "pattern": "VSET<x>",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "VSET{x}:",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 60, "safety": true, "decimals": 2}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {
+          "korad": ["VSET1:"],
+          "rnd": {"VSET1:": "RND 320-KA Syntax V3.0 p. 1"},
+          "tenma": {"VSET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      },
+      "query": {
+        "wire": "VSET{x}?",
+        "effect": "PASSIVE",
+        "reply": "quiet",
+        "max_bytes": 8,
+        "deadline_s": 0.3,
+        "manual_by_profile": {
+          "korad": ["VSET1?"],
+          "rnd": {"VSET1?": "RND 320-KA Syntax V3.0 p. 1"},
+          "tenma": {"VSET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      }
+    },
+    {
+      "id": "source.current",
+      "header": "ISET<X>:<NR2>",
+      "page": "1",
+      "group": "Command Details",
+      "description": "The current limit in amps, always with three decimals. No model here goes above 5 A. Some firmware sends a sixth byte after the answer, a little late, which doesn't belong to the number.",
+      "pattern": "ISET<x>",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "ISET{x}:",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true, "decimals": 3}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {
+          "korad": ["ISET1:"],
+          "rnd": {"ISET1:": "RND 320-KA Syntax V3.0 p. 1"},
+          "tenma": {"ISET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      },
+      "query": {
+        "wire": "ISET{x}?",
+        "effect": "PASSIVE",
+        "reply": "quiet",
+        "max_bytes": 8,
+        "deadline_s": 0.3,
+        "manual_by_profile": {
+          "korad": ["ISET1?"],
+          "rnd": {"ISET1?": "RND 320-KA Syntax V3.0 p. 1"},
+          "tenma": {"ISET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      }
+    },
+    {
+      "id": "measure.voltage",
+      "header": "VOUT<X>?",
+      "page": "1",
+      "group": "Command Details",
+      "description": "Reads the output's volts. Whether they're measured while the output is off isn't known.",
+      "pattern": "VOUT<x>",
+      "infixes": {"x": [1, 1]},
+      "query": {
+        "wire": "VOUT{x}?",
+        "effect": "PASSIVE",
+        "reply": "quiet",
+        "max_bytes": 8,
+        "deadline_s": 0.3,
+        "manual_by_profile": {
+          "korad": ["VOUT1?"],
+          "rnd": {"VOUT1?": "RND 320-KA Syntax V3.0 p. 1"},
+          "tenma": {"VOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      }
+    },
+    {
+      "id": "measure.current",
+      "header": "IOUT<X>?",
+      "page": "1",
+      "group": "Command Details",
+      "description": "Reads the output's amps. An output that's on with nothing connected shows 0 too.",
+      "pattern": "IOUT<x>",
+      "infixes": {"x": [1, 1]},
+      "query": {
+        "wire": "IOUT{x}?",
+        "effect": "PASSIVE",
+        "reply": "quiet",
+        "max_bytes": 8,
+        "deadline_s": 0.3,
+        "manual_by_profile": {
+          "korad": ["IOUT1?"],
+          "rnd": {"IOUT1?": "RND 320-KA Syntax V3.0 p. 1"},
+          "tenma": {"IOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      }
+    },
+    {
+      "id": "output.state",
+      "header": "OUT<Boolean>",
+      "page": "2",
+      "group": "Command Details",
+      "description": "Turns the output on (OUT1) or off (OUT0). It gets no answer, and one that comes too soon after another command can be lost without a sign.",
+      "pattern": "OUT<state>",
+      "infixes": {"state": [0, 1]},
+      "set": {
+        "wire": "OUT{state}",
+        "effect": "ENERGIZE",
+        "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn on, use <unit>_output_on",
+        "manual_by_profile": {
+          "korad": ["OUT0", "OUT1"],
+          "rnd": {"OUT0": "RND 320-KA Syntax V3.0 p. 2", "OUT1": "RND 320-KA Syntax V3.0 p. 2"},
+          "tenma": {"OUT0": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540", "OUT1": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
+        }
+      }
+    },
+    {
+      "id": "memory.recall",
+      "header": "RCL<NR1>",
+      "page": "2",
+      "group": "Command Details",
+      "description": "Recalls the volts and amps of one of five memories.",
+      "pattern": "RCL<n>",
+      "infixes": {"n": [1, 5]},
+      "refused": "never sent because it may turn the output on: programs for these supplies contradict each other on that. Set the volts and amps with <unit>_configure"
+    },
+    {
+      "id": "memory.save",
+      "header": "SAV<NR1>",
+      "page": "2",
+      "group": "Command Details",
+      "description": "Stores the volts and amps in one of five memories.",
+      "pattern": "SAV<n>",
+      "infixes": {"n": [1, 5]},
+      "refused": "never sent because it overwrites a memory, and on some firmware the one in use in place of the one named. A setup is stored at the panel"
+    },
+    {
+      "id": "protection.current",
+      "header": "OCP<Boolean>",
+      "page": "2",
+      "group": "Command Details",
+      "description": "Turns the overcurrent shutoff on or off. Sources disagree on the level that it acts at.",
+      "pattern": "OCP<state>",
+      "infixes": {"state": [0, 1]},
+      "refused": "never sent because turning it off, or clearing a trip with it, may bring the output back, and its state can't be read reliably. It's set at the panel"
+    },
+    {
+      "id": "protection.voltage",
+      "header": "OVP<Boolean>",
+      "page": "3",
+      "group": "Command Details",
+      "description": "Turns the overvoltage shutoff on or off. Sources disagree on the level that it acts at.",
+      "pattern": "OVP<state>",
+      "infixes": {"state": [0, 1]},
+      "refused": "never sent because on one supply it tripped at once each time a program turned it on, and turning it off, or clearing a trip with it, may bring the output back. It's set at the panel"
+    },
+    {
+      "id": "panel.beep",
+      "header": "BEEP<Boolean>",
+      "page": "2",
+      "group": "Command Details",
+      "description": "Turns the beep on or off.",
+      "pattern": "BEEP<state>",
+      "infixes": {"state": [0, 1]},
+      "refused": "never sent because no work at the bench needs it. The beep is set at the panel"
+    },
+    {
+      "id": "panel.lock",
+      "header": "LOCK",
+      "page": "none",
+      "group": "In no command sheet",
+      "description": "Locks or unlocks the keys. It's in neither command sheet, but a program sends it.",
+      "pattern": "LOCK<state>",
+      "infixes": {"state": [0, 1]},
+      "refused": "never sent because a locked panel leaves only the mains switch to stop the supply by hand. The keys lock by themselves while a program talks to it, and come back some time after its last command"
+    }
+  ]
+}

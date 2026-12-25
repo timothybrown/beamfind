@@ -1,0 +1,15 @@
+{
+  "alphabetical": 12,
+  "group_tables": 12,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-25",
+  "notes": {
+    "method": "Written by hand from images of Korad's KA Series Remote Control Syntax V4.0 (pp. 1 to 3) and RND's for the 320-KA Series, V3.0 (pp. 1 and 2). The pages are those of Korad's sheet. RND's has the same commands on the same pages, but for OVP on p. 2.",
+    "scope": "The sheets have 14 numbered headings. VSET and ISET have one for the set and one for the query, and the index has the set's for both, so that a search shows them together.",
+    "discrepancies": "RND's sheet prints a space before the colon in its examples (ISET1 :2.225) and one in RCL 1, but none in the format line above them (p. 1) or in Korad's sheet. The commands go out without one. Korad's KA3000/6000 guide prints *DIN? for *IDN? (p. 14)."
+  }
+}

@@ -793,6 +793,13 @@ def test_render_refuses_refused_forms(tmp_path, cat):
 # Review round 1: wires are checked when the catalog loads
 
 
+def _glued(wire: str, *args: dict):
+    """A set with ``args``, each a number with two decimals but for what it changes."""
+    number = {"name": "volts", "type": "number", "decimals": 2}
+    form = {"wire": wire, "effect": "CONFIGURE", "args": [number | a for a in args]}
+    return setting("source.voltage", "set", form)
+
+
 @pytest.mark.parametrize(
     "change,match",
     [
@@ -826,6 +833,11 @@ def test_render_refuses_refused_forms(tmp_path, cat):
             ),
             r"'VOLTAGE\?' isn't a rendering of :VOLTAGE\?",
         ),
+        # Decimals are for a number glued to its wire: a colon, and it alone after it.
+        (_glued("VOLTAGE", {}), "one number after"),
+        (_glued("VOLTAGE:", {}, {}), "one number after"),
+        (_glued("VOLTAGE:", {"optional": True}), "one number after"),
+        (_glued("VOLTAGE:", {"type": "int"}), "one number after"),
         (setting("voltage.triggered", "set.wire", "VOLTAGE:LEVEL"), "doesn't spell"),
         (
             setting(
@@ -1163,3 +1175,53 @@ def test_wires_that_differ_only_in_case_or_the_leading_colon_are_the_same(
     change = setting("status.operation.instrument.event", "query.wire", wire)
     with pytest.raises(ConfigError, match="same query wire"):
         load_changed(tmp_path, change)
+
+
+_VOLTS = {"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 31}
+_VOLTS |= {"safety": True, "decimals": 2}
+_TOLD = {"page": "1", "group": "Output", "description": "A test entry."}
+# VSET1:5.00 has its number right after the colon, and OUT1's last digit is an infix.
+GLUED = {
+    "model": "glued",
+    "dialect": "scpi",
+    "entries": [
+        _TOLD
+        | {"id": "volts", "header": "VSET<X>:<NR2>", "pattern": "VSET<x>"}
+        | {"infixes": {"x": [1, 1]}}
+        | {"set": {"wire": "VSET{x}:", "effect": "CONFIGURE", "args": [_VOLTS]}}
+        | {"query": {"wire": "VSET{x}?", "effect": "PASSIVE", "reply": "count"}},
+        _TOLD
+        | {"id": "output", "header": "OUT<Boolean>", "pattern": "OUT<on>"}
+        | {"infixes": {"on": [0, 1]}}
+        | {"set": {"wire": "OUT{on}", "effect": "CONFIGURE"}},
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "text,args",
+    [
+        *((f"VSET1:{v:.2f}", {"x": 1, "volts": v}) for v in (5, 20.5, 0.07, -0.0, 31)),
+        *(("VSET1?", {"x": 1}), ("OUT1", {"on": 1}), ("OUT0", {"on": 0})),
+        # Refused, also what means the same
+        *((f"VSET1:{v}", None) for v in ("5", "5.0", "5.000", "05.00", "+5.00")),
+        *((f"VSET1:{v}", None) for v in (" 5.00", "", "5.00,1", "5.00?", "31.01")),
+        *((text, None) for text in ("VSET1 5.00", "VSET1 :5.00", "VSET1::5.00")),
+        *((text, None) for text in ("VSET1", "vset1:5.00", "VSET01:5.00")),
+        *((text, None) for text in ("VSET2:5.00", "VSET:5.00", "OUT1:5.00")),
+        *((text, None) for text in ("OUT 1", "OUT2")),
+    ],
+)
+def test_a_value_glued_to_its_command(text, args):
+    """What's typed stands for these arguments and is what they're sent as, or it's
+    refused. A number with more decimals isn't rounded."""
+    cat = Catalog.model_validate(GLUED)
+    if args is None:
+        refused(cat, text)
+        return
+    text = text.replace("-", "")  # a negative zero is sent as zero
+    parsed = parse(cat, text)
+    assert parsed.args == args and render(parsed.form, args) == text
+    if parsed.form.glued:
+        with pytest.raises(CommandRefused, match="over 2 decimals"):
+            render(parsed.form, args | {"volts": args["volts"] + 0.005})
