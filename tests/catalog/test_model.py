@@ -206,7 +206,7 @@ def catalog_of(*entries: dict, **top: object) -> Catalog:
     return Catalog.model_validate(data)
 
 
-@pytest.mark.parametrize("reply", ["line", "block", "binary"])
+@pytest.mark.parametrize("reply", ["line", "block", "binary", "count", "quiet"])
 def test_request_form_must_be_internal_and_verified(reply):
     """A set form with a data reply is a request: only the driver sends it, and where
     the catalog sends only verified queries, it must be verified too."""

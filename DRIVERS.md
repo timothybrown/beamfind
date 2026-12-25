@@ -672,7 +672,7 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 - **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
   `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
-  shortens the wait, also behind stray bytes. A set that answers with `count` or `quiet` isn't supported yet.
+  shortens the wait, also behind stray bytes.
   **The link can't tell a stray byte from a one-byte answer.** So never take an output for off on one such answer:
   ask twice, and something else besides.
 - **A driver that overrides `open_transport` still works** as it did, with `transport_kind` and `sim_transport`.
