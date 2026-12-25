@@ -2,6 +2,7 @@
   "model": "hp5335a",
   "dialect": "scpi",
   "queries_require_verification": true,
+  "guide": "HP 5335A OSM",
   "notes": "<unit>_measure sends these device commands together, in one message. None goes out by itself as a direct command. <unit>_read takes a reading and sends the counter nothing, and <unit>_status checks its network adapter.",
   "entries": [
     {
@@ -36,11 +37,7 @@
         "wire": "PQ",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "PQ": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["PQ"]}
       }
     },
     {
@@ -54,11 +51,7 @@
         "wire": "FN1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "FN1": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["FN1"]}
       }
     },
     {
@@ -72,11 +65,7 @@
         "wire": "FN17",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "FN17": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["FN17"]}
       }
     },
     {
@@ -90,11 +79,7 @@
         "wire": "FN9",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "FN9": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["FN9"]}
       }
     },
     {
@@ -108,11 +93,7 @@
         "wire": "FN3",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "FN3": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["FN3"]}
       }
     },
     {
@@ -126,11 +107,7 @@
         "wire": "FN14",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "FN14": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["FN14"]}
       }
     },
     {
@@ -144,11 +121,7 @@
         "wire": "MD0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "MD0": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["MD0"]}
       }
     },
     {
@@ -162,11 +135,7 @@
         "wire": "SD0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "SD0": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["SD0"]}
       }
     },
     {
@@ -180,11 +149,7 @@
         "wire": "SM0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "SM0": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["SM0"]}
       }
     },
     {
@@ -198,11 +163,7 @@
         "wire": "SS0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "SS0": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["SS0"]}
       }
     },
     {
@@ -216,11 +177,7 @@
         "wire": "SO0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "SO0": "HP 5335A OSM p. 3-28"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["SO0"]}
       }
     },
     {
@@ -234,11 +191,7 @@
         "wire": "GM0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "GM0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["GM0"]}
       }
     },
     {
@@ -252,11 +205,7 @@
         "wire": "GA.01",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "GA.01": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["GA.01"]}
       }
     },
     {
@@ -270,11 +219,7 @@
         "wire": "GA.1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "GA.1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["GA.1"]}
       }
     },
     {
@@ -288,11 +233,7 @@
         "wire": "GA1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "GA1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["GA1"]}
       }
     },
     {
@@ -306,11 +247,7 @@
         "wire": "CY1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "CY1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["CY1"]}
       }
     },
     {
@@ -324,11 +261,7 @@
         "wire": "CY3",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "CY3": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["CY3"]}
       }
     },
     {
@@ -342,11 +275,7 @@
         "wire": "DR0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "DR0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["DR0"]}
       }
     },
     {
@@ -360,11 +289,7 @@
         "wire": "WA0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "WA0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["WA0"]}
       }
     },
     {
@@ -378,11 +303,7 @@
         "wire": "WA1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "WA1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["WA1"]}
       }
     },
     {
@@ -396,11 +317,7 @@
         "wire": "SR0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "SR0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["SR0"]}
       }
     },
     {
@@ -414,11 +331,7 @@
         "wire": "RE",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "RE": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["RE"]}
       }
     },
     {
@@ -432,11 +345,7 @@
         "wire": "RH0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "RH0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["RH0"]}
       }
     },
     {
@@ -450,11 +359,7 @@
         "wire": "XE0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "XE0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["XE0"]}
       }
     },
     {
@@ -468,11 +373,7 @@
         "wire": "CO0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "CO0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["CO0"]}
       }
     },
     {
@@ -486,11 +387,7 @@
         "wire": "AU0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AU0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AU0"]}
       }
     },
     {
@@ -504,11 +401,7 @@
         "wire": "AU1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AU1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AU1"]}
       }
     },
     {
@@ -522,11 +415,7 @@
         "wire": "TR0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "TR0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["TR0"]}
       }
     },
     {
@@ -540,11 +429,7 @@
         "wire": "TR1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "TR1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["TR1"]}
       }
     },
     {
@@ -558,11 +443,7 @@
         "wire": "AP0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AP0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AP0"]}
       }
     },
     {
@@ -576,11 +457,7 @@
         "wire": "AP1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AP1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AP1"]}
       }
     },
     {
@@ -594,11 +471,7 @@
         "wire": "AS0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AS0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AS0"]}
       }
     },
     {
@@ -612,11 +485,7 @@
         "wire": "AS1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AS1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AS1"]}
       }
     },
     {
@@ -630,11 +499,7 @@
         "wire": "AA0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AA0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AA0"]}
       }
     },
     {
@@ -648,11 +513,7 @@
         "wire": "AA1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AA1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AA1"]}
       }
     },
     {
@@ -666,11 +527,7 @@
         "wire": "AX0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AX0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AX0"]}
       }
     },
     {
@@ -684,11 +541,7 @@
         "wire": "AX1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AX1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AX1"]}
       }
     },
     {
@@ -702,11 +555,7 @@
         "wire": "AF0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AF0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AF0"]}
       }
     },
     {
@@ -720,11 +569,7 @@
         "wire": "AF1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AF1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AF1"]}
       }
     },
     {
@@ -738,11 +583,7 @@
         "wire": "AZ0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AZ0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AZ0"]}
       }
     },
     {
@@ -756,11 +597,7 @@
         "wire": "AZ1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AZ1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AZ1"]}
       }
     },
     {
@@ -774,11 +611,7 @@
         "wire": "BP0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BP0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BP0"]}
       }
     },
     {
@@ -792,11 +625,7 @@
         "wire": "BP1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BP1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BP1"]}
       }
     },
     {
@@ -810,11 +639,7 @@
         "wire": "BS0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BS0": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BS0"]}
       }
     },
     {
@@ -828,11 +653,7 @@
         "wire": "BS1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BS1": "HP 5335A OSM p. 3-29"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BS1"]}
       }
     },
     {
@@ -846,11 +667,7 @@
         "wire": "BA0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BA0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BA0"]}
       }
     },
     {
@@ -864,11 +681,7 @@
         "wire": "BA1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BA1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BA1"]}
       }
     },
     {
@@ -882,11 +695,7 @@
         "wire": "BX0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BX0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BX0"]}
       }
     },
     {
@@ -900,11 +709,7 @@
         "wire": "BX1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BX1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BX1"]}
       }
     },
     {
@@ -918,11 +723,7 @@
         "wire": "BF0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BF0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BF0"]}
       }
     },
     {
@@ -936,11 +737,7 @@
         "wire": "BF1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BF1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BF1"]}
       }
     },
     {
@@ -954,11 +751,7 @@
         "wire": "BZ0",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BZ0": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BZ0"]}
       }
     },
     {
@@ -972,11 +765,7 @@
         "wire": "BZ1",
         "effect": "CONFIGURE",
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BZ1": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BZ1"]}
       }
     },
     {
@@ -998,11 +787,7 @@
           }
         ],
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "AT": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["AT"]}
       }
     },
     {
@@ -1024,11 +809,7 @@
           }
         ],
         "internal": "only <unit>_measure sends it, with every other setting",
-        "manual_by_profile": {
-          "hp5335a": {
-            "BT": "HP 5335A OSM p. 3-30"
-          }
-        }
+        "manual_by_profile": {"hp5335a": ["BT"]}
       }
     }
   ]

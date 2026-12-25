@@ -2,6 +2,7 @@
   "model": "tek_afg3000",
   "dialect": "scpi",
   "queries_require_verification": true,
+  "guide": "AFG3000 PM",
   "predicates": [
     "output_live"
   ],
@@ -20,11 +21,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "*IDN?": "AFG3000 PM p. 2-28"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*IDN?"]}
       }
     },
     {
@@ -40,11 +37,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "ABORt": "AFG3000 PM p. 2-19"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["ABORt"]}
       }
     },
     {
@@ -82,11 +75,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "*CLS": "AFG3000 PM p. 2-21"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*CLS"]}
       }
     },
     {
@@ -115,11 +104,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "DISPlay:SAVer:IMMediate": "AFG3000 PM p. 2-24"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["DISPlay:SAVer:IMMediate"]}
       }
     },
     {
@@ -141,11 +126,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "DISPlay:SAVer": "AFG3000 PM p. 2-24"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["DISPlay:SAVer"]}
       },
       "query": {
         "wire": "DISPlay:SAVer?",
@@ -153,11 +134,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "DISPlay:SAVer?": "AFG3000 PM p. 2-24"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["DISPlay:SAVer?"]}
       }
     },
     {
@@ -180,11 +157,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "DISPlay:TEXT": "AFG3000 PM p. 2-25"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["DISPlay:TEXT"]}
       }
     },
     {
@@ -228,11 +201,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "*ESE": "AFG3000 PM p. 2-26"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*ESE"]}
       },
       "query": {
         "wire": "*ESE?",
@@ -240,11 +209,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "*ESE?": "AFG3000 PM p. 2-26"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*ESE?"]}
       }
     },
     {
@@ -261,11 +226,7 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "internal": "use <unit>_status because reading this register clears it",
-        "manual_by_profile": {
-          "afg3021b": {
-            "*ESR?": "AFG3000 PM p. 2-27"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*ESR?"]}
       }
     },
     {
@@ -281,11 +242,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "HCOPy:SDUMp": "AFG3000 PM p. 2-27"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["HCOPy:SDUMp"]}
       }
     },
     {
@@ -348,12 +305,12 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "manual_by_profile": {
-          "afg3021b": {
-            "MEMory:STATe:LOCK? 1": "AFG3000 PM p. 2-29",
-            "MEMory:STATe:LOCK? 2": "AFG3000 PM p. 2-29",
-            "MEMory:STATe:LOCK? 3": "AFG3000 PM p. 2-29",
-            "MEMory:STATe:LOCK? 4": "AFG3000 PM p. 2-29"
-          }
+          "afg3021b": [
+            "MEMory:STATe:LOCK? 1",
+            "MEMory:STATe:LOCK? 2",
+            "MEMory:STATe:LOCK? 3",
+            "MEMory:STATe:LOCK? 4"
+          ]
         }
       }
     },
@@ -381,11 +338,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "MEMory:STATe:RECall:AUTo?": "AFG3000 PM p. 2-29"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["MEMory:STATe:RECall:AUTo?"]}
       }
     },
     {
@@ -410,12 +363,12 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "manual_by_profile": {
-          "afg3021b": {
-            "MEMory:STATe:VALid? 1": "AFG3000 PM p. 2-30",
-            "MEMory:STATe:VALid? 2": "AFG3000 PM p. 2-30",
-            "MEMory:STATe:VALid? 3": "AFG3000 PM p. 2-30",
-            "MEMory:STATe:VALid? 4": "AFG3000 PM p. 2-30"
-          }
+          "afg3021b": [
+            "MEMory:STATe:VALid? 1",
+            "MEMory:STATe:VALid? 2",
+            "MEMory:STATe:VALid? 3",
+            "MEMory:STATe:VALid? 4"
+          ]
         }
       }
     },
@@ -623,11 +576,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "*OPC": "AFG3000 PM p. 2-35"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*OPC"]}
       },
       "query": {
         "wire": "*OPC?",
@@ -635,11 +584,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "*OPC?": "AFG3000 PM p. 2-35"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*OPC?"]}
       }
     },
     {
@@ -655,11 +600,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "*OPT?": "AFG3000 PM p. 2-36"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*OPT?"]}
       }
     },
     {
@@ -682,11 +623,7 @@
           }
         ],
         "internal": "use <unit>_configure to restore the declared load or <unit>_limits_raise to change it",
-        "manual_by_profile": {
-          "afg3021b": {
-            "OUTPut:IMPedance": "AFG3000 PM p. 2-36"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["OUTPut:IMPedance"]}
       }
     },
     {
@@ -715,11 +652,7 @@
           }
         ],
         "internal": "use <unit>_configure to restore the declared load or <unit>_limits_raise to change it",
-        "manual_by_profile": {
-          "afg3021b": {
-            "OUTPut1:IMPedance": "AFG3000 PM p. 2-36"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["OUTPut1:IMPedance"]}
       },
       "query": {
         "wire": "OUTPut{x}:IMPedance?",
@@ -727,11 +660,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "OUTPut1:IMPedance?": "AFG3000 PM p. 2-36"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["OUTPut1:IMPedance?"]}
       }
     },
     {
@@ -763,11 +692,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "OUTPut1:POLarity": "AFG3000 PM p. 2-37"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["OUTPut1:POLarity"]}
       },
       "query": {
         "wire": "OUTPut{x}:POLarity?",
@@ -775,11 +700,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "OUTPut1:POLarity?": "AFG3000 PM p. 2-37"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["OUTPut1:POLarity?"]}
       }
     },
     {
@@ -847,11 +768,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "OUTPut:TRIGger:MODE": "AFG3000 PM p. 2-38"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["OUTPut:TRIGger:MODE"]}
       },
       "query": {
         "wire": "OUTPut:TRIGger:MODE?",
@@ -859,11 +776,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "OUTPut:TRIGger:MODE?": "AFG3000 PM p. 2-38"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["OUTPut:TRIGger:MODE?"]}
       }
     },
     {
@@ -887,11 +800,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "*PSC": "AFG3000 PM p. 2-39"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*PSC"]}
       },
       "query": {
         "wire": "*PSC?",
@@ -899,11 +808,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "*PSC?": "AFG3000 PM p. 2-39"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*PSC?"]}
       }
     },
     {
@@ -989,11 +894,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:AM:DEPTh": "AFG3000 PM p. 2-41"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:AM:DEPTh"]}
       },
       "query": {
         "wire": "SOURce{x}:AM:DEPTh?",
@@ -1001,11 +902,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:AM:DEPTh?": "AFG3000 PM p. 2-41"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:AM:DEPTh?"]}
       }
     },
     {
@@ -1094,11 +991,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:AM:INTernal:FUNCtion": "AFG3000 PM p. 2-42"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:AM:INTernal:FUNCtion"]}
       },
       "query": {
         "wire": "SOURce{x}:AM:INTernal:FUNCtion?",
@@ -1106,11 +999,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:AM:INTernal:FUNCtion?": "AFG3000 PM p. 2-42"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:AM:INTernal:FUNCtion?"]}
       }
     },
     {
@@ -1139,11 +1028,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:AM:INTernal:FUNCtion:EFILe": "AFG3000 PM p. 2-43"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:AM:INTernal:FUNCtion:EFILe"]}
       }
     },
     {
@@ -1219,11 +1104,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:AM:STATe": "AFG3000 PM p. 2-44"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:AM:STATe"]}
       },
       "query": {
         "wire": "SOURce{x}:AM:STATe?",
@@ -1231,11 +1112,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:AM:STATe?": "AFG3000 PM p. 2-44"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:AM:STATe?"]}
       }
     },
     {
@@ -1308,11 +1185,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce:BURSt:NCYCles": "AFG3000 PM p. 2-45"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce:BURSt:NCYCles"]}
       }
     },
     {
@@ -1342,11 +1215,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:BURSt:NCYCles": "AFG3000 PM p. 2-45"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:BURSt:NCYCles"]}
       },
       "query": {
         "wire": "SOURce{x}:BURSt:NCYCles?",
@@ -1354,11 +1223,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:BURSt:NCYCles?": "AFG3000 PM p. 2-45"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:BURSt:NCYCles?"]}
       }
     },
     {
@@ -1386,11 +1251,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:BURSt:STATe": "AFG3000 PM p. 2-46"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:BURSt:STATe"]}
       },
       "query": {
         "wire": "SOURce{x}:BURSt:STATe?",
@@ -1398,11 +1259,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:BURSt:STATe?": "AFG3000 PM p. 2-46"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:BURSt:STATe?"]}
       }
     },
     {
@@ -1434,11 +1291,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:BURSt:TDELay": "AFG3000 PM p. 2-46"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:BURSt:TDELay"]}
       },
       "query": {
         "wire": "SOURce{x}:BURSt:TDELay?",
@@ -1446,11 +1299,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:BURSt:TDELay?": "AFG3000 PM p. 2-46"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:BURSt:TDELay?"]}
       }
     },
     {
@@ -1479,11 +1328,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:COMBine:FEED": "AFG3000 PM p. 2-47"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:COMBine:FEED"]}
       },
       "query": {
         "wire": "SOURce{x}:COMBine:FEED?",
@@ -1491,11 +1336,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:COMBine:FEED?": "AFG3000 PM p. 2-47"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:COMBine:FEED?"]}
       }
     },
     {
@@ -1526,11 +1367,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:DEViation": "AFG3000 PM p. 2-48"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:DEViation"]}
       },
       "query": {
         "wire": "SOURce{x}:FM:DEViation?",
@@ -1538,11 +1375,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:DEViation?": "AFG3000 PM p. 2-48"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:DEViation?"]}
       }
     },
     {
@@ -1573,11 +1406,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:INTernal:FREQuency": "AFG3000 PM p. 2-48"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:INTernal:FREQuency"]}
       },
       "query": {
         "wire": "SOURce{x}:FM:INTernal:FREQuency?",
@@ -1631,11 +1460,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:INTernal:FUNCtion": "AFG3000 PM p. 2-49"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:INTernal:FUNCtion"]}
       },
       "query": {
         "wire": "SOURce{x}:FM:INTernal:FUNCtion?",
@@ -1643,11 +1468,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:INTernal:FUNCtion?": "AFG3000 PM p. 2-49"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:INTernal:FUNCtion?"]}
       }
     },
     {
@@ -1676,11 +1497,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:INTernal:FUNCtion:EFILe": "AFG3000 PM p. 2-50"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:INTernal:FUNCtion:EFILe"]}
       }
     },
     {
@@ -1712,11 +1529,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:SOURce": "AFG3000 PM p. 2-50"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:SOURce"]}
       },
       "query": {
         "wire": "SOURce{x}:FM:SOURce?",
@@ -1724,11 +1537,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:SOURce?": "AFG3000 PM p. 2-50"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:SOURce?"]}
       }
     },
     {
@@ -1756,11 +1565,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:STATe": "AFG3000 PM p. 2-51"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:STATe"]}
       },
       "query": {
         "wire": "SOURce{x}:FM:STATe?",
@@ -1768,11 +1573,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FM:STATe?": "AFG3000 PM p. 2-51"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FM:STATe?"]}
       }
     },
     {
@@ -1803,11 +1604,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency:CENTer": "AFG3000 PM p. 2-51"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency:CENTer"]}
       },
       "query": {
         "wire": "SOURce{x}:FREQuency:CENTer?",
@@ -1815,11 +1612,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency:CENTer?": "AFG3000 PM p. 2-51"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency:CENTer?"]}
       }
     },
     {
@@ -1850,11 +1643,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency": "AFG3000 PM p. 2-53"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency"]}
       },
       "query": {
         "wire": "SOURce{x}:FREQuency?",
@@ -1862,11 +1651,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency?": "AFG3000 PM p. 2-53"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency?"]}
       }
     },
     {
@@ -1946,11 +1731,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency:SPAN": "AFG3000 PM p. 2-54"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency:SPAN"]}
       },
       "query": {
         "wire": "SOURce{x}:FREQuency:SPAN?",
@@ -1958,11 +1739,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency:SPAN?": "AFG3000 PM p. 2-54"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency:SPAN?"]}
       }
     },
     {
@@ -1993,11 +1770,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency:STARt": "AFG3000 PM p. 2-55"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency:STARt"]}
       },
       "query": {
         "wire": "SOURce{x}:FREQuency:STARt?",
@@ -2005,11 +1778,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FREQuency:STARt?": "AFG3000 PM p. 2-55"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FREQuency:STARt?"]}
       }
     },
     {
@@ -2087,11 +1856,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:FREQuency": "AFG3000 PM p. 2-56"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:FREQuency"]}
       },
       "query": {
         "wire": "SOURce{x}:FSKey:FREQuency?",
@@ -2099,11 +1864,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:FREQuency?": "AFG3000 PM p. 2-56"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:FREQuency?"]}
       }
     },
     {
@@ -2134,11 +1895,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:INTernal:RATE": "AFG3000 PM p. 2-57"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:INTernal:RATE"]}
       },
       "query": {
         "wire": "SOURce{x}:FSKey:INTernal:RATE?",
@@ -2146,11 +1903,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:INTernal:RATE?": "AFG3000 PM p. 2-57"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:INTernal:RATE?"]}
       }
     },
     {
@@ -2182,11 +1935,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:SOURce": "AFG3000 PM p. 2-57"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:SOURce"]}
       },
       "query": {
         "wire": "SOURce{x}:FSKey:SOURce?",
@@ -2194,11 +1943,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:SOURce?": "AFG3000 PM p. 2-57"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:SOURce?"]}
       }
     },
     {
@@ -2226,11 +1971,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:STATe": "AFG3000 PM p. 2-58"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:STATe"]}
       },
       "query": {
         "wire": "SOURce{x}:FSKey:STATe?",
@@ -2238,11 +1979,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FSKey:STATe?": "AFG3000 PM p. 2-58"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FSKey:STATe?"]}
       }
     },
     {
@@ -2271,11 +2008,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FUNCtion:EFILe": "AFG3000 PM p. 2-58"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FUNCtion:EFILe"]}
       },
       "query": {
         "wire": "SOURce{x}:FUNCtion:EFILe?",
@@ -2283,11 +2016,7 @@
         "reply": "line",
         "max_bytes": 1024,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FUNCtion:EFILe?": "AFG3000 PM p. 2-58"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FUNCtion:EFILe?"]}
       }
     },
     {
@@ -2318,11 +2047,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FUNCtion:RAMP:SYMMetry": "AFG3000 PM p. 2-59"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FUNCtion:RAMP:SYMMetry"]}
       },
       "query": {
         "wire": "SOURce{x}:FUNCtion:RAMP:SYMMetry?",
@@ -2330,11 +2055,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FUNCtion:RAMP:SYMMetry?": "AFG3000 PM p. 2-59"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FUNCtion:RAMP:SYMMetry?"]}
       }
     },
     {
@@ -2382,11 +2103,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FUNCtion": "AFG3000 PM p. 2-59"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FUNCtion"]}
       },
       "query": {
         "wire": "SOURce{x}:FUNCtion?",
@@ -2394,11 +2111,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:FUNCtion?": "AFG3000 PM p. 2-59"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:FUNCtion?"]}
       }
     },
     {
@@ -2476,11 +2189,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:DEViation": "AFG3000 PM p. 2-62"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:DEViation"]}
       },
       "query": {
         "wire": "SOURce{x}:PM:DEViation?",
@@ -2488,11 +2197,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:DEViation?": "AFG3000 PM p. 2-62"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:DEViation?"]}
       }
     },
     {
@@ -2581,11 +2286,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:INTernal:FUNCtion": "AFG3000 PM p. 2-63"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:INTernal:FUNCtion"]}
       },
       "query": {
         "wire": "SOURce{x}:PM:INTernal:FUNCtion?",
@@ -2593,11 +2294,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:INTernal:FUNCtion?": "AFG3000 PM p. 2-63"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:INTernal:FUNCtion?"]}
       }
     },
     {
@@ -2626,11 +2323,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:INTernal:FUNCtion:EFILe": "AFG3000 PM p. 2-64"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:INTernal:FUNCtion:EFILe"]}
       }
     },
     {
@@ -2662,11 +2355,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:SOURce": "AFG3000 PM p. 2-64"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:SOURce"]}
       },
       "query": {
         "wire": "SOURce{x}:PM:SOURce?",
@@ -2674,11 +2363,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:SOURce?": "AFG3000 PM p. 2-64"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:SOURce?"]}
       }
     },
     {
@@ -2706,11 +2391,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:STATe": "AFG3000 PM p. 2-65"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:STATe"]}
       },
       "query": {
         "wire": "SOURce{x}:PM:STATe?",
@@ -2718,11 +2399,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PM:STATe?": "AFG3000 PM p. 2-65"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PM:STATe?"]}
       }
     },
     {
@@ -2800,11 +2477,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:DCYCle": "AFG3000 PM p. 2-66"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:DCYCle"]}
       },
       "query": {
         "wire": "SOURce{x}:PULSe:DCYCle?",
@@ -2812,11 +2485,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:DCYCle?": "AFG3000 PM p. 2-66"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:DCYCle?"]}
       }
     },
     {
@@ -2848,11 +2517,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:DELay": "AFG3000 PM p. 2-67"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:DELay"]}
       },
       "query": {
         "wire": "SOURce{x}:PULSe:DELay?",
@@ -2860,11 +2525,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:DELay?": "AFG3000 PM p. 2-67"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:DELay?"]}
       }
     },
     {
@@ -2896,11 +2557,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:HOLD": "AFG3000 PM p. 2-68"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:HOLD"]}
       },
       "query": {
         "wire": "SOURce{x}:PULSe:HOLD?",
@@ -2908,11 +2565,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:HOLD?": "AFG3000 PM p. 2-68"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:HOLD?"]}
       }
     },
     {
@@ -2944,11 +2597,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:PERiod": "AFG3000 PM p. 2-68"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:PERiod"]}
       },
       "query": {
         "wire": "SOURce{x}:PULSe:PERiod?",
@@ -2956,11 +2605,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:PERiod?": "AFG3000 PM p. 2-68"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:PERiod?"]}
       }
     },
     {
@@ -2992,11 +2637,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:TRANsition": "AFG3000 PM p. 2-69"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:TRANsition"]}
       },
       "query": {
         "wire": "SOURce{x}:PULSe:TRANsition?",
@@ -3004,11 +2645,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:TRANsition?": "AFG3000 PM p. 2-69"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:TRANsition?"]}
       }
     },
     {
@@ -3040,11 +2677,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:TRANsition:TRAiling": "AFG3000 PM p. 2-69"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:TRANsition:TRAiling"]}
       },
       "query": {
         "wire": "SOURce{x}:PULSe:TRANsition:TRAiling?",
@@ -3052,11 +2685,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:TRANsition:TRAiling?": "AFG3000 PM p. 2-69"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:TRANsition:TRAiling?"]}
       }
     },
     {
@@ -3088,11 +2717,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:WIDTh": "AFG3000 PM p. 2-70"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:WIDTh"]}
       },
       "query": {
         "wire": "SOURce{x}:PULSe:WIDTh?",
@@ -3100,11 +2725,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PULSe:WIDTh?": "AFG3000 PM p. 2-70"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PULSe:WIDTh?"]}
       }
     },
     {
@@ -3135,11 +2756,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:INTernal:FREQuency": "AFG3000 PM p. 2-71"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:INTernal:FREQuency"]}
       },
       "query": {
         "wire": "SOURce{x}:PWM:INTernal:FREQuency?",
@@ -3147,11 +2764,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:INTernal:FREQuency?": "AFG3000 PM p. 2-71"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:INTernal:FREQuency?"]}
       }
     },
     {
@@ -3238,11 +2851,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:INTernal:FUNCtion:EFILe": "AFG3000 PM p. 2-72"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:INTernal:FUNCtion:EFILe"]}
       }
     },
     {
@@ -3274,11 +2883,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:SOURce": "AFG3000 PM p. 2-73"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:SOURce"]}
       },
       "query": {
         "wire": "SOURce{x}:PWM:SOURce?",
@@ -3286,11 +2891,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:SOURce?": "AFG3000 PM p. 2-73"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:SOURce?"]}
       }
     },
     {
@@ -3318,11 +2919,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:STATe": "AFG3000 PM p. 2-73"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:STATe"]}
       },
       "query": {
         "wire": "SOURce{x}:PWM:STATe?",
@@ -3330,11 +2927,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:STATe?": "AFG3000 PM p. 2-73"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:STATe?"]}
       }
     },
     {
@@ -3365,11 +2958,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:DEViation:DCYCle": "AFG3000 PM p. 2-74"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:DEViation:DCYCle"]}
       },
       "query": {
         "wire": "SOURce{x}:PWM:DEViation:DCYCle?",
@@ -3377,11 +2966,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:PWM:DEViation:DCYCle?": "AFG3000 PM p. 2-74"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:PWM:DEViation:DCYCle?"]}
       }
     },
     {
@@ -3407,11 +2992,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce:ROSCillator:SOURce": "AFG3000 PM p. 2-75"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce:ROSCillator:SOURce"]}
       },
       "query": {
         "wire": "SOURce:ROSCillator:SOURce?",
@@ -3419,11 +3000,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce:ROSCillator:SOURce?": "AFG3000 PM p. 2-75"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce:ROSCillator:SOURce?"]}
       }
     },
     {
@@ -3454,11 +3031,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:HTIMe": "AFG3000 PM p. 2-75"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:HTIMe"]}
       },
       "query": {
         "wire": "SOURce{x}:SWEep:HTIMe?",
@@ -3466,11 +3039,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:HTIMe?": "AFG3000 PM p. 2-75"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:HTIMe?"]}
       }
     },
     {
@@ -3502,11 +3071,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:MODE": "AFG3000 PM p. 2-76"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:MODE"]}
       },
       "query": {
         "wire": "SOURce{x}:SWEep:MODE?",
@@ -3514,11 +3079,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:MODE?": "AFG3000 PM p. 2-76"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:MODE?"]}
       }
     },
     {
@@ -3597,11 +3158,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:SPACing": "AFG3000 PM p. 2-77"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:SPACing"]}
       },
       "query": {
         "wire": "SOURce{x}:SWEep:SPACing?",
@@ -3609,11 +3166,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:SPACing?": "AFG3000 PM p. 2-77"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:SPACing?"]}
       }
     },
     {
@@ -3644,11 +3197,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:TIME": "AFG3000 PM p. 2-78"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:TIME"]}
       },
       "query": {
         "wire": "SOURce{x}:SWEep:TIME?",
@@ -3656,11 +3205,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:SWEep:TIME?": "AFG3000 PM p. 2-78"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:SWEep:TIME?"]}
       }
     },
     {
@@ -3692,11 +3237,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:HIGH": "AFG3000 PM p. 2-79"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:HIGH"]}
       },
       "query": {
         "wire": "SOURce{x}:VOLTage:HIGH?",
@@ -3704,11 +3245,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:HIGH?": "AFG3000 PM p. 2-79"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:HIGH?"]}
       }
     },
     {
@@ -3740,11 +3277,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:LOW": "AFG3000 PM p. 2-80"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:LOW"]}
       },
       "query": {
         "wire": "SOURce{x}:VOLTage:LOW?",
@@ -3752,11 +3285,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:LOW?": "AFG3000 PM p. 2-80"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:LOW?"]}
       }
     },
     {
@@ -3788,11 +3317,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:OFFSet": "AFG3000 PM p. 2-80"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:OFFSet"]}
       },
       "query": {
         "wire": "SOURce{x}:VOLTage:OFFSet?",
@@ -3800,11 +3325,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:OFFSet?": "AFG3000 PM p. 2-80"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:OFFSet?"]}
       }
     },
     {
@@ -3836,11 +3357,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage": "AFG3000 PM p. 2-81"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage"]}
       },
       "query": {
         "wire": "SOURce{x}:VOLTage?",
@@ -3848,11 +3365,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage?": "AFG3000 PM p. 2-81"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage?"]}
       }
     },
     {
@@ -3889,11 +3402,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:LIMit:HIGH?": "AFG3000 PM p. 2-82"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:LIMit:HIGH?"]}
       }
     },
     {
@@ -3967,11 +3476,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:UNIT": "AFG3000 PM p. 2-83"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:UNIT"]}
       },
       "query": {
         "wire": "SOURce{x}:VOLTage:UNIT?",
@@ -3979,11 +3484,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SOURce1:VOLTage:UNIT?": "AFG3000 PM p. 2-83"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SOURce1:VOLTage:UNIT?"]}
       }
     },
     {
@@ -4007,11 +3508,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "*SRE": "AFG3000 PM p. 2-84"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*SRE"]}
       },
       "query": {
         "wire": "*SRE?",
@@ -4019,11 +3516,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "*SRE?": "AFG3000 PM p. 2-84"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*SRE?"]}
       }
     },
     {
@@ -4039,11 +3532,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "STATus:OPERation:CONDition?": "AFG3000 PM p. 2-85"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["STATus:OPERation:CONDition?"]}
       }
     },
     {
@@ -4067,11 +3556,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "STATus:OPERation:ENABle": "AFG3000 PM p. 2-85"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["STATus:OPERation:ENABle"]}
       },
       "query": {
         "wire": "STATus:OPERation:ENABle?",
@@ -4079,11 +3564,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "STATus:OPERation:ENABle?": "AFG3000 PM p. 2-85"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["STATus:OPERation:ENABle?"]}
       }
     },
     {
@@ -4099,11 +3580,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "STATus:PRESet": "AFG3000 PM p. 2-86"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["STATus:PRESet"]}
       }
     },
     {
@@ -4147,11 +3624,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "STATus:QUEStionable:ENABle": "AFG3000 PM p. 2-87"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["STATus:QUEStionable:ENABle"]}
       },
       "query": {
         "wire": "STATus:QUEStionable:ENABle?",
@@ -4159,11 +3632,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "STATus:QUEStionable:ENABle?": "AFG3000 PM p. 2-87"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["STATus:QUEStionable:ENABle?"]}
       }
     },
     {
@@ -4179,11 +3648,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "*STB?": "AFG3000 PM p. 2-88"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*STB?"]}
       }
     },
     {
@@ -4199,11 +3664,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:BEEPer": "AFG3000 PM p. 2-88"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:BEEPer"]}
       }
     },
     {
@@ -4225,11 +3686,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:BEEPer:STATe": "AFG3000 PM p. 2-89"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:BEEPer:STATe"]}
       },
       "query": {
         "wire": "SYSTem:BEEPer:STATe?",
@@ -4237,11 +3694,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:BEEPer:STATe?": "AFG3000 PM p. 2-89"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:BEEPer:STATe?"]}
       }
     },
     {
@@ -4258,11 +3711,7 @@
         "max_bytes": 4096,
         "deadline_s": 2.0,
         "internal": "use <unit>_status because reading the queue removes an error",
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:ERRor?": "AFG3000 PM p. 2-89"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:ERRor?"]}
       }
     },
     {
@@ -4284,11 +3733,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:KCLick": "AFG3000 PM p. 2-90"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:KCLick"]}
       },
       "query": {
         "wire": "SYSTem:KCLick?",
@@ -4296,11 +3741,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:KCLick?": "AFG3000 PM p. 2-90"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:KCLick?"]}
       }
     },
     {
@@ -4322,11 +3763,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:KLOCk": "AFG3000 PM p. 2-90"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:KLOCk"]}
       },
       "query": {
         "wire": "SYSTem:KLOCk?",
@@ -4334,11 +3771,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:KLOCk?": "AFG3000 PM p. 2-90"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:KLOCk?"]}
       }
     },
     {
@@ -4457,11 +3890,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:ULANguage": "AFG3000 PM p. 2-94"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:ULANguage"]}
       },
       "query": {
         "wire": "SYSTem:ULANguage?",
@@ -4469,11 +3898,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:ULANguage?": "AFG3000 PM p. 2-94"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:ULANguage?"]}
       }
     },
     {
@@ -4489,11 +3914,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "SYSTem:VERSion?": "AFG3000 PM p. 2-94"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["SYSTem:VERSion?"]}
       }
     },
     {
@@ -4509,11 +3930,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:CATalog?": "AFG3000 PM p. 2-95"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRACe:CATalog?"]}
       }
     },
     {
@@ -4546,11 +3963,7 @@
           }
         ],
         "internal": "use <unit>_arb_save to approve replacing a saved waveform",
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:COPY": "AFG3000 PM p. 2-95"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRACe:COPY"]}
       }
     },
     {
@@ -4574,11 +3987,7 @@
         ],
         "block_arg": true,
         "internal": "use <unit>_arb_load to upload a waveform into edit memory",
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:DATA": "AFG3000 PM p. 2-96"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRACe:DATA"]}
       }
     },
     {
@@ -4627,11 +4036,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:DATA:LINE": "AFG3000 PM p. 2-97"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRACe:DATA:LINE"]}
       }
     },
     {
@@ -4701,11 +4106,7 @@
           }
         ],
         "internal": "use <unit>_arb_load to prepare edit memory and load samples",
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:DEFine": "AFG3000 PM p. 2-98"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRACe:DEFine"]}
       }
     },
     {
@@ -4762,11 +4163,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:LOCK": "AFG3000 PM p. 2-100"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRACe:LOCK"]}
       },
       "query": {
         "wire": "TRACe:LOCK?",
@@ -4787,12 +4184,12 @@
         "max_bytes": 256,
         "deadline_s": 2.0,
         "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:LOCK? USER1": "AFG3000 PM p. 2-100",
-            "TRACe:LOCK? USER2": "AFG3000 PM p. 2-100",
-            "TRACe:LOCK? USER3": "AFG3000 PM p. 2-100",
-            "TRACe:LOCK? USER4": "AFG3000 PM p. 2-100"
-          }
+          "afg3021b": [
+            "TRACe:LOCK? USER1",
+            "TRACe:LOCK? USER2",
+            "TRACe:LOCK? USER3",
+            "TRACe:LOCK? USER4"
+          ]
         }
       }
     },
@@ -4824,11 +4221,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRACe:POINts": "AFG3000 PM p. 2-101"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRACe:POINts"]}
       }
     },
     {
@@ -4844,11 +4237,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "*TRG": "AFG3000 PM p. 2-101"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*TRG"]}
       }
     },
     {
@@ -4874,11 +4263,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRIGger:SEQuence:SLOPe": "AFG3000 PM p. 2-102"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRIGger:SEQuence:SLOPe"]}
       },
       "query": {
         "wire": "TRIGger:SEQuence:SLOPe?",
@@ -4886,11 +4271,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRIGger:SEQuence:SLOPe?": "AFG3000 PM p. 2-102"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRIGger:SEQuence:SLOPe?"]}
       }
     },
     {
@@ -4916,11 +4297,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRIGger:SEQuence:SOURce": "AFG3000 PM p. 2-102"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRIGger:SEQuence:SOURce"]}
       },
       "query": {
         "wire": "TRIGger:SEQuence:SOURce?",
@@ -4928,11 +4305,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRIGger:SEQuence:SOURce?": "AFG3000 PM p. 2-102"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRIGger:SEQuence:SOURce?"]}
       }
     },
     {
@@ -4958,11 +4331,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRIGger:SEQuence:TIMer": "AFG3000 PM p. 2-103"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRIGger:SEQuence:TIMer"]}
       },
       "query": {
         "wire": "TRIGger:SEQuence:TIMer?",
@@ -4970,11 +4339,7 @@
         "reply": "line",
         "max_bytes": 256,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRIGger:SEQuence:TIMer?": "AFG3000 PM p. 2-103"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRIGger:SEQuence:TIMer?"]}
       }
     },
     {
@@ -4990,11 +4355,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "TRIGger:SEQuence:IMMediate": "AFG3000 PM p. 2-103"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["TRIGger:SEQuence:IMMediate"]}
       }
     },
     {
@@ -5019,11 +4380,7 @@
         "refuse_when": {
           "output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"
         },
-        "manual_by_profile": {
-          "afg3021b": {
-            "*WAI": "AFG3000 PM p. 2-104"
-          }
-        }
+        "manual_by_profile": {"afg3021b": ["*WAI"]}
       }
     }
   ]
