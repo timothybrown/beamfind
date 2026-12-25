@@ -231,6 +231,13 @@ def fake_catalog() -> dict:
     return data
 
 
+# What the catalog's file only lists as refused
+LISTED = {
+    "refused": "it cuts the network: see <unit>_status",
+    "commands": ["LXI:RESet"],
+}
+
+
 # The index beside it: every catalog header, plus one the catalog lacks.
 NOT_IN_CATALOG = "MEASure:FREQuency?"
 
@@ -240,6 +247,7 @@ def fake_index(catalog: dict) -> list[dict]:
         {"header": e["header"], "group": e["group"], "page": e["page"]}
         for e in catalog["entries"]
     ]
+    entries.append({"header": "LXI:RESet", "group": "Rest", "page": "9-8"})
     return entries + [{"header": NOT_IN_CATALOG, "group": "Measure", "page": "9-9"}]
 
 
@@ -326,7 +334,8 @@ async def fake_app(tmp_path, monkeypatch, session):
     """A started App with one unit, ``fake``, on FakeMini over a ScriptedDevice, its
     catalog and index written to tmp_path."""
     catalog = fake_catalog()
-    (tmp_path / "fake.json").write_text(json.dumps(catalog))
+    whole = catalog | {"entries": [*catalog["entries"], LISTED]}
+    (tmp_path / "fake.json").write_text(json.dumps(whole))
     (tmp_path / "fake.index.json").write_text(json.dumps(fake_index(catalog)))
     monkeypatch.setattr(FakeMini, "folder", tmp_path)
     monkeypatch.setattr(
@@ -534,6 +543,24 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
         jsonschema.validate(
             found.structured_content, tools["command_search"].output_schema
         )
+
+
+async def test_command_search_shows_a_listed_command_with_its_reason(fake_app):
+    """One that the catalog only lists as refused."""
+    found = await call(
+        fake_app, "command_search", {"instrument": "fake", "query": "lxi"}
+    )
+    [reset] = found.structured_content["hits"]
+    assert reset == {
+        "header": "LXI:RESet",
+        "page": "9-8",
+        "group": "Rest",
+        "description": None,
+        "pattern": None,
+        "infixes": {},
+        "refused": "it cuts the network: see fake_status",
+        "forms": [],
+    }
 
 
 # What every 2230 direct command goes out with: the catalog's notes (Task 13b's fix

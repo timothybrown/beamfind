@@ -984,6 +984,7 @@ flag to false. All shipped catalogs turn it on.
 4. Give `internal` a reason when only the worker or driver may send a form. Use `refused` for an
    entry or form nobody may send. Test the direct paths in `src/beamfind/command_tools.py`. A 2220
    must reject CH3 both before queuing (`check_parsed`) and before sending (`check_wire`).
+   [What the instrument has and you never send](#commands-that-are-never-sent) needs less than an entry.
 5. Declare each `refuse_when` predicate in the catalog and the driver's `predicates`. Read it in
    `live_predicates(ctx, parsed)` for direct sets. Every predicate on the form must read false.
    The base establishes none. Override `check_limits(ctx, parsed)` to enforce current limits. The
@@ -1009,6 +1010,45 @@ header hash, pin the count and record the sources, joins and discrepancies in th
 file. For example, `catalogs/fluke45.index-review.json` accounts for 72 headers from the
 DMM4020 *Users Manual* (pp. 4-16 to 4-26) and `DIODE2` from the Fluke 45 *Users Manual*
 (p. 5-22), 73 in all. Check `fluke45.headers.sha256` and the count in `tests/catalog/test_index.py`.
+
+### Commands that are never sent
+
+An instrument can have 470 commands of which a driver sends 45. Write the index first, with all of them.
+Then each command goes to one of four places:
+
+| Which | Where | What Claude is told |
+|---|---|---|
+| What the driver or a direct command sends | An entry with its forms | What it does, its arguments and limits |
+| What can turn something on, change it by itself, wipe something, lock the panel or replace the settings | An entry with `refused` and a description | Why not, what the command does, and which tool to use |
+| Any other that needs a reason: network, calibration, files, licences | A list, once for each reason | Why not |
+| The rest, such as display settings | Only the index | That it isn't catalogued, and its page |
+
+Nothing outside the first row can be sent, so a forgotten command is a safe mistake. A reason keeps Claude
+from looking for a way around, so give one wherever somebody might ask for the command. Say there what to do
+instead.
+
+A list stands among the entries, next to those it belongs with:
+
+```json
+{
+  "refused": "never sent because it can cut the link. An interface is set at the panel",
+  "commands": [
+    ":LAN:DHCP[:STATe]", ":LAN:GATEway",
+    {"[:SOURce[<n>]]:SYNC": ["SOURce<n>:SYNC", "[SOURce:]SYNC"]}
+  ]
+}
+```
+
+- **Name a command by its header as the index has it.** Its page and group come from there. A leading colon and
+  a final `?` don't matter, and both its set and its query are refused.
+- **Give the patterns beside a header that isn't a pattern itself,** as in the last line: an optional
+  number takes two, and a digit in a word takes a placeholder, such as `RS<n>` for `RS232`.
+- **The catalog doesn't load** if a listed header isn't in the index, has an entry or is listed twice, or if
+  its pattern also matches the wire of a command that can be sent.
+- **`command_search` finds a listed command** by its header and its group. If people would look for it by
+  another word, such as "generator" for `:SOURce`, give the command an entry.
+- **Test each list by its refusals:** type one spelling of every command, as
+  `tests/catalog/test_rigol_dp800_catalog.py` does.
 
 ### Keep instructions and notes short
 

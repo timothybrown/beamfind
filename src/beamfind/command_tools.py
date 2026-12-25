@@ -11,7 +11,9 @@ rendered (``catalog.scpi.render``), never the text as typed.
   hits come from the unit's command index (``driver.index_path()``: every command in
   the manual, by header, group and page), matched on those and on the catalog's own
   description of each command, and joined with the catalog by header for that
-  description and each form's status (``classify``): executable, with the tool that
+  description and each form's status (``classify``). A command that the catalog only
+  lists as refused shows its reason and nothing else.
+  A status is: executable, with the tool that
   sends it; internal (only the server sends it; the reason names the tool to use);
   refused (never sent, and why); or unverified (a query the bench hasn't verified,
   where the catalog requires it). With any hit from the catalog it gives the
@@ -603,7 +605,9 @@ def _hit(
     profile: str | None = None,
     manual: bool = False,
 ) -> SearchHit:
-    if entry is None:
+    # A command that the catalog lists as refused, and says nothing else about
+    listed = entry is not None and entry.refused and not entry.description
+    if entry is None or listed:
         return SearchHit(
             header=found.header,
             page=found.page,
@@ -611,7 +615,9 @@ def _hit(
             description=None,
             pattern=None,
             infixes={},
-            refused="it isn't in the catalog: a command missing from it is refused",
+            refused=for_unit(entry.refused, unit)
+            if listed
+            else "it isn't in the catalog: a command missing from it is refused",
             forms=[],
         )
     forms = []
