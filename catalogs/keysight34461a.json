@@ -2,6 +2,7 @@
   "model": "keysight34461a",
   "dialect": "scpi",
   "queries_require_verification": true,
+  "guide": "Truevolt guide",
   "notes": "Resistance, continuity and diode tests pass current through the circuit. While the meter is in a current function, or its function can't be read, no setting goes out. Use <unit>_configure for the function, range, speed and trigger, and <unit>_read for readings.",
   "entries": [
     {
@@ -17,11 +18,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 2.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "*IDN?": "Truevolt guide p. 265"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["*IDN?"]}
       }
     },
     {
@@ -38,11 +35,7 @@
         "max_bytes": 512,
         "deadline_s": 5.0,
         "internal": "the driver reads the error list before and after each call and reports what it finds",
-        "manual_by_profile": {
-          "k34461a": {
-            "SYSTem:ERRor?": "Truevolt guide p. 394"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["SYSTem:ERRor?"]}
       }
     },
     {
@@ -56,11 +49,7 @@
         "wire": "SYSTem:LOCal",
         "effect": "CONFIGURE",
         "internal": "the driver gives the panel back after each call, except in current or while a session holds the meter",
-        "manual_by_profile": {
-          "k34461a": {
-            "SYSTem:LOCal": "Truevolt guide p. 397"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["SYSTem:LOCal"]}
       }
     },
     {
@@ -76,11 +65,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "SYSTem:LFRequency?": "Truevolt guide p. 397"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["SYSTem:LFRequency?"]}
       }
     },
     {
@@ -101,11 +86,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "FUNCtion": "Truevolt guide p. 309"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FUNCtion"]}
       },
       "query": {
         "wire": "FUNCtion?",
@@ -113,11 +94,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FUNCtion?": "Truevolt guide p. 309"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FUNCtion?"]}
       }
     },
     {
@@ -133,11 +110,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "ROUTe:TERMinals?": "Truevolt guide p. 203"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["ROUTe:TERMinals?"]}
       }
     },
     {
@@ -160,11 +133,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:RANGe": "Truevolt guide p. 374"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe"]}
       },
       "query": {
         "wire": "VOLTage:DC:RANGe?",
@@ -172,11 +141,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:RANGe?": "Truevolt guide p. 374"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe?"]}
       }
     },
     {
@@ -199,11 +164,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:RANGe:AUTO": "Truevolt guide p. 375"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe:AUTO"]}
       },
       "query": {
         "wire": "VOLTage:DC:RANGe:AUTO?",
@@ -211,11 +172,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:RANGe:AUTO?": "Truevolt guide p. 375"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:RANGe:AUTO?"]}
       }
     },
     {
@@ -237,11 +194,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:NULL": "Truevolt guide p. 371"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL"]}
       },
       "query": {
         "wire": "VOLTage:DC:NULL?",
@@ -249,11 +202,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:NULL?": "Truevolt guide p. 371"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL?"]}
       }
     },
     {
@@ -269,11 +218,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:NULL:VALue?": "Truevolt guide p. 372"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL:VALue?"]}
       }
     },
     {
@@ -289,11 +234,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:DC:NULL:VALue:AUTO?": "Truevolt guide p. 373"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:DC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -316,11 +257,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:RANGe": "Truevolt guide p. 374"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe"]}
       },
       "query": {
         "wire": "VOLTage:AC:RANGe?",
@@ -328,11 +265,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:RANGe?": "Truevolt guide p. 374"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe?"]}
       }
     },
     {
@@ -355,11 +288,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:RANGe:AUTO": "Truevolt guide p. 375"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe:AUTO"]}
       },
       "query": {
         "wire": "VOLTage:AC:RANGe:AUTO?",
@@ -367,11 +296,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:RANGe:AUTO?": "Truevolt guide p. 375"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:RANGe:AUTO?"]}
       }
     },
     {
@@ -393,11 +318,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:NULL": "Truevolt guide p. 371"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL"]}
       },
       "query": {
         "wire": "VOLTage:AC:NULL?",
@@ -405,11 +326,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:NULL?": "Truevolt guide p. 371"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL?"]}
       }
     },
     {
@@ -425,11 +342,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:NULL:VALue?": "Truevolt guide p. 372"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL:VALue?"]}
       }
     },
     {
@@ -445,11 +358,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:NULL:VALue:AUTO?": "Truevolt guide p. 373"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -471,11 +380,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:NPLC": "Truevolt guide p. 379"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:NPLC"]}
       },
       "query": {
         "wire": "VOLTage:NPLC?",
@@ -483,11 +388,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:NPLC?": "Truevolt guide p. 379"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:NPLC?"]}
       }
     },
     {
@@ -511,11 +412,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:BANDwidth": "Truevolt guide p. 370"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:BANDwidth"]}
       },
       "query": {
         "wire": "VOLTage:AC:BANDwidth?",
@@ -523,11 +420,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:AC:BANDwidth?": "Truevolt guide p. 370"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:AC:BANDwidth?"]}
       }
     },
     {
@@ -546,11 +439,7 @@
             "type": "bool"
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:IMPedance:AUTO": "Truevolt guide p. 378"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:IMPedance:AUTO"]}
       },
       "query": {
         "wire": "VOLTage:IMPedance:AUTO?",
@@ -558,11 +447,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "VOLTage:IMPedance:AUTO?": "Truevolt guide p. 378"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["VOLTage:IMPedance:AUTO?"]}
       }
     },
     {
@@ -585,11 +470,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:RANGe": "Truevolt guide p. 349"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:RANGe"]}
       },
       "query": {
         "wire": "RESistance:RANGe?",
@@ -597,11 +478,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:RANGe?": "Truevolt guide p. 349"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:RANGe?"]}
       }
     },
     {
@@ -624,11 +501,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:RANGe:AUTO": "Truevolt guide p. 350"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:RANGe:AUTO"]}
       },
       "query": {
         "wire": "RESistance:RANGe:AUTO?",
@@ -636,11 +509,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:RANGe:AUTO?": "Truevolt guide p. 350"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:RANGe:AUTO?"]}
       }
     },
     {
@@ -662,11 +531,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:NPLC": "Truevolt guide p. 344"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:NPLC"]}
       },
       "query": {
         "wire": "RESistance:NPLC?",
@@ -674,11 +539,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:NPLC?": "Truevolt guide p. 344"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:NPLC?"]}
       }
     },
     {
@@ -700,11 +561,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:NULL": "Truevolt guide p. 345"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:NULL"]}
       },
       "query": {
         "wire": "RESistance:NULL?",
@@ -712,11 +569,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:NULL?": "Truevolt guide p. 345"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:NULL?"]}
       }
     },
     {
@@ -732,11 +585,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:NULL:VALue?": "Truevolt guide p. 346"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:NULL:VALue?"]}
       }
     },
     {
@@ -752,11 +601,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "RESistance:NULL:VALue:AUTO?": "Truevolt guide p. 347"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["RESistance:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -779,11 +624,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:RANGe": "Truevolt guide p. 349"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:RANGe"]}
       },
       "query": {
         "wire": "FRESistance:RANGe?",
@@ -791,11 +632,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:RANGe?": "Truevolt guide p. 349"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:RANGe?"]}
       }
     },
     {
@@ -818,11 +655,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:RANGe:AUTO": "Truevolt guide p. 350"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:RANGe:AUTO"]}
       },
       "query": {
         "wire": "FRESistance:RANGe:AUTO?",
@@ -830,11 +663,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:RANGe:AUTO?": "Truevolt guide p. 350"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:RANGe:AUTO?"]}
       }
     },
     {
@@ -856,11 +685,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:NPLC": "Truevolt guide p. 344"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:NPLC"]}
       },
       "query": {
         "wire": "FRESistance:NPLC?",
@@ -868,11 +693,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:NPLC?": "Truevolt guide p. 344"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:NPLC?"]}
       }
     },
     {
@@ -894,11 +715,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:NULL": "Truevolt guide p. 345"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:NULL"]}
       },
       "query": {
         "wire": "FRESistance:NULL?",
@@ -906,11 +723,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:NULL?": "Truevolt guide p. 345"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:NULL?"]}
       }
     },
     {
@@ -926,11 +739,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:NULL:VALue?": "Truevolt guide p. 346"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:NULL:VALue?"]}
       }
     },
     {
@@ -946,11 +755,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FRESistance:NULL:VALue:AUTO?": "Truevolt guide p. 347"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FRESistance:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -973,11 +778,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:VOLTage:RANGe": "Truevolt guide p. 338"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe"]}
       },
       "query": {
         "wire": "FREQuency:VOLTage:RANGe?",
@@ -985,11 +786,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:VOLTage:RANGe?": "Truevolt guide p. 338"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe?"]}
       }
     },
     {
@@ -1012,11 +809,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:VOLTage:RANGe:AUTO": "Truevolt guide p. 339"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe:AUTO"]}
       },
       "query": {
         "wire": "FREQuency:VOLTage:RANGe:AUTO?",
@@ -1024,11 +817,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:VOLTage:RANGe:AUTO?": "Truevolt guide p. 339"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:VOLTage:RANGe:AUTO?"]}
       }
     },
     {
@@ -1050,11 +839,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:NULL": "Truevolt guide p. 334"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:NULL"]}
       },
       "query": {
         "wire": "FREQuency:NULL?",
@@ -1062,11 +847,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:NULL?": "Truevolt guide p. 334"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:NULL?"]}
       }
     },
     {
@@ -1082,11 +863,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:NULL:VALue?": "Truevolt guide p. 335"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:NULL:VALue?"]}
       }
     },
     {
@@ -1102,11 +879,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:NULL:VALue:AUTO?": "Truevolt guide p. 335"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1129,11 +902,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:VOLTage:RANGe": "Truevolt guide p. 338"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe"]}
       },
       "query": {
         "wire": "PERiod:VOLTage:RANGe?",
@@ -1141,11 +910,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:VOLTage:RANGe?": "Truevolt guide p. 338"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe?"]}
       }
     },
     {
@@ -1168,11 +933,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:VOLTage:RANGe:AUTO": "Truevolt guide p. 339"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe:AUTO"]}
       },
       "query": {
         "wire": "PERiod:VOLTage:RANGe:AUTO?",
@@ -1180,11 +941,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:VOLTage:RANGe:AUTO?": "Truevolt guide p. 339"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:VOLTage:RANGe:AUTO?"]}
       }
     },
     {
@@ -1206,11 +963,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:NULL": "Truevolt guide p. 334"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:NULL"]}
       },
       "query": {
         "wire": "PERiod:NULL?",
@@ -1218,11 +971,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:NULL?": "Truevolt guide p. 334"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:NULL?"]}
       }
     },
     {
@@ -1238,11 +987,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:NULL:VALue?": "Truevolt guide p. 335"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:NULL:VALue?"]}
       }
     },
     {
@@ -1258,11 +1003,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "PERiod:NULL:VALue:AUTO?": "Truevolt guide p. 335"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["PERiod:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1284,11 +1025,7 @@
             "unit": "s"
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:APERture": "Truevolt guide p. 333"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:APERture"]}
       },
       "query": {
         "wire": "FREQuency:APERture?",
@@ -1296,11 +1033,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:APERture?": "Truevolt guide p. 333"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:APERture?"]}
       }
     },
     {
@@ -1324,11 +1057,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:RANGe:LOWer": "Truevolt guide p. 336"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:RANGe:LOWer"]}
       },
       "query": {
         "wire": "FREQuency:RANGe:LOWer?",
@@ -1336,11 +1065,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "FREQuency:RANGe:LOWer?": "Truevolt guide p. 336"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["FREQuency:RANGe:LOWer?"]}
       }
     },
     {
@@ -1362,11 +1087,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "TEMPerature:NULL": "Truevolt guide p. 357"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TEMPerature:NULL"]}
       },
       "query": {
         "wire": "TEMPerature:NULL?",
@@ -1374,11 +1095,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "TEMPerature:NULL?": "Truevolt guide p. 357"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TEMPerature:NULL?"]}
       }
     },
     {
@@ -1394,11 +1111,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "TEMPerature:NULL:VALue?": "Truevolt guide p. 357"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TEMPerature:NULL:VALue?"]}
       }
     },
     {
@@ -1414,11 +1127,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "TEMPerature:NULL:VALue:AUTO?": "Truevolt guide p. 358"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TEMPerature:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1434,11 +1143,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "UNIT:TEMPerature?": "Truevolt guide p. 205"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["UNIT:TEMPerature?"]}
       }
     },
     {
@@ -1459,11 +1164,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:DC:RANGe?": "Truevolt guide p. 320"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe?"]}
       }
     },
     {
@@ -1484,11 +1185,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:DC:RANGe:AUTO?": "Truevolt guide p. 321"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:DC:RANGe:AUTO?"]}
       }
     },
     {
@@ -1509,11 +1206,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:DC:TERMinals?": "Truevolt guide p. 322"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:DC:TERMinals?"]}
       }
     },
     {
@@ -1529,11 +1222,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:DC:NULL?": "Truevolt guide p. 317"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:DC:NULL?"]}
       }
     },
     {
@@ -1549,11 +1238,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:DC:NULL:VALue?": "Truevolt guide p. 318"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:DC:NULL:VALue?"]}
       }
     },
     {
@@ -1569,11 +1254,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:DC:NULL:VALue:AUTO?": "Truevolt guide p. 319"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:DC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1594,11 +1275,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:AC:RANGe?": "Truevolt guide p. 320"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe?"]}
       }
     },
     {
@@ -1619,11 +1296,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:AC:RANGe:AUTO?": "Truevolt guide p. 321"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:AC:RANGe:AUTO?"]}
       }
     },
     {
@@ -1644,11 +1317,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:AC:TERMinals?": "Truevolt guide p. 322"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:AC:TERMinals?"]}
       }
     },
     {
@@ -1664,11 +1333,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:AC:NULL?": "Truevolt guide p. 317"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:AC:NULL?"]}
       }
     },
     {
@@ -1684,11 +1349,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:AC:NULL:VALue?": "Truevolt guide p. 318"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:AC:NULL:VALue?"]}
       }
     },
     {
@@ -1704,11 +1365,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CURRent:AC:NULL:VALue:AUTO?": "Truevolt guide p. 319"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CURRent:AC:NULL:VALue:AUTO?"]}
       }
     },
     {
@@ -1730,11 +1387,7 @@
             ]
           }
         ],
-        "manual_by_profile": {
-          "k34461a": {
-            "CALCulate:SCALe": "Truevolt guide p. 223"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CALCulate:SCALe"]}
       },
       "query": {
         "wire": "CALCulate:SCALe?",
@@ -1742,11 +1395,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CALCulate:SCALe?": "Truevolt guide p. 223"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CALCulate:SCALe?"]}
       }
     },
     {
@@ -1762,11 +1411,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CALCulate:SCALe:FUNCtion?": "Truevolt guide p. 219"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CALCulate:SCALe:FUNCtion?"]}
       }
     },
     {
@@ -1782,11 +1427,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "CALCulate:SCALe:REFerence:AUTO?": "Truevolt guide p. 222"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["CALCulate:SCALe:REFerence:AUTO?"]}
       }
     },
     {
@@ -1809,11 +1450,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "TRIGger:SOURce": "Truevolt guide p. 430"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TRIGger:SOURce"]}
       },
       "query": {
         "wire": "TRIGger:SOURce?",
@@ -1821,11 +1458,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "TRIGger:SOURce?": "Truevolt guide p. 430"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TRIGger:SOURce?"]}
       }
     },
     {
@@ -1847,11 +1480,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "TRIGger:COUNt": "Truevolt guide p. 425"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TRIGger:COUNt"]}
       },
       "query": {
         "wire": "TRIGger:COUNt?",
@@ -1859,11 +1488,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "TRIGger:COUNt?": "Truevolt guide p. 425"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TRIGger:COUNt?"]}
       }
     },
     {
@@ -1879,11 +1504,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "TRIGger:DELay?": "Truevolt guide p. 426"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TRIGger:DELay?"]}
       }
     },
     {
@@ -1906,11 +1527,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "TRIGger:DELay:AUTO": "Truevolt guide p. 427"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TRIGger:DELay:AUTO"]}
       },
       "query": {
         "wire": "TRIGger:DELay:AUTO?",
@@ -1918,11 +1535,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "TRIGger:DELay:AUTO?": "Truevolt guide p. 427"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["TRIGger:DELay:AUTO?"]}
       }
     },
     {
@@ -1944,11 +1557,7 @@
           }
         ],
         "internal": "use <unit>_configure, which reads the setting back",
-        "manual_by_profile": {
-          "k34461a": {
-            "SAMPle:COUNt": "Truevolt guide p. 302"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["SAMPle:COUNt"]}
       },
       "query": {
         "wire": "SAMPle:COUNt?",
@@ -1956,11 +1565,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "SAMPle:COUNt?": "Truevolt guide p. 302"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["SAMPle:COUNt?"]}
       }
     },
     {
@@ -1977,11 +1582,7 @@
         "max_bytes": 512,
         "deadline_s": 20.0,
         "internal": "only the driver sends it, after it has checked that the meter isn't in current and that the reading can't wait for ever: use <unit>_read",
-        "manual_by_profile": {
-          "k34461a": {
-            "READ?": "Truevolt guide p. 202"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["READ?"]}
       }
     },
     {
@@ -1997,11 +1598,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "DATA:LAST?": "Truevolt guide p. 252"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["DATA:LAST?"]}
       }
     },
     {
@@ -2017,11 +1614,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "DATA:POINts?": "Truevolt guide p. 252"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["DATA:POINts?"]}
       }
     },
     {
@@ -2037,11 +1630,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
-        "manual_by_profile": {
-          "k34461a": {
-            "OUTPut:TRIGger:SLOPe?": "Truevolt guide p. 200"
-          }
-        }
+        "manual_by_profile": {"k34461a": ["OUTPut:TRIGger:SLOPe?"]}
       }
     },
     {

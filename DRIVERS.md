@@ -612,10 +612,14 @@ confirmed models beside it. For the driver they mean this:
 - **Give the new model a catalog of its own.** A form in a shared one has a `verified_on_bench` record of
   the other model, and can't take the `verified_by_profile` record that confirming this one needs.
 - **Cite the manual for every command, sets included,** in the form's `manual_by_profile`: for the row's
-  `profile`, each text and its page, such as `{"dp800": {"OUTPut:STATe? CH1": "DP800 PG p. 2-63"}}`. Name
+  `profile`, each text that may go out, such as `{"dp832": [":OUTPut? CH1", ":OUTPut? CH2"]}`. Name
   a query by its exact text, and a set by what comes before its arguments, with each infix filled:
   `OUTPut1` covers on and off. Nothing else goes out. A `verified_by_profile` record of the same
   profile counts too, but `verified_on_bench` names no profile, so it doesn't.
+- **A list of texts takes its entry's `page`,** in the manual that the catalog's `guide` names once, such
+  as `"guide": "DP800 PG"`. Write out a citation from another page or manual:
+  `{"dp832": {":OUTPut? CH1": "DP800 PG p. 2-64"}}`. Profiles that have the same texts can share a list,
+  as `"dp822, dp821"`.
 - **Every command that a stop sends must be cited,** its error read too, or the stop fails in the middle.
   Run each kind of stop in the simulator.
 - **The name in `*IDN?` is often a guess too.** Override `unlisted` if the manual gives another name than
