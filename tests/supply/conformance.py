@@ -19,10 +19,8 @@ from types import SimpleNamespace
 import pytest
 from supply_check import SupplyLog
 
-from beamfind import app as app_module
-from beamfind import daemon, setup_tools
+from beamfind import daemon
 from beamfind.instruments.base import ToolError, live_in
-from beamfind.instruments.loader import load_drivers
 from beamfind.journal import JournalError
 from beamfind.server import current_session
 from beamfind.sim import kernel
@@ -313,13 +311,9 @@ class Rig:
 
 @asynccontextmanager
 async def supply_rig(adapter, tmp_path, monkeypatch, make=None, after=None, **how):
-    """The service with one simulated supply. The driver is handed to it, since the
-    loader doesn't offer one whose name starts with an underscore. The supply check
-    judges what the test did as it ends. ``after`` is the rig of a service that has
-    stopped: this one is started on the same supply."""
-    drivers = load_drivers(None) | {adapter.family.model: adapter.family}
-    for module in (app_module, setup_tools):
-        monkeypatch.setattr(module, "load_drivers", lambda drivers_dir: drivers)
+    """The service with one simulated supply. The supply check judges what the test did
+    as it ends. ``after`` is the rig of a service that has stopped: this one is started on
+    the same supply."""
     if after is None:
         clock = FakeClock()
         sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
