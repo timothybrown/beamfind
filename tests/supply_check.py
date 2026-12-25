@@ -108,13 +108,13 @@ or a power cycle. Each message counts once, and so does each time that the suppl
 What fails because of it is no other break, and neither is a wait of Beamfind's own that's
 too short. It's told by the simulator and the port alone. An OFF that's lost is none.
 
-**What the check doesn't judge.** It isn't more than the rules above, and tests of their
-own have the rest: what a stop does once the link was broken twice, and one that tells
-every output twice and asks nothing; what a mover does later with nothing sent; which
-outputs a timer's or the service's own stop turns off beside those that are due; an
-unclean stop of the service, but for its OFFs; limits lowered below what's on, or looser
-after a restart; other false words, a false "on" and what an idle check says; the panel,
-and which output is selected there; and two calls at the same time.
+**What the check doesn't judge.** It's no more than the rules above, and it leaves out:
+what a stop does once the link was broken twice, and one that tells every output twice and
+asks nothing; a late timer if its call's end is never noted; what a mover does later with
+nothing sent; which outputs a timer's or the service's own stop turns off beside those
+that are due; an unclean stop of the service, but for its OFFs; limits lowered below
+what's on, or looser after a restart; other false words, a false "on" and what an idle
+check says; the panel, and which output is selected there; and two calls at the same time.
 """
 
 import re

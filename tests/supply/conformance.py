@@ -713,6 +713,23 @@ async def every_stop_goes_past_a_hold_a_drain_and_a_fault(r):
         await r.call("bench_release", instruments=["psu"])
         assert not (await r.call("psu_status")).error and not a.is_remote(r.sim)
         assert not any("remote" in n for n in (await r.bench())["notices"])
+
+        # The write of one OFF times out, the first or a later one, and never arrives.
+        for late in ([fill(a.off)], [fill(a.off, "CH3")]):
+
+            def times_out(text, late=late):
+                if text in late:
+                    late.clear()
+                    raise TimeoutError(text)
+
+            assert not (await r.call("psu_status")).error
+            r.on(*OUTPUTS)
+            r.tap.before = times_out
+            found = await r.call(stop, who=1)
+            r.tap.before = None
+            report = found.data.get("units", {}).get("psu", found.data)
+            assert report["outputs"] == dict.fromkeys(OUTPUTS, "off"), found.text
+            assert not late and not any(r.live().values())
     r.on("CH3")
     r.worker.drain()
     await r.stop()
