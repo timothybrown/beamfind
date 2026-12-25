@@ -1225,3 +1225,71 @@ def test_a_value_glued_to_its_command(text, args):
     if parsed.form.glued:
         with pytest.raises(CommandRefused, match="over 2 decimals"):
             render(parsed.form, args | {"volts": args["volts"] + 0.005})
+
+
+def _setting(name, word, arg):
+    """A Tektronix setting of a channel, whose name is the second word."""
+    head = {"id": f"channel.{name}", "header": "CH1", "pattern": f"CH<x> {word}"}
+    form = {"wire": f"CH{{x}} {word}:", "effect": "CONFIGURE", "args": [arg]}
+    form["manual_by_profile"] = {"scope": [f"CH{x} {word}:" for x in (1, 2)]}
+    return _TOLD | head | {"infixes": {"x": [1, 2]}, "set": form}
+
+
+SECOND_WORDS = {
+    "model": "words",
+    "dialect": "scpi",
+    "guide": "The manual",
+    "queries_require_verification": True,
+    "entries": [
+        _setting("scale", "VOLts", {"name": "volts", "type": "number", "nr3": True}),
+        _setting(
+            "coupling",
+            "COUpling",
+            {"name": "to", "type": "enum", "values": ["AC", "DC"]},
+        ),
+        _TOLD
+        | {"id": "channel", "header": "CH1", "pattern": "CH<x>"}
+        | {"infixes": {"x": [1, 2]}}
+        | {
+            "query": {
+                "wire": "CH{x}?",
+                "effect": "PASSIVE",
+                "reply": "line",
+                "args": [
+                    {
+                        "name": "only",
+                        "type": "enum",
+                        "values": ["PRObe"],
+                        "optional": True,
+                    }
+                ],
+                "manual_by_profile": {"scope": ["CH1?", "CH1? PROBE", "CH2?"]},
+            }
+        },
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "text,sent",
+    [
+        ("CH1 VOLts:0.1", "CH1 VOLts:1.000000E-01"),
+        ("ch2 vol:5E-3", "CH2 VOLts:5.000000E-03"),
+        ("CH1 COU:dc", "CH1 COUpling:DC"),
+        ("CH1?", "CH1?"),
+        ("CH1? probe", "CH1? PROBE"),
+        # No other separator, no second setting, and nothing beside the value
+        *((text, None) for text in ("CH1:VOLts:0.1", "CH1 VOLts 0.1", "CH1 VOLts:")),
+        *((text, None) for text in ("CH1 VOLts:0.1,COUpling:DC", "CH1 VOLts:DC")),
+        *((text, None) for text in ("CH1", "CH1 VOLts?", "CH3 VOLts:1", "CH1 FOO:1")),
+    ],
+)
+def test_a_setting_named_by_the_second_word(text, sent):
+    """Each has its own entry and page, though they share the first word."""
+    cat = Catalog.model_validate(SECOND_WORDS)
+    if sent is None:
+        refused(cat, text)
+        return
+    parsed = parse(cat, text)
+    assert render(parsed.form, parsed.args) == sent
+    assert cat.unverified(parsed.form, sent, "scope", manual=True) is None

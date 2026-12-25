@@ -119,8 +119,10 @@ _INFIX = r"<[a-z]+>"
 _PATTERN = re.compile(
     rf"(?:\[{_MNEMONIC}:\])*{_MNEMONIC}(?:{_INFIX})?"
     rf"(?:\[:{_MNEMONIC}\]|:{_MNEMONIC}(?:{_INFIX})?)*"
+    # A second word, for an instrument that names a setting there: ``CH1 VOLts:0.1``.
+    rf"(?: {_MNEMONIC}(?:{_INFIX})?)?"
 )
-_NODE = re.compile(rf"(\[)?:?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
+_NODE = re.compile(rf"(\[)?[: ]?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
 # A program code from before SCPI, spelled out: F1, GA.01, or W10STI, which stores a number.
 _CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]|W-?[0-9.]+ST[A-Z]")
@@ -130,7 +132,8 @@ _CODE = re.compile(r"[A-Z]{1,2}[0-9.]*[0-9]|W-?[0-9.]+ST[A-Z]")
 _VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?")
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
-_WIRE_TEXT = re.compile(r"[!-~]+")  # printable ASCII without spaces
+# Printable ASCII without spaces, but for the one before a second word.
+_WIRE_TEXT = re.compile(r"[!-~]+(?: [!-~]+:)?")
 # The replies that carry data. A set form with one of them is a request: it answers,
 # so only the driver sends it, and the worker reads its reply. The meter's prompt
 # isn't data: a set form answered by it is an ordinary set form.
@@ -173,6 +176,16 @@ def pattern_nodes(pattern: str) -> tuple[Node, ...]:
             " program code, such as F1"
         )
     return tuple(Node(m[2], m[3], m[1] is not None) for m in _NODE.finditer(pattern))
+
+
+def match_header(
+    pattern: str, header: str, long_only: bool = False
+) -> dict[str, int] | None:
+    """``match_pattern`` for a header as it's written. Where the pattern has a space before
+    its second word, and nowhere else, the header has one too."""
+    if (" " in pattern) != (" " in header):
+        return None
+    return match_pattern(pattern, re.split("[: ]", header), long_only)
 
 
 def match_pattern(
@@ -247,8 +260,9 @@ class Argument(_Model):
     nr3: bool = Field(default=False, exclude_if=lambda nr3: not nr3)
     optional: bool = False
     max_len: int | None = None
-    # Always sent with this many decimals, right after the colon that its form's wire
-    # ends in: ``VSET1:5.00`` (``Form.glued``). Serialized only when set, as ``nr3``.
+    # Always sent with this many decimals, and refused in any other spelling:
+    # ``VSET1:5.00``. Only after a wire that ends in a colon (``Form.glued``). Serialized
+    # only when set, as ``nr3``.
     decimals: int | None = Field(default=None, ge=0, exclude_if=lambda n: n is None)
 
     @field_validator("values")
@@ -350,8 +364,10 @@ class Form(_Model):
 
     @property
     def glued(self) -> bool:
-        """Whether its one argument follows its wire with no space between."""
-        return any(arg.decimals is not None for arg in self.args)
+        """Whether its one argument follows its wire, which ends in a colon, with no space
+        between: one with ``decimals`` (``VSET1:5.00``), or after a second word
+        (``CH1 COUpling:DC``)."""
+        return " " in self.wire or any(arg.decimals is not None for arg in self.args)
 
     @model_validator(mode="after")
     def _optional_last(self) -> Self:
@@ -423,9 +439,8 @@ class Form(_Model):
                         " and '_', starting with a letter"
                     )
                 for text in records:
-                    if not _RENDERED.fullmatch(text) or not header.fullmatch(
-                        text.split(" ", 1)[0]
-                    ):
+                    head = self.cited_as(text) if self.glued else text.split(" ", 1)[0]
+                    if not _RENDERED.fullmatch(text) or not header.fullmatch(head):
                         raise ValueError(
                             f"{profile}'s {how} text {text!r} isn't a rendering of"
                             f" {self.wire}"
@@ -517,13 +532,18 @@ def _check_wire(kind: str, form: Form) -> None:
     if not _WIRE_TEXT.fullmatch(wire) or ";" in wire:
         raise ValueError(
             f"the {kind} wire {wire!r} must be the header alone:"
-            " printable ASCII, with no spaces or ';'"
+            " printable ASCII, with no ';' and no space but before a second word that"
+            " ends in ':'"
         )
     shape = [(arg.type, arg.optional) for arg in form.args]
-    if form.glued and not (wire[-1] == ":" and shape == [(ArgType.NUMBER, False)]):
+    if any(arg.decimals is not None for arg in form.args) and not (
+        wire[-1] == ":" and shape == [(ArgType.NUMBER, False)]
+    ):
         raise ValueError(
             "decimals are for the one number after a wire that ends in ':'"
         )
+    if form.glued and [optional for _, optional in shape] != [False]:
+        raise ValueError(f"the {kind} wire {wire!r} ends in ':', so it takes one value")
     if kind == "query":
         if not wire.endswith("?") or wire.count("?") != 1:
             raise ValueError(f"the query wire {wire!r} must end in its only '?'")
@@ -697,8 +717,8 @@ class Catalog(_Model):
             if header.isascii():  # beyond ASCII, upper case can make ASCII: "ſ" → "S"
                 header = header.upper()
             header = header.removesuffix(":") if form.glued else header
-            words = header.removeprefix(":").removesuffix("?").split(":")
-            if match_pattern(entry.pattern, words, long_only=True) != filled:
+            header = header.removeprefix(":").removesuffix("?")
+            if match_header(entry.pattern, header, long_only=True) != filled:
                 raise ValueError(
                     f"{entry.id}: the {kind} wire {form.wire!r} doesn't spell"
                     f" {entry.pattern} in long form (in any case)"
@@ -709,7 +729,7 @@ class Catalog(_Model):
                 other.id
                 for other in self.entries
                 if other is not entry
-                and match_pattern(other.pattern, words) is not None
+                and match_header(other.pattern, header) is not None
             ]
             if others:
                 raise ValueError(
