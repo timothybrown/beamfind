@@ -53,6 +53,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
     DeviceGone,
+    NotSent,
     ReplyContract,
     ReplyKind,
     Transport,
@@ -266,6 +267,8 @@ class Vxi11Transport(Transport):
     After any AmbiguousIO it is poisoned until it's opened again. ``locked`` says
     whether this connection has the device's lock."""
 
+    networked = True
+
     def __init__(
         self,
         address: str,
@@ -399,7 +402,7 @@ class Vxi11Transport(Transport):
         with nothing to say leaves everything as it was."""
         end = min(deadline, self._clock() + contract.deadline_s)
         core = self._ready(end)
-        self._command = "(a reading, with nothing sent)"
+        self._command = "a reading"
         return self._read_message(core, contract, end, unasked=True)
 
     def _read_message(
@@ -419,7 +422,7 @@ class Vxi11Transport(Transport):
             if unasked and error == _LOCKED and not data:
                 raise self._in_use()
             if unasked and error == _TIMED_OUT and not data:
-                raise TransportError(
+                raise NotSent(
                     f"{self.link} at {self.address} had nothing to say in time. Nothing"
                     " was sent to it"
                 )
@@ -482,10 +485,12 @@ class Vxi11Transport(Transport):
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed; nothing was sent")
         if not core.stream.quiet():
-            raise DeviceGone(
+            gone = DeviceGone(
                 f"the connection to {self.address} has ended or is out of step;"
                 " nothing was sent"
             )
+            gone.write_not_started = True  # type: ignore[attr-defined]
+            raise gone
         return core
 
     def _server_ms(self, end: float) -> int:
@@ -495,10 +500,11 @@ class Vxi11Transport(Transport):
             raise TimeoutError("timed out")
         return max(1, int(1000 * (left - min(SERVER_MARGIN_S, left / 4))))
 
-    def _in_use(self) -> TransportError:
-        return TransportError(
-            f"{self.link} at {self.address}: {_ERRORS[_LOCKED]}. Nothing reached the"
-            " instrument"
+    def _in_use(self) -> NotSent:
+        return NotSent(
+            f"{self.link} at {self.address}: {_ERRORS[_LOCKED]}. So {self._command!r} was"
+            " refused, and none of it reached the instrument. Close the other program or"
+            " wait, then call again"
         )
 
     def _ambiguous(self, phase: Literal["write", "read"], detail: str) -> AmbiguousIO:
