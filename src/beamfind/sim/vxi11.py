@@ -102,6 +102,7 @@ class SimGateway:
         self.max_receive = 1024
         self.locked_by_another: set[str] = set()
         self.reachable = True
+        self.silent_ports: set[int] = set()  # they accept, and never answer
         self.fragment: int | None = None
         self.trickle_s = 0.0
         self.spoil: Callable[[bytes], bytes | None] | None = None
@@ -264,7 +265,8 @@ class SimStream:
             call, self._out = self._out[4:end], self._out[end:]
             delay, answer = self._server.run(self, call)
             self._ready_at = self._server.clock() + delay
-            self._in += answer or b""
+            if self.port not in self._server.silent_ports:
+                self._in += answer or b""
 
     def receive(self, size: int, timeout_s: float) -> bytes:
         assert self.closed is None

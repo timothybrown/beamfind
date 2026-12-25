@@ -514,6 +514,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     assert {n for n, t in on_meter.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
+        "bench_identify_network",
         "bench_identify_port",
         "bench_reclaim",
         "command_live",
@@ -522,6 +523,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     assert {n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
+        "bench_identify_network",
         "bench_identify_port",
         "bench_reclaim",
         "command_live",
@@ -861,7 +863,8 @@ def test_the_guide_and_instructions_name_only_real_tools_and_arguments(tmp_path)
         specs["bench_file_read"].input_model.model_validate(preview)
     said = f"{SETUP_GUIDE}\n{INSTRUCTIONS}".replace("mcp__beamfind__", "")
     words = set(re.findall(r"(?<!\w)[a-z0-9]+(?:_[a-z0-9]+)+(?!\w)", said))
-    assert {"bench_identify", "bench_identify_port", "bench_arm"} <= words
+    assert {"bench_identify", "bench_identify_port", "bench_identify_network"} <= words
+    assert "bench_arm" in words
     assert words <= known, sorted(words - known)
 
 
@@ -1306,6 +1309,16 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         )
         results["bench_identify_port"] = await c.call_tool(
             "bench_identify_port", IDENTIFY_PORT
+        )
+        results["bench_identify_network"] = await c.call_tool(
+            "bench_identify_network",
+            {
+                "address": "192.0.2.10",
+                "link": "gpib0,1",
+                "driver": "hp3456a",
+                "sends": "",
+                "note": "",
+            },
         )
         # Last of the writes: the limits tools refuse once an edit waits.
         results["bench_file_edit"] = await c.call_tool(

@@ -685,7 +685,9 @@ the transport sends and what it never does.
   you can still put the instrument back.
 - **There's no clear.** After a lost reply the worker opens a new connection, and the instrument may still
   hold an old reply. Allow for it.
-- **Setup doesn't know these entries.** The user writes them by hand.
+- **For setup, declare `first_listen`.** `bench_identify_network` asks the adapter who it is, listens to your
+  instrument once, and offers an entry only if `knows` takes what came. So it has to refuse everything that isn't in
+  your instrument's own form.
 - **For the simulator,** put your device behind a `SimGateway` (`src/beamfind/sim/vxi11.py`), as
   `sim_adapter` in `src/beamfind/sim/hp3456a.py` does.
 

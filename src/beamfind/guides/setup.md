@@ -22,6 +22,8 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
   and do what it says. Then scan again.
 - `can_open: null`: unknown. Check the cable and scan again.
 - A `support_request`, or a model not in `supported`: see the last section.
+- An instrument behind a network adapter never shows here. If the user has one, see
+  "Behind a network adapter".
 - A model in a `from_manual` list: say now that its commands come from the manual, that
   nobody here has tried one, and that step 5 asks whether they accept that.
 
@@ -231,6 +233,33 @@ settings from its section.
 
 If there's no answer, follow `reason`. For a load, correct its panel, not its settings.
 Each call needs another approval. **Try several speeds only through `other_speeds`.**
+
+## Behind a network adapter
+
+For now that's an HP 3456A on a GPIB adapter that speaks VXI-11. Beamfind never searches
+the network or the bus, so ask the user for:
+
+- **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
+  It should be a fixed one.
+- **the GPIB address set on the instrument.** On an HP 3456A, pressing RESET shows it for a
+  second, but puts all the meter's settings back: ask before they do.
+- **whether another program is using that bus.** If so, wait until it's done.
+
+Then call `bench_identify_network`, with `sends` and `note` from the driver's row in
+`supported`. The link for GPIB address 1 is `gpib0,1`. If nothing comes, follow `reason`.
+Each call needs another approval.
+
+**The instrument can't say who it is, so in place of step 4:** is `adapter` the user's own?
+Does `heard` fit what the display showed? It has no unit, and may be from a while ago. Does
+the bus cable lead to this instrument? If anything doesn't fit, stop. An adapter that
+doesn't answer `*IDN?` itself can't be used yet. For one whose serial number is 0, or a
+meter that can't be heard, the user can write the entry by hand: `guide/bench-file.md`,
+"An instrument behind a network adapter".
+
+- For an HP 3456A, `wiring` needs `input`. It has no limits, timer or off tool, and
+  `bench_safe` skips it.
+- If the adapter gets a new address later, call `bench_identify_network` there, then change
+  `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way.
 
 ## Meter
 
