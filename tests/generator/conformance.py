@@ -13,7 +13,7 @@ import json
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 
 import pytest
@@ -89,6 +89,11 @@ class Adapter:
     offset: str
     on: str
     trigger: str
+    entry: dict = field(default_factory=dict)  # more of its bench-file entry
+    # What a stop on a jammed link raises.
+    stop_failure: type[Exception] = TransportError
+    # Whether a link counts as clear while the output's reply makes no sense.
+    clear_when_garbled: bool = True
 
 
 class Rig:
@@ -101,6 +106,7 @@ class Rig:
             name="wave",
             driver=family.model,
             wiring=adapter.wiring,
+            **adapter.entry,
             limits={
                 ch: {"high": limit, "low": -limit, "load": "high_z"}
                 for ch in family.models[0].channels
@@ -594,19 +600,20 @@ async def a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel
     assert report.outputs == {r.channel: "unknown"}
     assert report.cannot_switch == r.fixed()
     assert any(stop in note for note in report.notes)
-    with pytest.raises(TransportError) as refused:
+    with pytest.raises(r.adapter.stop_failure) as refused:
         await r.tool("output_off")
     notes = getattr(refused.value, "__notes__", [])
     assert "bench_safe" in str(refused.value) + "".join(notes)
     # The notice stands, but this caller may not have seen it.
     assert stop in str(refused.value) + "".join(notes)
 
-    # Once the link clears, the notice goes, even with the output unread.
+    # Once the link counts as clear, the notice goes, even with the output unread.
     r.adapter.unjam_link(r)
     r.garble(r.adapter.output)
     report = await r.bench_safe()
     assert report.outputs == {r.channel: "unknown"}
-    assert not any(stop in notice for notice in r.worker.state.notices)
+    stands = any(stop in notice for notice in r.worker.state.notices)
+    assert stands is not r.adapter.clear_when_garbled
     # Then bench_safe reads it off.
     r.tap.rewrite = None
     report = await r.bench_safe()
@@ -663,7 +670,7 @@ async def a_bare_channel_name_still_turns_off(r):
 async def a_stop_on_first_contact_with_a_jammed_link_names_the_panel_way(r):
     r.adapter.turn_on(r.sim)
     r.adapter.jam_link(r)
-    with pytest.raises(TransportError) as failure:
+    with pytest.raises(r.adapter.stop_failure) as failure:
         await r.tool("output_off")
     shown = str(failure.value) + "".join(getattr(failure.value, "__notes__", ()))
     assert r.driver.panel_stop() in shown and "bench_safe" in shown
@@ -848,7 +855,11 @@ async def _limits_rig(adapter, tmp_path):
     row = adapter.family.models[0]
     before = {ch: {"low": -2, "high": 2, "load": "high_z"} for ch in row.channels}
     unit = make_unit_config(
-        name="wave", driver=adapter.family.model, limits=before, wiring=adapter.wiring
+        name="wave",
+        driver=adapter.family.model,
+        limits=before,
+        wiring=adapter.wiring,
+        **adapter.entry,
     )
     table = unit.model_dump(exclude={"name"}, exclude_none=True)
     path = write_bench(tmp_path, tomlkit.dumps({"units": {"wave": table}}))
@@ -1230,7 +1241,11 @@ async def _live_rig(adapter, tmp_path, *, policy=LIVE_LIMITS):
     row = adapter.family.models[0]
     limits = {ch: dict(policy) for ch in row.channels}
     unit = make_unit_config(
-        name="wave", driver=adapter.family.model, limits=limits, wiring=adapter.wiring
+        name="wave",
+        driver=adapter.family.model,
+        limits=limits,
+        wiring=adapter.wiring,
+        **adapter.entry,
     )
     table = unit.model_dump(exclude={"name"}, exclude_none=True)
     path = write_bench(tmp_path, tomlkit.dumps({"units": {"wave": table}}))
