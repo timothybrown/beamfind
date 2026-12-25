@@ -4,7 +4,7 @@ It was written from the meter's Operating and Service Manual (03456-90006). The 
 are those printed in it.
 
 It has no ``*IDN?``, so its adapter is asked who it is, and the bench file says that a
-3456A is at that address (``Driver.transport_kind``).
+3456A is at that address (``Driver.reached_by``).
 
 **``status`` and ``read`` send the meter nothing.** Whoever addresses the meter to talk gets
 a reading (p. 3-26). On this bus an instrument goes to remote when it's addressed to

@@ -128,6 +128,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
+from beamfind.transports.open import Usbtmc
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health, SequenceContext, UnitState
 
@@ -656,6 +657,7 @@ class TekMSO2000Family(CountingScope):
 
     _state: UnitState | None = None
     model = "tek_mso2000"
+    reached_by = (Usbtmc(),)
     models = TEK_ROWS
     # Latin-1 bytes such as 0x85 beside a model or serial are not Tek padding.
     idn_padding = _REPLY_SPACE

@@ -20,6 +20,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.discovery import DeviceNode
+from beamfind.transports.open import Serial
 from beamfind.transports.owon_oel import OwonOELTransport
 from beamfind.transports.serial import LineFraming, LineSettings, open_serial_port
 
@@ -129,9 +130,8 @@ def test_a_hung_up_port_reads_as_gone_not_as_silence():
 
 def test_a_serial_family_gets_its_own_transport_in_simulation(unit_config):
     class Family(Driver):
-        transport_kind = "serial"
+        reached_by = (Serial(OwonOELTransport),)
         line_framing = FRAMING
-        sim_transport = OwonOELTransport
 
     config = unit_config(
         name="load",

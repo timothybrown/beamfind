@@ -44,6 +44,7 @@ from beamfind.scope.uncounted import (
 )
 from beamfind.scope.waveform import Waveform, validity
 from beamfind.transports.base import ContractViolation
+from beamfind.transports.open import Usbtmc
 from beamfind.workers import SequenceContext
 
 # What the replies say, and the words that go out for them.
@@ -165,6 +166,7 @@ def _whole_png(data: bytes) -> bool:
 
 class RigolDS1000Z(UncountedScope):
     model = "rigol_ds1000z"
+    reached_by = (Usbtmc(),)
     models = _ROWS
     vid = "1ab1"  # p. 1-4
     catalog_file = "rigol_ds1000z.json"

@@ -14,7 +14,7 @@ from typing import Any, Literal, get_args
 
 import pytest
 import test_server as srv
-from conftest import FakeClock, make_unit_config
+from conftest import FakeClock, make_unit_config, opened_by
 
 from beamfind.app import App
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
@@ -57,6 +57,7 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.transports import usbtmc
 from beamfind.transports.base import AmbiguousIO, TransportError
+from beamfind.transports.open import Usbtmc
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import Authority, UnitState, UnitUnavailable
 
@@ -100,6 +101,7 @@ class MiniScope(CountingScope):
     """A family for these tests: every required hook, plain values, no I/O."""
 
     model = "mini_scope"
+    reached_by = (Usbtmc(),)
     models = (ROW,)
     vid = "abcd"
     catalog_file = "tek_mso2000.json"
@@ -674,7 +676,7 @@ class SimScope(MiniScope):
 
 def scope_app(tmp_path, monkeypatch, family, clock, sim=None) -> App:
     """An App whose one unit is a scope on ``family``: on ``sim`` when given, else
-    through the family's own ``open_transport``."""
+    over the family's own link."""
     monkeypatch.setattr(
         "beamfind.app.load_drivers", lambda drivers_dir: {"mini_scope": family}
     )
@@ -723,21 +725,21 @@ async def test_a_scope_hook_cannot_send_a_class_request(
 async def test_a_scope_reads_replies_without_polling_the_status_byte(
     tmp_path, monkeypatch
 ):
-    """A family's own open_transport that asks to poll the status byte for each
+    """A family's own link that asks to poll the status byte for each
     reply still gets a transport that reads at once and never polls."""
     monkeypatch.setattr("beamfind.app.SysfsUsb", lambda path: None)
     clock = FakeClock()
     sim = SimMSO2000(serial="C000000", clock=clock.monotonic)
 
     class Polls(SimScope):
-        @classmethod
-        def open_transport(cls, unit):
-            return UsbtmcTransport(
+        reached_by = opened_by(
+            lambda: UsbtmcTransport(
                 lambda: SimKernelPort(sim, clock=clock.monotonic, sleep=clock.sleep),
                 StbMode.POLL,
                 clock=clock.monotonic,
                 sleep=clock.sleep,
             )
+        )
 
     app = scope_app(tmp_path, monkeypatch, Polls, clock)
     async with srv.running(app):
@@ -860,21 +862,22 @@ async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
     supply.panel_press_output()
     opened: list[str] = []
 
+    def adapted():
+        opened.append(kind)
+        return foreign_transport(kind, sim, clock)
+
     class Adapts(SimScope):
-        @classmethod
-        def open_transport(cls, unit):
-            opened.append(kind)
-            return foreign_transport(kind, sim, clock)
+        reached_by = opened_by(adapted)
 
     class Supply(Keithley2230):
-        @classmethod
-        def open_transport(cls, unit):
-            return UsbtmcTransport(
+        reached_by = opened_by(
+            lambda: UsbtmcTransport(
                 lambda: SimKernelPort(supply, clock=clock.monotonic, sleep=clock.sleep),
-                cls.stb_mode,
+                Keithley2230.stb_mode,
                 clock=clock.monotonic,
                 sleep=clock.sleep,
             )
+        )
 
     monkeypatch.setattr(
         "beamfind.app.load_drivers",

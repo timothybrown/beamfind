@@ -67,7 +67,7 @@ The readings checks start on DC volts in autorange. They use the panel to
 choose a trigger type or fix the range, and vary the input between samples.
 They check the commands on the link as well as the records returned.
 
-A family on USBTMC (``transport_kind``) runs over a ``UsbtmcTransport`` around a
+A family on USBTMC (``reached_by``) runs over a ``UsbtmcTransport`` around a
 ``SimKernelPort`` instead, and only the checks that need no serial line:
 ``USBTMC_CHECKS``. Its ``make_sim`` takes no ``line_settings``, and its simulated meter
 keeps each command it got in ``received``. The meter check (``meter_check``) knows only
@@ -116,6 +116,7 @@ from beamfind.meter.driver import MeterDriver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import AmbiguousIO
+from beamfind.transports.open import kinds_of
 from beamfind.transports.serial import SerialTransport
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import (
@@ -187,7 +188,7 @@ def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
         "limits": {},
         "wiring": dict.fromkeys(sorted(family.wiring_keys or ()), "nothing"),
     } | overrides
-    if family.transport_kind == "usbtmc":
+    if kinds_of(family) == ("usbtmc",):
         cable = ("usb_vid", "usb_pid", *LINE)
         fields = {k: v for k, v in fields.items() if k not in cable}
         fields["unconfirmed"] = any(row.from_manual for row in family.models)
@@ -210,7 +211,7 @@ class MeterRig:
         self.clock = FakeClock()
         self.family = family
         self.unit = unit or meter_unit(family)
-        self.serial = family.transport_kind == "serial"
+        self.serial = kinds_of(family) == ("serial",)
         self.settings = family.line_settings_for(self.unit) if self.serial else None
         self.sim = make_sim(
             clock=self.clock.monotonic,
@@ -514,7 +515,7 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
         }
         | (
             {}
-            if family.transport_kind == "serial"
+            if kinds_of(family) == ("serial",)
             else {"identity_sequence": family.identity_sequence}
         ),
     )

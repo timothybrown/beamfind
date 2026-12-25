@@ -12,7 +12,9 @@ from beamfind.instruments.base import ToolError, check_driver, tool_effects
 from beamfind.load.approval import Levels, input_on_notes
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
+from beamfind.transports.line import LineTransport
 from beamfind.transports.serial import LineFraming
+from tests.conftest import NeverOpened
 
 ROW = LoadModelRow(
     "ACME",
@@ -39,16 +41,12 @@ class ExampleFamily(LoadDriver):
     checked_text = None
     untested_sentence = "Watch the input."
     local_key = "Local"
-    transport_kind = "serial"
+    reached_by = (NeverOpened(LineTransport),)
     line_framing = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
     trip_time = "a second"
     trips_at_level = frozenset({"volts", "amps"})
     off_lag_s = 1.0
     cc_margin_steps = 1
-
-    @classmethod
-    def open_transport(cls, unit):
-        raise AssertionError("the example load is never opened")
 
     def _no_io(self, *args, **kwargs):
         raise AssertionError("unexpected instrument access")

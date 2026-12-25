@@ -72,7 +72,7 @@ class EntryKind:
         return [name for name in given if name in others - {*self.needs, *self.may}]
 
 
-# By the kind of link (``Link.kind``), which is a driver's ``transport_kind`` if it has one.
+# By the kind of link (``Link.kind``).
 ENTRY_KINDS = {
     "usbtmc": EntryKind(
         "USB",

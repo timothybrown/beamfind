@@ -84,6 +84,7 @@ from beamfind.service_timer import TIMER_AUTHORITY
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DiscoveryError
+from beamfind.transports.open import Usbtmc
 from beamfind.workers import (
     Authority,
     Cancelled,
@@ -2721,6 +2722,7 @@ class Loady(Driver):
     """A driver whose status tool asks to be loaded upfront."""
 
     model = "loady"
+    reached_by = (Usbtmc(),)
     models = (
         ModelRow(
             "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})

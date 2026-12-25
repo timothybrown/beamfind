@@ -13,11 +13,11 @@ from types import SimpleNamespace
 
 from beamfind import app as app_module
 from beamfind import daemon, setup_tools
-from beamfind.instruments.base import Driver, IdentitySequence
+from beamfind.instruments.base import IdentitySequence
 from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.tek_afg import AFG2021, TekAFGFamily, _AFGRow
 from beamfind.sim.tek_afg import SimTekAFG
-from beamfind.transports.usbtmc import UsbtmcTransport
+from beamfind.transports.open import Usbtmc
 from tests.conftest import FakeClock
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
@@ -104,11 +104,9 @@ class Acme(TekAFGFamily):
     models = (ROW,)
     family_label = "Acme"
     checked_text = None
-    sim_transport = UsbtmcTransport
+    reached_by = (Usbtmc(),)
     identity_sequence = IdentitySequence()
     no_class_requests = "no clear is sent to it: nobody has seen what one does there"
-    open_transport = classmethod(Driver.open_transport.__func__)
-    transport_to = classmethod(Driver.transport_to.__func__)
 
     def _check_channel(self, channel):
         assert channel in ROW.channels

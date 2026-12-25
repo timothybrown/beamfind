@@ -7,17 +7,12 @@ import pytest
 from beamfind import daemon
 from beamfind.config import ConfigError, load_bench_bytes
 from beamfind.instruments.base import IdentitySequence, check_driver
-from beamfind.instruments.fluke45 import Fluke45Family
-from beamfind.instruments.owon_oel import OwonOELFamily
 from beamfind.instruments.rigol_dp800 import RigolDP800
-from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.transports import discovery
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.line import LineTransport
-from beamfind.transports.open import Serial, Usbtmc, Vxi11, kind_of, link_of
-from beamfind.transports.owon_oel import OwonOELTransport
-from beamfind.transports.serial import LineFraming, LineSettings, SerialTransport
-from beamfind.transports.tek_afg import TekAFGTransport
+from beamfind.transports.open import Serial, Usbtmc, Vxi11, kind_of
+from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import UsbtmcTransport, _without_class_requests
 from tests.instruments.test_rigol_dp import BENCH
 from tests.test_app_swap import write_bench
@@ -140,57 +135,3 @@ def test_links_that_do_not_go_together_are_refused(links, says):
     wrong = type("Wrong", (TwoWays,), {"model": "wrong", "reached_by": links})
     with pytest.raises(TypeError, match=says):
         check_driver(wrong)
-
-
-def afg_unit(unit_config):
-    return unit_config(driver="tek_afg", limits={"CH1": {}}, wiring={})
-
-
-def load_unit(unit_config):
-    return unit_config(driver="owon_oel", **OEL, usb_serial="A1", limits={}, wiring={})
-
-
-def meter_unit(unit_config):
-    return unit_config(driver="fluke45", **CABLE, **LINE, limits={}, wiring={})
-
-
-@pytest.mark.parametrize("says", ["super", "kind", "simulator", "name"])
-@pytest.mark.parametrize(
-    ("family", "make", "transport"),
-    [
-        (TekAFGFamily, afg_unit, TekAFGTransport),
-        (OwonOELFamily, load_unit, OwonOELTransport),
-        (Fluke45Family, meter_unit, SerialTransport),
-    ],
-)
-def test_a_driver_derived_from_a_built_in_keeps_its_link(
-    unit_config, monkeypatch, family, make, transport, says
-):
-    """However it speaks of the link, as such drivers did before ``reached_by``. Without
-    it a load's turn-off never went out."""
-
-    class Pretend(transport):
-        """For the simulator alone."""
-
-    def open_transport(cls, unit):
-        return super(mine, cls).open_transport(unit)
-
-    def by_name(cls, unit):
-        assert cls.sim_transport is transport
-        return super(mine, cls).open_transport(unit)
-
-    more = {
-        "super": {"open_transport": classmethod(open_transport)},
-        "kind": {"transport_kind": family.transport_kind},
-        "simulator": {"sim_transport": Pretend},
-        "name": {"open_transport": classmethod(by_name)},
-    }[says]
-    mine = type("Mine", (family,), {"model": "mine", **more})
-    check_driver(mine)
-    node = DeviceNode(Path("/dev/x"), "1-2", "0699", "0349", "A1")
-    for find in ("find_usbtmc", "find_serial"):
-        monkeypatch.setattr(discovery, find, lambda *ids, **by: node)
-    unit = make(unit_config)
-    assert type(mine.open_transport(unit)) is transport
-    simulated = link_of(mine, unit, simulated=True).transport
-    assert simulated is (Pretend if says == "simulator" else transport)
