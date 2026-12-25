@@ -419,10 +419,14 @@ class Vxi11Transport(Transport):
         self._write(core, link, message, deadline)
 
     @property
+    def asks_behind(self) -> bool:
+        """Whether ``*IDN?`` goes past the adapter, to whatever has the link's address."""
+        return self._door != self.link and self._asked == self.link
+
+    @property
     def adapter_due(self) -> bool:
         """Whether the adapter has to be asked before the instrument on this connection."""
-        behind_one = self._door != self.link and self._asked == self.link
-        return behind_one and not self.adapter_proved
+        return self.asks_behind and not self.adapter_proved
 
     def ask_adapter(self, contract: ReplyContract, deadline: float) -> bytes:
         """The adapter's reply to ``*IDN?``, asked on its own link."""

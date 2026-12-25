@@ -335,11 +335,18 @@ def adapter_contact(
             transport.adapter_proved = True
             end = clock() + identify[1].deadline_s
             found.said = _ask(transport, identify, end, clock, record)
+            step = "Check the driver, and the GPIB address set on the instrument."
+            said = f"{link} answered *IDN? with {found.said.strip()[:SHOWN_REPLY]!r}."
             try:
-                found.identity = cls.found_identity(found.said)
-            except ToolError as error:
-                step = "Check the driver, and the GPIB address set on the instrument."
-                _refuse(found, f"{error.what.rstrip('.')}.", step)
+                identity = cls.found_identity(found.said)
+            except ToolError:
+                _refuse(
+                    found, f"{said} The {cls.family_label} driver can't use it.", step
+                )
+            # Whoever answers has chosen it, and Claude reads it.
+            if _shown_name(identity.firmware) != identity.firmware:
+                _refuse(found, f"{said} Beamfind can't show its firmware.", step)
+            found.identity = identity
             return
         try:
             heard = transport.listen(
