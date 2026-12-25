@@ -56,6 +56,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
+    FirstListen,
     Identity,
     ToolError,
     ToolInput,
@@ -170,6 +171,14 @@ OVERWRITTEN = (
 LOCKED = "Its panel is locked but for the LOCAL key."
 
 
+def _own_reading(reply: bytes) -> str | None:
+    """What ``reply`` says if it's one reading of a 3456A, to show a user in setup."""
+    if _OVERLOAD.fullmatch(reply):
+        return "an overload"
+    number = _NUMBER.fullmatch(reply)
+    return None if number is None else number[1].decode()
+
+
 class StatusResult(MeterResult):
     """What Beamfind knows without asking the meter anything."""
 
@@ -247,6 +256,14 @@ class HP3456A(MeterDriver):
         " connection again"
     )
     wiring_keys = frozenset({"input"})
+    first_listen = FirstListen(
+        FIRST_S,
+        _own_reading,
+        "Have the user check that the meter is on and its GPIB cable is in. They press"
+        " LOCAL if its REMOTE light is on, then RESET, which shows its GPIB address for a"
+        " second (p. 3-3) and makes it measure by itself, but puts all its settings back."
+        " If the address is right, call again.",
+    )
 
     # The connection on which a reply in the 3456A's own form came last.
     _known_on: int | None = None

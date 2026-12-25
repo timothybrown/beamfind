@@ -37,6 +37,7 @@ TIMELINE = re.compile(
 PLAN_1_MARKED = {
     "bench_arm",
     "bench_file_edit",
+    "bench_identify_network",
     "bench_identify_port",
     "bench_reclaim",
     "command_live",

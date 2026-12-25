@@ -64,8 +64,8 @@ from beamfind.catalog.model import PROFILE_NAME, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
     BAUD_RATES,
+    ENTRY_KINDS,
     IDN_FIELD,
-    NETWORK_FIELDS,
     OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
     SERIAL_FIELDS,
@@ -417,6 +417,18 @@ class IdentitySequence:
 class ErrorsRemain(Exception):
     """An error list couldn't be read to its end, though every question was answered.
     Its text says why."""
+
+
+@dataclass(frozen=True)
+class FirstListen:
+    """How setup learns that an instrument behind a network adapter is the one its driver
+    is for, with no message to it: Beamfind listens once, for up to ``wait_s``, and
+    ``knows`` gives what came as text to show the user, or None if it isn't in that
+    instrument's own form. ``if_silent`` says what the user can do if nothing came."""
+
+    wait_s: float
+    knows: Callable[[bytes], str | None]
+    if_silent: str
 
 
 def declared_sequence(cls: type[Driver]) -> IdentitySequence | None:
@@ -803,6 +815,8 @@ class Driver:
       (``IdentitySequence``). Setup identifies only through a driver that declares its
       own: a subclass doesn't take part with the one it inherits. None, the default,
       asks ``*IDN?`` once on each connection, and setup sends nothing.
+    - ``first_listen``: the same for one behind a network adapter (``FirstListen``), which
+      must declare it, and no other may.
     - ``no_class_requests``: a sentence saying that a USBTMC instrument gets no clear or
       status-byte read, and why. Every transport to it, setup's too, is then barred from
       them before it opens, and must be a plain ``UsbtmcTransport``. None, the default,
@@ -867,6 +881,7 @@ class Driver:
     menu_speeds: ClassVar[Mapping[str, tuple[int, ...]]] = {}
     wiring_keys: ClassVar[frozenset[str] | None] = None
     identity_sequence: ClassVar[IdentitySequence | None] = None
+    first_listen: ClassVar[FirstListen | None] = None
     no_class_requests: ClassVar[str | None] = None
     unlisted_ids: ClassVar[str | None] = None
     simulator: ClassVar[
@@ -1853,7 +1868,14 @@ def _check_transport(cls: type[Driver], name: str) -> None:
                 f"{name} is behind a network adapter, so it must have one model,"
                 f" StbMode.NONE and None for {', '.join(unset)}"
             )
+        if not isinstance(vars(cls).get("first_listen"), FirstListen):
+            raise TypeError(
+                f"{name} is behind a network adapter, so it must declare first_listen: it"
+                " can't say who it is, and setup needs a reply in its own form"
+            )
         return
+    if cls.first_listen is not None:
+        raise TypeError(f"{name}.first_listen is for one behind a network adapter")
     if cls.transport_kind == "usbtmc":
         if cls.allow_usb_port:
             raise TypeError(f"{name}.allow_usb_port requires a serial driver")
@@ -2015,6 +2037,7 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
         )
     elif "usb_serial" not in unit.model_fields_set:
         raise ConfigError(f"units.{unit.name}.usb_serial: Field required")
+    kind = ENTRY_KINDS[cls.transport_kind]
     given = [name for name in OPTIONAL_FIELDS if getattr(unit, name) is not None]
     if cls.transport_kind == "serial":
         missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
@@ -2031,10 +2054,10 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
             )
         if problem := flow_problem(cls, unit.flow_control):
             raise ConfigError(f"{where}: {problem}")
-        if extra := [name for name in NETWORK_FIELDS if name in given]:
+        if extra := kind.not_its(given):
             raise ConfigError(
-                f"{where}: the {cls.model} driver reaches its instrument through a"
-                f" USB-serial cable, so the bench file can't give {', '.join(extra)}"
+                f"{where}: the {cls.model} driver reaches its instrument {kind.how}, so"
+                f" the bench file can't give {', '.join(extra)}"
             )
     elif cls.transport_kind == "usbtmc" and (
         given := [
@@ -2065,14 +2088,14 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
 
 
 def _check_network_unit(cls: type[Driver], unit: UnitConfig, where: str) -> None:
-    how = f"{where}: the {cls.model} driver reaches its instrument through a network adapter"
-    if missing := [name for name in NETWORK_FIELDS if getattr(unit, name) is None]:
+    kind = ENTRY_KINDS["vxi11"]
+    how = f"{where}: the {cls.model} driver reaches its instrument {kind.how}"
+    if missing := [name for name in kind.needs if getattr(unit, name) is None]:
         raise ConfigError(
             f"{how}, so the bench file must give address, link and gateway_serial; it"
             f" leaves out {', '.join(missing)}"
         )
-    others = {"usb_serial", "instrument_serial", *OPTIONAL_FIELDS} - {*NETWORK_FIELDS}
-    if given := sorted(unit.model_fields_set & others):
+    if given := sorted(kind.not_its(unit.model_fields_set)):
         raise ConfigError(f"{how}, so the bench file can't give {', '.join(given)}")
 
 
