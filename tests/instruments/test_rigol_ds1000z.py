@@ -274,6 +274,8 @@ async def test_a_set_that_the_scope_didnt_take_is_an_error_with_both_values(benc
         both = {"timebase": {"seconds_per_div": 1e-3, "offset_s": 1.5}}
         said = await call("scope_configure", fails=True, **both)
         assert "changed timebase seconds_per_div from 1e-06 to 0.001" in said
+        twice = {"record": "on_screen", "channels": ["CH1", "CH1"]}
+        assert "name each channel once" in await call("scope_capture", True, **twice)
         # A level only goes with a channel, and may get no answer without one.
         await call("scope_configure", trigger={"source": "line"})
         mark = len(tap.received)
@@ -332,8 +334,8 @@ def start(sim):
             {"missing_channel": "empty"},
             False,
             {0: lambda sim: sim.panel_set("CHAN3", on=True)},
-            "CH3's points came as 0 bytes",
-            None,
+            "CH3 is left out: it came as 0 points, not 1200",
+            "CH1 CH2",
         ),
     ],
 )
@@ -414,10 +416,11 @@ async def test_a_picture_that_is_cut_off_or_spoiled_is_an_error(bench):
         out = await call("scope_screenshot")
         assert (out["running"], out["trigger_state"]) == (True, "unknown")
         size = out["bytes"]
-        for spoil in (
-            lambda png: png[:-12],  # its last part
-            lambda png: png[: size // 2],
-            lambda png: png[:60] + bytes([png[60] ^ 1]) + png[61:],
+        for spoil, whole in (
+            (lambda png: png[:-12], False),  # its last part
+            (lambda png: png[: size // 2], False),
+            (lambda png: png[:60] + bytes([png[60] ^ 1]) + png[61:], False),
+            (lambda png: png + b"\r\n", True),  # which harms nothing
         ):
 
             def rewrite(message, spoil=spoil):
@@ -429,8 +432,8 @@ async def test_a_picture_that_is_cut_off_or_spoiled_is_an_error(bench):
                 return spoiled if message.startswith(":DISPlay:DATA?") else None
 
             tap.rewrite = rewrite
-            said = await call("scope_screenshot", fails=True)
-            assert "broken or cut off" in said
+            said = await call("scope_screenshot", fails=not whole)
+            assert whole or "broken or cut off" in said
 
 
 async def test_a_lost_reply_at_any_step_keeps_nothing_and_the_next_call_works(bench):
@@ -451,6 +454,7 @@ async def test_a_lost_reply_at_any_step_keeps_nothing_and_the_next_call_works(be
                 said = await call(tool, fails=lost != ":SYSTem:ERRor?", **args)
                 if lost != ":SYSTem:ERRor?":
                     assert tap.received[-1] == lost and "switch it off and on" in said
+                    assert "next step: If it waits for a trigger" in said
                     assert len(app.capture_store.list()) == kept
                 assert state.health == "absent"
                 tap.drop, mark = None, len(tap.received)

@@ -36,6 +36,7 @@ from beamfind.scope.types import (
     TriggerSettings,
 )
 from beamfind.scope.uncounted import (
+    NOTHING_TO_SEND,
     ChannelDetails,
     ScopeDetails,
     Turned,
@@ -86,8 +87,8 @@ PROBES = tuple(float(f"{s}e{p}") for p in range(-2, 3) for s in (1, 2, 5)) + (10
 SCREEN_POINTS = 1200
 
 ABSENT_NEXT_STEP = (
-    "check that the scope is on and connected, then call again: that opens a new"
-    " connection. If it still doesn't answer, unplug its USB cable and plug it in again,"
+    f"{NOTHING_TO_SEND} Otherwise check that the scope is on and connected, then call"
+    " again: that opens a new connection. If it still doesn't answer, unplug its USB cable and plug it in again,"
     " and if that doesn't help, switch it off and on"
 )
 TRIGGER_OUT = (
@@ -146,17 +147,20 @@ def _plain(model: str) -> str:
 
 
 def _whole_png(data: bytes) -> bool:
-    """Every part there, unspoiled, from the first to the last, and nothing behind it."""
+    """Every part there, unspoiled, from the first to the last."""
     at, kinds = len(PNG_SIGNATURE), []
-    while data.startswith(PNG_SIGNATURE) and at + 12 <= len(data):
+    while (
+        kinds[-1:] != [b"IEND"]
+        and data.startswith(PNG_SIGNATURE)
+        and at + 12 <= len(data)
+    ):
         size = int.from_bytes(data[at : at + 4])
         body, end = data[at + 4 : at + 8 + size], at + 12 + size
         if data[end - 4 : end] != zlib.crc32(body).to_bytes(4):
             return False
         kinds.append(body[:4])
         at = end
-    ends = at == len(data) and kinds[:1] == [b"IHDR"] and kinds[-1:] == [b"IEND"]
-    return ends and b"IDAT" in kinds
+    return kinds[:1] == [b"IHDR"] and b"IDAT" in kinds and kinds[-1] == b"IEND"
 
 
 class RigolDS1000Z(UncountedScope):
@@ -519,20 +523,16 @@ class RigolDS1000Z(UncountedScope):
             self._check_on(ctx, ch)
             codes = ctx.query_bytes("waveform.data")
         if len(codes) != SCREEN_POINTS:
-            raise ToolError(
-                f"{ch}'s points came as {len(codes)} bytes, not {SCREEN_POINTS}",
-                unit=self.unit.name,
-            )
+            raise Turned(f"it came as {len(codes)} points, not {SCREEN_POINTS}")
         after = self._reply(ctx, "waveform.preamble")
         scale = self._above_0(ctx, "channel.scale", n)
         details = self.channel_details(ctx, ch)
         fields = preamble.split(",")
         numbers = [float(f) if _NUMBER.fullmatch(f) else math.nan for f in fields]
         if len(fields) != 10 or numbers[:3] != [0, 0, SCREEN_POINTS] or numbers[6] != 0:
-            raise ToolError(
-                f"{ch}'s preamble isn't that of the screen's {SCREEN_POINTS} points:"
-                f" {preamble!r}",
-                unit=self.unit.name,
+            raise Turned(
+                f"its preamble isn't that of the screen's {SCREEN_POINTS} points:"
+                f" {preamble!r}"
             )
         if after != preamble:
             raise Turned("somebody was changing it while it was read")

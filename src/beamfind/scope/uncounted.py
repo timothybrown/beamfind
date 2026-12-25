@@ -22,7 +22,14 @@ from abc import ABCMeta, abstractmethod
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, StrictBool, StrictInt
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    StrictInt,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from beamfind.config import ConfigError, UnitConfig
@@ -75,6 +82,10 @@ triggered it, isn't known.
 # its old state for 1.4 s.
 FOLLOWS_S = 2.0
 SCREEN_S = 60.0
+NOTHING_TO_SEND = (
+    "If it waits for a trigger or its screen was cleared, it may have nothing to send:"
+    " let it trigger first."
+)
 AGE = (
     "This was read from the screen. Its age and its trigger aren't known. A scope stopped"
     " while it was recording can show an older recording behind the new points. A signal"
@@ -86,7 +97,8 @@ type Value = bool | int | float | str
 
 
 class Turned(ToolError):
-    """The numbers that go with a channel's points changed, or don't fit its settings."""
+    """A channel's points didn't come whole, or the numbers that go with them changed or
+    don't fit its settings. It's read once more, and then left out."""
 
 
 @dataclass(frozen=True)
@@ -157,7 +169,9 @@ class SettingsIn(ToolInput):
 
 class ScreenIn(ToolInput):
     record: Literal["on_screen"]
-    channels: Annotated[list[Channel], Field(min_length=1)] | None = None
+    channels: (
+        Annotated[list[Channel], Field(min_length=1), AfterValidator(_distinct)] | None
+    ) = None
 
 
 # What a result says
@@ -639,7 +653,7 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         ]
         if after.running is False:
             result.notes += [
-                f"The scope is stopped, so {name.split()[0]} isn't in the recording that"
+                f"The scope is stopped, so {name.split()[0]} may not be in the recording that"
                 " it holds. Reading it from the screen may get no answer: let the scope"
                 " run first."
                 for name in now
@@ -674,8 +688,6 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         Each channel's numbers are in the unit named beside them. For the shape of the
         signal, use capture_window, or capture_info with preview=true."""
         unit = self.unit.name
-        if args.channels is not None:
-            _distinct(args.channels)
         store = call.app.capture_store
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
@@ -751,6 +763,7 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                 raise ToolError(
                     f"nothing on the screen could be read. {' '.join(left_out)}",
                     unit=self.unit.name,
+                    next_step=NOTHING_TO_SEND,
                 )
             notes = [AGE, *left_out, *self._moments(before, after, len(wanted))]
             notes += in_words({ch: before.channels[ch] for ch in waves})
