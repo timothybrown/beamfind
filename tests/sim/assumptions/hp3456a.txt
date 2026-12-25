@@ -54,5 +54,8 @@ readings for each trigger, and the delay, where a negative number means the mete
 SW1 is answered with 1 or 0, CR and LF, also in Hold (p. 3-27). Guess: a finished reading
 goes out before it. Not yet settled on the bench.
 
+The analog filter changes neither the reading nor its time here. On a real one it adds 0.8 s
+in AC (p. 3-11). Not yet settled on the bench.
+
 With math or a shifted function on, a reading isn't the plain value of the input (pp. 3-6 and
 3-14). Not yet settled on the bench.

@@ -1,6 +1,7 @@
 """HP's 3456A behind a network adapter, through the real service, the real VXI-11
 transport and a pretend adapter in memory."""
 
+import re
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -181,6 +182,10 @@ async def test_the_meters_link_waits_for_the_adapters_serial(
         (b"+1234567.E+2", 123456700.0),  # the point can come last (p. 3-25)
         (b"+1999999.E9", None),
         (b"-1999999.E9", None),
+        (
+            b"+1999999.E+9",
+            None,
+        ),  # as a number is spelled, but it's far more likely this
         (b"+1.234567E+0,+1.234567E+0", "several readings for one trigger"),
         (b"1", "Something else may be at that address"),  # the terminals' switch
         (b"+1.23456E+0", "Something else"),
@@ -268,6 +273,11 @@ def message(settings, trigger="") -> bytes:
     return f"{fixed}{settings}{trigger}\n".encode()
 
 
+def quick(settings) -> bytes:
+    """The quick measurement that a call begins with, in the same function and range."""
+    return message(re.sub(r"(FL1)?(R\d).*", r"\2W0.01STIW4STG", settings), "T3")
+
+
 VOLTS = "F1R1W10STIW6STG"
 
 
@@ -280,8 +290,8 @@ VOLTS = "F1R1W10STIW6STG"
             "F1R2W0.01STIW4STG",
             "V",
         ),
-        ({"function": "VAC", "range": "1V", "speed": 0.1}, "F2R3W0.1STIW5STG", "V"),
-        ({"function": "VACDC", "range": "1000V", "speed": 1}, "F3R6W1STIW6STG", "V"),
+        ({"function": "VAC", "range": "1V", "speed": 0.1}, "F2FL1R3W0.1STIW5STG", "V"),
+        ({"function": "VACDC", "range": "1000V", "speed": 1}, "F3FL1R6W1STIW6STG", "V"),
         ({"function": "OHMS_2WIRE", "range": "100ohm"}, "F4R2W10STIW6STG", "ohm"),
         (
             {"function": "OHMS_4WIRE", "range": "1Gohm", "speed": 100},
@@ -305,17 +315,19 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
             assert len(b.server.calls) == calls and b.meter.written == []
             return
         assert value(result) == 1.234567
-        assert b.meter.written == [message(settings), message(settings, "T3"), b"T1\n"]
+        ordered = [quick(settings), message(settings), message(settings, "T3")]
+        assert b.meter.written == [*ordered, b"T1\n"]
         said = result.structured_content
         assert said["readings"][0]["unit"] == said["unit"] == unit
         assert {k: said[k] for k in asked} == asked
         assert "is overwritten" in text(result) and "but for the LOCAL" in text(result)
+        assert "confirms no setting" in text(result)
         # It measures by itself again, and a plain reading still has no unit.
         status = text(await b.call("dvm_status"))
         assert f"1.234567 {unit}" in status and NO_UNIT not in status
         plain = await b.read()
         assert value(plain) == 1.234567 and NO_UNIT in text(plain)
-        assert len(b.meter.written) == 3
+        assert len(b.meter.written) == 4
 
 
 @pytest.mark.parametrize(
@@ -349,8 +361,16 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
                 at_the_panel()
             return said
 
+        hear, late = b.meter.hear, []
+
+        def finishes_as_the_trigger_comes(data, end):
+            if data.endswith(b"T3\n") and not late:
+                late.append(ends := b.meter._ends)
+                b.clock.sleep(max(0, (ends or 0) - b.clock.monotonic()))
+            return hear(data, end)
+
         at_the_panel()
-        b.meter.say = after_the_first
+        b.meter.hear, b.meter.say = finishes_as_the_trigger_comes, after_the_first
         result = await b.call("dvm_measure", function="VDC", count=2)
         assert not result.is_error and orders, text(result)
         readings = result.structured_content["readings"]
@@ -366,11 +386,11 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
 @pytest.mark.parametrize(
     ("first", "answer", "sent"),
     [
-        (b"+1.234567E+0", None, 3),
-        (b"+1999999.E9", None, 3),
+        (b"+1.234567E+0", None, 4),
+        (b"+1999999.E9", None, 4),
         (b"ACME", None, 0),
-        (None, b"1", 4),
-        (None, b"0", 4),
+        (None, b"1", 5),
+        (None, b"0", 5),
         (None, b"ACME", 1),
         (None, None, 1),
     ],
@@ -387,15 +407,16 @@ async def test_no_setting_goes_out_before_a_reply_in_the_meters_own_form(
         say = b.meter.say
 
         def speak(size, wait_s):
-            if len(b.meter.written) > 1:  # it was taken for a 3456A
+            if len(b.meter.written) > (first is None):  # it was taken for a 3456A
                 return say(size, wait_s)
             said = answer if b.meter.written else first
             return None if said is None else (0.0, said + b"\r\n", True)
 
         b.meter.say = speak
         result = await b.call("dvm_measure", function="VDC")
-        assert result.is_error is (sent < 3)
-        whole = [b"SW1\n", message(VOLTS), message(VOLTS, "T3"), b"T1\n"]
+        assert result.is_error is (sent < 4)
+        ordered = [quick(VOLTS), message(VOLTS), message(VOLTS, "T3"), b"T1\n"]
+        whole = [b"SW1\n", *ordered]
         assert b.meter.written == (whole[-sent:] if sent > 1 else whole[:sent])
         if result.is_error:
             assert "ACME" not in text(result) and "check" in text(result)

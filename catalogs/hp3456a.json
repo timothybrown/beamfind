@@ -404,6 +404,24 @@
       }
     },
     {
+      "id": "code.fl1",
+      "header": "FL1",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Analog filter on, for AC below 400 Hz (p. 3-9).",
+      "pattern": "FL1",
+      "set": {
+        "wire": "FL1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "FL1": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
       "id": "code.m0",
       "header": "M0",
       "page": "3-24",

@@ -36,15 +36,14 @@ Ask the person to check that no other program is using the adapter, and to press
 
 **This overwrites what's set at the panel.** The meter then stays in the function, range and speed of the last call. After each step, ask: "Does the display show an E and a number?" That's an error (p. 3-4), and Beamfind can't see it.
 
-10. Leads on the battery. `dvm_measure(function="VDC", range="10V")`. **Expect:** the number on the display, in V. **Ask:** "Is the REMOTE light on now? Do the function, range and trigger lights show DC volts, not autorange, and INT?"
+10. **Leads off everything, and touching each other:** the meter is still in ohms from step 9. `dvm_measure(function="VDC", range="10V")`. **Expect:** about 0 V. **Ask:** "Is the REMOTE light on now? Do the function, range and trigger lights show DC volts, not autorange, and INT?" Go on only if it shows DC volts. Then leads on the battery, and the same call again. **Expect:** the number on the display, in V. Then `bench_log(limit=50)`, and **copy** the lines that begin with `T4` and `T1` into the result: the report itself can't show them.
 11. Have the person press **LOCAL**. **Ask:** "Is the REMOTE light off, and do the keys work again?"
-12. With the leads still on the battery, have them choose 2-wire ohms at the panel. A few volts do that input no harm (p. 1-4). Wait a minute, then `dvm_measure(function="VDC")`. **Expect:** the battery's voltage, in V.
-13. Change to the other voltage and at once `dvm_measure(function="VDC")`. **Expect:** the new value. Do this three times, once with `speed=100`.
-14. Leads off the battery, and on the resistor, connected to nothing else. `dvm_measure(function="OHMS_2WIRE")`. **Write down** the value. **Is it about 1000, or about 1?** Beamfind says ohms.
+12. Change to the other voltage and at once `dvm_measure(function="VDC")`. **Expect:** the new value. Do this three times, once with `speed=100`.
+13. Leads off the battery, and on the resistor, connected to nothing else. Have the person press **LOCAL** and choose 2-wire ohms. Wait a minute, then `dvm_measure(function="VDC")`. **Expect:** about 0 V, and not the resistor's value.
+14. `dvm_measure(function="OHMS_2WIRE")`. **Write down** the value. **Is it the resistor's in ohms, or in kilohms?** Beamfind says ohms.
 15. `dvm_measure(function="OHMS_2WIRE", range="1kohm", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s`. It should be about 12 s.
-16. Have the person press **LOCAL**, then **HOLD**. Restart Beamfind if they agree, with `bench_restart()`, and `dvm_measure(function="VDC")` with the leads touching each other. **Expect:** about 0 V, after some 7 s. That tries the question for a meter in Hold.
+16. Leads off, and touching each other. If a supply is in use, turn its output off. Have the person press **LOCAL**, then **HOLD**. `bench_release(instruments=["dvm"])`, then `bench_restart()` if they agree. `dvm_read(mode="latest")` until it says that no reading comes, then `dvm_measure(function="VDC")`. **Expect:** about 0 V, after some 7 s, and `SW1` in `bench_log(limit=50)`. That tries the question for a meter in Hold.
 17. `dvm_read()`. **Expect:** a reading with "No unit": the meter measures by itself again.
-18. `bench_log(limit=50)`. **Copy** the lines that begin with `T4`, `T1` and `SW1` into the result: the report itself can't show them.
 
 ## Put it back
 
