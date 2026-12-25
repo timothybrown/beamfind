@@ -16,7 +16,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope.configure import ConfigureOut, _setting
-from beamfind.scope.driver import ScopeDriver
+from beamfind.scope.driver import DigitalScope
 from beamfind.scope.types import ChannelChange, SampleMeaning
 
 # What a family of the base alone doesn't write, the counter first, and two hooks that
@@ -69,7 +69,7 @@ async def configure(self, call: CallContext, args: Switches) -> ConfigureOut:
 
 Plain = type(
     "Plain",
-    (ScopeDriver,),
+    (DigitalScope,),
     {
         name: value
         for name, value in vars(TekMSO2000Family).items()

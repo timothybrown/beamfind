@@ -226,7 +226,7 @@ loaded driver, private ones too.
 
 ### Scope families
 
-Every scope is a `ScopeDriver` (`src/beamfind/scope/driver.py`): the status and screenshot tools, the frame of a
+Every scope is a `DigitalScope` (`src/beamfind/scope/driver.py`): the status and screenshot tools, the frame of a
 change of settings, the lease's rules, and how a recording's channels are kept. Pick what to subclass:
 
 - **`CountingScope`** (`src/beamfind/scope/counting.py`) if the scope has an acquisition counter that a new
@@ -240,7 +240,7 @@ change of settings, the lease's rules, and how a recording's channels are kept. 
   a probe can have. `waveform_read` raises `Turned` if the numbers that scale the points changed while they
   were read. **Never make up a count:** one that isn't the
   scope's own satisfies every check, and an old recording passes as a new one.
-- **`ScopeDriver`** itself if neither fits. The family then has no capture, and declares a configure tool with
+- **`DigitalScope`** itself if neither fits. The family then has no capture, and declares a configure tool with
   arguments of its own, which runs through `_configure`.
 
 **A type with recordings needs `sample_meaning`:** the codes at which a sample is clipped, the values' unit,
@@ -828,12 +828,12 @@ default deadline, and that the first speed, at 8N1, is the factory setting.
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
 `check_class` refuses an override. It can't refuse one in a private class marked `@equipment_class`, so
-such a class has to call the inherited method: without `ScopeDriver.begin_write` and `before_write`, a
+such a class has to call the inherited method: without `DigitalScope.begin_write` and `before_write`, a
 scope that the user took back would still be written to. A load family likewise inherits every connection, write,
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
-waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`. Make a tool that needs approval
+waits. Follow `Keithley2230._submit` or `DigitalScope.sequence_call`. Make a tool that needs approval
 one sequence: the worker refuses one that hasn't begun 15 seconds after the call arrived, and a second
 sequence would be refused too, with the first already done.
 

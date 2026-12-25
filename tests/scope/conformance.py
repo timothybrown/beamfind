@@ -219,7 +219,7 @@ from beamfind.journal import Journal
 from beamfind.scope.capture import CaptureIn, CaptureOut, capture_new
 from beamfind.scope.captures import CaptureStore
 from beamfind.scope.counting import SetupRestoreArgs
-from beamfind.scope.driver import ScopeDriver, ScopeModelRow
+from beamfind.scope.driver import DigitalScope, ScopeModelRow
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -401,7 +401,7 @@ class ScopeRig:
 
     def __init__(
         self,
-        family: type[ScopeDriver],
+        family: type[DigitalScope],
         make_sim: MakeSim,
         journal_dir: Path,
         *,
@@ -533,7 +533,7 @@ class ScopeRig:
         self, fn: Callable[[Any], T], *, writes: bool = True, **options: Any
     ) -> T:
         """``fn`` in a sequence of its own, inside the class's sequence wrapper
-        (``ScopeDriver.in_sequence``), as every scope tool runs: HEADer OFF first
+        (``DigitalScope.in_sequence``), as every scope tool runs: HEADer OFF first
         (``sequence_start``), the body framed as a write sequence when
         ``writes``. ``options`` go to ``run``."""
         return await self.run(
@@ -595,7 +595,7 @@ class ScopeRig:
             assert not thread.is_alive()
 
 
-def scope_unit(family: type[ScopeDriver], **overrides: Any) -> UnitConfig:
+def scope_unit(family: type[DigitalScope], **overrides: Any) -> UnitConfig:
     """A scope unit on ``family``: no limits or wiring (a scope has no outputs). The
     user has accepted a model from its manual."""
     fields = {
@@ -615,7 +615,7 @@ _rigs = itertools.count()
 
 @asynccontextmanager
 async def scope_rig(
-    family: type[ScopeDriver],
+    family: type[DigitalScope],
     make_sim: MakeSim,
     tmp_path: Path,
     *,
@@ -662,16 +662,16 @@ def channels(rig: ScopeRig) -> list[str]:
     return [f"CH{n}" for n in range(1, rig.row.analog_channels + 1)]
 
 
-def _uncounted(family: type[ScopeDriver]) -> bool:
+def _uncounted(family: type[DigitalScope]) -> bool:
     return issubclass(family, UncountedScope)
 
 
-def _needs_a_counter(family: type[ScopeDriver], what: str) -> None:
+def _needs_a_counter(family: type[DigitalScope], what: str) -> None:
     if _uncounted(family):
         pytest.skip(f"{family.family_label} is an UncountedScope, with no {what}")
 
 
-def _widths(family: type[ScopeDriver]) -> tuple[int, ...]:
+def _widths(family: type[DigitalScope]) -> tuple[int, ...]:
     return (1,) if _uncounted(family) else (1, 2)
 
 
@@ -1636,7 +1636,7 @@ def _format(raw: RawWaveform, wf: Waveform) -> _Format:
     return _Format(width, "little" if order == "LSB" else "big", bits)
 
 
-def _with_codes(driver: ScopeDriver, raw: RawWaveform, codes: list[int]) -> Waveform:
+def _with_codes(driver: DigitalScope, raw: RawWaveform, codes: list[int]) -> Waveform:
     """``raw`` with its first codes replaced by ``codes``, written in the transfer's
     own format, decoded by the family; each decoded code is checked against the
     one written."""
@@ -1653,7 +1653,7 @@ def _with_codes(driver: ScopeDriver, raw: RawWaveform, codes: list[int]) -> Wave
     return wf
 
 
-def _check_byte_order(driver: ScopeDriver, raw: RawWaveform) -> None:
+def _check_byte_order(driver: DigitalScope, raw: RawWaveform) -> None:
     """``to_waveform`` decodes a known block exactly, whatever the record held. The
     block is in the transfer's own format, so a code with fewer bits than its
     width keeps its low bits zero."""
@@ -1665,7 +1665,7 @@ def _check_byte_order(driver: ScopeDriver, raw: RawWaveform) -> None:
     )
 
 
-def _check_rails(driver: ScopeDriver, raw: RawWaveform, mode: str) -> None:
+def _check_rails(driver: DigitalScope, raw: RawWaveform, mode: str) -> None:
     """The family applies the rails and sentinel codes it states: a code at either
     rail (``sample_meaning``'s ``clipped``, which a recording keeps and its readers go
     by) or at a sentinel code (``sentinel_codes``, in the
@@ -1709,7 +1709,7 @@ def _encode(codes: list[int], fmt: _Format) -> bytes:
     return b"".join(code.to_bytes(fmt.width, fmt.order, signed=True) for code in codes)
 
 
-def _check_sentinels(family, driver: ScopeDriver, raw: RawWaveform) -> None:
+def _check_sentinels(family, driver: DigitalScope, raw: RawWaveform) -> None:
     """A sentinel in any numeric preamble field never decodes as a plain number."""
     for name, text in raw.preamble.items():
         if not _is_number(text):
@@ -1940,7 +1940,7 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
 
 
 async def run_conformance(
-    family: type[ScopeDriver],
+    family: type[DigitalScope],
     make_sim: MakeSim,
     *,
     tmp_path: Path,

@@ -50,7 +50,7 @@ from beamfind.scope.capture import _distinct
 from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import ConfigureOut, Number, Setting
 from beamfind.scope.driver import (
-    ScopeDriver,
+    DigitalScope,
     ScopeModelRow,
     ScreenshotArgs,
     ScreenshotOut,
@@ -380,7 +380,7 @@ def _took(name: str, asked: Value, now: ScreenStatus, codes_per_div: int) -> boo
 
 
 @equipment_class
-class UncountedScope(ScopeDriver, metaclass=ABCMeta):
+class UncountedScope(DigitalScope, metaclass=ABCMeta):
     """The scopes that have no count of their records. See the module docstring."""
 
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
@@ -400,7 +400,7 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         check_record_hooks(cls)
         check_hooks(cls, UncountedScope, UncountedScope.__abstractmethods__)
 
-    # Hooks, beside those of ScopeDriver. A channel's volts there are its own unit here.
+    # Hooks, beside those of DigitalScope. A channel's volts there are its own unit here.
 
     @abstractmethod
     def status_word(self, ctx: SequenceContext) -> str | None:
