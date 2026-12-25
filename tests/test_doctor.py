@@ -180,6 +180,7 @@ def app(tmp_path, machine):
     """The tests' bench, a supply and two meters on cables, with this machine's sysfs."""
     supply, meter = ((FIXTURES / f"{x}.toml").read_text() for x in ("bench", "meter"))
     second = meter.replace("units.meter", "units.second").replace("A1B2C3D4", "SECOND")
+    second = second.replace("1234567", "7654321")
     bench = f"{supply}{meter}\n{second}"
     app = from_file(write_bench(tmp_path, bench))
     app.scan_root = machine.root

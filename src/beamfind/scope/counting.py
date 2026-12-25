@@ -3,7 +3,7 @@
 Its acquisition counter shows that a record is new. The capture, the arm and the fetch
 (``capture``) read it on every poll. The type also has saved setups, one of them kept
 before the first change of each lease. A family implements the hooks here and those of
-``ScopeDriver``.
+``DigitalScope``.
 
 - **The save before the first change** (Design 8). The one rule: the setup is
   kept once a lease, immediately before the first write actually sent. The
@@ -86,7 +86,7 @@ from beamfind.scope.configure import (
 from beamfind.scope.driver import (
     SETUP_SEQUENCE_S,
     STATUS_SEQUENCE_S,
-    ScopeDriver,
+    DigitalScope,
     ScopeStatus,
     StatusArgs,
     StopAfter,
@@ -167,7 +167,7 @@ class _StopObservation:
 
 
 @equipment_class
-class CountingScope(ScopeDriver, metaclass=ABCMeta):
+class CountingScope(DigitalScope, metaclass=ABCMeta):
     """The scopes whose acquisition counter tells a new record from an old one. See the
     module docstring."""
 
@@ -195,7 +195,7 @@ class CountingScope(ScopeDriver, metaclass=ABCMeta):
 
     @classmethod
     def check_class(cls) -> None:
-        """The type's own rules, beside ``ScopeDriver``'s: its hooks as it declares them,
+        """The type's own rules, beside ``DigitalScope``'s: its hooks as it declares them,
         and its own methods left alone."""
         check_kept(
             cls,
@@ -1412,7 +1412,7 @@ _COUNTING_LAYER = (
 # The hooks a family gives or may override, each declared in the type.
 _COUNTING_HOOKS = frozenset(
     {
-        *(CountingScope.__abstractmethods__ - ScopeDriver.__abstractmethods__),
+        *(CountingScope.__abstractmethods__ - DigitalScope.__abstractmethods__),
         "may_be_placeholder",
     }
 )

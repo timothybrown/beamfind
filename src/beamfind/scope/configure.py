@@ -2,7 +2,7 @@
 
 The arguments have what the Tektronix takes built in, such as its record lengths. Another
 type has a configure tool with arguments of its own, in the same frame
-(``ScopeDriver._configure``) and with the same result, ``ConfigureOut``."""
+(``DigitalScope._configure``) and with the same result, ``ConfigureOut``."""
 
 import dataclasses
 import math
@@ -35,7 +35,7 @@ from beamfind.scope.types import (
 
 if TYPE_CHECKING:
     from beamfind.scope.counting import CountingScope
-    from beamfind.scope.driver import ScopeDriver, ScopeModelRow
+    from beamfind.scope.driver import DigitalScope, ScopeModelRow
     from beamfind.workers import SequenceContext
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -228,7 +228,7 @@ def _channel_settings(asked: dict, read: ChannelSettings) -> dict[str, Setting]:
 
 
 def _check_offset_limit(
-    driver: ScopeDriver,
+    driver: DigitalScope,
     ch: str,
     volts: Fraction,
     input_scale: Fraction | None,
@@ -257,7 +257,7 @@ def _check_offset_limit(
 
 
 def check_offset(
-    driver: ScopeDriver,
+    driver: DigitalScope,
     ch: str,
     change: ChannelIn | ChannelChange,
     current: ChannelSettings | None = None,
@@ -352,7 +352,7 @@ def check_offset(
 
 
 def check_models(
-    driver: ScopeDriver,
+    driver: DigitalScope,
     row: ScopeModelRow | None,
     *,
     channels: tuple[str, ...] = (),
@@ -406,7 +406,7 @@ def check_models(
         )
 
 
-def check_averages(driver: ScopeDriver, count: int | None) -> None:
+def check_averages(driver: DigitalScope, count: int | None) -> None:
     counts = driver.capabilities.average_counts
     if count is not None and count not in counts:
         choices = ", ".join(map(str, counts))

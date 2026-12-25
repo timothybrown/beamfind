@@ -16,7 +16,7 @@ from beamfind.instruments.base import Driver
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.loader import load_drivers
 from beamfind.meter.driver import MeterDriver
-from beamfind.scope.driver import ScopeDriver
+from beamfind.scope.driver import DigitalScope
 from beamfind.service_timer import TimerHooks
 from tests.generator.test_timer import SERIAL, clock_text, make_book, turn_on
 from tests.test_generator_grants import SleepingClock
@@ -200,7 +200,7 @@ async def test_the_app_finds_a_timed_driver_by_its_hook(
 async def test_a_driver_without_the_hook_gets_no_timer(tmp_path, unit_config):
     # The generators declare the hook; the supply, scope and meter drivers keep
     # the base's.
-    kinds = (GeneratorDriver, Keithley2230, ScopeDriver, MeterDriver)
+    kinds = (GeneratorDriver, Keithley2230, DigitalScope, MeterDriver)
     seen = set()
     for cls in load_drivers(None).values():
         declared = inspect.getattr_static(cls, "service_timer")

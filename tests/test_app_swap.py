@@ -143,7 +143,10 @@ async def test_swap_reaches_every_holder(tmp_path, session):
 
 async def test_two_units_swaps_dont_undo_each_other(tmp_path, unit_config):
     config = BenchConfig(
-        units={"supply": unit_config(), "second": unit_config(name="second")},
+        units={
+            "supply": unit_config(),
+            "second": unit_config(name="second", instrument_serial="7654321"),
+        },
         state_dir=tmp_path / "state",
     )
     app = App(config, simulate=True, boot=time.monotonic)
@@ -151,7 +154,7 @@ async def test_two_units_swaps_dont_undo_each_other(tmp_path, unit_config):
     for name in config.units:
         old = config.units[name]
         limits = {**old.limits, "CH1": policy(5.0)}
-        units = {**config.units, name: unit_config(name=name, limits=limits)}
+        units = {**config.units, name: old.model_copy(update={"limits": limits})}
         updates[name] = config.model_copy(update={"units": units})
     async with running(app):
         await settle(app)

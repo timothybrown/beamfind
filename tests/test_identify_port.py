@@ -261,6 +261,7 @@ REFUSED = {
 
 async def test_a_port_that_isnt_as_approved_is_never_opened(tmp_path, cables):
     spare = LOAD_TABLE.replace("units.load", "units.spare").replace("1-2", "1-5")
+    spare = spare.replace("1234567", "7654321")
     path = bench(tmp_path, LOAD_TABLE, spare)
     drop_in_meter(path)
     for minor, port in enumerate(("1-2", "1-4", "1-5")):

@@ -24,7 +24,7 @@ CLASSES = {
     "SupplyDriver": ("Power supply", "limits, turn-on, turn-off"),
     "MainSwitchSupply": ("One main switch", "lights enabled channels"),
     "SeparateSwitchSupply": ("A switch per output", "each turned on by itself"),
-    "ScopeDriver": ("Oscilloscope", "status, screenshots"),
+    "DigitalScope": ("Oscilloscope", "status, screenshots"),
     "CountingScope": ("Counts its records", "settings, captures, setups"),
     "UncountedScope": ("Doesn't count them", "settings, what's on screen"),
     "MeterDriver": ("Meter", "readings"),

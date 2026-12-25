@@ -1,6 +1,6 @@
-"""What every scope is held to and what they share: ``ScopeDriver`` (Design 6).
+"""What every scope is held to and what they share: ``DigitalScope`` (Design 6).
 
-    ScopeDriver                  status, the screenshot, the frame of a change of
+    DigitalScope                  status, the screenshot, the frame of a change of
                                  settings, how a recording's channels are kept
     └─ CountingScope             one whose acquisition counter shows that a record is
                                  new: configure, capture, arm, fetch and saved setups
@@ -14,7 +14,7 @@ subclassed here as ``ScopeModelRow``), ``Identity`` (``row``, ``serial``,
 ``parse_firmware`` and ``untested``, ``row_problem``, ``check_identity``, and the
 untested notice's ``family_label``, ``checked_text`` and ``untested_sentence``.
 
-``ScopeDriver`` names no model, so the loader never loads it alone: a family, such
+``DigitalScope`` names no model, so the loader never loads it alone: a family, such
 as Tek's MSO/DPO2000, subclasses it, names its model, gives its model table (one
 ``ScopeModelRow`` per model) and its ``capabilities`` (``ScopeCapabilities``), and
 implements the hooks.
@@ -29,7 +29,7 @@ implements the hooks.
   is ambiguous I/O instead: the class poisons the transport, so nothing more is sent
   before recovery.
 - **Recordings.** A type that takes them needs the hooks in ``RECORD_HOOKS`` too, and
-  asks for them with ``check_record_hooks``. A family of ``ScopeDriver`` itself has
+  asks for them with ``check_record_hooks``. A family of ``DigitalScope`` itself has
   no capture, and doesn't.
 - **Never clear.** A USBTMC clear sent while the MSO2024B was busy hung its USB link
   until a power cycle (bench), so the class never clears a scope, and
@@ -44,7 +44,7 @@ implements the hooks.
   (``attach``); until then ``services`` refuses, so nothing reaches the leases, the
   stimulus stamps or the background schedule without them. A scope whose attach
   failed takes no call but bench_safe's (``App.unattached``).
-- **Rules.** ``check_class`` holds the class's rules. ``ScopeDriver`` is an
+- **Rules.** ``check_class`` holds the class's rules. ``DigitalScope`` is an
   equipment class, so ``check_driver`` runs them after a family's own.
 - **Sequences.** Every scope tool runs its sequence through ``sequence_call``
   (``in_sequence`` on the worker's thread), reading and writing alike: it starts
@@ -420,7 +420,7 @@ class TimedScreenImage(ScreenImage):
 
 
 @equipment_class
-class ScopeDriver(Driver, metaclass=ABCMeta):
+class DigitalScope(Driver, metaclass=ABCMeta):
     """The scope equipment class. See the module docstring."""
 
     capabilities: ClassVar[ScopeCapabilities]
@@ -479,7 +479,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             _CLASS_LAYER,
             "the scope class's own policy, which a family doesn't change",
         )
-        check_hooks(cls, ScopeDriver, _SCOPE_HOOKS)
+        check_hooks(cls, DigitalScope, _SCOPE_HOOKS)
 
     # The class's own methods
 
@@ -1196,17 +1196,17 @@ def _reads_back(raw: RawWaveform, wf: Waveform, settings: dict) -> bool:
 RECORD_HOOKS = ("channel_on", "waveform_read", "to_waveform", "sample_meaning")
 
 
-def check_record_hooks(cls: type[ScopeDriver]) -> None:
+def check_record_hooks(cls: type[DigitalScope]) -> None:
     """Refuse a family that leaves one of ``RECORD_HOOKS`` out, for its type's
     ``check_class``."""
-    if missing := [hook for hook in RECORD_HOOKS if inherits(cls, ScopeDriver, hook)]:
+    if missing := [hook for hook in RECORD_HOOKS if inherits(cls, DigitalScope, hook)]:
         raise TypeError(f"{cls.__qualname__} must implement {', '.join(missing)}")
 
 
 # The hooks a family gives or may override, each declared in the class.
 _SCOPE_HOOKS = frozenset(
     {
-        *ScopeDriver.__abstractmethods__,
+        *DigitalScope.__abstractmethods__,
         *RECORD_HOOKS,
         "level_channel",
         "require_probe_ratio",
