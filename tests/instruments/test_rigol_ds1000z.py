@@ -2,6 +2,7 @@
 simulated scope, through the server. ``scope_truth`` judges what a read of the screen
 says by what the simulator knows of it."""
 
+import itertools
 import json
 import re
 from contextlib import asynccontextmanager
@@ -274,76 +275,89 @@ async def test_a_setting_is_checked_read_back_and_what_it_drags_along(
 async def test_a_set_that_the_scope_didnt_take_is_an_error_with_both_values(bench):
     async with bench() as (call, sim, tap, _, clock):
         tap.drop = lambda message: message.startswith(":CHANnel1:SCALe ")
-        said = await call(
-            "scope_configure", fails=True, channels={"CH1": {"scale_per_div": 0.5}}
-        )
+        scale = {"channels": {"CH1": {"scale_per_div": 0.5}}}
+        said = await call("scope_configure", fails=True, **scale)
         assert "CH1 scale_per_div: 0.5 V was asked for, and the scope took 1 V" in said
         tap.drop = None
         sim.panel_run_stop()  # and then a new record length waits for the next start
         clock.sleep(2)
         length = {"timebase": {"record_length": 12_000}}
         said = await call("scope_configure", fails=True, **length)
-        assert (
-            "12000 was asked for, and the scope took auto" in said
-            and "run true" in said
-        )
+        assert "12000 was asked for, and the scope took auto" in said
+        assert "run true" in said
         out = await call("scope_configure", run=True, **length)
         assert out["settings"]["timebase record_length"]["accepted"] == 12_000
         # One bad value leaves the others set, and the error says so.
         both = {"timebase": {"seconds_per_div": 1e-3, "offset_s": 1.5}}
         said = await call("scope_configure", fails=True, **both)
         assert "changed timebase seconds_per_div from 1e-06 s to 0.001 s" in said
-        twice = {"record": "on_screen", "channels": ["CH1", "CH1"]}
-        assert "name each channel once" in await call("scope_capture", True, **twice)
-        # A level only goes with a channel, and may get no answer without one.
+
+
+async def test_no_level_is_asked_for_while_the_source_isnt_a_channel(bench):
+    """The scope may not answer, and the connection would be lost."""
+    async with bench() as (call, _, tap, _, _):
         await call("scope_configure", trigger={"source": "line"})
         mark = len(tap.received)
         await call("scope_status")
         assert ":TRIGger:EDGe:LEVel?" not in tap.received[mark:]
-        # Or CH1's points would pass for CH2's.
-        await call("scope_configure", channels={"CH2": {"enabled": True}})
+
+
+async def test_one_channels_points_never_pass_for_anothers_or_come_twice(bench):
+    async with bench() as (call, sim, tap, app, _):
+        sim.panel_set("CHAN2", on=True)
         tap.drop = lambda message: re.match(r":WAVeform:SOURce \D+2", message)
         said = await call("scope_capture", fails=True, record="on_screen")
         assert "didn't take the waveform's source" in said
         tap.drop = None
-        for query, was, reads, left_out in (
-            (":WAVeform:PREamble?", b",1.000000e-05,", b",1.000000e-04,", ["CH1"]),
-            (
-                ":WAVeform:PREamble?",
-                b"0,0,1200,",
-                b"0,2,1200,",
-                ["CH1"],
-            ),  # the memory's
-            (":WAVeform:PREamble?", b"0,0,1200,", b"0,0,+1200,", []),
-            (":WAVeform:STOP?", b"1200", b"+1200", []),
-        ):
+        twice = {"record": "on_screen", "channels": ["CH1", "CH1"]}
+        assert "name each channel once" in await call("scope_capture", True, **twice)
+        assert app.capture_store.list() == []
 
-            def rewrite(message, query=query, was=was, reads=reads):
-                sources = [m for m in tap.received if m.startswith(":WAVeform:SOURce ")]
-                if message != query or not sources[-1].endswith("1"):
-                    return None
-                return lambda reply: reply.replace(was, reads)
 
-            tap.rewrite = rewrite
-            out = await call("scope_capture", record="on_screen")
-            assert out["left_out"] == left_out
-        done = iter(range(2, 1000))  # an average's count goes on while it's read
-        tap.rewrite = lambda message: (
-            (lambda reply: reply.replace(b",1200,1,", b",1200,%d," % next(done)))
-            if message == ":WAVeform:PREamble?"
-            else None
-        )
-        assert not (await call("scope_capture", record="on_screen"))["left_out"]
-        # A wait goes no further on an answer that says nothing.
-        asked = len(tap.received)
+COUNT = itertools.count(2)
+
+
+# What CH1's reply to a query reads in place of the scope's own, and whether CH1 then has
+# points that can be used. CH2 always has.
+@pytest.mark.parametrize(
+    "query,was,reads,usable",
+    [
+        (":WAVeform:PREamble?", b",1.000000e-05,", lambda: b",1.000000e-04,", False),
+        (":WAVeform:PREamble?", b"0,0,1200,", lambda: b"0,2,1200,", False),  # memory's
+        (":WAVeform:PREamble?", b"0,0,1200,", lambda: b"0,0,+1200,", True),
+        (":WAVeform:STOP?", b"1200", lambda: b"+1200", True),
+        # The count of an average goes on while it's read.
+        (":WAVeform:PREamble?", b",1200,1,", lambda: b",1200,%d," % next(COUNT), True),
+    ],
+)
+async def test_a_channel_whose_numbers_read_back_wrong_is_left_out_alone(
+    bench, query, was, reads, usable
+):
+    async with bench() as (call, sim, tap, _, clock):
+        sim.panel_set("CHAN2", on=True)
+        sim.panel_set(time_scale=1e-3)
+        clock.sleep(2)
+
+        def rewrite(message):
+            sources = [m for m in tap.received if m.startswith(":WAVeform:SOURce ")]
+            if message != query or not sources[-1].endswith("1"):
+                return None
+            return lambda reply: reply.replace(was, reads())
+
+        tap.rewrite = rewrite
+        out = await call("scope_capture", record="on_screen")
+        assert out["left_out"] == ([] if usable else ["CH1"])
+
+
+async def test_a_wait_ends_at_an_answer_that_says_nothing(bench):
+    async with bench() as (call, _, tap, _, _):
         tap.rewrite = lambda message: (
             (lambda reply: b"?\n")
-            if message == ":TRIGger:STATus?" and ":STOP" in tap.received[asked:]
+            if message == ":TRIGger:STATus?" and ":STOP" in tap.received
             else None
         )
-        assert "run state read as none" in await call(
-            "scope_configure", True, run=False
-        )
+        said = await call("scope_configure", fails=True, run=False)
+        assert "run state read as none" in said
         assert tap.received[-1] == ":TRIGger:STATus?"
 
 
@@ -382,6 +396,7 @@ def start(sim):
     sim.clock.__self__.sleep(0.5)
 
 
+# One question with twelve inputs, so it's one test, and most of its length is the table.
 # What somebody does just before the scope is asked for a channel's points, by how many
 # times it was asked, what the result says first, and which channels it has.
 @pytest.mark.parametrize(
