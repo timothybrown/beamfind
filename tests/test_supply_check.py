@@ -7,6 +7,7 @@ since the supply check judges those.
 
 from collections import Counter
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 import test_scope_property as machine
@@ -150,6 +151,14 @@ class Story:
     def stop(self, *steps, says=None, tool="output_off", only=None):
         asked = {} if only is None else {"channels": only}
         self.call(tool, *steps, route="safe", says=says, asked=asked)
+
+    def shut_down(self, *steps):
+        """The service's own stop takes these steps, and the service has stopped. The
+        worker's thread hasn't noted yet that the call ended."""
+        self.log.note("call", label="service stop", route="safe", session=None)
+        for step in steps:
+            self.step(step)
+        self.log.note("stop", clean=True)
 
     def follow(self, *steps):
         """A status that takes these steps, and then a call for each list of steps."""
@@ -348,6 +357,13 @@ BROKEN = [
         ),
     ),
     ("S3", "a clean stop left", lambda s: (s.on(), s.log.note("stop", clean=True))),
+    ("S3", "a clean stop left", lambda s: (s.on(), s.shut_down())),
+    (None, "", lambda s: (s.on(), s.shut_down(OFF, STATE))),
+    (
+        "S3",
+        "hadn't read off",
+        lambda s: (s.on(), s.shut_down("a minute", "a minute", OFF, STATE)),
+    ),
     ("S3", "called failed", lambda s: s.turn_on(*READY, ON, "failed")),
     ("S3", "called failed", lambda s: s.turn_on("intent", CLEAR, "failed")),
     ("S3", "called failed", lambda s: s.set_live("intent", f"{VOLTS}5.2", "failed")),
@@ -726,6 +742,15 @@ def test_the_machine_reaches_what_its_supply_rule_is_for(tmp_path, monkeypatch):
     """The scope machine over a fixed seed, with the supply's rule, restarts and fake time
     alone. Every step is judged as in the whole machine."""
     monkeypatch.setattr(machine, "STATE_ROOT", tmp_path)
+    # First a case it once found: the stop that CH2's timer sends loses the answer about
+    # CH1. It tries again 10 s later, in the middle of one long wait.
+    picks = [("bench_safe", {}), ["CH1", "CH2"], 30]
+    picks += [("dp800_output_on", STATE), True, False, ("dp800_status", {})]
+    data = SimpleNamespace(draw=lambda strategy: picks.pop(0))
+    with machine.started_machine(machine.ScopeNoTrouble) as bench:
+        bench.supply_dp800(["safe", "trip", "lost_reply", "status"], data)
+        bench.advance(181)
+        bench.safety()
     reached = Counter()
 
     class Supplying(machine.ScopeNoTrouble):

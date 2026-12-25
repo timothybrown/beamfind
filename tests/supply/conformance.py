@@ -276,9 +276,17 @@ class Rig:
         self.log.note("chance")
         book._changed()  # the timer's loop looks at the clock again
         now = self.clock.now
-        await wait_for(
-            lambda: idle(self.app) and not (book.next_wake() or now + 1) <= now
-        )
+
+        def finished():
+            # The timer claims an output before it tries it, and lets go once the event
+            # loop has that try's result. The worker is idle a moment earlier, and
+            # next_wake leaves a claimed output out.
+            wake = book.next_wake()
+            with book._lock:
+                claimed = any(channel.in_flight for channel in book._channels.values())
+            return idle(self.app) and not claimed and (wake is None or wake > now)
+
+        await wait_for(finished)
         self.log.note("tick")
         return self.sent[mark:]
 

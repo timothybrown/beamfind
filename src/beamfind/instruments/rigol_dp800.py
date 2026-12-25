@@ -92,7 +92,9 @@ class RigolDP800(SeparateSwitchSupply):
     catalog_file = "rigol_dp800.json"
     family_label = "Rigol DP800"
     checked_text = None
-    untested_sentence = "It should work, but stay within reach of its panel."
+    untested_sentence = (
+        "Nobody has tried it on a real one, so stay within reach of its panel."
+    )
     local_key = "Back"  # DP800 UG p. 1-7
     words = SupplyWords(
         comes_on=(

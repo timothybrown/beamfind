@@ -468,7 +468,7 @@ def untested_notice(
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``."""
     so_far = (
-        f"hasn't been checked on any {instrument} yet"
+        f"hasn't been confirmed on any {instrument} yet"
         if checked is None
         else f"has been checked only with {checked}"
     )
@@ -857,6 +857,7 @@ class Driver:
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
     instrument_label: ClassVar[str] = "instrument"  # in notices and error reports
+    suggested_name: ClassVar[str | None] = None  # by setup, in place of that label
     family_label: ClassVar[str]
     checked_text: ClassVar[str | None]
     untested_sentence: ClassVar[str]

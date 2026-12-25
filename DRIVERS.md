@@ -700,6 +700,9 @@ the transport sends and what it never does.
   together as one message with `ctx.send_codes([...])`. Leave out of the catalog what must never go out.
 - **An ordered reading comes with `ctx.listen` too.** Then a reading that doesn't come leaves the connection usable, and
   you can still put the instrument back.
+- **The instrument's link is open only while a call runs.** The worker closes it at the end (`let_go`), so that others
+  can use the bus, and the next `ctx.listen` or message opens it again. Expect that somebody else changed the
+  instrument between two calls.
 - **There's no clear.** After a lost reply the worker opens a new connection, and the instrument may still
   hold an old reply. Allow for it.
 - **For setup, declare `first_listen`.** `bench_identify_network` asks the adapter who it is, listens to your

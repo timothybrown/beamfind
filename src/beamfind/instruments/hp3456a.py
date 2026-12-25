@@ -17,8 +17,17 @@ result has no unit, and says to ask the user.
 **How old a reading is.** The manual doesn't say how long a finished one waits, nor that
 the meter sends each only once. "Fresh" drops the first one that it hears and gives the
 second, which should have been finished after the call began. That takes a meter that goes
-on measuring by itself, as it does from power-on (p. 3-8). Until somebody has seen it on a
-real one, every reading is marked as one that may be old.
+on measuring by itself, as it does from power-on (p. 3-8). On a real one each reading came
+once (bench 2026-12-25), but nobody has changed the voltage during a call yet, so every
+reading is marked as one that may be old.
+
+**A reading that waits when the meter is sent settings is worth nothing, whatever it looks
+like.** The meter then writes its output anew, and can spoil it: 3 of 61 had a wrong
+character (``+1>00#122E+0``, or a NUL for a digit), and a scope on the bus showed that the
+meter sent it so. A wrong digit would look right. With no message in between 5,108 were all
+in order. After settings with Hold and no trigger it also sends its last reading once more,
+96 ms later, 29 times out of 29 (all bench 2026-12-25). So what comes between a message and
+the reading that a trigger ordered is thrown away, always.
 
 **``measure`` orders each reading, so it knows the unit and the age.** It's the only tool
 that writes to the meter, and only once a reply in the 3456A's own form has come on this
@@ -26,8 +35,8 @@ connection (``_check_it_is_one``, which in Hold has to ask for one). For each re
 (``_order``):
 
 1. every setting, with Hold;
-2. listen until nothing comes for a moment. The manual doesn't say that a message drops a
-   finished reading that nobody has fetched, so one may still be there;
+2. listen until nothing comes for a moment, and keep nothing of it: that's the last reading
+   once more, or one that the message may have spoilt (above). Never leave this step out;
 3. every setting again, since somebody may have pressed LOCAL, with a single trigger last.
    A measurement that Hold didn't stop starts anew with it (p. 3-8);
 4. listen for the reading.
@@ -49,7 +58,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
@@ -137,16 +146,17 @@ _SPEEDS = {
 # end signal; one reading for each trigger, the meter's own delay; no shifted function, and
 # autorange, which every function has, so that no step on the way is invalid (p. 3-4).
 _FIXED = "T4 FL0 Z1 M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
-# For AC below 400 Hz, the mains too, the filter has to be on (p. 3-9). It adds 0.8 s
-# (Table 3-3).
-_FILTERED = ("VAC", "VACDC")
+# For AC below 400 Hz, the mains too, the filter has to be on (p. 3-9), so there it is
+# unless the call says otherwise. It adds 0.8 s, and 0.65 s in DC (Table 3-3). Ohms can't
+# use it (p. 1-5).
+_AC = ("VAC", "VACDC")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
 SHOULD_BE_NEW = (
     "Beamfind dropped the reading that waited in the meter, so this one should have been"
     " finished after the call began. It may have begun before: after a change, wait for one"
-    " measurement first. No one has checked this on a real 3456A yet, so compare it with the"
-    " display."
+    " measurement first. No one has checked this on a real 3456A with a changing voltage"
+    " yet, so compare it with the display."
 )
 WHAT_TO_PRESS = (
     "Have the user check that it's on, that its cable is in, and that its address is the"
@@ -164,7 +174,16 @@ OHMS_NOT_CHECKED = (
 )
 NOT_CONFIRMED = (
     "The meter confirms no setting. Ask the user whether its display shows this function,"
-    " and no E with a number."
+    " and no E with a number. If there's an E, don't use this reading: it may be an old one,"
+    " or in other settings."
+)
+FILTER_OFF = (
+    "The filter was off. Below 400 Hz, the mains included, an AC reading isn't accurate"
+    " without it."
+)
+ZERO_OFF = (
+    "Auto zero is off, and stays off. That adds a little error, and more as the meter's"
+    " temperature changes. In 4-wire ohms a change of the leads isn't corrected either."
 )
 MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
 OVERWRITTEN = (
@@ -182,8 +201,30 @@ def _own_reading(reply: bytes) -> str | None:
     return None if number is None else number[1].decode()
 
 
+class _Damaged(ToolError):
+    """One reading of the meter's that came with a wrong character."""
+
+
+def _damaged(reply: bytes) -> bool:
+    """Whether ``reply`` is a reading but for one or two characters."""
+    digits = b"0123456789"
+    number = [b"+-", *[b".%b" % digits] * 8, b"E", b"+-", digits, b"\r"]
+    overload = [b"+-", *[bytes([each]) for each in b"1999999.E9\r"]]
+    for form in (number, overload):
+        wrong = sum(got not in right for got, right in zip(reply, form))
+        if len(reply) == len(form) and 1 <= wrong <= 2:
+            return True
+    return False
+
+
 def _not_one(reply: bytes, link: str) -> tuple[str, str]:
     """Why ``reply`` isn't one reading of a 3456A, and what to do."""
+    if _damaged(reply):
+        why = (
+            "It's a reading that came damaged, as the meter has sent one just after it was"
+            " sent settings."
+        )
+        return why, "read again"
     if b"," in reply:
         return (
             "It looks like several readings for one trigger.",
@@ -210,7 +251,9 @@ class StatusResult(MeterResult):
     adapter_serial: str | None
     address: str
     link: str
-    lock: Literal["held", "none", "unknown"]
+    lock: Literal["taken", "none", "unknown"] = Field(
+        description="Whether the last call could keep other programs off the meter"
+    )
     notice: str | None
     on_trust: str = Field(description="What Beamfind can't check")
     last_reading: Reading | None
@@ -239,6 +282,21 @@ class MeasureArgs(ToolInput):
         " is slower and more precise",
     )
     count: int = Field(default=1, strict=True, ge=1, description="Readings to take")
+    filter: StrictBool | None = Field(
+        default=None,
+        description="The analog filter. Left out, it's on in VAC and VACDC and off"
+        " otherwise. Ohms can't use it",
+    )
+    autozero: StrictBool = Field(
+        default=True,
+        description="False: the meter measures its own zero only when a setting changes."
+        " Beamfind sends the settings for each reading, so there it makes little"
+        " difference. It shows in what the meter measures by itself afterwards",
+    )
+
+    @property
+    def filtered(self) -> bool:
+        return self.function in _AC if self.filter is None else self.filter
 
 
 class MeasureResult(ReadResult):
@@ -247,6 +305,8 @@ class MeasureResult(ReadResult):
     function: str
     range: str
     speed: float = Field(description="Power line cycles for each reading")
+    filter: bool
+    autozero: bool
     unit: Literal["V", "ohm"]
 
     def summary(self) -> str:
@@ -271,6 +331,7 @@ class HP3456A(MeterDriver):
     transport_kind = "vxi11"
     catalog_file = "hp3456a.json"
     family_label = "HP 3456A"
+    suggested_name = "dvm"
     bench_sheet = "meter3456a"
     checked_text = None
     untested_sentence = "Compare its first readings with the meter's display."
@@ -293,6 +354,10 @@ class HP3456A(MeterDriver):
 
     # The connection on which a reply in the 3456A's own form came last.
     _known_on: int | None = None
+    # How many readings to drop before one is kept, also for "latest", since the meter was
+    # sent settings: one may be spoilt (the module docstring), and with Hold it comes once
+    # more, unless T1 went out after it.
+    _to_drop = 0
 
     @staticmethod
     def simulator(
@@ -351,9 +416,17 @@ class HP3456A(MeterDriver):
         what = f"What {self.unit.link} sent isn't one reading of a 3456A. {why}"
         if index > 1:  # those before it stand
             raise ConfigurationChanged(f"{what} Next, {step}.")
-        raise ToolError(
-            what, unit=self.unit.name, next_step=f"{step}. bench_log has it"
-        )
+        kind = _Damaged if _damaged(reply) else ToolError
+        raise kind(what, unit=self.unit.name, next_step=f"{step}. bench_log has it")
+
+    def _drop_one(self, ctx: SequenceContext) -> None:
+        """Hear one reading and throw it away, damaged ones too. Anything that isn't a
+        3456A's still ends the call."""
+        try:
+            self._hear(ctx, 1)
+        except _Damaged:
+            pass
+        self._to_drop = max(0, self._to_drop - 1)
 
     def read_sample(
         self,
@@ -363,8 +436,8 @@ class HP3456A(MeterDriver):
         index: int,
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
-        if index == 1 and not latest:
-            self._hear(ctx, index)  # it may have waited for any time
+        for _ in range(max(self._to_drop, 0 if latest else 1) if index == 1 else 0):
+            self._drop_one(ctx)  # it may have waited for any time
         value = self._hear(ctx, index)
         reading = Reading(
             display="primary",
@@ -440,10 +513,13 @@ class HP3456A(MeterDriver):
         chosen = "R1" if args.range == "auto" else ranges[args.range]
 
         def codes(*texts: str) -> list[str]:
-            whole = [*_FIXED.split(), function, *texts]
+            fixed = _FIXED.split()
+            if not args.autozero:  # only now: a shifted function refuses it (p. 3-4)
+                fixed = [*(code for code in fixed if code != "Z1"), "Z0"]
+            whole = [*fixed, function, *texts]
             return [f"code.{text.lower()}" for text in whole]
 
-        filtered = ["FL1"] if args.function in _FILTERED else []
+        filtered = ["FL1"] if args.filtered else []
         settings = codes(*filtered, chosen, *_SPEEDS[args.speed])
         if index == 1:
             self._hold(ctx, settings)
@@ -455,10 +531,20 @@ class HP3456A(MeterDriver):
                     f"{self.unit.name} gave no reading in these settings. {LOOK_AT_IT}"
                 ) from silent
         self._hold(ctx, settings)
+        began = ctx.clock()
         ctx.send_codes([*settings, "code.t3"])
         # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
-        # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s in AC.
+        # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
         value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
+        # Had the meter refused a code and with it the trigger, it might send its last
+        # reading once more, 96 ms after the message. No measurement of 10 power line
+        # cycles or more, begun after ``began``, can be done so soon. A faster one can, so
+        # there only NOT_CONFIRMED says it.
+        if args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60:
+            raise NothingHeard(
+                f"{self.unit.name} sent a reading sooner than it can measure one, so it"
+                f" isn't the one that was ordered. {LOOK_AT_IT}"
+            )
         reading = Reading(
             display="primary",
             function=args.function,
@@ -481,13 +567,14 @@ class HP3456A(MeterDriver):
         try:
             with ctx.cleanup():
                 ctx.send_codes(["code.t1"])
-                again = True
+                again, self._to_drop = True, 1
         except TransportError:  # the worker reports the fault
             pass
         now = (
             f"Beamfind told it to measure by itself again, in {args.function}, range"
-            f" {args.range},"
-            f" {args.speed:g} power line cycles."
+            f" {args.range}, {args.speed:g} power line cycles, filter"
+            f" {'on' if args.filtered else 'off'}, auto zero"
+            f" {'on' if args.autozero else 'off'}."
             if again
             else "Beamfind couldn't tell it to measure by itself again. Before"
             f" {self.unit.name}_read the user has to press LOCAL, then INT."
@@ -498,6 +585,7 @@ class HP3456A(MeterDriver):
         self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
     ) -> MeasureResult:
         self._check_it_is_one(ctx)
+        self._to_drop = 2
         try:
             taken = take_readings(
                 self,
@@ -512,11 +600,17 @@ class HP3456A(MeterDriver):
         unit = _FUNCTIONS[args.function][1]
         if unit == "ohm":
             taken.notes.append(OHMS_NOT_CHECKED)
+        if args.function in _AC and not args.filtered:
+            taken.notes.append(FILTER_OFF)
+        elif args.function not in _AC and not args.autozero:  # AC keeps its accuracy
+            taken.notes.append(ZERO_OFF)
         return MeasureResult(
             **dict(taken),
             function=args.function,
             range=args.range,
             speed=args.speed,
+            filter=args.filtered,
+            autozero=args.autozero,
             unit=unit,
         )
 
@@ -535,8 +629,11 @@ class HP3456A(MeterDriver):
         This overwrites what the user set at the panel, and can't notice what that was. The
         meter then keeps this function, range and speed and measures by itself, with its
         panel locked but for LOCAL. Nobody should use the panel during the call.
-        A reading takes about 1 s at 10 power line cycles and 5 s at 100, and in AC 1 s
-        more. A call takes 1 s more for its start. No new reading begins after 60 s. The
+        The filter takes noise off a DC reading. In AC below 400 Hz, the mains included, a
+        reading isn't accurate without it. Turn autozero off only if the user asks: it
+        adds a little error, and is for what the meter then measures by itself.
+        A reading takes about 1 s at 10 power line cycles and 5 s at 100, and with the
+        filter 1 s more. A call takes 1 s more for its start. No new reading begins after 60 s. The
         meter confirms no setting: ask the user what its display shows. Check validity,
         partial, reason and notes before using a value."""
         name, ranges = self.unit.name, _FUNCTIONS[args.function][2]
@@ -552,6 +649,12 @@ class HP3456A(MeterDriver):
                 unit=name,
                 next_step=f"use {', '.join(f'{speed:g}' for speed in _SPEEDS)}",
             )
+        if args.filter and args.function not in ("VDC", *_AC):
+            raise ToolError(
+                "The meter can't use its filter in ohms. Nothing was sent.",
+                unit=name,
+                next_step="leave filter out",
+            )
         return await self._submit(
             call, "measure", lambda ctx: self._measure(ctx, args, call.app.wall)
         )
@@ -561,8 +664,8 @@ class HP3456A(MeterDriver):
         """Check that the meter's adapter is the one in the bench file, and show the last
         reading that Beamfind took. This asks the meter nothing: it can't say who it is,
         its function, its range or its unit. Ask the user what its panel shows.
-        lock says whether other programs on the network are kept off the meter while
-        Beamfind is connected. It's unknown until the first reading."""
+        lock says whether other programs on the network were kept off the meter during the
+        last call. Between calls they can use it. It's unknown until the first reading."""
         return await self._passive(call, "status", self._status)
 
     def _status(self, ctx: SequenceContext) -> StatusResult:
@@ -572,8 +675,8 @@ class HP3456A(MeterDriver):
         locked = getattr(ctx.transport, "locked", None)
         if locked is False:
             ctx.note(
-                "The adapter gave no lock, so other programs can use the meter at the same"
-                " time."
+                "The last call got no lock from the adapter, so other programs could use"
+                " the meter meanwhile."
             )
         last = self.last_sample[0] if self.last_sample else None
         if last is not None and last.value is not None and last.unit is None:
@@ -583,7 +686,7 @@ class HP3456A(MeterDriver):
             adapter_serial=identity.serial if identity else None,
             address=unit.address,
             link=unit.link,
-            lock="unknown" if locked is None else "held" if locked else "none",
+            lock="unknown" if locked is None else "taken" if locked else "none",
             notice=self.untested(identity) if identity else None,
             on_trust=self._standing(),
             last_reading=last,

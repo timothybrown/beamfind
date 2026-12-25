@@ -368,6 +368,10 @@ class _Checker:
     def on_stop(self, detail: dict) -> None:
         self.serving = False
         for one in self.owed if detail["clean"] else ():
+            # Its call's end may still be to come.
+            if (met := self._met_at(one)) is not None:
+                self._judge_time(one, met)
+                continue
             self.find("S3", f"a clean stop left {one.channel}'s timer from {one.op_id}")
         call = self.call
         if call.tool != "service stop":

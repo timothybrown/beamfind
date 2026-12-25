@@ -17,11 +17,12 @@ from typing import Literal, Protocol
 PORTMAPPER, CORE = 100000, 395183
 PORTMAPPER_PORT = 111
 GETPORT = 3
-CREATE_LINK, DEVICE_WRITE, DEVICE_READ = 10, 11, 12
+CREATE_LINK, DEVICE_WRITE, DEVICE_READ, DESTROY_LINK = 10, 11, 12, 23
 NAMES = {
     CREATE_LINK: "create_link",
     DEVICE_WRITE: "device_write",
     DEVICE_READ: "device_read",
+    DESTROY_LINK: "destroy_link",
 }
 NOT_ACCESSIBLE, INVALID_LINK, LOCKED, IO_TIMEOUT, IO_ERROR = 3, 4, 11, 15, 17
 REQCNT, CHR, END = 1, 2, 4
@@ -101,6 +102,7 @@ class SimGateway:
         self.core_port = core_port
         self.max_receive = 1024
         self.locked_by_another: set[str] = set()
+        self.taken: set[str] = set()  # links that nobody else can open now
         self.reachable = True
         self.silent_ports: set[int] = set()  # they accept, and never answer
         self.fragment: int | None = None
@@ -185,6 +187,11 @@ class SimGateway:
             assert not flags & TERMCHR_SET
             self.calls.append(SimCall(name, link, (size, io_ms)))
             return self._read(stream, link, size, io_ms / 1000)
+        if procedure == DESTROY_LINK:
+            self.calls.append(SimCall(name, link, ()))
+            stream.links.pop(link_id, None)
+            stream.locks.discard(link)
+            return 0.0, struct.pack(">I", 0 if link else INVALID_LINK)
         # Nothing else is modelled: the transport has no business sending it.
         self.calls.append(SimCall(name, link, ()))
         return 0.0, struct.pack(">I", 8)
@@ -193,6 +200,8 @@ class SimGateway:
         error = 0
         if link not in self.devices:
             error = NOT_ACCESSIBLE
+        elif link in self.taken:
+            error = LOCKED
         elif lock and self.locks != "offered":
             error = self.locks
         elif lock and self._locked_for(stream, link):
@@ -284,7 +293,7 @@ class SimStream:
         return data
 
     def quiet(self) -> bool:
-        return not self.ended and not self._in
+        return self.closed is None and not self.ended and not self._in
 
     def close(self, *, reset: bool) -> None:
         if self.closed is None:

@@ -104,18 +104,22 @@ class PendingArm:
     """One unit's arm, from ``scope_arm`` to its end.
 
     ``session_key`` is the arming session's raw token, as the leases take it;
-    ``run_at`` the worker clock at the RUN; ``armed_wall`` when ``scope_arm``
+    ``run_at`` the worker clock at the RUN; ``since`` when the request of the last
+    READY read in ``scope_arm`` went out, and ``armed_wall`` when ``scope_arm``
     returned; ``generation`` the connection it ran on, and ``lease_epoch`` the
     unit's lease number as ``scope_arm`` returned, its claim given up and its
     automatic lease set; ``plan`` the record as read at the arm, for the fetch
     (``capture._Plan``); ``stimuli`` what the session, or a timer, sent other units
-    since the arm, oldest first, kept by the App under its own lock (``keep``)."""
+    from ``since`` on, oldest first, kept by the App under its own lock (``keep``);
+    ``set_wall`` when the arm was set, and ``caught_up`` whether ``stimuli`` has what
+    was sent before that."""
 
     session_key: str
     session_public_id: str
     channels: list[str]
     trigger_mode_to_restore: str
     settings_at_arm: dict
+    since: float
     armed_wall: float
     generation: int
     lease_epoch: int
@@ -124,13 +128,15 @@ class PendingArm:
     plan: _Plan
     watch: WatchRecord
     stimuli: list[tuple[float, int, str, str]] = field(default_factory=list)
+    set_wall: float = 0.0
+    caught_up: bool = False
 
     def keep(self, stimulus: tuple[float, int, str, str]) -> None:
-        """Keep a stimulus, (wall, recorded, unit, label), unless it came before the
-        arm. Past ``STIMULI_KEPT``, the oldest but the first goes: the first decides
+        """Keep a stimulus, (wall, recorded, unit, label), unless it came before
+        ``since``. Past ``STIMULI_KEPT``, the oldest but the first goes: the first decides
         whether the record is refused, and the newest are what the note names."""
         insort(self.stimuli, stimulus)
-        while self.stimuli and self.stimuli[0][0] < self.armed_wall:
+        while self.stimuli and self.stimuli[0][0] < self.since:
             del self.stimuli[0]
         if len(self.stimuli) > STIMULI_KEPT:
             del self.stimuli[1]
@@ -368,8 +374,9 @@ def verdict(
         return Verdict(
             "triggered",
             None,
-            "There was no Beamfind stimulus to compare the trigger with: this session"
-            f" wrote to no other instrument from the arm until this fetch began.{later}",
+            "There was nothing to compare the trigger with: neither this session nor a"
+            " Beamfind timer wrote to another instrument between the arm and this"
+            f" fetch.{later}",
         )
     _, at, label = stimuli[0]
     if bracket is None:

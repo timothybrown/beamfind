@@ -22,6 +22,7 @@ from test_app_writes import Rig as WritesRig
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext
 from beamfind.scope.watch import STARTED_ACQUIRING, WatchRecord, start_watch
+from beamfind.service_timer import TIMER_LABEL
 from beamfind.sim.tek_mso2000 import LINE, Signal
 from beamfind.workers import Authority, Health
 
@@ -29,7 +30,10 @@ pytestmark = pytest.mark.anyio
 bench = test_capture.bench
 KEY = "arm-watch:scope"
 ERROR_READS = ("*ESR?", "EVMsg?", "ALLEv?", "*STB?", "EVENT?")
-NO_STIMULUS = "no Beamfind stimulus to compare"
+NO_STIMULUS = (
+    "There was nothing to compare the trigger with: neither this session nor a Beamfind"
+    " timer wrote to another instrument between the arm and this fetch."
+)
 # What a fetch's note can't know: it looked for a stimulus before it waited.
 LATER = (
     "A timer's turn-off, or another call of this session's, while this fetch waited could"
@@ -476,7 +480,7 @@ async def test_no_stimulus_triggered_with_note(bench, waiting, stimulus):
         if stimulus:
             assert ", after psu_output_on at" in notes and "the last" not in notes
             return
-        assert NO_STIMULUS in notes and "from the arm until this fetch began" in notes
+        assert NO_STIMULUS in notes
 
 
 ON, OFF = "psu_output_on", "psu_output_off"
@@ -575,6 +579,62 @@ async def test_a_trigger_after_any_stimulus_is_taken(bench, steps, says, named):
         assert data["trigger"] == "triggered"
         assert says.format(*shown) in " ".join(data["notes"])
         assert data["stimulus"] == (None if named is None else list(sent[named]))
+
+
+IN_THE_GAP = [(TIMER_LABEL, 0.05)]
+
+
+@pytest.mark.parametrize(
+    ("setting", "returning", "then", "says"),
+    [
+        (IN_THE_GAP, None, None, INSIDE + "{0}."),
+        ([], ON, None, INSIDE + "{0}."),
+        (IN_THE_GAP, None, OFF, INSIDE + "{0}. {1} followed the trigger."),
+        ([(ON, -0.01)], None, None, NO_STIMULUS),
+        ([(ON, 3600)], None, None, NO_STIMULUS),  # before the clock was set back
+    ],
+    ids=["timer", "own_call", "and_another_later", "before_the_read", "clock_set_back"],
+)
+async def test_what_is_sent_as_the_arm_ends_counts(
+    bench, monkeypatch, setting, returning, then, says
+):
+    """The trigger's window opens at scope_arm's last READY read. The arm is set a bit
+    later, and the call returns later still. ``setting`` is sent before the arm is
+    set, so many seconds after that read. ``returning`` is sent before the return, and
+    ``then`` after the trigger."""
+    async with bench() as r:
+        sent, driver = [], r.driver
+        set_arm, sequence_call = driver._set_arm, driver.sequence_call
+
+        def send(label, at):
+            if label == TIMER_LABEL:
+                r.app.record_stimulus("psu", label=label, stimulus_wall=at)
+            else:
+                stamp(r, at, label)
+            sent.append(f"{label} at {hms(at)}")
+
+        def set_late(arm):
+            r.clock.sleep(0.1)
+            for label, after in setting:
+                send(label, arm.watch.last_ready_wall + after)
+            set_arm(arm)
+
+        async def return_late(call, sequence, **how):
+            out = await sequence_call(call, sequence, **how)
+            if returning and how["label"] == "arm":
+                send(returning, r.clock.wall())
+                r.clock.sleep(0.1)
+            return out
+
+        monkeypatch.setattr(driver, "_set_arm", set_late)
+        monkeypatch.setattr(driver, "sequence_call", return_late)
+        await armed(r)
+        await triggered(r)
+        if then:
+            r.clock.sleep(0.1)
+            send(then, r.clock.wall())
+        data = await tool(r, "scope_fetch")
+        assert says.format(*sent) in " ".join(data["notes"])
 
 
 class Psu:

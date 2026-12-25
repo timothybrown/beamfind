@@ -19,6 +19,9 @@ _TOKEN = re.compile(
 # The highest and lowest range codes of volts DC, volts AC twice, and ohms twice (p. 3-5).
 _RANGES = {1: (2, 6), 2: (3, 6), 3: (3, 6), 4: (2, 9), 5: (2, 9)}
 
+# After settings with Hold and no trigger it sends its last reading once more (bench).
+REPEATS_AFTER_S = 0.096
+
 
 class Sim3456A:
     """The meter at the end of its link. ``shows`` is what a measurement gives, as it goes
@@ -35,6 +38,7 @@ class Sim3456A:
         self.restarts = True
         self.refuses: set[bytes] = set()
         self.error = False
+        self.spoils = b"7"  # what a digit becomes in a reading that a message meets
         self.settings: dict[str, float] = {
             **dict.fromkeys(("S", "M", "FL", "RS", "SO", "P"), 0),
             **dict.fromkeys(("F", "R", "Z", "O", "T", "N"), 1),
@@ -46,6 +50,9 @@ class Sim3456A:
         self._message = b""
         self._waiting: bytes | None = None  # finished, and nobody has read it
         self._switch: bytes | None = None  # the answer to SW1
+        # What it sent last, and when it sends that once more after settings with Hold.
+        self._last: bytes | None = None
+        self._again: float | None = None
         self._start()
 
     def panel(
@@ -56,6 +63,8 @@ class Sim3456A:
         if shows is not None:
             self.shows = shows
         self.settings |= keys
+        if self.settings["S"]:
+            self.settings["Z"] = 1  # it turns autozero on by itself (p. 3-6)
         if running is False:
             self.settings["T"], self._ends = 4, None
         elif running or keys:
@@ -92,7 +101,12 @@ class Sim3456A:
         if end:
             message, self._message = self._message, b""
             self._measure()
+            if self._waiting is not None:  # spoilt: one digit has become another
+                self._waiting = self._waiting[:4] + self.spoils + self._waiting[5:]
+            self._again = None
             self._carry_out(message)
+            if self.settings["T"] == 4 and self._last and b"SW" not in message:
+                self._again = self._clock() + REPEATS_AFTER_S
         return 0
 
     def _carry_out(self, message: bytes) -> None:
@@ -111,8 +125,10 @@ class Sim3456A:
             low, high = _RANGES[int(self.settings["F"])]
             wrong_range = not low <= self.settings["R"] <= high
             wrong_range = wrong_range and self.settings["R"] != 1
-            if wrong_range or (self.settings["F"] > 3 and self.settings["FL"]):
-                self._fail()  # errors 3 and 2 (p. 3-4)
+            filters_ohms = self.settings["F"] > 3 and self.settings["FL"]
+            no_zero = self.settings["S"] and not self.settings["Z"]
+            if wrong_range or filters_ohms or no_zero:
+                self._fail()  # errors 3, 2 and 1 (p. 3-4)
                 return
 
     def _fail(self) -> None:
@@ -130,16 +146,22 @@ class Sim3456A:
 
     def say(self, size: int, wait_s: float) -> tuple[float, bytes, bool] | None:
         self._measure()
+        now = self._clock()
         after, message = 0.0, self._waiting
+        if message is None and self._switch is not None:
+            message, self._switch = self._switch, None
+            return after, message + b"\r\n", True
         if message is not None:
             self._waiting = None
-        elif self._switch is not None:
-            message, self._switch = self._switch, None
-        elif self._ends is None or self._ends - self._clock() > wait_s:
+        elif self._again is not None and self._again - now <= wait_s:
+            after, message, self._again = max(0.0, self._again - now), self._last, None
+        elif self._ends is None or self._ends - now > wait_s:
             return None
         else:
-            after = self._ends - self._clock()
+            after = self._ends - now
             message = self._finish()
+        assert message is not None
+        self._last = message
         return after, message + b"\r\n", True
 
 
