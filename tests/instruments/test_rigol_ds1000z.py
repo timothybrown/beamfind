@@ -515,7 +515,7 @@ async def test_the_screens_points_are_one_record_or_the_result_says_they_may_not
                 max_points=1200,
             )
             assert window["mode"] == "screen"
-            assert window["volts"].count(None) == ends.sum()
+            assert window["volts"].count(None) == window["clipped"] == ends.sum()
 
 
 async def test_a_picture_that_is_cut_off_or_spoiled_is_an_error(bench):
