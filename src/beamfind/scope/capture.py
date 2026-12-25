@@ -871,7 +871,8 @@ class _Plan(_Transfer):
         # natural edge can trigger overlaps the force wait.
         return max(FORCE_S, self.spans.longest + 0.35)
 
-    def budget(self, ctx: SequenceContext) -> None:
+    def budget(self, ctx: SequenceContext, slow_s: float) -> None:
+        """``slow_s`` is what a slow scope needs beyond the preparation's 5 s."""
         if self.force or self.expected == 1:
             extra = self.force_gap_s * (self.expected - 1) if self.force else 0
             more = f"{extra:g} s for forces, {self.expected} acquisitions"
@@ -893,7 +894,7 @@ class _Plan(_Transfer):
                 f"for the record, the trigger's place in it unread, "
                 f"+ {FILL_MARGIN_S:g} s)"
             )
-        seconds = 5 + self.timeout_s + pre + fill + 3 * transfer + 10 + extra
+        seconds = 5 + slow_s + self.timeout_s + pre + fill + 3 * transfer + 10 + extra
         if seconds > MAX_SECONDS:
             # Keep enough precision to show why a near-limit call was refused.
             duration = (
@@ -902,7 +903,7 @@ class _Plan(_Transfer):
             raise ToolError(
                 f"capture needs {duration} s, over the 120 s limit "
                 f"({self.carries}, "
-                f"5 s preparation + {self.timeout_s:g} s timeout + {filling} "
+                f"{5 + slow_s:g} s preparation + {self.timeout_s:g} s timeout + {filling} "
                 f"+ 3 × {transfer:.3f} s transfer + 10 s margin + {more})",
                 unit=ctx.unit.name,
             )
@@ -982,7 +983,8 @@ def _preflight(
         asked=asked,
     )
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
-    plan.budget(ctx)
+    caps = driver.capabilities
+    plan.budget(ctx, caps.setup_s + caps.turn_on_s * len(asked.channels))
     return plan
 
 
@@ -1412,6 +1414,11 @@ def _fetch(
         unsure = plan.screen_target is not None and driver.zeroes_count
         if (plan.expected == 0 or unsure) and driver.may_be_placeholder(wf):
             suspects.append(ch)
+        elif driver.zeroes_count and driver.may_be_placeholder(wf):
+            ctx.note(
+                f"All of {ch}'s samples are the lowest there is. Either the signal lay below"
+                " the screen throughout, or the channel was off as the record was taken."
+            )
         waves.channels[ch] = driver.keep_channel(stage, raw, wf, channel)
     if plan.asked.lines:
         check("the digital lines", 3 * plan.lines_s + LINES_TRANSFER_S)
@@ -1424,8 +1431,10 @@ def _fetch(
     if suspects:
         names, one = " and ".join(suspects), len(suspects) == 1
         again = f"read it again without {names}. A new capture would replace it"
-        # The lines' samples show that there is a recording, and so does a count.
-        if waves.digital is not None or plan.expected:
+        # The lines' samples show that there is a recording, and so does a count, or a
+        # channel that has one.
+        others = driver.zeroes_count and len(waves.channels) > len(suspects)
+        if waves.digital is not None or plan.expected or others:
             raise ToolError(
                 f"the scope has a recording, but {names} {'is' if one else 'are'} off"
                 f" the scale throughout in it, or {'isn' if one else 'aren'}'t part of"
@@ -1433,9 +1442,11 @@ def _fetch(
                 unit=ctx.unit.name,
                 next_step=f"{again}: before that, move the trace back onto the screen",
             )
+        later = f", or turned on after it, or {'was' if one else 'were'}"
         raise ToolError(
             f"either the scope has no recording, or {names}"
-            f" {'was' if one else 'were'} off the scale throughout",
+            f" {'was' if one else 'were'}{later if driver.zeroes_count else ''} off the"
+            " scale throughout",
             unit=ctx.unit.name,
             next_step=again
             if len(waves.channels) > len(suspects)
@@ -1939,6 +1950,16 @@ def arm_new(
     seq = None
     try:
         _turn_on(driver, ctx, turn_on)
+        # More channels can leave each a shorter record. Here nothing else would show it.
+        if turn_on and driver.zeroes_count:
+            now = driver.timebase_get(ctx).record_length_actual
+            if now != base.record_length_actual:
+                raise ToolError(
+                    f"with {' and '.join(turn_on)} on, the record length changed from"
+                    f" {base.record_length_actual} to {now or 'one that was not read'}",
+                    unit=unit,
+                    next_step="call again. The channels stay on",
+                )
         # What the fetch compares its record's settings with.
         channels = {
             ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels

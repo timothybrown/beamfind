@@ -110,6 +110,7 @@ from beamfind.scope.types import (
     Timebase,
     TriggerChange,
     TriggerState,
+    shown,
 )
 from beamfind.scope.watch import ArmView, PendingArm, by_itself, start_watch
 from beamfind.scope.waveform import Waveform
@@ -1527,15 +1528,15 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
     flat: dict[str, object] = {}
     inputs = status.inputs()
     for ch, settings in inputs.items():
-        for f in dataclasses.fields(settings):
-            flat[f"{ch}.{f.name}"] = getattr(settings, f.name)
+        for name, value in shown(settings).items():
+            flat[f"{ch}.{name}"] = value
     for name, part in (
         ("timebase", status.timebase),
         ("trigger", status.trigger),
         ("acquisition", status.acquisition),
     ):
-        for f in dataclasses.fields(part):
-            flat[f"{name}.{f.name}"] = getattr(part, f.name)
+        for field, value in shown(part).items():
+            flat[f"{name}.{field}"] = value
     del flat["acquisition.numacq"]
     if status.trigger.type != "edge":
         for f in ("source", "slope", "level_v"):

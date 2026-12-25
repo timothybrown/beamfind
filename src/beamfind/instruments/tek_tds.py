@@ -132,7 +132,8 @@ _ROWS = (
     _row("TDS 784C", 1000, 0.2e-9),
 )
 
-# The scope's words, short and long. TDS PM pp. 2-51, 2-68, 2-288 and 2-289.
+# The scope's words, short and long. TDS PM pp. 2-48 (modes), 2-70 (bandwidth), 2-72 (ohms),
+# 2-321 (types), 2-284 (sources), 2-288 (levels) and 2-286 (who chooses the holdoff).
 _MODES = _ACQ_MODES | {
     "HIR": "high_resolution",
     "HIRES": "high_resolution",
@@ -209,8 +210,10 @@ class TekTDS(TekScope):
     quarantine_exit = "safe"
     identity_sequence = IdentitySequence()
     trigger_state_notice = TRIGGER_STATE_NOTICE
-    # At the input, 1 mV to 10 V a division (TDS PM Table 2-28).
-    input_scales = (Fraction(1, 1000), Fraction(10))
+    # At the input, 1 mV to 10 V a division (TDS PM Table 2-28). An attenuator that somebody
+    # declared at the panel (p. 2-76) isn't in the probe's gain, so the scale can seem to be
+    # a thousand times either.
+    input_scales = (Fraction(1, 10**6), Fraction(10**4))
     gain_entry = "channel.probe"
     channel_settings = TerminatedChannel
     set_bandwidth: ClassVar[Mapping[str, str]] = {
@@ -231,6 +234,9 @@ class TekTDS(TekScope):
         record_divisions=10,
         trigger_place="percent",
         holdoff_s=(250e-9, 12.0),  # TDS PM p. 2-287
+        setup_s=5.5,  # both as the bench had them at the most
+        turn_on_s=5.3,
+        scale_moves_level=True,  # bench
     )
 
     @staticmethod
@@ -360,38 +366,7 @@ class TekTDS(TekScope):
     def check_single(
         self, ctx: SequenceContext, base: Timebase, asked: Sequence[str]
     ) -> None:
-        for entry, fine, what, how in (
-            (
-                "display.mode",
-                ("NORM", "NORMAL"),
-                "InstaVu is on, and in InstaVu a Single never ends",
-                "DISplay:MODe NORMal",
-            ),
-            (
-                "horizontal.fastframe",
-                ("0",),
-                "FastFrame is on, and its frames aren't one record",
-                "HORizontal:FASTframe:STATE OFF",
-            ),
-            (
-                "horizontal.extended",
-                ("0",),
-                "extended acquisition length is on, and its record can't be read whole",
-                "HORizontal:EXTDACQ OFF",
-            ),
-            (
-                "horizontal.mode",
-                ("MAI", "MAIN"),
-                "the screen shows the delayed time base",
-                "HORizontal:MODe MAIn",
-            ),
-        ):
-            if (reply := _upper(ctx.query(entry))) not in fine:
-                raise ToolError(
-                    f"{what} (it reads {reply}); {unchanged(ctx)}",
-                    unit=self.unit.name,
-                    next_step=f"Send {how} with command_set, then call again.",
-                )
+        self._refuse_modes(ctx, _NOT_A_SINGLE + _NOT_A_RECORD)
         if _switch(ctx.query("acquire.repeat")) is False:
             return
         shown = [
@@ -415,6 +390,17 @@ class TekTDS(TekScope):
                     ' it, and read what it shows with record="on_screen".'
                 ),
             )
+
+    def _refuse_modes(
+        self, ctx: SequenceContext, modes: Sequence[tuple[str, str, str, str]]
+    ) -> None:
+        for entry, fine, what, how in modes:
+            if (reply := _upper(ctx.query(entry))) not in fine.split():
+                raise ToolError(
+                    f"{what} (it reads {reply}); {unchanged(ctx)}",
+                    unit=self.unit.name,
+                    next_step=f"Send {how} with command_set, then take a new recording.",
+                )
 
     def record_place(
         self, ctx: SequenceContext, base: Timebase, asked: Sequence[str]
@@ -451,6 +437,7 @@ class TekTDS(TekScope):
                 command=f"SELect:CH{n}?",
                 next_step=f"Turn {ch} on and acquire, then read it.",
             )
+        self._refuse_modes(ctx, _NOT_A_RECORD)
         points = _count(ctx.query("horizontal.record"))
         if points not in RECORD_LENGTHS:
             raise ToolError(
@@ -469,6 +456,7 @@ class TekTDS(TekScope):
             ctx.send(entry, args)
         estimate = TRANSFER_START_S + points * width / TRANSFER_BPS
         with ctx.busy(3 * estimate, f"{ch} waveform transfer"):
+            self._spell_out(ctx)
             # An off channel gives no reply at all, so this goes last.
             self._still_on(ctx, ch, n, "the transfer")
             reply = ctx.query_bytes("waveform")
@@ -487,10 +475,18 @@ class TekTDS(TekScope):
         self._say_worked_out(ctx, ch, _number(fields["XINCR"]))
         return RawWaveform(ch, _first_point(fields), codes, width, None, mode=mode)
 
+    def _spell_out(self, ctx: SequenceContext) -> None:
+        """Have the scope spell its names out in what follows, as ``HEADer OFF`` leaves them
+        out elsewhere. Another program on the bus can change that at any time."""
+        with ctx.framing():
+            ctx.send("verbose", {"state": "ON"})
+
     def _say_worked_out(
         self, ctx: SequenceContext, ch: str, step: float | None
     ) -> None:
-        """Say so if the points are closer than the samples of one acquisition can be."""
+        """Say so if the points are closer than the samples of one acquisition can be. A
+        record read from the screen may have been made with other channels on, and with
+        Repetitive Signal the other way, so both ways are named."""
         rates = _RATES[self._row(ctx).idn_model]
         if step is None or step >= 0.999 / rates[-1]:
             return
@@ -498,18 +494,13 @@ class TekTDS(TekScope):
         rate = rates[max(sum(self.channel_on(ctx, name) for name in names), 1) - 1]
         if step >= 0.999 / rate:
             return
-        how = (
-            f"{ch}'s points are {step:.3g} s apart, closer than the scope samples with"
-            f" these channels on ({1 / rate:.3g} s)."
+        ctx.note(
+            f"{ch}'s points are {step:.3g} s apart, and with the channels that are on now the"
+            f" scope samples every {1 / rate:.3g} s. If the record was made like that and"
+            " with Repetitive Signal off, it worked out the points between its samples, so a"
+            " detail there isn't real. With it on, they come from many acquisitions, and"
+            " some may be missing."
         )
-        if _switch(ctx.query("acquire.repeat")) is False:
-            how += " It worked out those between its samples, so a detail there isn't real."
-        else:
-            how += (
-                " With Repetitive Signal on it fills them over many acquisitions, and some"
-                " may be missing if it was stopped early."
-            )
-        ctx.note(how)
 
     def _check_record(
         self, ch: str, fields: Mapping[str, str], *, points: int, width: int
@@ -595,7 +586,8 @@ class TekTDS(TekScope):
     # Setups
 
     def setup_text(self, ctx: SequenceContext) -> str:
-        """``SET?``, about 6.5 kB in 2.2 s (bench). A menu title may hold a line feed."""
+        """``SET?``, about 6.5 kB in 2 to 4 s (bench). A menu title may hold a line feed."""
+        self._spell_out(ctx)
         try:
             text = ctx.query("setup.read").strip(_REPLY_SPACE)
         except ContractViolation as error:
@@ -616,8 +608,8 @@ class TekTDS(TekScope):
 
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
         """Each setting that differs, by its own command, until none does or three rounds are
-        over (bench). A setting that Beamfind has no command for it never changed either, so
-        that stays as the user left it, and ``_restore_warnings`` names it."""
+        over (bench). What the catalog has no command for stays as it is, and
+        ``_restore_warnings`` names it."""
         self.stop(ctx)
         saved = split_setup(body)
         catalog = load_catalog(self.catalog_path())
@@ -647,8 +639,8 @@ class TekTDS(TekScope):
         more = f" and {len(left) - LEFT_SHOWN} more" if len(left) > LEFT_SHOWN else ""
         note = (
             f"These settings still differ from the saved ones: {', '.join(left[:LEFT_SHOWN])}"
-            f"{more}. Beamfind sends back only settings that it can change itself, and"
-            " never an input's resistance. Set the others at the scope."
+            f"{more}. Beamfind has no command for them, or the scope didn't take it. Set"
+            " them at the scope."
         )
         return [note]
 
@@ -696,6 +688,42 @@ class TekTDS(TekScope):
         return list(OUTPUTS)
 
 
+# Modes that a recording is refused in: the question, what it may answer, what's wrong, and
+# the command that ends it. In the first two a Single doesn't make one record of known length.
+_NOT_A_SINGLE = (
+    (
+        "display.mode",
+        "NORM NORMAL",
+        "InstaVu is on, and in InstaVu a Single never ends",
+        "DISplay:MODe NORMal",
+    ),
+    (
+        "horizontal.fit",
+        "0",
+        "Fit to Screen is on, and how long a record is then hasn't been measured",
+        "HORizontal:FITtoscreen OFF",
+    ),
+)
+_NOT_A_RECORD = (
+    (
+        "horizontal.fastframe",
+        "0",
+        "FastFrame is on, and its frames aren't one record",
+        "HORizontal:FASTframe:STATE OFF",
+    ),
+    (
+        "horizontal.extended",
+        "0",
+        "extended acquisition length is on, and its record can't be read whole",
+        "HORizontal:EXTDACQ OFF",
+    ),
+    (
+        "horizontal.mode",
+        "MAI MAIN",
+        "the screen shows the delayed time base",
+        "HORizontal:MODe MAIn",
+    ),
+)
 # What a picture needs, by the catalog's names. The TDS 500C is monochrome: it has no palette
 # to choose (TDS PM p. 2-151), and doesn't answer a question about one.
 _PICTURE = {"port": "GPIb", "format": "BMPCOLOR", "layout": "PORTRait"}

@@ -288,6 +288,10 @@ class ScopeCapabilities:
       the ``"delay"`` from it to the record's centre in seconds, or as a ``"percent"`` of
       the record.
     - ``holdoff_s``: the least and the most holdoff in seconds.
+    - ``setup_s`` and ``turn_on_s``: how much longer than an MSO2000 the scope can take to
+      give its setup, and to answer after a channel is turned on. A capture's time limit
+      allows for both.
+    - ``scale_moves_level``: whether a channel's new scale moves the trigger level.
     """
 
     header_mode: Literal["off_command", "none"]
@@ -299,6 +303,9 @@ class ScopeCapabilities:
     record_divisions: int
     trigger_place: Literal["delay", "percent"] = "delay"
     holdoff_s: tuple[float, float] = (20e-9, 8.0)
+    setup_s: float = 0.0
+    turn_on_s: float = 0.0
+    scale_moves_level: bool = False
 
     def __post_init__(self) -> None:
         for name, choices in _CHOICES.items():

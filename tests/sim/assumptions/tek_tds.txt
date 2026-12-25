@@ -29,7 +29,8 @@ bench (2026-12-25), after a connection that ended in the middle of a reply.
 
 Replies: numbers read like 200.0E-3, a switch like 1 or 0, and words are spelled out. SET?
 gives every setting with its header, and takes about 2.2 s. WAVFrm? names its fields too, with
-headers off as well, unlike WFMPre?. The simulator knows about sixty
+headers off as well, unlike WFMPre?. With VERBose OFF both shorten the names to the manual's
+capitals (p. 2-344), a guess for the form. The simulator knows about sixty
 of the 361 settings. ACQuire:STATE is among them, so a setup that is sent back can start the
 scope, and a menu title that somebody made has a line feed in it. Settled on the bench
 (2026-12-25) for the form and the time.
@@ -64,7 +65,7 @@ for the limits.
 
 Waiting: ARMED until the part before the trigger is full, then READY. AUTO triggers by itself
 after a while, here 0.1 s. TRIGger FORCe triggers in READY, and is kept in ARMED until that
-part is full. The manual says that it's ignored then (p. 2-275). Settled on the bench
+part is full. The manual says that it's ignored then (p. 2-265). Settled on the bench
 (2026-12-25), but for the 0.1 s.
 
 A STOP while it waits leaves the count at 0 and the old record. Settled on the bench
@@ -88,7 +89,8 @@ settled on the bench.
 
 A record length that it can't have is changed without an event: 500,000 to 250,000 in Sample and
 to 50,000 in Hi Res. So is 10 ns a division, to 12.5 ns. Settled on the bench (2026-12-25).
-Guess: Average, Envelope and Peak Detect go like Hi Res.
+Guess: Average, Envelope and Peak Detect go like Hi Res, and with three or four channels on no
+record is longer than 130,000 points (p. 2-11 of 070-9874-02), also one that was longer before.
 
 An offset past its range (p. 2-73), or a position past 5 divisions, becomes the limit. A guess,
 as is the lack of an event for it. Not yet settled on the bench.

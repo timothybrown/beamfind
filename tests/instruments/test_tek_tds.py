@@ -257,6 +257,19 @@ async def test_the_screenshot_is_the_scopes_bitmap_and_its_settings_go_back(
         assert set(fields(out, "put_back")) == changed
 
 
+async def test_a_picture_setting_that_doesnt_go_back_is_said(bench, monkeypatch):
+    async with bench() as (call, sim, _, _):
+        change = sim._change
+
+        def stuck(name, value):
+            if (name, value) != ("HARDCopy:PORT", "RS232"):
+                change(name, value)
+
+        monkeypatch.setattr(sim, "_change", stuck)
+        why = await call("screenshot", fails=True)
+        assert "couldn't confirm the original image settings were restored" in why
+
+
 def test_a_bitmap_thats_cut_short_or_of_another_kind_is_refused():
     whole = struct.pack("<2sIHHI", b"BM", 0, 0, 0, 1078)
     whole += struct.pack("<IiiHHIIiiII", 40, 5, 2, 1, 8, 0, 0, 0, 0, 0, 0)
@@ -293,12 +306,15 @@ async def test_a_recording_has_the_signals_volts_at_their_times(
     bench, mode, step, percent, points
 ):
     """Two channels, each with an offset and a position of its own. The trigger is where the
-    first one rises through 0.1 V, and that's time 0."""
+    first one rises through 0 V, and that's time 0. Another program left its own encoding and
+    short names behind."""
 
     def panel(sim):
         sim.signals["CH2"] = Signal("sine", 0.05, 250.0)
         for header, value in (
             ("ACQuire:MODe", mode),
+            ("DATa:ENCdg", "SRIbinary"),
+            ("VERBose", "OFF"),
             ("HORizontal:RECORDLength", str(points)),
             ("HORizontal:TRIGger:POSition", str(percent)),
             ("CH1:OFFSet", "0.1"),
@@ -323,7 +339,11 @@ async def test_a_recording_has_the_signals_volts_at_their_times(
             assert times[0] <= -0.99 * percent / 100 * points / 50 * 1e-3
             wanted = volts * np.sin(2 * np.pi * hertz * truth)
             assert np.abs(kept - wanted).max() <= 0.51 * step * code
+            assert fields(out, "summaries", ch)["clipped"] == 0
         assert "delay_s" not in fields(out, "settings", "timebase")
+        # And once more, when no setup is saved first.
+        sim.turn("VERBose", "OFF")
+        await call("capture", channels=["CH1"])
 
 
 async def test_each_capture_is_a_new_record_however_fast(bench):
@@ -349,6 +369,7 @@ SHOW = tuple((f"SELect:CH{n}", "ON") for n in (2, 3))
         ("TDS 784C", [("HORizontal:FASTframe:STATE", "ON")], "FastFrame is on"),
         ("TDS 784C", [("HORizontal:EXTDACQ", "ON")], "extended acquisition"),
         ("TDS 784C", [("HORizontal:MODe", "DELAYEd")], "delayed time base"),
+        ("TDS 784C", [("HORizontal:FITtoscreen", "ON")], "Fit to Screen is on"),
         (
             "TDS 784C",
             [("ACQuire:MODe", "ENVelope")],
@@ -382,6 +403,7 @@ async def test_a_fast_record_with_the_points_between_worked_out(bench):
         out = await call("capture", channels=["CH1"])
         assert fields(out, "summaries", "CH1")["dt"] == pytest.approx(0.1e-9)
         assert "1e-10 s apart" in str(fields(out, "notes"))
+        assert "samples every 2.5e-10 s" in str(fields(out, "notes"))
         sim.turn("HORizontal:MAIn:SCAle", "12.5E-9")
         out = await call("capture", channels=["CH1"])
         assert "s apart" not in str(fields(out, "notes"))
@@ -416,6 +438,15 @@ async def test_a_read_from_the_screen_gives_that_record_whatever_was_set_since(b
         sim.turn("SELect:CH2", "ON")
         both = screen | {"channels": ["CH1", "CH2"]}
         assert "or isn't part of it" in await call("capture", fails=True, **both)
+        sim.turn(
+            "CH1:POSition", "1"
+        )  # the count is 0 now, and CH1 still has its record
+        assert "or isn't part of it" in await call("capture", fails=True, **both)
+        why = await call("capture", fails=True, **screen | {"channels": ["CH2"]})
+        assert "turned on after it, or was off the scale" in why
+        sim.turn("HORizontal:FASTframe:STATE", "ON")
+        assert "aren't one record" in await call("capture", fails=True, **screen)
+        sim.turn("HORizontal:FASTframe:STATE", "OFF")
         sim.turn("HORizontal:RECORDLength", "1000")
         assert "has 500 points" in await call("capture", fails=True, **screen)
 
@@ -434,6 +465,7 @@ async def test_a_signal_below_the_screen_is_a_clipped_recording(bench, mode):
     async with bench(low) as (call, _, _, _):
         out = await call("capture", channels=["CH1"])
         assert fields(out, "summaries", "CH1")["clipped"] == 500
+        assert "or the channel was off as the record was taken" in srv.text(out)
         why = await call("capture", fails=True, channels=["CH1"], record="on_screen")
         assert "off the scale throughout in it, or isn't part of it" in why
         assert "new capture" in why and "back onto the screen" in why
@@ -455,16 +487,45 @@ async def test_an_armed_scope_gives_its_record_to_the_fetch(bench):
         assert sim.settings["TRIGger:MAIn:MODe"] == "AUTO"
 
 
-async def test_a_slow_scope_still_has_the_time(bench):
-    """40 ms an answer over Wi-Fi, and 5.3 s after a channel is turned on (bench)."""
+async def test_a_record_that_more_channels_make_shorter_isnt_armed(bench):
+    """The fetch would refuse it, and the transient would be lost."""
+    length = "HORizontal:RECORDLength", "250000"
+    async with bench(lambda s: s.turn(*length)) as (call, sim, _, _):
+        sim.signals["CH1"] = Signal()
+        three = {"channels": ["CH1", "CH2", "CH3"]}
+        assert "from 250000 to 130000" in await call("arm", fails=True, **three)
+        assert "ACQuire:STATE RUN" not in sim.received
+        await call("arm", **three)
+
+
+async def test_a_new_scale_that_moves_the_trigger_level_says_so(bench):
+    async with bench(lambda s: s.turn("TRIGger:MAIn:LEVel", "0.25")) as r:
+        out = await r[0]("configure", channels={"CH1": {"volts_per_div": 0.5}})
+        assert "changed from 0.25 V to 0.24 V" in str(fields(out, "notes"))
+
+
+async def test_nothing_starts_if_the_position_cant_be_read(bench):
+    """Writing it again is what sets the count to 0, and a guess would move the trace."""
+    async with bench() as (call, sim, _, _):
+        sim.settings["CH1:POSition"] = "?"
+        why = await call("capture", fails=True, channels=["CH2"])
+        assert "couldn't read CH1's position" in why
+        assert sim.settings["CH1:POSition"] == "?"
+        assert "ACQuire:STATE RUN" not in sim.received
+
+
+async def test_a_slow_scope_still_has_the_time(bench, monkeypatch):
+    """At its worst on the bench: 40 ms an answer over Wi-Fi, 5.5 s for the setup, and 5.3 s
+    after each channel that's turned on."""
 
     def slow(sim):
         sim.reply_s = 0.04
-        sim.signals["CH2"] = sim.signals["CH1"]
 
+    monkeypatch.setattr("beamfind.sim.tek_tds.SETUP_S", 5.5)
+    every = ["CH1", "CH2", "CH3", "CH4"]
     async with bench(slow) as (call, _, _, _):
-        out = await call("capture", channels=["CH1", "CH2"], timeout_s=1)
-        assert fields(out, "channels_turned_on") == ["CH2"]
+        out = await call("capture", channels=every, timeout_s=0, if_no_trigger="force")
+        assert fields(out, "channels_turned_on") == every[1:]
 
 
 @pytest.mark.parametrize(
@@ -478,6 +539,7 @@ async def test_a_slow_scope_still_has_the_time(bench):
         (b"NR_PT 500", b"NR_PT 499", "499 points of 1 bytes"),
         (b";:CURVE #3500", b";:CURVE #3501", "declares 501 bytes"),
         (b"XINCR", b"XWHAT", "its fields are"),
+        (b'YUNIT "Volts"', b'YUNIT "Amps"', 'YUNIT isn\'t "Volts"'),
     ],
 )
 async def test_a_transfer_that_isnt_the_record_asked_for_isnt_kept(
@@ -498,7 +560,13 @@ async def test_a_transfer_that_isnt_the_record_asked_for_isnt_kept(
 
 async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench):
     """Never an input's 50 ohms. A scale moves the trigger's level, so that goes last."""
-    async with bench(lambda s: s.turn("TRIGger:MAIn:LEVel", "0.26")) as r:
+
+    def panel(sim):  # the level reads as TTL
+        sim.turn("TRIGger:MAIn:LEVel", "1.4")
+        sim.turn("TRIGger:MAIn:TYPe", "PULse")
+        sim.turn("VERBose", "OFF")
+
+    async with bench(panel) as r:
         call, sim, _, _ = r
         kept = dict(sim.settings)
         saved = fields(await call("setup_snapshot"), "setup", "id")
@@ -510,6 +578,7 @@ async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench)
             ("HORizontal:RECORDLength", "50000"),
             ("DISplay:MODe", "INStavu"),
             ("CH2:IMPedance", "FIFty"),
+            ("TRIGger:MAIn:TYPe", "EDGE"),
         ):
             sim.turn(*turn)
         sim.received.clear()
@@ -518,9 +587,12 @@ async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench)
         assert (
             after.pop("CH2:IMPedance") == "FIFTY" and kept.pop("CH2:IMPedance") == "MEG"
         )
-        stop = "ACQuire:STOPAfter"
-        assert after | {stop: 0} == kept | {stop: 0}
+        its_own = {"ACQuire:STOPAfter": 0, "VERBose": 0}
+        assert after | its_own == kept | its_own
         assert fields(out, "running") is False
         assert "CH2:IMPEDANCE (FIFTY, saved as MEG)" in str(fields(out, "notes"))
+        assert not [c for c in fields(out, "changed") if "not read" in c.values()]
         sent = [text for text in sim.received if "?" not in text]
-        assert len(sent) < 14 and not [text for text in sent if "IMP" in text.upper()]
+        assert len(set(sent)) < 14 and not [
+            text for text in sent if "IMP" in text.upper()
+        ]

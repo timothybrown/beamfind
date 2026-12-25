@@ -134,6 +134,25 @@
       "group": "Miscellaneous",
       "description": "Whether replies spell words out or shorten them.",
       "pattern": "VERBose",
+      "set": {
+        "wire": "VERBose",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tds700c": [
+            "VERBose"
+          ]
+        }
+      },
       "query": {
         "wire": "VERBose?",
         "effect": "PASSIVE",
@@ -592,7 +611,7 @@
       "header": "TRIGger:MAIn:TYPe",
       "page": "2-321",
       "group": "Trigger",
-      "description": "The main trigger's type. Only edge can be set from here.",
+      "description": "The main trigger's type. Beamfind sets only what an edge trigger needs.",
       "pattern": "TRIGger:MAIn:TYPe",
       "set": {
         "wire": "TRIGger:MAIn:TYPe",
@@ -602,7 +621,11 @@
             "name": "type",
             "type": "enum",
             "values": [
-              "EDGE"
+              "EDGE",
+              "LOGIc",
+              "PULse",
+              "COMMunication",
+              "VIDeo"
             ]
           }
         ],
@@ -1331,7 +1354,9 @@
             "name": "mode",
             "type": "enum",
             "values": [
-              "MAIn"
+              "MAIn",
+              "DELAYEd",
+              "INTENSIFied"
             ]
           }
         ],
@@ -1454,6 +1479,7 @@
             "name": "state",
             "type": "enum",
             "values": [
+              "ON",
               "OFF"
             ]
           }
@@ -1492,6 +1518,7 @@
             "name": "state",
             "type": "enum",
             "values": [
+              "ON",
               "OFF"
             ]
           }
@@ -1511,6 +1538,45 @@
         "manual_by_profile": {
           "tds700c": [
             "HORizontal:EXTDACQ?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.fit",
+      "header": "HORizontal:FITtoscreen",
+      "page": "2-171",
+      "group": "Horizontal",
+      "description": "Whether a record is squeezed onto the screen, however long it is.",
+      "pattern": "HORizontal:FITtoscreen",
+      "set": {
+        "wire": "HORizontal:FITtoscreen",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:FITtoscreen"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:FITtoscreen?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds700c": [
+            "HORizontal:FITtoscreen?"
           ]
         }
       }

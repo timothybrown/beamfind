@@ -68,6 +68,9 @@ _TRIGGER_STATES: dict[str, TriggerState] = {
     "READY": "ready",
     "TRIG": "triggered",
     "TRIGGER": "triggered",
+    # It has the main trigger, and waits for the delayed one (TDS PM p. 2-342).
+    "PART": "triggered",
+    "PARTIAL": "triggered",
     "AUTO": "auto",
     "SAV": "saved",
     "SAVE": "saved",

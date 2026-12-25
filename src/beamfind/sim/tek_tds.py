@@ -31,6 +31,7 @@ CODES = 25  # a division
 POINTS = 50  # a division, whatever the record's length
 LENGTHS = (500, 1000, 2500, 5000, 15000, 50000, 75000, 100000, 130000, 250000, 500000)
 MOST = {"SAMPLE": 250_000}  # the record it can have, else 50,000 (500,000 isn't taken)
+WITH_MORE_ON = 130_000  # with three or four channels
 # 1-2-5, but for 12.5 and 25 ns.
 SCALES = (200e-12, 500e-12, 1e-9, 2e-9, 5e-9, 12.5e-9, 25e-9, 50e-9) + tuple(
     m * 10.0**p for p in range(-7, 2) for m in (1, 2, 5) if m * 10.0**p <= 10
@@ -43,6 +44,11 @@ REAL_TIME_FROM = {
 }
 FASTEST = {"TDS 540C": 500e-12, "TDS 754C": 500e-12, "TDS 784C": 200e-12}
 
+# WAVFrm?'s names in their order, with the short form in capitals.
+FIELDS = (
+    *("BYT_Nr", "BIT_Nr", "ENCdg", "BN_Fmt", "BYT_Or", "WFId", "NR_Pt", "PT_Fmt"),
+    *("XUNit", "XINcr", "XZEro", "PT_Off", "YUNit", "YMUlt", "YOFf", "YZEro"),
+)
 MODE_NAMES = {
     "SAMPLE": "Sample",
     "AVERAGE": "Average",
@@ -197,9 +203,14 @@ SETTINGS: dict[str, Setting] = {
         Setting("HORizontal:TRIGger:POSition", 50, low=0, high=100, whole=True),
         Setting("HORizontal:MAIn:SCAle", 1e-3, low=200e-12, high=10),
         Setting("HORizontal:FASTframe:STATE", "OFF", SWITCH),
+        Setting("HORizontal:FITtoscreen", "OFF", SWITCH),
         Setting("HORizontal:EXTDACQ", "OFF", SWITCH),
         Setting("TRIGger:MAIn:MODe", "AUTO", ("AUTO", "NORMal")),
-        Setting("TRIGger:MAIn:TYPe", "EDGE", ("EDGE", "LOGIc", "PULse")),
+        Setting(
+            "TRIGger:MAIn:TYPe",
+            "EDGE",
+            ("EDGE", "LOGIc", "PULse", "COMMunication", "VIDeo"),
+        ),
         Setting("TRIGger:MAIn:LEVel", 0.0, low=-1000, high=1000),
         Setting("TRIGger:MAIn:HOLDOff:TIMe", 250e-9, low=250e-9, high=12),
         Setting("TRIGger:MAIn:HOLDOff:BY", "DEFAULT", ("DEFAult", "TIMe")),
@@ -598,6 +609,7 @@ class SimTekTDS:
         elif name in ("HORizontal:RECORDLength", "ACQuire:MODe"):
             mode = value if name.startswith("ACQ") else self.settings["ACQuire:MODe"]
             most = MOST.get(str(mode), 50_000)
+            most = min(most, WITH_MORE_ON) if len(self._shown) > 2 else most
             wanted = self.settings["HORizontal:RECORDLength"]
             wanted = value if name.startswith("HOR") else wanted
             assert isinstance(wanted, int)
@@ -623,6 +635,11 @@ class SimTekTDS:
             if level and value != self.settings[name]:
                 self.settings["TRIGger:MAIn:LEVel"] = round(level * 0.96, 6)
         elif name.startswith("SELect"):
+            others = sum(ch not in name and ch in self._shown for ch in CHANNELS)
+            if value == "ON" and others >= 2:
+                length = self.settings["HORizontal:RECORDLength"]
+                assert isinstance(length, int)
+                self.settings["HORizontal:RECORDLength"] = min(length, WITH_MORE_ON)
             self._slow_until = self._now() + self.select_s
         self.settings[name] = value
         if self._run is None:
@@ -719,6 +736,10 @@ class SimTekTDS:
             "E-0", "E-"
         )
 
+    @property
+    def _swapped(self) -> bool:
+        return str(self.settings["DATa:ENCdg"]).startswith("SR")
+
     def _source(self) -> tuple[str, Record] | None:
         """The channel to transfer and the last record, or None if it's off. If it was off
         in the record too, its samples say so (``codes``)."""
@@ -734,7 +755,7 @@ class SimTekTDS:
             ("BIT_NR", "8" if width == 1 else "16"),
             ("ENCDG", "BIN"),
             ("BN_FMT", "RI"),
-            ("BYT_OR", "MSB"),
+            ("BYT_OR", "LSB" if self._swapped else "MSB"),
         ]
         if (found := self._source()) is None:
             return fields
@@ -790,17 +811,24 @@ class SimTekTDS:
         if self.settings["DATa:WIDth"] == 1:
             data = (codes >> 8).astype(">i1").tobytes()
         else:
-            data = codes.astype(">i2").tobytes()
+            data = codes.astype("<i2" if self._swapped else ">i2").tobytes()
         self._takes += READ_S
         size = str(len(data))
         return f"#{len(size)}{size}".encode() + data
 
     def _wavfrm(self, name: str, value: str, query: bool) -> bytes:
-        """With every field's name, whatever HEADer says."""
+        """With every field's name, whatever HEADer says. VERBose OFF shortens them."""
         curve = self._curve(name, value, query)
-        named = [f"{field} {value}" for field, value in self._preamble()]
+        fields = zip(FIELDS, self._preamble(), strict=True)
+        named = [f"{self._name(field)} {value}" for field, (_, value) in fields]
         named[5] = f"{self.settings['DATa:SOUrce']}:{named[5]}"
-        return f":WFMPRE:{';'.join(named)};:CURVE ".encode("latin-1") + curve
+        head = f":{self._name('WFMPre')}:{';'.join(named)};:{self._name('CURVe')} "
+        return head.encode("latin-1") + curve
+
+    def _name(self, name: str) -> str:
+        if self.settings["VERBose"] == "ON":
+            return name.upper()
+        return "".join(c for c in name if not c.islower())
 
     @staticmethod
     def codes(record: Record, ch: str) -> np.ndarray:
@@ -829,13 +857,15 @@ class SimTekTDS:
         parts, group = [], None
         for name, setting in SETTINGS.items():
             head, _, last = name.rpartition(":")
-            text = f"{last.upper()} {setting.show(self.settings[name])}"
-            path = f":{head.upper()}:" if head else ":"
+            value = setting.show(self.settings[name])
+            value = self._level() if name == "TRIGger:MAIn:LEVel" else value
+            text = f"{self._name(last)} {value}"
+            path = f":{self._name(head)}:" if head else ":"
             parts.append(text if head == group and head else path + text)
             if name == "ACQuire:STOPAfter":
                 parts.append(f"STATE {'0' if self._run is None else '1'}")
             if name == "ACQuire:REPEt":
-                parts.append(f":APPMENU:TITLE {self.title}")
+                parts.append(f":{self._name('APPMenu:TITLe')} {self.title}")
                 head = "APPMenu"
             group = head
         return ";".join(parts)

@@ -39,7 +39,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
    ```text
    scope_configure(
-       channels={"CH1": {"enabled": true, "volts_per_div": 0.2, "offset_v": 0, "position_div": 0, "coupling": "dc"},
+       channels={"CH1": {"enabled": true, "volts_per_div": 0.2, "offset_v": 0.1, "position_div": -1, "coupling": "dc"},
                  "CH2": {"enabled": false}, "CH3": {"enabled": false}, "CH4": {"enabled": false}},
        timebase={"seconds_per_div": 0.0005, "record_length": 5000, "trigger_percent": 20},
        trigger={"source": "CH1", "slope": "rising", "level_v": 0.25, "mode": "auto"},
@@ -47,13 +47,13 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
        run=true)
    ```
 
-   **Expect:** each `accepted` is what was asked, or close to it. If a capture later says that InstaVu is on, do what it says.
+   The offset and the position are there on purpose: nobody has seen yet what a recording says of a trace that was moved. **Expect:** each `accepted` is what was asked, or close to it. If a capture later says that InstaVu is on, do what it says.
 6. `scope_screenshot()`. **Expect:** a square wave, with these settings.
 7. `scope_configure(timebase={"record_length": 500000})`. **Expect:** `accepted` may be less, and `scope_status()` says the same. Then `5000` again.
 
 ## Part 3: record it
 
-8. `scope_capture(channels=["CH1"])`. **Expect:** `triggered`, about 0 V to 0.5 V, 5,000 points, none clipped.
+8. `scope_capture(channels=["CH1"])`. **Expect:** `triggered`, about 0 V to 0.5 V, 5,000 points, none clipped. If the volts are off by 0.1 V or 0.2 V, or by a large factor, **that's a serious bug: write down** the capture's `id`, and stop after step 9.
 9. `capture_window(capture_id="<from step 8>", channel="CH1", start_s=-0.0001, stop_s=0.0001)`. **Expect:** a rising edge at 0 s, within two samples (10 µs each).
 10. `scope_configure(timebase={"trigger_percent": 80})`, then steps 8 and 9 again. **Expect:** the edge at 0 s again.
 11. **No trigger, so no recording.** `scope_configure(trigger={"level_v": 1.5})`, which the signal never reaches. Then `scope_capture(channels=["CH1"], timeout_s=5)`. **Expect:** it says that no trigger came, and keeps nothing. **This is the step that matters most:** the square wave of step 10 here would be an old recording taken for a new one.
@@ -65,7 +65,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 13. `scope_configure(trigger={"level_v": 1.5})`, `scope_arm(channels=["CH1"])`, `scope_screenshot()`, then `scope_fetch(timeout_s=2, if_no_trigger="force")`. **Expect:** the arm waits, also after the picture, and the fetch says `forced`. Then `level_v` 0.25 again.
 14. `scope_configure(timebase={"seconds_per_div": 0.000001, "trigger_percent": 50})`, then `scope_capture(channels=["CH1"])` five times. **Expect:** five recordings, each with the edge at 0 s. This is where a recording is over before the first look.
-15. `scope_configure(timebase={"seconds_per_div": 0.0005}, acquisition={"mode": "average", "averages": 16})`, then a capture. **Expect:** the square wave with the volts of step 8. Then `scope_configure(acquisition={"mode": "sample"})`.
+15. `scope_configure(timebase={"seconds_per_div": 0.0005}, acquisition={"mode": "average", "averages": 16})`, then a capture. **Expect:** the square wave with the volts of step 8, to within 0.02 V. Then `scope_configure(acquisition={"mode": "sample"})`.
 16. `scope_configure(timebase={"seconds_per_div": 5e-9})`, then a capture. **Expect: refused,** with the ways out. Then `command_set(instrument="scope", command="ACQuire:REPEt OFF")` and a capture. **Expect:** a recording that says how far apart its points are. Then the same command with `ON`, and `scope_configure(timebase={"seconds_per_div": 0.0005})`.
 17. `command_set(instrument="scope", command="DISplay:MODe INStavu")`, then a capture. **Expect: refused,** since InstaVu is on. Then `DISplay:MODe NORMal`, and step 5 again, since InstaVu may have changed something.
 18. A capture, then `scope_configure(channels={"CH1": {"volts_per_div": 1}})` and `scope_capture(channels=["CH1"], record="on_screen")`. **Expect:** the same volts in both, and a warning about the settings. Then `volts_per_div` 0.2 again.

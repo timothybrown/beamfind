@@ -535,7 +535,12 @@ def apply_changes(
     result._generation = ctx.unit.generation
     # An analog trigger level is held to about the screen, which moves with its
     # channel's position (assumed). A level asked for in this call goes after it.
-    moved = {ch for ch, c in args.channels.items() if c.position_div is not None}
+    scales = driver.capabilities.scale_moves_level
+    moved = {
+        ch
+        for ch, c in args.channels.items()
+        if c.position_div is not None or (scales and c.volts_per_div is not None)
+    }
     before = None
     if moved and args.trigger.level_v is None:
         before = driver.trigger_get(ctx)

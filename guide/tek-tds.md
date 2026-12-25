@@ -32,8 +32,8 @@ The scope reads the probe's ratio from the probe, so `probe_ratio` can't be set.
 | `trigger.holdoff_s` | 250 ns to 12 s (PM p. 2-287). Otherwise the scope chooses it. `holdoff_by` in the status says who does |
 | `acquisition.averages` | Any number from 2 to 10,000 (PM p. 2-51) |
 
-- **A record is as long as its points.** There are always 50 points a division, so 50,000 points at 1 ms a division last 1 s, a hundred times the screen.
-- **A new scale moves the trigger level a little.** On the bench 248 mV became 238 mV. Give the level in the same call or a later one.
+- **A record is as long as its points.** There are 50 points a division, so 50,000 points at 1 ms a division last 1 s, a hundred times the screen. The scope's Fit to Screen squeezes a long record onto the screen. Beamfind refuses a new recording while it's on.
+- **A new scale moves the trigger level a little.** On the bench 248 mV became 238 mV. The result says so. Give the level in the same call or a later one.
 
 ## Fast signals
 
@@ -52,6 +52,7 @@ The 784C's were measured, and the others follow from their sample rates (070-987
 
 ## Recordings
 
+- **More channels can mean shorter records.** With three or four on, 130,000 points is the most (070-9874-02, p. 2-11). If `scope_arm` has to turn channels on and that shortens the record, it stops there: call it again.
 - **A new recording is really new.** Before each one Beamfind sets the scope's count of acquisitions to 0, by writing CH1's position again as it was.
 - **Sample and Average can be recorded.** Hi Res, Envelope and Peak Detect can't, nor can FastFrame, extended acquisition length or the delayed time base.
 - **Reading the screen gives that record's own volts and times,** whatever has been set since. The settings shown are the scope's now.
