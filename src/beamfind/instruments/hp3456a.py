@@ -90,6 +90,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
+from beamfind.transports.open import Vxi11
 from beamfind.workers import SequenceContext
 
 # Builder's number, for each reading: at 100 power line cycles one takes some 3.4 s. A
@@ -302,7 +303,7 @@ class HP3456A(MeterDriver):
         ),
     )
     vid = None
-    transport_kind = "vxi11"
+    reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp3456a.json"
     family_label = "HP 3456A"
     suggested_name = "dvm"

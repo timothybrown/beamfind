@@ -153,7 +153,7 @@ from contextlib import (
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import anyio
 import anyio.to_thread
@@ -206,13 +206,11 @@ from beamfind.sim.vxi11 import SimGateway
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb, UsbAccess
-from beamfind.transports.serial import SerialTransport
+from beamfind.transports.open import Serial, Vxi11, links_of
 from beamfind.transports.usbtmc import (
     ForeignTransport,
-    UsbtmcTransport,
     _without_class_requests,
 )
-from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
@@ -1987,6 +1985,8 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
                 )
             else:
                 allowed = set(ReplyKind) - {ReplyKind.PROMPT}
+                if cls.transport_kind != "serial":
+                    allowed -= {ReplyKind.COUNT, ReplyKind.QUIET}
             if form.reply not in allowed:
                 misfits.append(f"{entry.id}'s {kind} form {form.wire} ({form.reply})")
     if misfits:
@@ -2052,48 +2052,27 @@ def _sim_opener(
 ) -> Callable[[], Transport]:
     """Build a fresh transport and port around the same simulator on every open.
 
-    A family can choose its own ``sim_transport`` for either kind of port. Serial
-    drivers get the bench file's line settings and the family's stream test
-    where it has one. The simulated USB link supplies ``usb_path`` if present. One behind
-    a network adapter has a pretend adapter in memory, never a socket.
+    The transport is the one that the family's link makes (``transports.open``), and one
+    of the older way can choose its own ``sim_transport``. The simulated USB link supplies
+    ``usb_path`` if present. One behind a network adapter has a pretend adapter in memory,
+    never a socket.
     """
+    how: dict[str, Any] = {"clock": clock}
     if isinstance(sim, SimGateway):
-        assert unit.address is not None and unit.link is not None
-        where = (unit.address, unit.link)
-        return partial(
-            Vxi11Transport, *where, adapter=ADAPTER, connect=sim.connect, clock=clock
-        )
-    if cls.transport_kind == "serial":
+        return partial(Vxi11().to_unit, cls, unit, connect=sim.connect, **how)
+    link = links_of(cls, simulated=True)[0]
+    how |= {"sleep": sleep, "usb_path": usb_path}
+    if isinstance(link, Serial):
         settings = cls.line_settings_for(unit)
-        serial_transport = getattr(cls, "sim_transport", SerialTransport)
-        options = {}
-        if settings.framing.stream_line is not None:
-            options["stream_line"] = settings.framing.stream_line
 
-        def open_serial() -> Transport:
-            return serial_transport(
-                lambda: SimSerialPort(sim, settings, clock=clock, sleep=sleep),
-                settings,
-                clock=clock,
-                sleep=sleep,
-                usb_path=usb_path,
-                **options,
-            )
+        def open_port() -> Any:
+            return SimSerialPort(sim, settings, clock=clock, sleep=sleep)
+    else:
 
-        return open_serial
-    stb_mode = cls.stb_mode
-    transport = getattr(cls, "sim_transport", UsbtmcTransport)
+        def open_port() -> Any:
+            return SimKernelPort(sim, clock=clock, sleep=sleep)
 
-    def open_transport() -> Transport:
-        return transport(
-            lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
-            stb_mode,
-            usb_path=usb_path,
-            clock=clock,
-            sleep=sleep,
-        )
-
-    return open_transport
+    return partial(link.over, cls, unit, open_port, **how)
 
 
 def _sim_usb(

@@ -86,10 +86,10 @@ from beamfind.transports.base import (
     DeviceGone,
     Transport,
 )
-from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
+from beamfind.transports.discovery import DeviceNode
+from beamfind.transports.open import Link, declares_links, links_of
 from beamfind.transports.serial import LineFraming, LineSettings, _clear_name
 from beamfind.transports.usbtmc import StbMode
-from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
 from beamfind.words import described, listed
 from beamfind.workers import (
     ASKS_EACH_TIME,
@@ -786,12 +786,18 @@ class Driver:
 
     How the instrument is reached:
 
+    - ``reached_by``: the link that leads to the instrument (``transports.open``):
+      ``(Usbtmc(),)``, ``(Serial(),)`` or ``(Vxi11(behind_adapter=True),)``, with the
+      family's own transport if its wire isn't the plain one. It gives ``transport_kind``,
+      and opens the instrument for the worker, setup and the simulator alike. None for a
+      driver that says it by what follows.
     - ``transport_kind``: ``"usbtmc"`` (the default), found by the table's USB IDs
       and the instrument's ``usb_serial``, ``"serial"``, through a USB-serial cable
       named by its USB IDs and serial or port, at the configured line settings, or
       ``"vxi11"``, behind a network adapter that answers ``*IDN?`` in its place
       (``config.NETWORK_FIELDS``). That last one is only for a driver without outputs.
-      A serial driver opens its own transport (``open_transport``), sets
+      A serial driver without ``reached_by`` opens its own transport (``open_transport``).
+      Each sets
       ``line_framing``, has no ``vid`` and no row with a ``pid`` (the IDs are the
       cable's), and uses ``StbMode.NONE``. A serial instrument needs every cable
       and line field in ``config.SERIAL_FIELDS``. A USBTMC instrument takes none
@@ -878,6 +884,7 @@ class Driver:
     quarantine_next_step: ClassVar[str | None] = None
     absent_next_step: ClassVar[str | None] = None
     limits_model: ClassVar[LimitsModel | None] = None
+    reached_by: ClassVar[tuple[Link, ...] | None] = None
     transport_kind: ClassVar[Literal["usbtmc", "serial", "vxi11"]] = "usbtmc"
     allow_usb_port: ClassVar[bool] = False
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
@@ -898,6 +905,8 @@ class Driver:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+        if vars(cls).get("reached_by") and "transport_kind" not in vars(cls):
+            cls.transport_kind = cls.reached_by[0].kind
         simulator = vars(cls).get("simulator")
         if simulator is not None and not isinstance(simulator, staticmethod):
             if isinstance(simulator, classmethod) or not callable(simulator):
@@ -967,18 +976,10 @@ class Driver:
 
     @classmethod
     def open_transport(cls, unit: UnitConfig) -> Transport:
-        """The transport seam: find the instrument now, by its USB vendor ID, any of
-        the table's product IDs and its USB serial, and return a transport to it,
-        unopened (Task 5). One behind a network adapter is where its entry says. A family
-        reached another way overrides it."""
-        if cls.transport_kind == "vxi11":
-            assert unit.address is not None and unit.link is not None
-            return Vxi11Transport(unit.address, unit.link, adapter=ADAPTER)
-        if cls.vid is None:
-            raise NotImplementedError(
-                f"the {cls.model} driver lists no USB IDs: it opens its own transport"
-            )
-        return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
+        """The transport seam: find the instrument now, over the link that leads to it
+        (``reached_by``), and return a transport to it, unopened (Task 5). A driver that
+        reaches it another way overrides it."""
+        return links_of(cls)[0].to_unit(cls, unit)
 
     @classmethod
     def transport_to(
@@ -994,9 +995,7 @@ class Driver:
         open and nothing sent (``checked_open``). A family that declares an
         ``identity_sequence`` overrides both or neither. ``open_transport`` never calls
         this one, since a driver that declares none may use its name."""
-        if cls.transport_kind == "serial":
-            raise NotImplementedError(f"the {cls.model} driver opens its own transport")
-        return usbtmc_transport(node, cls.stb_mode, check)
+        return links_of(cls)[0].to_node(cls, node, settings, check)
 
     @classmethod
     def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
@@ -1891,7 +1890,9 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         return
     problems = []
     opener = inspect.getattr_static(cls, "open_transport")
-    if inherits(cls, Driver, "open_transport"):
+    if inherits(cls, Driver, "open_transport") and declares_links(cls):
+        pass  # its Serial opens it
+    elif inherits(cls, Driver, "open_transport"):
         problems.append("override open_transport, to open the instrument's cable")
     elif not _opens_a_unit(opener):
         problems.append(
@@ -2287,6 +2288,12 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     "limits_model": (
         "None or a LimitsModel",
         lambda v: v is None or isinstance(v, LimitsModel),
+    ),
+    "reached_by": (
+        "None or a tuple of one link of beamfind.transports.open",
+        lambda v: (
+            v is None or (type(v) is tuple and len(v) == 1 and isinstance(v[0], Link))
+        ),
     ),
     "transport_kind": (
         '"usbtmc", "serial" or "vxi11"',

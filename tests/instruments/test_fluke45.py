@@ -40,7 +40,6 @@ from beamfind.catalog.model import ArgType, Form, load_catalog
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse, refusal, render
 from beamfind.config import BenchConfig
 from beamfind.effects import Effect
-from beamfind.instruments import fluke45 as family_module
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.fluke45 import (
     CHANGES_CURRENT_PATH,
@@ -64,6 +63,7 @@ from beamfind.server import build_server, current_session
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
+from beamfind.transports import open as opening
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
@@ -824,7 +824,7 @@ def test_open_transport_finds_the_cable_and_passes_the_stream_test(monkeypatch):
     opened = []
     monkeypatch.setattr(discovery, "find_serial", find)
     monkeypatch.setattr(
-        family_module,
+        opening,
         "open_serial_port",
         lambda node, settings: opened.append((node, settings)) or "port",
     )

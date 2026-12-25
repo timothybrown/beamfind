@@ -1,0 +1,128 @@
+"""The plain serial link, on a simulated port with scripted bytes at its far end."""
+
+import pytest
+
+from beamfind.sim.serial_port import SimSerialPort
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    ReplyContract,
+    ReplyKind,
+    TransportError,
+)
+from beamfind.transports.line import LineTransport
+from beamfind.transports.serial import LineFraming, LineSettings
+from tests.conftest import FakeClock
+from tests.transports.test_owon_oel_transport import Script
+
+FRAMING = LineFraming(
+    line_ending=b"",
+    prompts=(),
+    clear_byte=None,
+    after_reply_s=0.1,
+    after_set_s=0.6,
+    quiet_s=0.1,
+    flow_controls=frozenset({"none", "xonxoff"}),
+)
+
+
+def opened(answers, flow="none"):
+    clock = FakeClock(start=0)
+    script = Script(clock, answers)
+    settings = LineSettings(9600, 8, "none", 1, flow, FRAMING)
+    port = SimSerialPort(script, settings, clock=clock.monotonic, sleep=clock.sleep)
+    link = LineTransport(
+        lambda: port, settings, clock=clock.monotonic, sleep=clock.sleep
+    )
+    link.open()
+    return link, port, script, clock
+
+
+def contract(kind, most):
+    return ReplyContract(kind, max_bytes=most, deadline_s=0.5)
+
+
+COUNT, QUIET, LINE = ReplyKind.COUNT, ReplyKind.QUIET, ReplyKind.LINE
+
+
+@pytest.mark.parametrize(
+    ("kind", "most", "answer", "expected"),
+    [
+        (COUNT, 1, b"\x11", b"\x11"),  # XON, if the port took it for one
+        (COUNT, 5, [(0.02, b"12."), (0.3, b"34")], b"12.34"),
+        (COUNT, 5, b"12.34K", ContractViolation),
+        (COUNT, 5, [(0.02, b"12.34"), (0.11, b"K")], ContractViolation),  # late
+        (COUNT, 5, b"12.3", AmbiguousIO),
+        (COUNT, 5, [(0.02, b"12.3"), (0.6, b"4")], AmbiguousIO),
+        (QUIET, 32, [(0.02, b"KORAD"), (0.065, b"KA3005P V5.8")], b"KORADKA3005P V5.8"),
+        (QUIET, 8, b"KORADKA3005P", ContractViolation),
+        (QUIET, 32, [(n / 20, b"x") for n in range(20)], AmbiguousIO),  # never quiet
+        (QUIET, 32, b"", AmbiguousIO),
+        (LINE, 8, b"5.000\n", b"5.000"),
+        (LINE, 8, b"5.000", AmbiguousIO),
+    ],
+)
+def test_a_reply_ends_as_its_contract_says_or_is_none(kind, most, answer, expected):
+    link, _, script, clock = opened({b"Q?": answer, b"R?": b"7"})
+    link.send("Q?", clock.now + 9)
+    if isinstance(expected, bytes):
+        assert link.receive(contract(kind, most), clock.now + 9) == expected
+    else:
+        with pytest.raises(expected):
+            link.receive(contract(kind, most), clock.now + 9)
+    # One that wasn't read to its end leaves nothing for the next question.
+    assert link.poisoned is (expected is AmbiguousIO)
+    if link.poisoned:
+        with pytest.raises(TransportError, match="needs recovery"):
+            link.send("R?", clock.now + 9)
+        script.arrive(b"x", 0.05)
+        link.clear(clock.now + 9)
+        assert script.pending == []  # it waited until nothing more came
+    link.send("R?", clock.now + 9)
+    assert link.receive(contract(COUNT, 1), clock.now + 9) == b"7"
+
+
+def test_each_message_waits_for_the_one_before_and_a_stop_less():
+    link, port, script, clock = opened({b"Q?": [(0.05, b"7")]})
+
+    def sent(command, hurried=False):
+        if hurried:
+            link.hurry()
+        link.send(command, clock.now + 9)
+        if command == "Q?":
+            link.receive(contract(COUNT, 1), clock.now + 9)
+
+    for command, hurried in (
+        ("SET1", False),
+        ("Q?", False),
+        ("Q?", False),
+        ("SET2", False),
+        ("OUT0", True),
+        ("Q?", False),
+    ):
+        sent(command, hurried)
+    # 0.6 s after the opening and each set, 0.1 s after a reply, also before a stop.
+    assert script.sent_at == pytest.approx([0.6, 1.2, 1.35, 1.5, 1.6, 2.2])
+    assert port.writes == [b"SET1", b"Q?", b"Q?", b"SET2", b"OUT0", b"Q?"]
+
+
+def test_what_comes_unasked_is_no_part_of_a_reply():
+    link, port, script, clock = opened({b"Q?": b"7"})
+    script.arrive(b"\x00", 0.3)
+    script.arrive(b"\x41", 0.65)  # still coming as the next message is due
+    link.send("Q?", clock.now + 9)
+    assert script.sent_at == pytest.approx([0.75])
+    assert link.receive(contract(COUNT, 1), clock.now + 9) == b"7"
+    assert link.take_unsolicited() == [("unexpected", "00 41")]
+    assert link.take_unsolicited() == []
+    port.write = lambda data: 1  # a cut message may have been acted on
+    with pytest.raises(AmbiguousIO, match="short write"):
+        link.send("OUT0", clock.now + 9)
+    assert link.poisoned
+
+
+def test_the_pretend_port_takes_xon_for_itself_only_with_flow_control():
+    link, _, _, clock = opened({b"Q?": b"\x11"}, flow="xonxoff")
+    link.send("Q?", clock.now + 9)
+    with pytest.raises(AmbiguousIO):
+        link.receive(contract(COUNT, 1), clock.now + 9)

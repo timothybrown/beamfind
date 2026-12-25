@@ -1,11 +1,17 @@
 """The OEL1520's adapter for the load class's checks."""
 
+from pathlib import Path
+
 import pytest
 
+from beamfind.config import load_bench_bytes
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.owon_oel import OwonOELFamily
 from beamfind.sim.owon_oel import SimOwonOEL
+from beamfind.transports import discovery
 from beamfind.transports.base import TransportError
+from beamfind.transports.discovery import DeviceNode
+from beamfind.transports.owon_oel import OwonOELTransport
 from tests.load.conformance import CHECKS, Adapter, load_rig, run_conformance
 from tests.test_server import text
 
@@ -353,3 +359,19 @@ async def test_levels_and_setpoints_go_out_as_plain_decimals(
 
         await r.submit(sequence, writes=True)
         assert wire in r.sent
+
+
+def test_the_load_is_found_by_its_usb_port(monkeypatch, tmp_path):
+    """Its USB port reports no serial number, so nothing else tells it from another."""
+    path = tmp_path / "bench.toml"
+    path.write_text(f'state_dir = "{tmp_path}"\n{LOAD}')
+    unit = load_bench_bytes(path)[0].units["load"]
+    node = DeviceNode(Path("/dev/ttyUSB3"), "1-2", "1a86", "7523", "")
+    looked = []
+    monkeypatch.setattr(
+        discovery, "find_serial", lambda *ids, **by: looked.append((ids, by)) or node
+    )
+    link = OwonOELFamily.open_transport(unit)
+    assert isinstance(link, OwonOELTransport)
+    assert (link.node, link.usb_path) == ("/dev/ttyUSB3", "1-2")
+    assert looked == [(("1a86", "7523", unit.usb_serial), {"usb_port": "1-2"})]

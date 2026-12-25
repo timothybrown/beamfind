@@ -81,6 +81,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
+from beamfind.transports.open import Vxi11
 from beamfind.workers import SequenceContext
 
 # A letter or a space, 14 characters with the number at their end, and the exponent. The
@@ -305,7 +306,7 @@ class HP5335A(MeterDriver):
         ),
     )
     vid = None
-    transport_kind = "vxi11"
+    reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp5335a.json"
     family_label = "HP 5335A"
     instrument_label = "counter"

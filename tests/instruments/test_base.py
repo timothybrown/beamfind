@@ -53,6 +53,7 @@ from beamfind.limits import FieldKind, LimitField, LimitsModel
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports import discovery
+from beamfind.transports import open as opening
 from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.transports.discovery import find_usbtmc
 from beamfind.transports.serial import LineFraming, LineSettings
@@ -1180,7 +1181,7 @@ def test_simulator_is_stored_as_a_staticmethod(unit_config):
 def test_open_transport_finds_the_instrument(monkeypatch, unit_config):
     opened = []
     monkeypatch.setattr(
-        base, "open_usbtmc", lambda *args: opened.append(args) or "transport"
+        opening, "open_usbtmc", lambda *args: opened.append(args) or "transport"
     )
     unit = unit_config(driver="testpsu", usb_serial="X1")
     assert Psu.open_transport(unit) == "transport"
