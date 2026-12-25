@@ -269,8 +269,10 @@ Not yet settled on the bench.
 
 The screen: a NORMal read gives 1200 points, a hundred a division, by the settings of
 now (DS1000Z PG pp. 2-227 to 2-229). Guess: each is the nearest point of the record, and
-0 where the record has none. A read of it goes on working while the scope runs, and
-shows the last record. Not yet settled on the bench.
+0 where the record has none. A point that was cut off in the record is at the screen's
+edge, too, 0 or 255, until the channel's scale or offset is changed. Then it's drawn like
+any other, and nothing shows that it was cut off. A read of the screen goes on working
+while the scope runs, and shows the last record. Not yet settled on the bench.
 
 Keys during a read: the guide says that the scope can't be operated while the memory is
 read (DS1000Z PG p. 2-223). Guess: that's within one read, and between two of them the

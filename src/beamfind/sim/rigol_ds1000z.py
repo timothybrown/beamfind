@@ -1285,8 +1285,11 @@ class SimRigolDS1000Z:
         at = np.rint((t - then.start_s) * then.rate).astype(int)
         inside = (at >= 0) & (at < then.points)
         step, origin, reference = now.channel(name).numbers(own=False)
-        volts = record.volts(name, record.at(name, at))
+        kept = record.at(name, at)
+        volts = record.volts(name, kept)
         codes = np.clip(np.rint(volts / step) + origin + reference, 0, 255)
+        if then.channel(name).numbers(own=False) == (step, origin, reference):
+            codes = np.where((kept == 0) | (kept == 255), kept, codes)  # cut off
         return np.where(inside, codes, 0).astype(np.uint8)
 
     # --- The panel and the power switch -------------------------------------------

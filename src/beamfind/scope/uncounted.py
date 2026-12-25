@@ -1,0 +1,911 @@
+"""A scope that doesn't count its records (``UncountedScope``), such as Rigol's DS1000Z.
+
+Nothing that such a scope answers shows that a record is new. So this type reads what is
+on the screen, and says each time that its age and its trigger aren't known.
+
+- **Units.** A channel can be in amps or watts, and inverted. ``ChannelSettings`` calls
+  everything volts, so the results here have fields of their own, and ``unit`` and
+  ``inverted`` stand beside the numbers.
+- **Settings.** ``configure`` reads everything, writes, then reads everything again. The
+  ranges hang on each other and mostly aren't known, so the read-back decides: what the
+  scope put on the next step of its own grid counts as taken, with both values in the
+  result (``_took``), and anything further off is an error. The result names every other
+  setting that changed.
+- **The screen.** ``waveform_read`` gives the points of the screen, with the numbers that
+  the scope gives with them. It raises ``Turned`` if those changed meanwhile, since the
+  volts or the times would then be wrong.
+"""
+
+import dataclasses
+import math
+from abc import ABCMeta, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Annotated, Any, ClassVar, Literal
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    PrivateAttr,
+    StrictBool,
+    StrictInt,
+)
+from pydantic.json_schema import SkipJsonSchema
+
+from beamfind.config import ConfigError, UnitConfig
+from beamfind.effects import Effect
+from beamfind.instruments.base import (
+    CallContext,
+    ToolError,
+    ToolInput,
+    ToolResult,
+    check_hooks,
+    check_kept,
+    equipment_class,
+    own_methods,
+    tool,
+)
+from beamfind.scope.capture import _distinct
+from beamfind.scope.captures import CaptureStaging, CaptureStore
+from beamfind.scope.configure import ConfigureOut, Number, Setting
+from beamfind.scope.driver import (
+    ScopeDriver,
+    ScopeModelRow,
+    ScreenshotArgs,
+    ScreenshotOut,
+    StatusArgs,
+    check_record_hooks,
+)
+from beamfind.scope.summary import channel_summary
+from beamfind.scope.types import (
+    AcquisitionChange,
+    Channel,
+    ChannelChange,
+    ChannelSettings,
+    TimebaseChange,
+    TriggerChange,
+    TriggerSettings,
+    TriggerState,
+)
+from beamfind.scope.waveform import Waveform
+from beamfind.stores import StoreRefused
+from beamfind.words import listed
+from beamfind.workers import Health, SequenceContext
+
+INSTRUCTIONS_PARAGRAPH = """\
+Scopes that don't count their recordings:
+- <instrument>_capture only reads what's on the screen. When that was recorded, and what \
+triggered it, isn't known.
+- Beamfind never clears a scope. If one stops answering, do what the refusal says.
+"""
+# How long to wait for the scope's status to follow a run or a stop. Another make showed
+# its old state for 1.4 s.
+FOLLOWS_S = 2.0
+SCREEN_S = 60.0
+LOCKS = {
+    "locked": "The keys at the scope's panel are locked, and not by Beamfind.",
+    "unknown": "Whether the keys at the scope's panel are locked couldn't be read.",
+}
+NOTHING_TO_SEND = (
+    "If it waits for a trigger or its screen was cleared, it may have nothing to send:"
+    " let it trigger first."
+)
+AGE = (
+    "This was read from the screen. Its age and its trigger aren't known. A scope stopped"
+    " while it was recording can show an older recording behind the new points. A signal"
+    " that was cut off before the scale or the offset was changed isn't counted as"
+    " clipped. Each channel is the points of the screen, not the scope's own samples."
+)
+
+type Value = bool | int | float | str
+
+
+class Turned(ToolError):
+    """A channel's points didn't come whole, or the numbers that go with them changed or
+    don't fit its settings. It's read once more, and then left out."""
+
+
+@dataclass(frozen=True)
+class ChannelDetails:
+    """What ``ChannelSettings`` has no field for. None: not read. ``unit`` is "V", "A",
+    "W" or "unknown", which is what the scope itself can say."""
+
+    unit: str | None = None
+    inverted: bool | None = None
+    fine_scale: bool | None = None
+
+
+@dataclass(frozen=True)
+class ScopeDetails:
+    """What the shared settings have no field for. None: not read, or it doesn't apply to
+    this trigger."""
+
+    sample_rate_hz: float | None = None
+    time_mode: str | None = None  # "yt", "xy" or "roll"
+    zoom: bool | None = None
+    trigger_coupling: str | None = None
+    noise_reject: bool | None = None
+    trigger_position: int | None = None
+
+
+# What a call may ask
+
+
+class ChannelIn(ToolInput):
+    enabled: StrictBool | None = None
+    probe_ratio: Number | None = Field(None, gt=0)
+    scale_per_div: Number | None = Field(None, gt=0)
+    offset: Number | None = None
+    coupling: Literal["ac", "dc", "gnd"] | None = None
+    bandwidth_limit: Literal["20mhz", "full"] | None = None
+
+
+class TimebaseIn(ToolInput):
+    seconds_per_div: Number | None = Field(None, gt=0)
+    record_length: StrictInt | Literal["auto"] | None = None
+    offset_s: Number | None = None
+
+
+class TriggerIn(ToolInput):
+    source: Channel | Literal["line"] | None = None
+    slope: Literal["rising", "falling", "either"] | None = None
+    level: Number | None = None
+    holdoff_s: Number | None = Field(None, gt=0)
+    mode: Literal["auto", "normal"] | None = None
+
+
+class AcquisitionIn(ToolInput):
+    mode: Literal["sample", "peak", "high_resolution"] | None = None
+
+
+class SettingsIn(ToolInput):
+    channels: dict[Channel, ChannelIn] = Field(default_factory=dict)
+    timebase: TimebaseIn = TimebaseIn()
+    trigger: TriggerIn = TriggerIn()
+    acquisition: AcquisitionIn = AcquisitionIn()
+    run: StrictBool | None = None
+
+    def asked(self) -> dict[str, Value]:
+        """Each setting asked for, by the names that ``ScreenStatus.flat`` has."""
+        found = _flat(self, exclude_none=True)
+        return found if self.run is None else found | {"running": self.run}
+
+
+class ScreenIn(ToolInput):
+    record: Literal["on_screen"]
+    channels: (
+        Annotated[list[Channel], Field(min_length=1), AfterValidator(_distinct)] | None
+    ) = None
+
+
+# What a result says
+
+
+class ChannelOut(BaseModel):
+    enabled: bool | None
+    unit: str | None
+    inverted: bool | None
+    scale_per_div: float | None
+    fine_scale: bool | None
+    offset: float | None
+    coupling: str | None
+    probe_ratio: float | None
+    bandwidth_limit: str | float | None
+
+
+class TimebaseOut(BaseModel):
+    seconds_per_div: float | None
+    offset_s: float | None
+    record_length: int | str | None
+    sample_rate_hz: float | None
+    mode: str | None
+    zoom: bool | None
+
+
+class TriggerOut(BaseModel):
+    type: str | None
+    mode: str | None
+    source: str | None
+    slope: str | None
+    level: float | None
+    level_unit: str | None
+    coupling: str | None
+    noise_reject: bool | None
+    holdoff_s: float | None
+    position: int | None
+
+
+class AcquisitionOut(BaseModel):
+    mode: str | None
+    averages: int | None
+
+
+class ScreenStatus(ToolResult):
+    _generation: int = PrivateAttr()
+    model: str
+    firmware: str
+    health: Health
+    notices: list[str]
+    running: bool | None
+    scope_says: str | None
+    channels: dict[str, ChannelOut]
+    timebase: TimebaseOut
+    trigger: TriggerOut
+    acquisition: AcquisitionOut
+    outputs: list[str]
+    last_capture_id: str | None = None
+    # Only the base asks for it, for a type that has setups.
+    saved_setup_id: SkipJsonSchema[None] = Field(None, exclude=True)
+
+    def flat(self) -> dict[str, Value | None]:
+        """Each setting by its name, such as "CH1 offset", without what isn't one."""
+        found = _flat(self) | {"running": self.running}
+        del found["trigger position"], found["trigger level_unit"]
+        return found
+
+    def unit_of(self, name: str) -> str | None:
+        """The unit of a setting in ``flat``, or None if it has none."""
+        first, _, field = name.partition(" ")
+        if field == "level":
+            return self.trigger.level_unit
+        if field in ("seconds_per_div", "offset_s", "holdoff_s"):
+            return "s"
+        in_unit = field in ("scale_per_div", "offset")
+        return self.channels[first].unit if in_unit else None
+
+
+def _flat(source: SettingsIn | ScreenStatus, **options: bool) -> dict[str, Any]:
+    parts = {"timebase": source.timebase, "trigger": source.trigger}
+    parts |= {"acquisition": source.acquisition} | source.channels
+    return {
+        f"{part} {name}": value
+        for part, fields in parts.items()
+        for name, value in fields.model_dump(**options).items()
+    }
+
+
+class Taken(Setting):
+    """``unit`` is there if the value has one."""
+
+    unit: str | None = Field(None, exclude_if=lambda unit: unit is None)
+
+
+class Changed(BaseModel):
+    before: Value
+    after: Value
+    unit: str | None = Field(None, exclude_if=lambda unit: unit is None)
+
+
+class SettingsOut(ToolResult):
+    """Each setting asked for, by its name, such as "CH1 offset", and each other one that
+    changed with them."""
+
+    settings: dict[str, Taken] = Field(default_factory=dict)
+    also_changed: dict[str, Changed] = Field(default_factory=dict)
+
+
+class ChannelNumbers(BaseModel):
+    """In ``unit``. A null has no valid point."""
+
+    unit: str
+    inverted: bool | None
+    min: float | None
+    max: float | None
+    mean: float | None
+    rms: float | None
+    ac_rms: float | None
+    pk_pk: float | None
+    clipped: int
+    points: int
+    first_s: float
+    step_s: float
+
+
+class ScreenOut(ToolResult):
+    capture_id: str
+    read_wall: float
+    channels: dict[str, ChannelNumbers]
+    left_out: list[str]
+    settings: dict
+    warnings: list[str]
+
+
+def amount(value: object, unit: str | None) -> str:
+    """A value as a sentence says it, in its unit."""
+    if value is None:
+        return "not read"
+    text = f"{value:.7g}" if isinstance(value, float) else str(value)
+    if unit is None:
+        return text
+    return f"{text} (in an unknown unit)" if unit == "unknown" else f"{text} {unit}"
+
+
+def in_words(channels: Mapping[str, ChannelOut | ChannelNumbers]) -> list[str]:
+    """What has to be known before a channel's numbers are taken for volts."""
+    said = []
+    for ch, channel in channels.items():
+        if channel.unit is None:
+            said.append(
+                f"{ch}'s unit couldn't be read, so its numbers may not be volts."
+            )
+        elif channel.unit == "unknown":
+            said.append(
+                f"{ch}'s numbers are in an unknown unit, not known to be volts."
+            )
+        elif channel.unit != "V":
+            said.append(f"{ch}'s numbers are in {channel.unit}, not in volts.")
+        if channel.inverted:
+            said.append(
+                f"{ch} is inverted: its numbers have the signal's opposite sign."
+            )
+        elif channel.inverted is None:
+            said.append(f"Whether {ch} is inverted couldn't be read.")
+    return said
+
+
+def _steps(value: float, ratio: float) -> tuple[float, float]:
+    """The steps of 1, 2 and 5, times ``ratio``, on either side of a scale. Both are the
+    scale itself if it's one of them."""
+    power = math.floor(math.log10(value / ratio))
+    steps = [s * 10.0**p * ratio for p in (power, power + 1) for s in (1, 2, 5)]
+    low = max(step for step in steps if step <= value * (1 + 1e-6))
+    return low, min(step for step in steps if step >= value * (1 - 1e-6))
+
+
+def _took(name: str, asked: Value, now: ScreenStatus, codes_per_div: int) -> bool:
+    """Whether a setting reads as asked, or as near as the scope's own grid: a code of
+    the screen for an offset, a level and a time offset, and the next step for a scale.
+    With the fine scale on, a scale can read as anything between two steps."""
+    read = now.flat()[name]
+    if isinstance(asked, bool | str) or not isinstance(read, int | float):
+        return asked == read
+    channel, _, field = name.partition(" ")
+    if field in ("scale_per_div", "seconds_per_div"):
+        source = now.channels.get(channel)
+        low, high = _steps(asked, (source and source.probe_ratio) or 1.0)
+        return low * 0.99 <= read <= high * 1.01
+    slack = 1e-5 * abs(asked)
+    if field == "holdoff_s":
+        slack = max(asked / 100, 16e-9)
+    elif field in ("offset", "level", "offset_s"):
+        scale = now.timebase.seconds_per_div
+        if field != "offset_s":
+            source = now.channels.get(
+                now.trigger.source if field == "level" else channel
+            )
+            scale = source and source.scale_per_div
+        slack = 1.001 * (scale or 0.0) / codes_per_div
+    return abs(asked - read) <= slack
+
+
+@equipment_class
+class UncountedScope(ScopeDriver, metaclass=ABCMeta):
+    """The scopes that have no count of their records. See the module docstring."""
+
+    instructions_paragraph = INSTRUCTIONS_PARAGRAPH
+    # The only ones that it takes. A wrong one that it rounds has moved other settings by
+    # the time that it's read back, so it's refused first.
+    probe_ratios: ClassVar[tuple[float, ...]]
+    codes_per_div: ClassVar[int]  # of the screen's points
+
+    @classmethod
+    def check_class(cls) -> None:
+        check_kept(
+            cls,
+            UncountedScope,
+            set(own_methods(UncountedScope)) - UncountedScope.__abstractmethods__,
+            "the scope class's own policy, which a family doesn't change",
+        )
+        check_record_hooks(cls)
+        check_hooks(cls, UncountedScope, UncountedScope.__abstractmethods__)
+
+    # Hooks, beside those of ScopeDriver. A channel's volts there are its own unit here.
+
+    @abstractmethod
+    def status_word(self, ctx: SequenceContext) -> str | None:
+        """The scope's own word for what it's doing, from one query. None: not read."""
+
+    @abstractmethod
+    def says_stopped(self, word: str) -> bool:
+        """Whether that word is the one for a stopped scope. No I/O."""
+
+    @abstractmethod
+    def channel_details(self, ctx: SequenceContext, ch: str) -> ChannelDetails:
+        """The rest of ``channel_get``."""
+
+    @abstractmethod
+    def scope_details(
+        self, ctx: SequenceContext, trigger: TriggerSettings
+    ) -> ScopeDetails:
+        """The rest of the settings, asking only what applies to this ``trigger``."""
+
+    # The class's own methods
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        if unit.limits:
+            raise ConfigError(
+                f"scope {unit.name}: a scope has no outputs, so it takes no limits;"
+                f" remove its limits for {', '.join(sorted(unit.limits))}"
+            )
+
+    def running(self, ctx: SequenceContext) -> bool | None:
+        word = self.status_word(ctx)
+        return None if word is None else not self.says_stopped(word)
+
+    def trigger_state(self, ctx: SequenceContext) -> TriggerState:
+        """Always unknown, with nothing sent: no word of such a scope is explained."""
+        return "unknown"
+
+    def _status(self, ctx: SequenceContext, *, restoring: bool = False) -> ScreenStatus:
+        """Every setting, read now. It also refreshes what bench_status shows."""
+        read = self._channels(ctx)
+        channels = {ch: self._channel_out(ctx, ch, read[ch]) for ch in read}
+        timebase, trigger = self.timebase_get(ctx), self.trigger_get(ctx)
+        details = self.scope_details(ctx, trigger)
+        acquisition = self.acquisition_get(ctx)
+        word = self.status_word(ctx)
+        running = None if word is None else not self.says_stopped(word)
+        snap = self._compact(read, running, "unknown")
+        ctx.unit.snapshot, ctx.unit.snapshot_at = snap, snap["observed_at"]
+        identity = ctx.unit.identity
+        assert identity is not None
+        source = channels.get(trigger.source or "")
+        lock = self.panel_lock_state(ctx)
+        frozen = ctx.frozen_notice
+        result = ScreenStatus(
+            model=identity.row.idn_model,
+            firmware=identity.firmware,
+            health=ctx.unit.health,
+            notices=[
+                *([] if lock == "unlocked" else [LOCKS[lock]]),
+                *in_words(channels),
+                *ctx.unit.notices,
+                *([] if frozen is None else [frozen]),
+            ],
+            running=running,
+            scope_says=word,
+            channels=channels,
+            timebase=TimebaseOut(
+                seconds_per_div=timebase.seconds_per_div,
+                offset_s=timebase.delay_s,
+                record_length=timebase.record_length_nominal,
+                sample_rate_hz=details.sample_rate_hz,
+                mode=details.time_mode,
+                zoom=details.zoom,
+            ),
+            trigger=TriggerOut(
+                type=trigger.type,
+                mode=trigger.mode,
+                source=trigger.source,
+                slope=trigger.slope,
+                level=trigger.level_v,
+                level_unit=source and source.unit,
+                coupling=details.trigger_coupling,
+                noise_reject=details.noise_reject,
+                holdoff_s=trigger.holdoff_s,
+                position=details.trigger_position,
+            ),
+            acquisition=AcquisitionOut(
+                mode=acquisition.mode, averages=acquisition.averages
+            ),
+            outputs=self.outputs_inventory(),
+        )
+        result._generation = ctx.unit.generation
+        return result
+
+    def _channel_out(
+        self, ctx: SequenceContext, ch: str, read: ChannelSettings
+    ) -> ChannelOut:
+        return ChannelOut(
+            enabled=read.enabled,
+            scale_per_div=read.volts_per_div,
+            offset=read.offset_v,
+            coupling=read.coupling,
+            probe_ratio=read.probe_ratio,
+            bandwidth_limit=read.bandwidth_limit,
+            **dataclasses.asdict(self.channel_details(ctx, ch)),
+        )
+
+    @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
+    async def status(self, call: CallContext, args: StatusArgs) -> ScreenStatus:
+        """Check the scope's settings and status without changing them.
+        Each channel's scale and offset, and the trigger level, are in the unit named
+        beside them, which can be amps or watts. Look at inverted too. A null reading is
+        unavailable or doesn't apply. scope_says is the scope's own word for what it's
+        doing, and only a stop can be told from it: never take it for a trigger.
+        The trigger position is the scope's too: -2 means that it isn't triggered.
+        Includes fixed outputs and the last capture ID."""
+        return await super().status(call, args)
+
+    # Settings
+
+    @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
+    async def configure(self, call: CallContext, args: SettingsIn) -> SettingsOut:
+        """Change the scope's settings, let it run (true) or stop it (false).
+        A channel's scale_per_div and offset, and the trigger level, are in the channel's
+        own unit: see <instrument>_status. Probe ratio is 10 for a 10X probe, and
+        changing it may move the scale, offset and level. Scales go in steps of 1, 2 and
+        5 times the probe ratio, unless the fine scale was switched on at the panel. A
+        longer record_length needs fewer channels on. A positive offset_s shows what
+        comes later after the trigger. A source, slope or level selects the edge trigger.
+        settings has each value asked for and the one that the scope took, which can be
+        the next one on its own grid. also_changed has every other setting that changed
+        with them. After an error, look at what it says was changed."""
+
+        def check(row: ScopeModelRow | None) -> None:
+            for ch, asked in args.channels.items():
+                ratio, ratios = asked.probe_ratio, self.probe_ratios
+                if ratio is not None and ratio not in ratios:
+                    near = [r for r in ratios if r < ratio][-1:]
+                    near += [r for r in ratios if r > ratio][:1]
+                    raise ToolError(
+                        f"{ch}'s probe ratio can't be {ratio!r}. The nearest it can be:"
+                        f" {listed(f'{r:g}' for r in near)}",
+                        unit=self.unit.name,
+                    )
+
+        out = await self._configure(
+            call,
+            check,
+            lambda ctx: self._change(ctx, args),
+            empty=args == SettingsIn(),
+        )
+        return SettingsOut() if isinstance(out, ConfigureOut) else out
+
+    def _change(self, ctx: SequenceContext, args: SettingsIn) -> SettingsOut:
+        before = self._status(ctx)
+        time, trigger = args.timebase, args.trigger
+        if args.run and (trigger.mode or before.trigger.mode) == "single":
+            raise ToolError(
+                "in the single mode the scope takes one recording and stops. To let it"
+                " run, set the trigger mode to auto or normal too",
+                unit=self.unit.name,
+            )
+        timed = (time.seconds_per_div, time.offset_s) != (None, None)
+        if timed and before.timebase.mode != "yt":
+            raise ToolError(
+                "seconds_per_div and offset_s are only set in the YT time mode, and the"
+                f" scope's reads {before.timebase.mode or 'as none that is known'}",
+                unit=self.unit.name,
+                next_step="choose YT at the scope's panel, or leave these two out",
+            )
+        if trigger.mode is not None:  # first, since it can start a stopped scope
+            self.trigger_set(ctx, TriggerChange(mode=trigger.mode))
+        if args.run is False:  # then the rest is set on a stopped scope
+            self.stop(ctx)
+            self._follow(ctx, running=False)
+        for ch, asked in args.channels.items():
+            change = ChannelChange(
+                enabled=asked.enabled,
+                volts_per_div=asked.scale_per_div,
+                offset_v=asked.offset,
+                coupling=asked.coupling,
+                probe_ratio=asked.probe_ratio,
+                bandwidth_limit=asked.bandwidth_limit,
+            )
+            if change != ChannelChange():
+                self.channel_set(ctx, ch, change)
+        if time.seconds_per_div is not None or time.record_length is not None:
+            self.timebase_set(
+                ctx,
+                TimebaseChange(
+                    seconds_per_div=time.seconds_per_div,
+                    record_length_nominal=time.record_length,
+                ),
+            )
+        if time.offset_s is not None:
+            self.timebase_set(ctx, TimebaseChange(delay_s=time.offset_s))
+        if args.acquisition.mode is not None:
+            self.acquisition_set(ctx, AcquisitionChange(mode=args.acquisition.mode))
+        edge = (trigger.source, trigger.slope, trigger.level) != (None,) * 3
+        change = TriggerChange(
+            type="edge" if edge else None,
+            source=trigger.source,
+            slope=trigger.slope,
+            level_v=trigger.level,
+            holdoff_s=trigger.holdoff_s,
+        )
+        if change != TriggerChange():
+            self.trigger_set(ctx, change)
+        if args.run:
+            self.run(ctx)
+        if args.run or (
+            args.run is None and trigger.mode is not None and before.running is False
+        ):
+            self._follow(ctx, running=True)
+        return self._outcome(args.asked(), before, self._status(ctx))
+
+    def _follow(self, ctx: SequenceContext, *, running: bool) -> None:
+        """Wait until the status shows it, but no longer than an old one can stand."""
+        end = ctx.clock() + FOLLOWS_S
+        while self.poll_running(ctx) is not running and ctx.clock() < end:
+            self.sleep(0.1)
+
+    def _outcome(
+        self, asked: dict[str, Value], before: ScreenStatus, after: ScreenStatus
+    ) -> SettingsOut:
+        was, now = before.flat(), after.flat()
+
+        def differs(name: str) -> str:
+            wanted = f"{name}: {amount(asked[name], after.unit_of(name))} was asked for"
+            if now[name] is None:
+                return f"{wanted}, and it can't be read"
+            return (
+                f"{wanted}, and the scope took {amount(now[name], after.unit_of(name))}"
+            )
+
+        wrong = [
+            n
+            for n, value in asked.items()
+            if not _took(n, value, after, self.codes_per_div)
+        ]
+        changed = {
+            name: Changed(
+                before=_value(was[name]), after=_value(value), unit=after.unit_of(name)
+            )
+            for name, value in now.items()
+            if value != was[name]
+        }
+        if wrong:
+            also = [
+                f"{n} from {amount(was[n], c.unit)} to {amount(now[n], c.unit)}"
+                for n, c in changed.items()
+            ]
+            late = "timebase record_length" in wrong and before.running is False
+            raise ToolError(
+                f"the scope didn't take every setting. {'; '.join(map(differs, wrong))}."
+                + (f" This call changed {', '.join(also)}." if also else ""),
+                unit=self.unit.name,
+                next_step=(
+                    "a stopped scope may take a new record length only as it starts:"
+                    " call again with run true"
+                    if late
+                    else "ask for a value that this scope has, or put back what changed"
+                ),
+            )
+        named = {name.partition(" ")[0] for name in asked}
+        if "trigger level" in {*asked, *changed}:
+            named.add(after.trigger.source or "")
+        result = SettingsOut(
+            settings={
+                name: Taken(
+                    requested=value,
+                    accepted=_value(now[name]),
+                    unit=after.unit_of(name),
+                )
+                for name, value in asked.items()
+            },
+            also_changed={n: c for n, c in changed.items() if n not in asked},
+            notes=in_words(
+                {c: after.channels[c] for c in after.channels if c in named}
+            ),
+        )
+        result.notes += [
+            f"{differs(name)}."
+            for name, value in asked.items()
+            if isinstance(value, float)
+            and not math.isclose(value, now[name], rel_tol=1e-5)
+        ]
+        if after.running is False:
+            result.notes += [
+                f"The scope is stopped, so {name.split()[0]} may not be in the recording that"
+                " it holds. Reading it from the screen may get no answer: let the scope"
+                " run first."
+                for name in now
+                if name.endswith(" enabled") and now[name] and not was[name]
+            ]
+        return result
+
+    # What's on the screen
+
+    @tool(name="screenshot", title="Read the scope's screen", effect=Effect.CONFIGURE)
+    async def screenshot(
+        self, call: CallContext, args: ScreenshotArgs
+    ) -> ScreenshotOut:
+        """Return a PNG image of the scope's screen, whether it runs or not. running is
+        read just before. The trigger state is always unknown, since the scope doesn't
+        explain its own. No setting is changed, and the image isn't saved."""
+        return await super().screenshot(call, args)
+
+    @tool(
+        name="capture",
+        title="Save what's on the scope's screen",
+        effect=Effect.CONFIGURE,
+        always_load=True,
+    )
+    async def capture(self, call: CallContext, args: ScreenIn) -> ScreenOut:
+        """Save the waveforms that are on the scope's screen now, whether it runs or not.
+        Give record="on_screen": this tool takes no new recording, and how old the one on
+        the screen is and what triggered it aren't known. It saves the points of the
+        screen, not the scope's own samples, for every channel that is on, or for those
+        named. Read the notes first: they say what the screen can hide, and if the scope
+        ran or was changed meanwhile.
+        Each channel's numbers are in the unit named beside them. For the shape of the
+        signal, use capture_window, or capture_info with preview=true."""
+        unit = self.unit.name
+        store = call.app.capture_store
+        if store is None:
+            raise ToolError("the capture store is unavailable", unit=unit)
+        await self._prune(call, store)
+
+        def take(ctx: SequenceContext) -> ScreenOut:
+            try:
+                return self._screen(ctx, args.channels, store, call.session.public_id)
+            except (OSError, StoreRefused) as error:
+                raise ToolError(
+                    f"capture store failure ({error})", unit=unit
+                ) from error
+
+        return await self.sequence_call(
+            call, take, label="capture", deadline_s=SCREEN_S, writes=True
+        )
+
+    def _wanted(self, now: ScreenStatus, asked: list[Channel] | None) -> list[str]:
+        """The channels to read, or a refusal where the screen's points would lack a time
+        or a unit, or could get no answer."""
+        time = now.timebase
+        if time.mode not in ("yt", "roll") or time.zoom is not False:
+            what = (
+                "its time mode is XY"
+                if time.mode == "xy"
+                else "its zoom is on"
+                if time.zoom
+                else "its time mode or its zoom couldn't be read"
+            )
+            raise ToolError(
+                f"can't tell the times of what's on the screen: {what}",
+                unit=self.unit.name,
+                next_step="turn that off at the scope's panel, then read the screen again",
+            )
+        on = {ch: channel.enabled for ch, channel in now.channels.items()}
+        wanted = asked or [ch for ch in on if on[ch] is not False]
+        for ch in wanted:
+            channel = now.channels[ch]
+            if channel.enabled is False:
+                raise ToolError(
+                    f"{ch} is off, so it isn't on the screen", unit=self.unit.name
+                )
+            if channel.enabled is None or channel.unit is None:
+                raise ToolError(
+                    f"couldn't read {ch}'s unit, or whether it's on",
+                    unit=self.unit.name,
+                )
+        if not wanted:
+            raise ToolError("no channel is on", unit=self.unit.name)
+        return wanted
+
+    def _screen(
+        self,
+        ctx: SequenceContext,
+        asked: list[Channel] | None,
+        store: CaptureStore,
+        session: str,
+    ) -> ScreenOut:
+        before = self._status(ctx)
+        wanted = self._wanted(before, asked)
+        store.check_space(64 * 1024 * len(wanted))
+        taken = self.services.wall()
+        waves: dict[str, Waveform] = {}
+        left_out = []
+        with store.stage() as stage:
+            for ch in wanted:
+                try:
+                    waves[ch] = self._screen_channel(ctx, ch, before, stage)
+                except Turned as why:
+                    left_out.append(f"{ch} is left out: {why.what}.")
+            after = self._status(ctx)
+            if not waves:
+                raise ToolError(
+                    f"nothing on the screen could be read. {' '.join(left_out)}",
+                    unit=self.unit.name,
+                    next_step=NOTHING_TO_SEND,
+                )
+            notes = [AGE, *left_out, *self._moments(before, after, len(wanted))]
+            if before.timebase.mode == "roll":
+                notes.append("The scope is in roll mode, where time 0 isn't a trigger.")
+            if before.acquisition.mode == "average":
+                notes.append(
+                    "How many acquisitions the average has so far isn't known."
+                )
+            numbers = {ch: _numbers(wf) for ch, wf in waves.items()}
+            notes += in_words(numbers)
+            warnings = [
+                f"{ch} has {n.clipped} points at the edge of the range that the screen's"
+                " points have, or with nothing recorded"
+                for ch, n in numbers.items()
+                if n.clipped
+            ]
+            settings = {
+                "timebase": before.timebase.model_dump(exclude={"sample_rate_hz"}),
+                "trigger": before.trigger.model_dump(),
+                "acquisition": before.acquisition.model_dump(),
+            }
+            identity = ctx.unit.identity
+            assert identity is not None
+            ctx.check_cancelled()
+            record = stage.publish(
+                unit=ctx.unit.name,
+                model=identity.row.idn_model,
+                firmware=identity.firmware,
+                taken_wall=taken,
+                session_public_id=session,
+                label="reused",
+                bracket=None,
+                stimulus=None,
+                numacq=None,
+                averages=before.acquisition.averages,
+                settings=settings,
+                notes=notes,
+                warnings=warnings,
+            )
+        return ScreenOut(
+            capture_id=record.id,
+            read_wall=taken,
+            channels=numbers,
+            left_out=[ch for ch in wanted if ch not in waves],
+            settings=settings
+            | {"channels": {ch: before.channels[ch].model_dump() for ch in waves}},
+            notes=list(notes),
+            warnings=warnings,
+        )
+
+    def _screen_channel(
+        self, ctx: SequenceContext, ch: str, now: ScreenStatus, stage: CaptureStaging
+    ) -> Waveform:
+        """One channel's points, staged. A second try if its numbers changed meanwhile."""
+        try:
+            raw = self.waveform_read(ctx, ch, width=1)
+        except Turned:
+            raw = self.waveform_read(ctx, ch, width=1)
+        channel = now.channels[ch].model_dump(exclude={"unit", "inverted"})
+        if self.sample_meaning(raw).unit == "V":
+            channel["volts_per_div"] = channel.pop("scale_per_div")
+            channel["offset_v"] = channel.pop("offset")
+        return self.keep_channel(
+            stage, raw, self.to_waveform(raw), {"points": "screen"} | channel
+        )
+
+    def _moments(
+        self, before: ScreenStatus, after: ScreenStatus, channels: int
+    ) -> list[str]:
+        """Why the channels may not show one moment. Nothing shows that they do."""
+        was, now = before.flat(), after.flat()
+        said = []
+        turned = [
+            f"{name} from {amount(was[name], before.unit_of(name))} to"
+            f" {amount(value, after.unit_of(name))}"
+            for name, value in now.items()
+            if value != was[name] and name not in ("running", "timebase sample_rate_hz")
+        ]
+        if turned:
+            said.append(
+                f"Somebody changed the scope while it was read: {', '.join(turned)}. The"
+                " settings here are those from before."
+            )
+        words = listed(dict.fromkeys(str(s.scope_says) for s in (before, after)))
+        if before.running is not False or after.running is not False:
+            said.append(f"The scope ran while it was read (it said {words}).")
+        if channels > 1:
+            said.append(
+                "The channels were read one after another, so they may show different"
+                " moments."
+            )
+        return said
+
+
+def _value(value: Value | None) -> Value:
+    return "not read" if value is None else value
+
+
+def _numbers(wf: Waveform) -> ChannelNumbers:
+    stats = channel_summary(wf)
+    kept = wf.provenance["settings"]
+    names = ("min", "max", "mean", "rms", "ac_rms", "pk_pk", "clipped", "points")
+    return ChannelNumbers(
+        unit=kept.get("unit", "V"),
+        inverted=kept.get("inverted"),
+        first_s=stats.t0,
+        step_s=stats.dt,
+        **{name: getattr(stats, name) for name in names},
+    )
