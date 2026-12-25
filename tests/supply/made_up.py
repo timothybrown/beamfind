@@ -13,7 +13,7 @@ from functools import partial
 from beamfind.instruments.base import IdentitySequence
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.sim.rigol_dp800 import SimRigolDP800
-from beamfind.supply.hooks import SupplyHooks, SupplyWords
+from beamfind.supply.hooks import Lacking, SupplyHooks, SupplyWords
 from beamfind.supply.types import Trip
 from tests.instruments import test_rigol_dp as rigol
 from tests.supply.conformance import A_CLEAR
@@ -87,7 +87,7 @@ class MadeUpSupply(RigolDP800):
         raise_any="turn that output's OVP knob up",
         stays_off="Its fan may still be starting.",
     )
-    no_amps_level = "it trips at the amps that are set"
+    no_level = Lacking(("amps",), "it trips at the amps that are set")
     no_clear = "Turn {output} off, find the cause, and hold {output}'s Reset key."
     trip_reads_on = True
 
@@ -114,6 +114,29 @@ class MadeUpSupply(RigolDP800):
         ctx.send("output.ovp.level", {"channel": output, quantity: level})
 
     clear_trip = SupplyHooks.clear_trip
+
+
+class NoLevels(MadeUpSupply):
+    """Its over-voltage shutoff has no level either."""
+
+    model = "no_levels_supply"
+    identity_sequence = IdentitySequence()
+    no_level = Lacking(("volts", "amps"), "each trips at what is set")
+    write_trip = SupplyHooks.write_trip
+
+    def read_trips(self, ctx, output):
+        trips = super().read_trips(ctx, output)
+        return {quantity: trip._replace(level=None) for quantity, trip in trips.items()}
+
+
+class Unreadable(MadeUpSupply):
+    """It has shutoffs, and no command for them."""
+
+    model = "unreadable_supply"
+    identity_sequence = IdentitySequence()
+    no_level, no_clear, trip_reads_on = Lacking(), None, False
+    unreadable = Lacking(("volts", "amps"), "it has no command for them")
+    read_trips, write_trip = SupplyHooks.read_trips, SupplyHooks.write_trip
 
 
 def shutoff(sim, output, quantity, *, on, level=None):
@@ -223,7 +246,7 @@ ADAPTER = replace(
     ),
     no_amps_cap=(
         {"amps": 2, "supply_amps_cap": True},
-        "has no level, since it trips at the amps that are set",
+        "can't set the supply's over-current shutoff, since it trips at the amps",
     ),
     too_low=({"volts": 0.49}, "The lowest is 0.5 V"),
     raises=({"volts": 5.8}, ("5.8", "5.7"), "volts 5.5 V → 5.8 V"),

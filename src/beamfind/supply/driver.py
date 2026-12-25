@@ -220,12 +220,18 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     def _no_level_problem(self, output: str, table: Mapping[str, Any]) -> str | None:
         """Why these limits can't ask for a shutoff that has no level to set."""
-        if self.no_amps_level is None or table.get("supply_amps_cap") is not True:
-            return None
-        return (
-            f"{output}.supply_amps_cap: the supply's {SHUTOFFS['amps'][0]} has no level,"
-            f" since {self.no_amps_level}"
-        )
+        for which, why in (self.no_level, self.unreadable):
+            for quantity in which:
+                if table.get(cap := f"supply_{quantity}_cap") is True:
+                    what = f"Beamfind can't set the supply's {SHUTOFFS[quantity][0]}"
+                    return f"{output}.{cap}: {what}, since {why}"
+        return None
+
+    def _unreadable_line(self) -> list[str]:
+        which, why = self.unreadable
+        names = listed([SHUTOFFS[quantity][0] for quantity in which])
+        line = f"Beamfind can't set or read the supply's {names}, since {why}."
+        return [line] if which else []
 
     def _cap_problem(
         self, output: str, quantity: Quantity, policy: ChannelPolicy
@@ -270,7 +276,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         return ChannelLimit(volts=volts, amps=amps)
 
     def limit_notices(self) -> list[str]:
-        found = []
+        found = self._unreadable_line()
         for output in self.unit.limits if self.row else ():
             policy, rated = self.policy(output), self.rated(output)
             if line := unlimited(output, policy, rated):
@@ -514,7 +520,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     ) -> list[str]:
         """A line for each output with a trip, on a supply whose switch may not show it."""
         found = [
-            trip_line(output, self.read_trips(ctx, output), status.output)
+            trip_line(output, self._trips(ctx, output), status.output)
             for output, status in outputs.items()
         ]
         return [line for line in found if line]
@@ -683,15 +689,23 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """What an output holds, under ``policy`` or the limits in force. Refused if anything of it couldn't be read, or if any
         answer so far was odd, since the link may then be a reply behind."""
         volts, amps = self.read_setpoints(ctx, output)
-        trips = self.read_trips(ctx, output)
-        self._refuse_unread(output, volts, amps, *self._all_of(trips))
+        trips = self._trips(ctx, output)
+        self._refuse_unread(output, volts, amps, *self._as_read(trips))
         policy = policy or self.policy(output)
         caps = {quantity: self._cap(output, quantity, policy) for quantity in trips}
         return Ready(output, volts, amps, trips, caps)
 
-    def _all_of(self, trips: Mapping[Quantity, Trip]) -> list[object]:
-        """All that was asked of these shutoffs, so not the level of one without."""
-        without = {"amps"} if self.no_amps_level is not None else ()
+    def _trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
+        """An output's shutoffs. One that the family left out by mistake is unread."""
+        trips = self.read_trips(ctx, output)
+        for quantity, (name, _) in SHUTOFFS.items():
+            if quantity not in (*trips, *self.unreadable.which):
+                self._odd = self._odd or f"{output}'s {name} wasn't read"
+        return trips
+
+    def _as_read(self, trips: Mapping[Quantity, Trip]) -> list[object]:
+        """What was read of these shutoffs, without the level where there's none."""
+        without = self.no_level.which
         return [*chain(*(t[1:] if q in without else t for q, t in trips.items()))]
 
     def _refuse_unread(self, output: str, *values: object) -> None:
@@ -707,8 +721,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """An output as a turn-on needs it: off, and set to what may go on."""
         live, unit = self._read_now(ctx, output), self.unit.name
         if live == "on" and self.trip_reads_on:
-            trips = self.read_trips(ctx, output)
-            self._refuse_unread(output, *self._all_of(trips))
+            trips = self._trips(ctx, output)
+            self._refuse_unread(output, *self._as_read(trips))
             self._refuse_tripped(output, trips, live)
         if live != "off":
             way = f"{unit}_set_live changes an output that's on."
@@ -756,7 +770,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 timer_s,
                 self.rated,
                 self.words,
-                self.no_amps_level,
+                self.no_level.why,
+                self._unreadable_line(),
                 untested=ctx.unit.identity.unconfirmed,
             ),
         }
@@ -971,7 +986,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 output, on = one.output, readings[one.output] == "on"
                 volts, amps = set_to[output] = self.read_setpoints(ctx, output)
                 measured[output] = self.read_measured(ctx, output, on)
-                trips = self.read_trips(ctx, output).items()
+                trips = self._trips(ctx, output).items()
                 tripped[output] = [SHUTOFFS[q][0] for q, t in trips if t.tripped]
                 # What wasn't read is odd already, and a trip has a line of its own.
                 if None in (volts, amps):
@@ -980,7 +995,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 read = {
                     q: t
                     for q, t in trips
-                    if not (t.tripped or unread & {*self._all_of({q: t})})
+                    if not (t.tripped or unread & {*self._as_read({q: t})})
                 }
                 held = replace(one, volts=volts, amps=amps, trips=read)
                 if now := held.unlike(one):
@@ -1196,7 +1211,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 if fits and all(t[:2] == one.after[q][:2] for q, t in trips):
                     continue
                 own = listed([reads(q, t) for q, t in trips])
-                problem = f"{output} is on {at(one.volts, one.amps)}, with its {own}."
+                own = f", with its {own}" if own else ""
+                problem = f"{output} is on {at(one.volts, one.amps)}{own}."
             raise ToolError(
                 f"The limits are unchanged. {problem}",
                 unit=self.unit.name,

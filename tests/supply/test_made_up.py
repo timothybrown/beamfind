@@ -3,19 +3,21 @@
 from dataclasses import replace
 
 import pytest
+import supply_check
 
 from beamfind import app as app_module
 from beamfind.config import ConfigError
 from beamfind.instruments.loader import load_drivers
 from tests.supply.conformance import CHECKS, OUTPUTS, run_conformance, supply_rig
-from tests.supply.made_up import ADAPTER, MadeUpSupply, trip
+from tests.supply.made_up import ADAPTER, MadeUpSupply, NoLevels, Unreadable, trip
 
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture(autouse=True)
 def offered(monkeypatch):
-    drivers = load_drivers(None) | {MadeUpSupply.model: MadeUpSupply}
+    made_up = {family.model: family for family in (MadeUpSupply, NoLevels, Unreadable)}
+    drivers = load_drivers(None) | made_up
     monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
 
 
@@ -29,8 +31,8 @@ async def test_conformance(check, tmp_path, monkeypatch):
 async def test_what_it_lacks_or_cannot_take_is_refused_with_the_reason(
     tmp_path, monkeypatch
 ):
-    reason = "supply_amps_cap: the supply's over-current shutoff has no level, since it"
-    reason += " trips at the amps that are set"
+    reason = "supply_amps_cap: Beamfind can't set the supply's over-current shutoff,"
+    reason += " since it trips at the amps that are set"
     asked = "amps = 2, supply_amps_cap = true }"
     bench = ADAPTER.bench.replace("amps = 2 }", asked, 1)
     with pytest.raises(ConfigError, match=f"units.psu.limits.CH1.{reason}"):
@@ -87,6 +89,58 @@ async def test_a_trip_that_nothing_clears_blocks_a_turn_on_in_its_own_words(
                 r.answer(":OUTPut:OVP:QUES? CH1", "?!")
                 assert "isn't known" in (await preview())["blocked"]
                 r.answer(None, None)
+                with monkeypatch.context() as patch:
+                    patch.setattr(r.driver, "read_trips", lambda ctx, output: {})
+                    said = (await preview())["blocked"]
+                assert "CH1's over-voltage shutoff wasn't read" in said, said
             await r.stop()
         r.sim.panel_clear_trip("CH1")
         assert not (await r.turn_on("CH1")).error and r.live()["CH1"]
+
+
+@pytest.mark.parametrize(
+    "family,why,lines,own",
+    [
+        (
+            NoLevels,
+            "each trips at what is set",
+            [
+                "CH1's over-voltage shutoff is on. It has no level of its own, since {why}."
+            ],
+            ", with its over-voltage shutoff on and over-current shutoff off.",
+        ),
+        (
+            Unreadable,
+            "it has no command for them",
+            [
+                (
+                    "Beamfind can't set or read the supply's over-voltage shutoff and"
+                    " over-current shutoff, since {why}."
+                )
+            ],
+            ".",
+        ),
+    ],
+)
+async def test_a_supply_turns_on_and_says_what_beamfind_cannot_set(
+    tmp_path, monkeypatch, family, why, lines, own
+):
+    bench = ADAPTER.bench.replace(MadeUpSupply.model, family.model)
+    adapter = replace(ADAPTER, family=family, bench=bench)
+    async with supply_rig(adapter, tmp_path, monkeypatch) as r:
+        lines = [line.format(why=why) for line in lines]
+        if family is Unreadable:  # its last look can't ask for more
+            monkeypatch.setattr(supply_check, "LOOK", supply_check.LOOK[:3])
+            assert lines[0] in (await r.call("psu_status")).data["notices"]
+        r.set_up()
+        given = await r.propose("CH1")
+        assert [line for line in given["notes"] if "shutoff" in line] == lines
+        found = await r.call("psu_output_on", **given)
+        assert r.sets(found.sent) == [":OUTPut CH1,ON"] and r.outcome() == "done"
+        for limits, said in (
+            ({"supply_volts_cap": True}, f"over-voltage shutoff, since {why}"),
+            ({"supply_amps_cap": True}, f"over-current shutoff, since {why}"),
+            ({"volts": 4}, f"CH1 is on at 5 V, 0.5 A{own}"),
+        ):
+            found = await r.call("psu_limits_lower", limits={"CH1": limits})
+            assert found.error and said in found.text, found.text

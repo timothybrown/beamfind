@@ -85,7 +85,9 @@ class Ready:
         the ``way`` to raise it. An over-current one may lie below the amps, as a fuse
         does (DP800 UG p. 2-3)."""
         now = self.trips.get("volts")
-        if now and now.on == "on" and exact(self.volts) + step > exact(now.level):
+        if now is None or now.on != "on" or now.level is None:
+            return
+        if exact(self.volts) + step > exact(now.level):
             how = "below" if now.level < self.volts else "too close to"
             raise ToolError(
                 f"{self.output}'s over-voltage shutoff is at {shown(now.level)} V, {how}"
@@ -96,13 +98,11 @@ class Ready:
 
 def tolerance(rated: Rated, quantity: Quantity, level: float) -> Decimal | None:
     """How far from its level a shutoff may act, or None if no guide says."""
-    figure = rated.shutoffs[quantity].tolerance if quantity in rated.shutoffs else None
+    figure = None if level is None else rated.shutoffs[quantity].tolerance
     return None if figure is None else exact(level) * figure[0] + figure[1]
 
 
-def _shutoff_line(
-    one: Ready, quantity: Quantity, rated: Rated, no_level: str | None
-) -> str:
+def _shutoff_line(one: Ready, quantity: Quantity, rated: Rated, no_level: str) -> str:
     name, unit = SHUTOFFS[quantity]
     if one.trips[quantity].level is None:
         return f"{one.output}'s {name} is on. It has no level of its own, since {no_level}."
@@ -128,7 +128,8 @@ def turn_on_notes(
     timer_s: float | str,
     rated: Callable[[str], Rated],
     words: SupplyWords,
-    no_level: str | None,
+    no_level: str,
+    unreadable: Sequence[str],
     *,
     untested: bool,
 ) -> list[str]:
@@ -147,6 +148,7 @@ def turn_on_notes(
             f" {'them' if many else 'it'} on. {names} {'stay' if many else 'stays'} on if"
             " Beamfind, the computer or USB fails."
         )
+    notes.extend(unreadable)
     at_once, tripped = [], []
     for one in found:
         for quantity, trip in one.after.items():

@@ -25,11 +25,21 @@ class SupplyWords(NamedTuple):
     stays_off: str  # why one may stay off after an ON, though no shutoff tripped
 
 
+class Lacking(NamedTuple):
+    """The shutoffs that lack something, and why, as what follows "since"."""
+
+    which: tuple[Quantity, ...] = ()
+    why: str = ""
+
+
 class SupplyHooks(ABC):
     words: ClassVar[SupplyWords | None] = None  # every family gives its own
-    # Why the over-current shutoff has no level of its own, as what follows "since". Its
-    # ``Trip.level`` is None then, and ``Rated.shutoffs`` leaves it out. None if it has one.
-    no_amps_level: ClassVar[str | None] = None
+    # Shutoffs that can be read but have no level of their own: their ``Trip.level`` is
+    # None. ``Rated.shutoffs`` leaves out these and the next.
+    no_level: ClassVar[Lacking] = Lacking()
+    # Those that Beamfind can neither set nor read, or that the supply hasn't got. A status
+    # and a turn-on's prompt say so. Every other one has to be in ``read_trips``.
+    unreadable: ClassVar[Lacking] = Lacking()
     # What a person does about a trip on {output}, if Beamfind sends no clear. It then
     # blocks a turn-on. None if ``clear_trip`` clears it.
     no_clear: ClassVar[str | None] = None
@@ -80,8 +90,8 @@ class SupplyHooks(ABC):
         """What the output gives, and how it regulates if it reads ``on``."""
 
     def read_trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
-        """The supply's own shutoffs on this output's volts and amps. A supply without
-        one leaves it out. One that can't be switched off is on."""
+        """The supply's own shutoffs on this output's volts and amps. One that's missing
+        and not in ``unreadable`` is unread. One that can't be switched off is on."""
         return {}
 
     def write_trip(
