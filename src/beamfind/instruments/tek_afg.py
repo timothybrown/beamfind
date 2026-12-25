@@ -9,7 +9,7 @@ import re
 import struct
 import time
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from functools import partial
 from itertools import permutations
@@ -49,7 +49,16 @@ def _step(value: float | Decimal, digits: int, places: int) -> Decimal:
     return Decimal(1).scaleb(max(-places, exponent))
 
 
+@dataclass(frozen=True)
 class _AFGRow(GeneratorModelRow):
+    """``max_hz`` is the highest frequency of a sine and of a sweep. ``shape_max_hz`` has
+    each shape known to stop lower, by configure's name for it, with "pulse" and "ramp"
+    among them. ``min_pulse_s`` is the narrowest pulse."""
+
+    max_hz: float
+    shape_max_hz: Mapping[str, float] = field(hash=False)
+    min_pulse_s: float
+
     def minimum_amplitude(self, load: Load) -> float:
         # Run 1 saw a minimum swing of 10 mVpp into 50 ohms.
         return at_load(self, 0.020, "high_z", load)
@@ -133,7 +142,9 @@ class _AFGRow(GeneratorModelRow):
 
 # Quick Start pp. 1, 21 and 59 give the channel, swing and fixed source.
 # Programmer p. 2-33 gives the display loads. Compare levels in millivolts
-# as shown on Quick Start p. 12 and in the bench limit and offset replies.
+# as shown on Quick Start p. 12 and in the bench limit and offset replies. In run 1,
+# switching a 20 MHz sine to ramp read 200 kHz, and pulse took 10 MHz and refused 20 MHz.
+# Shapes the bench hasn't settled are left to the generator's own refusal.
 AFG2021 = _AFGRow(
     idn_maker="TEKTRONIX",
     idn_model="AFG2021",
@@ -145,6 +156,9 @@ AFG2021 = _AFGRow(
     open_peak_v=10,
     load_range=(1, 10000),
     resolution_v=0.001,
+    max_hz=20e6,
+    shape_max_hz={"ramp": 200_000.0, "pulse": 10e6},
+    min_pulse_s=30e-9,
 )
 
 _SPACE = " \t\r\n"
@@ -162,6 +176,7 @@ _SHARED = {
     "PRN": "noise",
     "RAMP": "ramp",
     "EMEM": "edit",
+    "EMEM1": "edit",  # AFG3000 Programmer p. 2-60
     **_SLOTS,
 }
 _SHAPES = {
@@ -174,13 +189,9 @@ _SHAPES = {
     "ERIS": "exponential_rise",
     "EDEC": "exponential_decay",
     "HAV": "haversine",
+    "HARV": "haversine",  # as both manuals print it
 }
 _INTERNAL = {**_SHARED, "TRI": "triangle", "NRAM": "negative_ramp"}
-# Frequency ceilings the bench has settled below the catalog's 20 MHz. In run
-# 1, switching a 20 MHz sine to ramp read 200 kHz, and pulse took 10 MHz and
-# refused 20 MHz. Shapes the bench hasn't settled are left to the generator's
-# own refusal.
-_FREQUENCY_CEILING = {"ramp": 200_000.0, "pulse": 10e6}
 
 
 def _number(reply: str) -> float | None:
@@ -190,9 +201,9 @@ def _number(reply: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def _volts(reply: str) -> float | None:
+def _volts(reply: str, row: _AFGRow) -> float | None:
     value = _number(reply)
-    return value if value is not None and abs(value) <= AFG2021.open_peak_v else None
+    return value if value is not None and abs(value) <= row.open_peak_v else None
 
 
 @dataclass(frozen=True)
@@ -207,7 +218,7 @@ class _Field:
     def args(self) -> dict:
         return {} if self.source is None else {"x": self.source}
 
-    def read(self, ctx: SequenceContext) -> Setting | None:
+    def read(self, ctx: SequenceContext, row: _AFGRow) -> Setting | None:
         reply = ctx.query(self.entry, self.args()).strip(_SPACE).upper()
         if self.words is not None:
             if self.argument == "shape" and reply == "EFIL":
@@ -216,18 +227,16 @@ class _Field:
                 return "external"
             return self.words.get(reply)
         if self.argument == "volts":
-            return _volts(reply)
+            return _volts(reply, row)
         value = _number(reply)
         if value is None:
             return None
         if self.entry == "output.impedance":
             if value == 9.9e37:
                 return "high_z"
-            low, high = AFG2021.load_range
+            low, high = row.load_range
             return (
-                value
-                if low <= value <= high and not AFG2021.load_problem(value)
-                else None
+                value if low <= value <= high and not row.load_problem(value) else None
             )
         if self.entry == "burst.cycles":
             if value == 9.9e37:
@@ -297,7 +306,12 @@ _FIELDS = {
         mode: _Field(f"{mode}.state", "state", _SWITCH)
         for mode in (*_MODULATION, "burst")
     },
-    "sweep": _Field("frequency.mode", "mode", {"CW": False, "FIX": False, "SWE": True}),
+    # Both manuals print FIXed and SWEep. The AFG2021 answers with the short form.
+    "sweep": _Field(
+        "frequency.mode",
+        "mode",
+        {"CW": False, "FIX": False, "SWE": True, "FIXED": False, "SWEEP": True},
+    ),
     **{
         f"sweep_{key}": _Field(f"frequency.{key}", "frequency")
         for key in ("start", "stop", "center", "span")
@@ -328,6 +342,20 @@ _FIELDS = {
         "output.trigger.mode", "mode", {"TRIG": "trigger", "SYNC": "sync"}, None
     ),
 }
+
+
+def _by_name(parsed: ParsedCommand) -> dict[str, Setting]:
+    """The setting that a direct set changes, by configure's name for it, if it has one."""
+    for name, setting in _FIELDS.items():
+        value = parsed.args.get(setting.argument)
+        if setting.entry != parsed.entry.id or value is None:
+            continue
+        if setting.words is None or setting.words is _SWITCH:
+            return {name: value}
+        words = [word for word in setting.words if value.upper().startswith(word)]
+        return {name: setting.words[max(words, key=len)]} if words else {}
+    return {}
+
 
 # Reply precision from the run 1 setup, with the simulator's assumptions
 # beyond those readings. Each pair gives significant digits and decimal places.
@@ -384,11 +412,15 @@ _MOVES = {
 
 
 def _pulse_fits(
-    period: Decimal, width: Decimal, duty: Decimal | None, edges: Decimal
+    row: _AFGRow,
+    period: Decimal,
+    width: Decimal,
+    duty: Decimal | None,
+    edges: Decimal,
 ) -> bool:
     """Round the feasible width inward, and likewise for a direct duty write."""
     # Programmer pp. 2-61 to 2-65. Assume the same precision as the replies.
-    low = max(Decimal("30e-9"), Decimal("0.625") * edges, period / 100_000)
+    low = max(Decimal(str(row.min_pulse_s)), Decimal("0.625") * edges, period / 100_000)
     high = min(period - Decimal("0.8") * edges, period * Decimal("0.99999"))
     low = low.quantize(_step(low, *_PRECISION["pulse_width"]), ROUND_CEILING)
     high = high.quantize(_step(high, *_PRECISION["pulse_width"]), ROUND_FLOOR)
@@ -555,8 +587,13 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             errors.append(InstrumentError("fault", str(e)))
         return errors
 
+    @property
+    def _afg(self) -> _AFGRow:
+        """The model's row, known from the bench file before it's identified."""
+        return self._configured_row(self.unit)
+
     def _check_channel(self, channel: str) -> None:
-        if channel not in AFG2021.channels:
+        if channel not in self._afg.channels:
             raise ToolError(f"{self.unit.name} has no channel {channel}.")
 
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
@@ -572,23 +609,24 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
 
     def selected_waveforms(self, ctx: SequenceContext, channel: str) -> set[str] | None:
         self._check_channel(channel)
-        shape = _FIELDS["shape"].read(ctx)
+        row = self._afg
+        shape = _FIELDS["shape"].read(ctx, row)
         if not isinstance(shape, str):
             return None
         selected = {shape}
         # Internal modulation can play a second waveform (Programmer pp.
         # 2-39, 2-45, 2-58 and 2-66). FSK selects a frequency instead.
         for mode in ("am", "fm", "pm", "pwm"):
-            enabled = _FIELDS[mode].read(ctx)
+            enabled = _FIELDS[mode].read(ctx, row)
             if enabled is None:
                 return None
             if not enabled:
                 continue
-            source = _FIELDS[f"{mode}_source"].read(ctx)
+            source = _FIELDS[f"{mode}_source"].read(ctx, row)
             if source is None:
                 return None
             if source == "internal":
-                shape = _FIELDS[f"{mode}_shape"].read(ctx)
+                shape = _FIELDS[f"{mode}_shape"].read(ctx, row)
                 if not isinstance(shape, str):
                     return None
                 selected.add(shape)
@@ -645,14 +683,15 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
 
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         self._check_channel(channel)
-        settings = {name: field.read(ctx) for name, field in _FIELDS.items()}
+        row = self._afg
+        settings = {name: field.read(ctx, row) for name, field in _FIELDS.items()}
         # The amplitude reply follows the display unit. A dBm reading can
         # be negative. A peak-to-peak reading cannot exceed the full swing.
         amplitude = settings["amplitude"]
         if (
             settings["unit"] == "Vpp"
             and amplitude is not None
-            and not 0 < amplitude <= 2 * AFG2021.open_peak_v
+            and not 0 < amplitude <= 2 * row.open_peak_v
         ):
             settings["amplitude"] = None
         return settings
@@ -662,7 +701,9 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     ) -> dict[str, float | None]:
         self._check_channel(channel)
         return {
-            key: _volts(ctx.query(f"voltage.limit.{key}", {"x": 1}).strip(_SPACE))
+            key: _volts(
+                ctx.query(f"voltage.limit.{key}", {"x": 1}).strip(_SPACE), self._afg
+            )
             for key in ("high", "low")
         }
 
@@ -716,8 +757,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         # the renderer sends, including its choice of decimal precision.
         return float(text.split()[-1]) if type(value) is float else value
 
-    @staticmethod
-    def _pulse_order(changes: dict[str, Setting], current: Settings) -> list[str]:
+    def _pulse_order(self, changes: dict[str, Setting], current: Settings) -> list[str]:
         """Choose an order for the requested timing controls without trial writes."""
         pulse = changes.get("shape", current["shape"]) == "pulse"
         cycles = ["pulse_period"]
@@ -754,8 +794,9 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         gap = Decimal("0.8") * edges
         # Run 1 measured the pulse and ramp caps. Assume the other
         # standard shapes share the ramp cap.
+        row = self._afg
         fast = {*_SHARED.values(), "dc"} - {"ramp"}
-        pulse_max = Decimal(10_000_000)
+        pulse_max = Decimal(str(row.shape_max_hz["pulse"]))
 
         def fits(order: tuple[str, ...]) -> bool:
             period = initial["pulse_period"]
@@ -772,7 +813,8 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
                     if frequency > pulse_max:
                         return False
                     if not active:
-                        if frequency > 200_000 and current["shape"] not in fast:
+                        slow = current["shape"] not in fast
+                        if slow and frequency > row.shape_max_hz["ramp"]:
                             return False
                         continue
                     period = 1 / frequency
@@ -797,7 +839,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
                 else:
                     width = period * duty / 100
                 if not _pulse_fits(
-                    period, width, duty if name == "pulse_duty" else None, edges
+                    row, period, width, duty if name == "pulse_duty" else None, edges
                 ):
                     return False
             # Do not lose an explicit setting to a later change of period.
@@ -816,8 +858,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             (list(order) for order in permutations(requested) if fits(order)), []
         )
 
-    @staticmethod
-    def _span_first(changes: dict[str, Setting], current: Settings) -> bool:
+    def _span_first(self, changes: dict[str, Setting], current: Settings) -> bool:
         """Narrow at the old centre, widen at the new one, in either direction."""
         span, center = current["sweep_span"], current["sweep_center"]
         if span is None or "sweep_center" not in changes or "sweep_span" not in changes:
@@ -829,7 +870,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         # The span reply can hide which is wider. Use the centre with more
         # room for both endpoints (Programmer pp. 2-47 and 2-50).
         def room(hz: float) -> float:
-            return min(hz - 0.001, 20e6 - hz)
+            return min(hz - 0.001, self._afg.max_hz - hz)
 
         return room(center) >= room(changes["sweep_center"])
 
@@ -865,7 +906,8 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         return first + [name for name in changes if name not in first]
 
     def frequency_ceiling(self, shape: Setting) -> float | None:
-        return _FREQUENCY_CEILING.get(shape) if isinstance(shape, str) else None
+        ceilings = self._afg.shape_max_hz
+        return ceilings.get(shape) if isinstance(shape, str) else None
 
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         actual = after[name]
@@ -881,7 +923,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             amplitude, offset = after["amplitude"], after["offset"]
             if amplitude is None or offset is None:
                 return False
-            errors = AFG2021.readback_errors(after)
+            errors = self._afg.readback_errors(after)
             if errors is None:
                 return False
             amp_error, offset_error = errors
@@ -988,5 +1030,6 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             )
             self.require_off(channel, current.output)
             self.require_basis(current)
+            self.require_range(_by_name(parsed), current)
             if enable:
                 self.require_internal(current, mode)
