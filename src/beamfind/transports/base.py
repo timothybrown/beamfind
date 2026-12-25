@@ -21,9 +21,13 @@ class ReplyKind(StrEnum):
 
 @dataclass(frozen=True)
 class ReplyContract:
+    """``until_lf``, over a network only: the reply ends at its line feed too, for an
+    instrument that gives no end signal (``Vxi11Transport``)."""
+
     kind: ReplyKind
     max_bytes: int = 65536
     deadline_s: float = 2.0
+    until_lf: bool = False
 
 
 class TransportError(Exception):

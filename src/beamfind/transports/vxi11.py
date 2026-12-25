@@ -10,7 +10,8 @@ VXI-11 Revision 1.0; the calls' framing is RFC 5531's.
   (B.6.11). A link also ends with its connection.
 - ``device_write`` sends a message, in pieces if it's longer than the server takes at
   once. Only the last piece has END (B.6.14).
-- ``device_read`` brings bytes until END, or as many as were asked for (B.6.23).
+- ``device_read`` brings bytes until END, or as many as were asked for (B.6.23). For an
+  instrument that gives no END, it also stops at a line feed (``ReplyContract.until_lf``).
 
 **What it never sends:** ``device_clear``, ``device_trigger``, ``device_remote``,
 ``device_local``, ``device_readstb``, ``device_docmd`` and ``device_abort``. Behind an
@@ -79,7 +80,8 @@ _PORTMAPPER, _PORTMAPPER_PORT, _GETPORT, _TCP = 100000, 111, 3, 6
 _CORE = 395183
 _CREATE_LINK, _DEVICE_WRITE, _DEVICE_READ, _DESTROY_LINK = 10, 11, 12, 23
 _END_FLAG = 8  # of a write's flags: its last byte ends the message
-_END = 4  # of a read's reasons: the message has ended
+_END, _CHR = 4, 2  # of a read's reasons: the message has ended; the character came
+_TERMCHR_SET, _LF = 0x80, 10  # of a read's flags: stop at this character too
 _LOCKED, _NOT_SUPPORTED, _TIMED_OUT = 11, 8, 15
 _IDENTITY = "*IDN?"  # the one question for an adapter in its instrument's place
 # An adapter itself, by custom: VXI-11.2 names only its buses and what's on them (B.1).
@@ -504,7 +506,7 @@ class Vxi11Transport(Transport):
             if error:
                 detail = _ERRORS.get(error, f"error {error}")
                 raise self._ambiguous("read", f"{detail}, after {len(data)} bytes")
-            if reason & _END:
+            if reason & _END or (contract.until_lf and reason & _CHR):
                 return _unwrap(contract, bytes(data))
             if not piece:
                 raise self._ambiguous("read", "an empty answer that doesn't end")
@@ -520,7 +522,8 @@ class Vxi11Transport(Transport):
         # one that runs over.
         size = min(contract.max_bytes - got + 1, _READ_MAX)
         try:
-            arguments = (self._links[link][0], size, self._server_ms(end), 0, 0, 0)
+            stop = (_TERMCHR_SET, _LF) if contract.until_lf else (0, 0)
+            arguments = (self._links[link][0], size, self._server_ms(end), 0, *stop)
             packed = struct.pack(">6I", *arguments)
             results = core.call(_DEVICE_READ, packed, end, data_max=size)
             error, reason, length = _words(results, 3)

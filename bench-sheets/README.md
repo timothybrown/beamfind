@@ -14,6 +14,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [meter.md](meter.md) | Tektronix DMM4020, Fluke 8808A, Fluke 45 | 10 min | 30 min | Clip leads, a 1.5 V battery, a 100 Ω resistor |
 | [meter34461a.md](meter34461a.md) | Keysight 34461A | 15 min | 30 min | Clip leads, a 1.5 V battery, a 1 kΩ resistor |
 | [meter3456a.md](meter3456a.md) | HP 3456A behind a network adapter | 15 min | 30 min | A supply or a battery, clip leads, a 1 kΩ resistor |
+| [counter5335a.md](counter5335a.md) | HP 5335A counter with Option 040, behind a network adapter | 15 min | 30 min | A generator, a BNC cable |
 | [generator.md](generator.md) | Tektronix AFG2021, AFG3021B | 10 min | 30 min | Nothing |
 | [load.md](load.md) | OWON OEL15, OEL30 and OEL60 loads | 15 min | 40 min | A bench supply with a current limit |
 

@@ -110,8 +110,8 @@ class AskedNetwork(ToolResult):
     adapter_serial: str | None = None
     heard: str | None = Field(
         None,
-        description="The number that the instrument sent, with no unit. The user compares"
-        " it with the display. It may be from a while ago",
+        description="The number that the instrument sent. The user compares it with the"
+        " display. It may be from a while ago",
     )
     model: str | None = Field(
         None, description="What the driver is for. The instrument itself can't say it"
@@ -138,9 +138,9 @@ class AskedNetwork(ToolResult):
         parts.append(f"From {self.link} came {self.heard}, as a {self.model} sends it.")
         if self.add is not None:
             parts.append(
-                "Beamfind can't tell this meter from another that sends numbers the same"
+                "Beamfind can't tell it from another instrument that sends numbers the same"
                 " way, and the number may be old. First have the user compare it with the"
-                " display, and check that the meter's GPIB address is the one in link. If"
+                " display, and check that its GPIB address is the one in link. If"
                 " either doesn't fit, stop. Then ask for its"
                 f" {', '.join(self.add_also_needs)}, and put them in after beside the"
                 " values in add."

@@ -1,0 +1,14 @@
+{
+  "alphabetical": 56,
+  "group_tables": 56,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-25",
+  "notes": {
+    "method": "Written by hand. *IDN? goes to the network adapter, and IEEE 488.2 defines it (section 10.14). The rest are the counter's device commands, from Table 3-6 of its Operating and Service Manual 05335-90021 (pp. 3-28 to 3-30).",
+    "scope": "Only the commands that Beamfind sends are listed."
+  }
+}

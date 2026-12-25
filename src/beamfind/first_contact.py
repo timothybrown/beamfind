@@ -326,7 +326,9 @@ def adapter_contact(
         before_each()
         try:
             heard = transport.listen(
-                ReplyContract(ReplyKind.LINE, deadline_s=listen.wait_s),
+                ReplyContract(
+                    ReplyKind.LINE, deadline_s=listen.wait_s, until_lf=listen.until_lf
+                ),
                 clock() + listen.wait_s,
             )
         except BaseException as error:
