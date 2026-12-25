@@ -1,0 +1,19 @@
+{
+  "alphabetical": 144,
+  "group_tables": 142,
+  "corrections": {},
+  "only_in_alphabetical": [
+    "DISPlay:BRIGHtness",
+    "TRACe|DATA:COPY"
+  ],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-24",
+  "notes": {
+    "method": "AFG3000 Series Programmer Manual 077-0743-02, pp. 2-19 to 2-104. Built from the text that pdftotext gives, by tools/build_index.py with the tekafg layout. Each header and page agrees with the manual's own index at the back.",
+    "group_tables": "The command tables (pp. 2-11 to 2-16) lack DISPlay:BRIGHtness and TRACe|DATA:COPY, whose description they print beside TRACe|DATA:EMEMCOPY. Every header they have is in the index.",
+    "models": "Six commands are for two channels only or for the C models: AFGControl:CSCopy, FREQuency:CONCurrent, PHASe:INITiate, VOLTage:CONCurrent, TRACe:EMEMCOPY (pp. 2-19, 2-52, 2-61, 2-78, 2-100) and DISPlay:BRIGHtness (p. 2-22). They have no form in the catalog.",
+    "queries": "Every query is cited from its page and none has a bench record. FREQuency:SPAN and TRIGger:SEQuence:TIMer lose the question mark of their query in the Syntax lines (pp. 2-54, 2-103). The descriptions on those pages say that they query."
+  }
+}

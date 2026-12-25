@@ -41,6 +41,7 @@ INDEXED = [
     TEK,
     METER,
     "tek_afg",
+    "tek_afg3000",
     "owon_oel",
     "rigol_dp800",
     "rigol_ds1000z",
