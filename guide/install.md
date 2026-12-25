@@ -1,6 +1,6 @@
 # Install
 
-**Before you connect anything,** read [Read this first](safety.md#read-this-first) and your instrument's stop action: [supply](supply.md#read-this-first), [generator](generator.md#read-this-first) or [load](load.md#read-this-first). For a meter, [check the wiring](meter.md) first. **For a supply,** turn its outputs off, disconnect everything from them, and turn [Output Recall](supply.md#read-this-first) off, as in [the front page's steps](../README.md#connect-a-real-instrument).
+**Before you connect anything,** read [Read this first](safety.md#read-this-first) and your instrument's stop action: [Keithley supply](supply.md#read-this-first), [Rigol supply](rigol-dp800.md#read-this-first), [generator](generator.md#read-this-first) or [load](load.md#read-this-first). For a meter, [check the wiring](meter.md) first. **For a supply,** turn its outputs off, disconnect everything from them, and on a Keithley turn [Output Recall](supply.md#read-this-first) off, as in [the front page's steps](../README.md#connect-a-real-instrument).
 
 Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 4 to 6 set up the bench with Claude Code, on the lab machine itself or on another computer.
 
@@ -144,15 +144,17 @@ For a meter, trace the cable yourself. `bench_scan` lists cables under `serial_p
 
 **A meter or a load has to say who it is before you can add it.** Beamfind can't tell what's on a cable, so Claude asks you. Switch the instrument on, and make sure no other program uses the port. Claude then calls `bench_identify_port`, and Claude Code asks you each time. Check the port, driver, cable and line settings, and scroll up if the prompt says there are more lines. Opening a port can reset some boards, so say no if the cable might go to something else. If there's no answer, read the baud rate in the instrument's menu again, then close the menu: a meter doesn't answer while it's open. Each new try asks you again. If you haven't read a meter's speed in its menu, one approval can cover all the speeds the menu has. Beamfind opens the port once and tries them in the order the prompt gives, until one answers.
 
+For a **Rigol DP800 supply**, know that its driver is written from Rigol's manuals and that nobody has tried it on a real one. Claude asks whether you accept that. Read [its page](rigol-dp800.md#read-this-first) first. Make sure [`doctor`](#3-give-your-account-access) says that the service keeps running after you log out, so that the supply's timer does too.
+
 For an **OWON OEL load**, read the model on its front panel first. Beamfind supports only the [nine OEL15, OEL30 and OEL60 models listed](../INSTRUMENTS.md#owon-oel-owon_oel-driver). An OEL85 isn't supported yet, so don't add one. Connect a USB-C data cable from the load's front port to the USB port it will stay in. The rear port isn't supported. Compare the serial number that Claude reads with the load's own, and check the [three bench limits](bench-file.md#load-limits-and-usb-port) against the source. Make sure [`doctor`](#3-give-your-account-access) says that the service keeps running after you log out, so that the load's timer does too.
 
-Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
+Describe what's connected to each channel, or what you'll connect. For a supply, check the proposed limits against the wiring and load. On a Keithley, a requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
 As soon as the first instrument is added, Claude offers to allow `bench_safe` and that instrument's off tool, if it has one, so that Claude Code doesn't stop to ask before a turn-off. It offers each later instrument's off tool when that one is added. It shows you the lines, and changes your settings only if you say yes. The other unmarked tools come at the end. [Step 6](#6-choose-which-unmarked-tools-to-allow) says what they can do.
 
 If the last edit's prompt shows `restart: true`, Beamfind restarts by itself once the edit is saved, if the bench is idle. Otherwise Claude calls `bench_restart` when it's idle. Either loads every waiting change and briefly disconnects every session. Claude then checks `bench_status` after reconnecting. In each Claude Code session, type `/mcp`, pick `beamfind` and choose **Reconnect**, since the tool list stays the old one until then. Ask Claude to show the instrument's status, and compare it with the display. **Then type `/clear`, or start a new session, before the first real work.** Reconnect brings the new tools, but only a fresh conversation gets Beamfind's notes on the new instruments.
 
-To set up by hand instead, start from the small example for each instrument you have: [supply](../deploy/examples/supply.toml), [scope](../deploy/examples/scope.toml), [meter](../deploy/examples/meter.toml), [generator](../deploy/examples/generator.toml) or [load](../deploy/examples/load.toml). Copy them into one bench file using the [hand-edit steps](bench-file.md#editing-the-file-by-hand). Replace the serials and wiring, and choose safe limits for every supply and generator channel and for a load. For a 2220 remove CH3 from both tables.
+To set up by hand instead, start from the small example for each instrument you have: [Keithley supply](../deploy/examples/supply.toml), [Rigol supply](../deploy/examples/supply-rigol.toml), [scope](../deploy/examples/scope.toml), [meter](../deploy/examples/meter.toml), [generator](../deploy/examples/generator.toml) or [load](../deploy/examples/load.toml). Copy them into one bench file using the [hand-edit steps](bench-file.md#editing-the-file-by-hand). Replace the serials and wiring, and choose safe limits for every supply and generator channel and for a load. For a 2220, a DP822 or a DP821, remove CH3 from both tables. A DP822's CH2 takes at most 5 V. With two supplies, give each its own name in place of `supply`.
 
 [The full example](../deploy/bench.example.toml) shows five instruments wired to each other. If you adapt it, remove the instruments you don't have. **It leaves supply CH2 without a voltage or current limit below its rating** and requests a hardware cap only on CH3.
 
@@ -241,7 +243,7 @@ flowchart LR
         cable["USB-serial cable<br/>/dev/ttyUSBn or /dev/ttyACMn"]
         kern["usbtmc kernel driver<br/>/dev/usbtmcN"]
     end
-    psu["Keithley 2220/2230"]
+    psu["Keithley 2220/2230<br/>Rigol DP800"]
     scope["Tektronix MSO/DPO2000(B)"]
     cc -->|"stdio over ssh"| bridge
     ccl -->|"stdio"| bridge
@@ -264,7 +266,7 @@ flowchart LR
 - **The scope, supply and generator drivers** speak SCPI (Standard Commands for Programmable Instruments, the text command language most bench instruments use, such as `VOLT 5` or `MEAS:CURR? CH1`) through the kernel's `usbtmc` driver. The instrument is found by USB vendor and product ID and serial number through sysfs on every open, since device numbers change when devices re-enumerate.
 - **The meter driver** finds the cable by its USB IDs and serial on each open, then checks the meter over RS-232. It sends one command per line and reads through the meter's prompt.
 - **The load driver** finds the load by its USB IDs and the USB port it's plugged in to. It sends nothing but `*IDN?` until the model and the load's own serial number match.
-- **The catalog** for each instrument family (`catalogs/keithley2230.json`, `catalogs/tek_mso2000.json`, `catalogs/tek_afg.json` or `catalogs/fluke45.json`) is written by hand: every command form with its effect class, arguments, ranges and whether the bench verified it. An index of the manual's command headers (header, group and page) beside it lets `command_search` say a command exists even when it isn't in the catalog.
+- **The catalog** for each instrument family (`catalogs/keithley2230.json`, `catalogs/rigol_dp800.json`, `catalogs/tek_mso2000.json`, `catalogs/tek_afg.json`, `catalogs/fluke45.json` or `catalogs/owon_oel.json`) is written by hand: every command form with its effect class, arguments, ranges and whether the bench verified it. An index of the manual's command headers (header, group and page) beside it lets `command_search` say a command exists even when it isn't in the catalog.
 - **Drivers** are Python modules: the built-in ones, drop-in files in `~/.config/beamfind/instruments/` (the `instruments` folder beside the bench file), or packages that declare a `beamfind.instruments` entry point.
 - **The `beamfind` command line** on the lab machine talks to the same socket:
   - `beamfind status [--json]`: the bench's status; `beamfind status --idle` says whether it's idle (exit 0 idle, 3 busy, 4 no answer) and names any instrument it couldn't reach.

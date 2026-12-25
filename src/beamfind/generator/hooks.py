@@ -51,6 +51,16 @@ class GeneratorHooks(ABC):
         own bound, else None. A request past it is refused before any write."""
         return None
 
+    def range_problem(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        """Why the generator can't be asked for ``changes`` on top of ``settings``, which
+        are at the declared load and in Vpp, or None. For a family whose manual gives
+        ranges that depend on other settings, where nobody has seen the generator refuse a
+        value outside them. Nothing of a change it objects to is sent. A family
+        that leaves that to the generator keeps this default."""
+        return None
+
     @abstractmethod
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         """Does the fresh readback agree with the value sent, allowing for rounding?"""

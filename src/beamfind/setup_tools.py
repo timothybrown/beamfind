@@ -148,6 +148,7 @@ from beamfind.first_contact import (
     not_alike,
 )
 from beamfind.instruments.base import (
+    SUPPORT_FORM,
     CallContext,
     Driver,
     Identity,
@@ -163,7 +164,6 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import LeaseHeld, taken_back_cause
 from beamfind.limits import LimitsError
-from beamfind.meter.current_path import CurrentPathMeter
 from beamfind.scope.driver import ScopeDriver
 from beamfind.setup_record import Asked, RecordUnreadable
 from beamfind.supply.base import SupplyDriver
@@ -467,6 +467,9 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
     elif drivers and can_open is None:
         trying = found or "bench_identify can try to ask it who it is."
         about = [trying, _no_access(Path(node.node), None)]
+    known = (cls.named_ids for cls in dict.fromkeys(app.driver_classes.values()))
+    ids = f"{node.vid}:{node.pid}".lower()
+    about += [named[ids] for named in known if ids in named]
     scanned = partial(
         ScannedDevice,
         **asdict(node),
@@ -519,11 +522,6 @@ def _printable(text: str) -> str:
     return "".join(c for c in text if c.isprintable())
 
 
-SUPPORT_FORM = (
-    "https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml"
-)
-
-
 def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
     """The support form's answers, for an instrument that no driver lists or whose answer
     can't be used (``said``). Only its USB IDs and names go in, and the maker, model and
@@ -539,6 +537,7 @@ def _support_request(node: ScannedNode, said: Asked | None = None) -> str:
 
     names = public(node.manufacturer, node.product) or "none"
     lines = [
+        "Maker and model on its front panel: (please fill in)",
         f"USB vendor and product IDs: {node.vid}:{node.pid}",
         f"Manufacturer and product names reported over USB: {names}",
         "How does it connect? USB test and measurement standard (USBTMC)",
@@ -1587,10 +1586,16 @@ def _may_be_asked(app: App, device: UsbDevice) -> tuple[type[Driver], ...]:
     _not_held(app, device)
     drivers = _loaded_for(app, device)
     if not drivers:
-        raise NothingSent(
+        perhaps = {
+            cls.unlisted_ids: None  # once each, in the drivers' order
+            for cls in app.driver_classes.values()
+            if cls.unlisted_ids and cls.vid and cls.vid.lower() == device.vid.lower()
+        }
+        why = (
             f"Beamfind has no driver for it (USB IDs {device.vid}:{device.pid}), so it is"
             " never sent anything."
         )
+        raise NothingSent(" ".join([why, *perhaps]))
     return drivers
 
 
@@ -1710,7 +1715,7 @@ def _product(app: App, named: DeviceToAsk | UsbDevice) -> str | None:
 def _still_to_give(driver: type[Driver], identity: Identity) -> list[str]:
     """What an entry needs that only the user knows, or decides."""
     limits = [] if driver.limits_model is None else ["limits"]
-    jack = ["current_jack"] if issubclass(driver, CurrentPathMeter) else []
+    jack = ["current_jack"] if getattr(driver, "current_jacks", None) else []
     line = ["unconfirmed"] if identity.unconfirmed else []
     return ["wiring", "wiring_date", *limits, *jack, *line]
 
@@ -2208,6 +2213,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
             raise ToolError(f"to add {unit}, after needs {', '.join(missing)}")
         if driver is not None and driver.transport_kind != "serial":
             extra = [name for name in OPTIONAL_FIELDS if name in after]
+            if "current_jack" in extra and getattr(driver, "current_jacks", None):
+                extra.remove("current_jack")
             if extra:
                 raise ToolError(
                     f"the {driver.model} driver reaches its instrument by USBTMC, so"

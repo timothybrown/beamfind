@@ -85,6 +85,10 @@ def catalog_with(values: list[str]) -> Catalog:
             "DATA:COMPOSITION 1000000",
         ),
         (["1", "2"], "DATA:COMP 2", "2", "DATA:COMPOSITION 2"),
+        # A bandwidth limit of 20 MHz, beside values that begin or end like it.
+        (["20M", "20", "M"], "DATA:COMP 20M", "20M", None),
+        (["20M", "20", "M"], "DATA:COMP 20", "20", None),
+        (["20M", "20", "M"], "DATA:COMP m", "M", None),
         # Capitals then lower case still give a short form, before the underscore.
         (["COMPosite_YT", "RUNSTop"], "DATA:COMP comp_yt", "COMPOSITE_YT", None),
         (["CH1", "MATH_2A"], "DATA:COMP math_2a", "MATH_2A", None),
@@ -98,18 +102,19 @@ def test_enum_values_take_underscores_and_digits(values, text, value, wire):
 
 
 @pytest.mark.parametrize(
-    "text", ["DATA:COMP 10000", "DATA:COMP 01000000", "DATA:COMP 1e6", "DATA:COMP 1_0"]
+    "typed", ["10000", "01000000", "1e6", "1_0", "1M", "20", "2e7"]
 )
-def test_digit_values_match_exactly(text):
+def test_digit_values_match_exactly(typed):
     with pytest.raises(CommandRefused, match="isn't one of"):
-        parse(catalog_with(["100000", "1000000"]), text)
+        parse(catalog_with(["100000", "1000000", "20M"]), f"DATA:COMP {typed}")
 
 
 @pytest.mark.parametrize(
     "value",
     [
         *("on", "_YT", "YT_", "COMPOSITE__YT", "COMPOSITE_yt", "COMPOSITE-YT"),
-        *("1A", "1_000", "-1", "+1", "1.5", "", " 1", "COMPOSITE_YT ", "Ab_"),
+        *("1AB", "20m", "20Mhz", "20M1"),
+        *("1_000", "-1", "+1", "1.5", "", " 1", "COMPOSITE_YT ", "Ab_"),
     ],
 )
 def test_malformed_values_refused(value):
@@ -641,4 +646,8 @@ def test_coverage_lists_every_entry_once(driver, capsys):
         e.header for e in cat.entries
     )
     unverified = {row.split("`")[1] for row in rows if "unverified" in row}
-    assert unverified == EXPECTED_UNVERIFIED.get(cat.model, set())
+    expected = EXPECTED_UNVERIFIED.get(cat.model, set())
+    if all(row.from_manual and not row.bench_checked for row in driver.models):
+        asked = [e for e in cat.entries if e.query and not e.refused]
+        expected = {e.header for e in asked if not e.query.internal}
+    assert unverified == expected

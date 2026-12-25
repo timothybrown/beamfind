@@ -92,7 +92,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   visits it: a quarantine incident, which resets its USB link and probes it once
   (``HangRecovery`` in ``beamfind.scope.incident``). For such a unit a wedge is a
   quarantine, no call passes the quarantine, and the texts give the driver's
-  ``quarantine_next_step``.
+  ``quarantine_next_step``. One that nobody has confirmed is absent after a lost reply
+  instead, and its next call opens it again (``_set_aside``).
 - **Transport faults** (Design 13) are reported in the error's notes and as its
   ``fault``: the unit, device node, USB path, command in flight, what recovery tried,
   the kernel's lines about the device and its hub, and the next step.
@@ -2097,6 +2098,7 @@ class InstrumentWorker:
         # The last identity accepted on any connection (``unconfirmed``).
         self._last_identity: Identity | None = None
         self._identity_reply: str | None = None  # and its *IDN? reply
+        self._refused_reply = ""  # the last *IDN? reply that wasn't accepted
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -3481,7 +3483,7 @@ class InstrumentWorker:
             # Only now is its firmware known, which may be new since a power cycle.
             ctx._stage = "start"
             self._check_accepted(item)
-            connect = connect and self._accepted_by_user and not self._unattended(item)
+            connect = connect and self._may_set_up(item)
             if connect and not self._on_connect_done:
                 self._connect(item, ctx)
         if not ctx._escalated:
@@ -3506,12 +3508,27 @@ class InstrumentWorker:
                 " more when it's due. Another turn-off that reads off ends it before that"
             )
 
+    def _names_another(self, reply: str) -> bool:
+        """Whether ``reply`` can only be another instrument's whole ``*IDN?`` answer: four
+        fields, a maker that the driver lists and a serial that isn't this unit's. A late
+        answer to another question may look like less, and this unit's own is no other."""
+        fields = [field.strip() for field in reply.split(",")]
+        makers = {row.idn_maker.casefold() for row in type(self._driver).models}
+        return (
+            len(fields) == 4
+            and fields[0].casefold() in makers
+            and fields[2] != self.unit.instrument_serial
+        )
+
     def _identify_for_stop(self, ctx: SequenceContext) -> None:
         """As a stop begins, ask who it is. Without the right answer, clear the link
         once, the last resort, and ask once more. If that fails too, the way to stop it is
-        its panel or its power switch. The clear's own time comes on top of the stop's."""
-        tried = ""
+        its panel or its power switch. The clear's own time comes on top of the stop's.
+        Another instrument's whole answer (``_names_another``) isn't a link in trouble, so
+        it gets no clear."""
+        tried, said = "", "still didn't say who it is"
         while True:
+            self._refused_reply = ""
             try:
                 return self._identify(ctx)
             except Exception as error:
@@ -3522,6 +3539,9 @@ class InstrumentWorker:
                 ):
                     raise
                 failed = error
+            if self._names_another(self._refused_reply):
+                said = "says that it's another instrument"
+                break
             clear = getattr(self._transport, "clear_for_stop", None)
             if clear is None or ctx._cleared:
                 break
@@ -3546,8 +3566,8 @@ class InstrumentWorker:
         how = "opened" if ctx._opened else "used"
         again = " again" if ctx._opened else ""
         raise ToolError(
-            f"Beamfind {how} {name}'s connection{again}{tried}, and it still didn't say"
-            f" who it is ({failed}). Its outputs are unknown.",
+            f"Beamfind {how} {name}'s connection{again}{tried}, and it {said} ({failed})."
+            " Its outputs are unknown.",
             unit=name,
             next_step=self._by_hand(),
         ) from failed
@@ -3584,6 +3604,12 @@ class InstrumentWorker:
         authority = item.authority
         alone = authority.session is None and authority.route != "safe"
         return alone and self.unconfirmed
+
+    def _may_set_up(self, item: _Item) -> bool:
+        """Whether a new connection's set-up may go out for this item. On an instrument
+        that nobody has confirmed, it waits for somebody's call, and for the user to
+        accept the instrument's commands."""
+        return self._accepted_by_user and not self._unattended(item)
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
@@ -3850,6 +3876,7 @@ class InstrumentWorker:
         try:
             identity = self._driver.check_identity(reply)
         except Exception as e:
+            self._refused_reply = reply
             if self._identified:  # an identify that fails reports itself
                 log.warning(
                     "%s: *IDN? read %r, which its identity check refuses (%s): the"
@@ -4182,8 +4209,7 @@ class InstrumentWorker:
         state.snapshot_at = None
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
-        stops = self._output_bearing or self._recovery is not None
-        health = Health.QUARANTINED if stops else Health.ABSENT
+        health = Health.QUARANTINED if self._output_bearing else Health.ABSENT
         self._set_health(health, f"{_describe(error)} during {item.label}")
         return (
             "closed the transport with nothing more sent, since its link isn't cleared but"

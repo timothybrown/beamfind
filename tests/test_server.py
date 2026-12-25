@@ -31,7 +31,14 @@ from pathlib import Path
 import anyio
 import jsonschema
 import pytest
-from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config, set_up
+from conftest import (
+    LIMITS_2220,
+    WIRING_2220,
+    FakeClock,
+    every_family,
+    make_unit_config,
+    set_up,
+)
 from mcp import Client, MCPError
 from mcp_types import ImageContent, TextContent
 from meter.conformance import meter_unit
@@ -599,7 +606,7 @@ def test_four_full_length_paragraphs_fit():
     """The neutral text and four families' paragraphs, each at the full 600
     characters and each different, joined as the server joins them, stay under
     Claude Code's cut; so does the budget itself, with the neutral text at its full
-    1,500. A fifth at full length wouldn't fit. The package ships five families,
+    1,500. A fifth at full length wouldn't fit. The package ships six families,
     whose own paragraphs together do
     (test_instructions_join_driver_paragraphs_under_budget)."""
     families = [
@@ -824,11 +831,13 @@ async def test_setup_prompt_text(app, session):
 
 def test_the_guide_and_instructions_name_only_real_tools_and_arguments(tmp_path):
     """On a bench with every kind of instrument: each snake_case word is a tool, a
-    driver, or a field or value of a tool's arguments or result."""
-    config = load_bench(ROOT / "deploy" / "bench.example.toml")
-    app = App(config.model_copy(update={"state_dir": tmp_path}))
-    specs = {spec.name: spec for spec in app.registry.specs()}
-    known = {*specs, *load_drivers(None)}
+    driver, a driver's wiring key, or a field or value of a tool's arguments or
+    result."""
+    config = every_family(tmp_path)
+    specs = {spec.name: spec for spec in App(config).registry.specs()}
+    drivers = load_drivers(None)
+    known = {*specs, *drivers}
+    known.update(*(driver.wiring_keys or () for driver in drivers.values()))
 
     def learn(schema: object) -> None:
         if isinstance(schema, dict):

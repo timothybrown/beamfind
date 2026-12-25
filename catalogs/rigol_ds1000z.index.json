@@ -1,0 +1,2082 @@
+[
+  {
+    "header": ":AUToscale",
+    "group": "(no group)",
+    "page": "2-2"
+  },
+  {
+    "header": ":CLEar",
+    "group": "(no group)",
+    "page": "2-2"
+  },
+  {
+    "header": ":RUN",
+    "group": "(no group)",
+    "page": "2-2"
+  },
+  {
+    "header": ":STOP",
+    "group": "(no group)",
+    "page": "2-2"
+  },
+  {
+    "header": ":SINGle",
+    "group": "(no group)",
+    "page": "2-3"
+  },
+  {
+    "header": ":TFORce",
+    "group": "(no group)",
+    "page": "2-3"
+  },
+  {
+    "header": ":ACQuire:AVERages",
+    "group": ":ACQuire Commands",
+    "page": "2-4"
+  },
+  {
+    "header": ":ACQuire:MDEPth",
+    "group": ":ACQuire Commands",
+    "page": "2-5"
+  },
+  {
+    "header": ":ACQuire:TYPE",
+    "group": ":ACQuire Commands",
+    "page": "2-6"
+  },
+  {
+    "header": ":ACQuire:SRATe?",
+    "group": ":ACQuire Commands",
+    "page": "2-7"
+  },
+  {
+    "header": ":CALibrate:QUIT",
+    "group": ":CALibrate Commands",
+    "page": "2-8"
+  },
+  {
+    "header": ":CALibrate:STARt",
+    "group": ":CALibrate Commands",
+    "page": "2-8"
+  },
+  {
+    "header": ":CHANnel<n>:BWLimit",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-9"
+  },
+  {
+    "header": ":CHANnel<n>:COUPling",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-10"
+  },
+  {
+    "header": ":CHANnel<n>:DISPlay",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-10"
+  },
+  {
+    "header": ":CHANnel<n>:INVert",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-11"
+  },
+  {
+    "header": ":CHANnel<n>:OFFSet",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-11"
+  },
+  {
+    "header": ":CHANnel<n>:RANGe",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-12"
+  },
+  {
+    "header": ":CHANnel<n>:TCAL",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-13"
+  },
+  {
+    "header": ":CHANnel<n>:SCALe",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-14"
+  },
+  {
+    "header": ":CHANnel<n>:PROBe",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-14"
+  },
+  {
+    "header": ":CHANnel<n>:UNITs",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-15"
+  },
+  {
+    "header": ":CHANnel<n>:VERNier",
+    "group": ":CHANnel<n> Commands",
+    "page": "2-15"
+  },
+  {
+    "header": ":CURSor:MODE",
+    "group": ":CURSor Commands",
+    "page": "2-16"
+  },
+  {
+    "header": ":CURSor:MANual:TYPE",
+    "group": ":CURSor Commands",
+    "page": "2-17"
+  },
+  {
+    "header": ":CURSor:MANual:SOURce",
+    "group": ":CURSor Commands",
+    "page": "2-18"
+  },
+  {
+    "header": ":CURSor:MANual:TUNit",
+    "group": ":CURSor Commands",
+    "page": "2-18"
+  },
+  {
+    "header": ":CURSor:MANual:VUNit",
+    "group": ":CURSor Commands",
+    "page": "2-19"
+  },
+  {
+    "header": ":CURSor:MANual:AX",
+    "group": ":CURSor Commands",
+    "page": "2-19"
+  },
+  {
+    "header": ":CURSor:MANual:BX",
+    "group": ":CURSor Commands",
+    "page": "2-20"
+  },
+  {
+    "header": ":CURSor:MANual:AY",
+    "group": ":CURSor Commands",
+    "page": "2-20"
+  },
+  {
+    "header": ":CURSor:MANual:BY",
+    "group": ":CURSor Commands",
+    "page": "2-21"
+  },
+  {
+    "header": ":CURSor:MANual:AXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-21"
+  },
+  {
+    "header": ":CURSor:MANual:AYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-21"
+  },
+  {
+    "header": ":CURSor:MANual:BXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-22"
+  },
+  {
+    "header": ":CURSor:MANual:BYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-22"
+  },
+  {
+    "header": ":CURSor:MANual:XDELta?",
+    "group": ":CURSor Commands",
+    "page": "2-22"
+  },
+  {
+    "header": ":CURSor:MANual:IXDELta?",
+    "group": ":CURSor Commands",
+    "page": "2-23"
+  },
+  {
+    "header": ":CURSor:MANual:YDELta?",
+    "group": ":CURSor Commands",
+    "page": "2-23"
+  },
+  {
+    "header": ":CURSor:TRACk:SOURce1",
+    "group": ":CURSor Commands",
+    "page": "2-24"
+  },
+  {
+    "header": ":CURSor:TRACk:SOURce2",
+    "group": ":CURSor Commands",
+    "page": "2-25"
+  },
+  {
+    "header": ":CURSor:TRACk:AX",
+    "group": ":CURSor Commands",
+    "page": "2-25"
+  },
+  {
+    "header": ":CURSor:TRACk:BX",
+    "group": ":CURSor Commands",
+    "page": "2-26"
+  },
+  {
+    "header": ":CURSor:TRACk:AY?",
+    "group": ":CURSor Commands",
+    "page": "2-26"
+  },
+  {
+    "header": ":CURSor:TRACk:BY?",
+    "group": ":CURSor Commands",
+    "page": "2-26"
+  },
+  {
+    "header": ":CURSor:TRACk:AXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-27"
+  },
+  {
+    "header": ":CURSor:TRACk:AYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-27"
+  },
+  {
+    "header": ":CURSor:TRACk:BXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-27"
+  },
+  {
+    "header": ":CURSor:TRACk:BYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-27"
+  },
+  {
+    "header": ":CURSor:TRACk:XDELta?",
+    "group": ":CURSor Commands",
+    "page": "2-28"
+  },
+  {
+    "header": ":CURSor:TRACk:YDELta?",
+    "group": ":CURSor Commands",
+    "page": "2-28"
+  },
+  {
+    "header": ":CURSor:TRACk:IXDELTA?",
+    "group": ":CURSor Commands",
+    "page": "2-28"
+  },
+  {
+    "header": ":CURSor:AUTO:ITEM",
+    "group": ":CURSor Commands",
+    "page": "2-29"
+  },
+  {
+    "header": ":CURSor:AUTO:AX?",
+    "group": ":CURSor Commands",
+    "page": "2-30"
+  },
+  {
+    "header": ":CURSor:AUTO:BX?",
+    "group": ":CURSor Commands",
+    "page": "2-30"
+  },
+  {
+    "header": ":CURSor:AUTO:AY?",
+    "group": ":CURSor Commands",
+    "page": "2-30"
+  },
+  {
+    "header": ":CURSor:AUTO:BY?",
+    "group": ":CURSor Commands",
+    "page": "2-31"
+  },
+  {
+    "header": ":CURSor:AUTO:AXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-31"
+  },
+  {
+    "header": ":CURSor:AUTO:AYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-31"
+  },
+  {
+    "header": ":CURSor:AUTO:BXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-31"
+  },
+  {
+    "header": ":CURSor:AUTO:BYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-32"
+  },
+  {
+    "header": ":CURSor:XY:AX",
+    "group": ":CURSor Commands",
+    "page": "2-33"
+  },
+  {
+    "header": ":CURSor:XY:BX",
+    "group": ":CURSor Commands",
+    "page": "2-34"
+  },
+  {
+    "header": ":CURSor:XY:AY",
+    "group": ":CURSor Commands",
+    "page": "2-34"
+  },
+  {
+    "header": ":CURSor:XY:BY",
+    "group": ":CURSor Commands",
+    "page": "2-35"
+  },
+  {
+    "header": ":CURSor:XY:AXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-35"
+  },
+  {
+    "header": ":CURSor:XY:AYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-35"
+  },
+  {
+    "header": ":CURSor:XY:BXValue?",
+    "group": ":CURSor Commands",
+    "page": "2-36"
+  },
+  {
+    "header": ":CURSor:XY:BYValue?",
+    "group": ":CURSor Commands",
+    "page": "2-36"
+  },
+  {
+    "header": ":DECoder<n>:MODE",
+    "group": ":DECoder Commands",
+    "page": "2-37"
+  },
+  {
+    "header": ":DECoder<n>:DISPlay",
+    "group": ":DECoder Commands",
+    "page": "2-38"
+  },
+  {
+    "header": ":DECoder<n>:FORMat",
+    "group": ":DECoder Commands",
+    "page": "2-38"
+  },
+  {
+    "header": ":DECoder<n>:POSition",
+    "group": ":DECoder Commands",
+    "page": "2-39"
+  },
+  {
+    "header": ":DECoder<n>:THREshold:CHANnel1",
+    "group": ":DECoder Commands",
+    "page": "2-40"
+  },
+  {
+    "header": ":DECoder<n>:THREshold:CHANnel2",
+    "group": ":DECoder Commands",
+    "page": "2-40"
+  },
+  {
+    "header": ":DECoder<n>:THREshold:CHANnel3",
+    "group": ":DECoder Commands",
+    "page": "2-40"
+  },
+  {
+    "header": ":DECoder<n>:THREshold:CHANnel4",
+    "group": ":DECoder Commands",
+    "page": "2-40"
+  },
+  {
+    "header": ":DECoder<n>:THREshold:AUTO",
+    "group": ":DECoder Commands",
+    "page": "2-41"
+  },
+  {
+    "header": ":DECoder<n>:CONFig:LABel",
+    "group": ":DECoder Commands",
+    "page": "2-41"
+  },
+  {
+    "header": ":DECoder<n>:CONFig:LINE",
+    "group": ":DECoder Commands",
+    "page": "2-42"
+  },
+  {
+    "header": ":DECoder<n>:CONFig:FORMat",
+    "group": ":DECoder Commands",
+    "page": "2-42"
+  },
+  {
+    "header": ":DECoder<n>:CONFig:ENDian",
+    "group": ":DECoder Commands",
+    "page": "2-43"
+  },
+  {
+    "header": ":DECoder<n>:CONFig:WIDth",
+    "group": ":DECoder Commands",
+    "page": "2-43"
+  },
+  {
+    "header": ":DECoder<n>:CONFig:SRATe?",
+    "group": ":DECoder Commands",
+    "page": "2-43"
+  },
+  {
+    "header": ":DECoder<n>:UART:TX",
+    "group": ":DECoder Commands",
+    "page": "2-44"
+  },
+  {
+    "header": ":DECoder<n>:UART:RX",
+    "group": ":DECoder Commands",
+    "page": "2-45"
+  },
+  {
+    "header": ":DECoder<n>:UART:POLarity",
+    "group": ":DECoder Commands",
+    "page": "2-45"
+  },
+  {
+    "header": ":DECoder<n>:UART:ENDian",
+    "group": ":DECoder Commands",
+    "page": "2-46"
+  },
+  {
+    "header": ":DECoder<n>:UART:BAUD",
+    "group": ":DECoder Commands",
+    "page": "2-46"
+  },
+  {
+    "header": ":DECoder<n>:UART:WIDTh",
+    "group": ":DECoder Commands",
+    "page": "2-46"
+  },
+  {
+    "header": ":DECoder<n>:UART:STOP",
+    "group": ":DECoder Commands",
+    "page": "2-47"
+  },
+  {
+    "header": ":DECoder<n>:UART:PARity",
+    "group": ":DECoder Commands",
+    "page": "2-47"
+  },
+  {
+    "header": ":DECoder<n>:IIC:CLK",
+    "group": ":DECoder Commands",
+    "page": "2-48"
+  },
+  {
+    "header": ":DECoder<n>:IIC:DATA",
+    "group": ":DECoder Commands",
+    "page": "2-48"
+  },
+  {
+    "header": ":DECoder<n>:IIC:ADDRess",
+    "group": ":DECoder Commands",
+    "page": "2-49"
+  },
+  {
+    "header": ":DECoder<n>:SPI:CLK",
+    "group": ":DECoder Commands",
+    "page": "2-50"
+  },
+  {
+    "header": ":DECoder<n>:SPI:MISO",
+    "group": ":DECoder Commands",
+    "page": "2-51"
+  },
+  {
+    "header": ":DECoder<n>:SPI:MOSI",
+    "group": ":DECoder Commands",
+    "page": "2-51"
+  },
+  {
+    "header": ":DECoder<n>:SPI:CS",
+    "group": ":DECoder Commands",
+    "page": "2-52"
+  },
+  {
+    "header": ":DECoder<n>:SPI:SELect",
+    "group": ":DECoder Commands",
+    "page": "2-52"
+  },
+  {
+    "header": ":DECoder<n>:SPI:MODE",
+    "group": ":DECoder Commands",
+    "page": "2-53"
+  },
+  {
+    "header": ":DECoder<n>:SPI:TIMeout",
+    "group": ":DECoder Commands",
+    "page": "2-53"
+  },
+  {
+    "header": ":DECoder<n>:SPI:POLarity",
+    "group": ":DECoder Commands",
+    "page": "2-54"
+  },
+  {
+    "header": ":DECoder<n>:SPI:EDGE",
+    "group": ":DECoder Commands",
+    "page": "2-54"
+  },
+  {
+    "header": ":DECoder<n>:SPI:ENDian",
+    "group": ":DECoder Commands",
+    "page": "2-54"
+  },
+  {
+    "header": ":DECoder<n>:SPI:WIDTh",
+    "group": ":DECoder Commands",
+    "page": "2-55"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:CLK",
+    "group": ":DECoder Commands",
+    "page": "2-56"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:EDGE",
+    "group": ":DECoder Commands",
+    "page": "2-57"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:WIDTh",
+    "group": ":DECoder Commands",
+    "page": "2-57"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:BITX",
+    "group": ":DECoder Commands",
+    "page": "2-58"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:SOURce",
+    "group": ":DECoder Commands",
+    "page": "2-58"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:POLarity",
+    "group": ":DECoder Commands",
+    "page": "2-59"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:NREJect",
+    "group": ":DECoder Commands",
+    "page": "2-59"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:NRTime",
+    "group": ":DECoder Commands",
+    "page": "2-60"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:CCOMpensation",
+    "group": ":DECoder Commands",
+    "page": "2-60"
+  },
+  {
+    "header": ":DECoder<n>:PARallel:PLOT",
+    "group": ":DECoder Commands",
+    "page": "2-61"
+  },
+  {
+    "header": ":DISPlay:CLEar",
+    "group": ":DISPlay Commands",
+    "page": "2-62"
+  },
+  {
+    "header": ":DISPlay:DATA?",
+    "group": ":DISPlay Commands",
+    "page": "2-63"
+  },
+  {
+    "header": ":DISPlay:TYPE",
+    "group": ":DISPlay Commands",
+    "page": "2-64"
+  },
+  {
+    "header": ":DISPlay:GRADing:TIME",
+    "group": ":DISPlay Commands",
+    "page": "2-65"
+  },
+  {
+    "header": ":DISPlay:WBRightness",
+    "group": ":DISPlay Commands",
+    "page": "2-65"
+  },
+  {
+    "header": ":DISPlay:GRID",
+    "group": ":DISPlay Commands",
+    "page": "2-66"
+  },
+  {
+    "header": ":DISPlay:GBRightness",
+    "group": ":DISPlay Commands",
+    "page": "2-66"
+  },
+  {
+    "header": ":ETABle<n>:DISP",
+    "group": ":ETABle Commands",
+    "page": "2-67"
+  },
+  {
+    "header": ":ETABle<n>:FORMat",
+    "group": ":ETABle Commands",
+    "page": "2-67"
+  },
+  {
+    "header": ":ETABle<n>:VIEW",
+    "group": ":ETABle Commands",
+    "page": "2-68"
+  },
+  {
+    "header": ":ETABle<n>:COLumn",
+    "group": ":ETABle Commands",
+    "page": "2-68"
+  },
+  {
+    "header": ":ETABle<n>:ROW",
+    "group": ":ETABle Commands",
+    "page": "2-69"
+  },
+  {
+    "header": ":ETABle<n>:SORT",
+    "group": ":ETABle Commands",
+    "page": "2-69"
+  },
+  {
+    "header": ":ETABle<n>:DATA?",
+    "group": ":ETABle Commands",
+    "page": "2-70"
+  },
+  {
+    "header": ":FUNCtion:WRECord:FEND",
+    "group": ":FUNCtion Commands",
+    "page": "2-71"
+  },
+  {
+    "header": ":FUNCtion:WRECord:FMAX?",
+    "group": ":FUNCtion Commands",
+    "page": "2-72"
+  },
+  {
+    "header": ":FUNCtion:WRECord:FINTerval",
+    "group": ":FUNCtion Commands",
+    "page": "2-72"
+  },
+  {
+    "header": ":FUNCtion:WRECord:PROMpt",
+    "group": ":FUNCtion Commands",
+    "page": "2-72"
+  },
+  {
+    "header": ":FUNCtion:WRECord:OPERate",
+    "group": ":FUNCtion Commands",
+    "page": "2-73"
+  },
+  {
+    "header": ":FUNCtion:WRECord:ENABle",
+    "group": ":FUNCtion Commands",
+    "page": "2-73"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:FSTart",
+    "group": ":FUNCtion Commands",
+    "page": "2-74"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:FEND",
+    "group": ":FUNCtion Commands",
+    "page": "2-75"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:FMAX?",
+    "group": ":FUNCtion Commands",
+    "page": "2-75"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:FINTerval",
+    "group": ":FUNCtion Commands",
+    "page": "2-76"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:MODE",
+    "group": ":FUNCtion Commands",
+    "page": "2-76"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:DIRection",
+    "group": ":FUNCtion Commands",
+    "page": "2-77"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:OPERate",
+    "group": ":FUNCtion Commands",
+    "page": "2-77"
+  },
+  {
+    "header": ":FUNCtion:WREPlay:FCURrent",
+    "group": ":FUNCtion Commands",
+    "page": "2-78"
+  },
+  {
+    "header": "*CLS",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-79"
+  },
+  {
+    "header": "*ESE",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-79"
+  },
+  {
+    "header": "*ESR?",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-80"
+  },
+  {
+    "header": "*IDN?",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-80"
+  },
+  {
+    "header": "*OPC",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-80"
+  },
+  {
+    "header": "*RST",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-80"
+  },
+  {
+    "header": "*SRE",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-81"
+  },
+  {
+    "header": "*STB?",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-81"
+  },
+  {
+    "header": "*TST?",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-81"
+  },
+  {
+    "header": "*WAI",
+    "group": "IEEE488.2 Common Commands",
+    "page": "2-81"
+  },
+  {
+    "header": ":LA:ACTive",
+    "group": ":LA Commands",
+    "page": "2-82"
+  },
+  {
+    "header": ":LA:AUTosort",
+    "group": ":LA Commands",
+    "page": "2-83"
+  },
+  {
+    "header": ":LA:DIGital<n>:DISPlay",
+    "group": ":LA Commands",
+    "page": "2-83"
+  },
+  {
+    "header": ":LA:DIGital<n>:POSition",
+    "group": ":LA Commands",
+    "page": "2-84"
+  },
+  {
+    "header": ":LA:DIGital<n>:LABel",
+    "group": ":LA Commands",
+    "page": "2-84"
+  },
+  {
+    "header": ":LA:DISPlay",
+    "group": ":LA Commands",
+    "page": "2-85"
+  },
+  {
+    "header": ":LA:POD<n>:DISPlay",
+    "group": ":LA Commands",
+    "page": "2-86"
+  },
+  {
+    "header": ":LA:POD<n>:THReshold",
+    "group": ":LA Commands",
+    "page": "2-86"
+  },
+  {
+    "header": ":LA:SIZE",
+    "group": ":LA Commands",
+    "page": "2-87"
+  },
+  {
+    "header": ":LA:STATe",
+    "group": ":LA Commands",
+    "page": "2-87"
+  },
+  {
+    "header": ":LA:TCALibrate",
+    "group": ":LA Commands",
+    "page": "2-88"
+  },
+  {
+    "header": ":LAN:DHCP",
+    "group": ":LAN Commands",
+    "page": "2-89"
+  },
+  {
+    "header": ":LAN:AUToip",
+    "group": ":LAN Commands",
+    "page": "2-89"
+  },
+  {
+    "header": ":LAN:GATeway",
+    "group": ":LAN Commands",
+    "page": "2-90"
+  },
+  {
+    "header": ":LAN:DNS",
+    "group": ":LAN Commands",
+    "page": "2-90"
+  },
+  {
+    "header": ":LAN:MAC?",
+    "group": ":LAN Commands",
+    "page": "2-91"
+  },
+  {
+    "header": ":LAN:MANual",
+    "group": ":LAN Commands",
+    "page": "2-91"
+  },
+  {
+    "header": ":LAN:INITiate",
+    "group": ":LAN Commands",
+    "page": "2-91"
+  },
+  {
+    "header": ":LAN:IPADdress",
+    "group": ":LAN Commands",
+    "page": "2-92"
+  },
+  {
+    "header": ":LAN:SMASk",
+    "group": ":LAN Commands",
+    "page": "2-92"
+  },
+  {
+    "header": ":LAN:STATus?",
+    "group": ":LAN Commands",
+    "page": "2-92"
+  },
+  {
+    "header": ":LAN:VISA?",
+    "group": ":LAN Commands",
+    "page": "2-93"
+  },
+  {
+    "header": ":LAN:APPLy",
+    "group": ":LAN Commands",
+    "page": "2-93"
+  },
+  {
+    "header": ":MATH:DISPlay",
+    "group": ":MATH Commands",
+    "page": "2-95"
+  },
+  {
+    "header": ":MATH:OPERator",
+    "group": ":MATH Commands",
+    "page": "2-95"
+  },
+  {
+    "header": ":MATH:SOURce1",
+    "group": ":MATH Commands",
+    "page": "2-96"
+  },
+  {
+    "header": ":MATH:SOURce2",
+    "group": ":MATH Commands",
+    "page": "2-97"
+  },
+  {
+    "header": ":MATH:LSOUrce1",
+    "group": ":MATH Commands",
+    "page": "2-97"
+  },
+  {
+    "header": ":MATH:LSOUrce2",
+    "group": ":MATH Commands",
+    "page": "2-98"
+  },
+  {
+    "header": ":MATH:SCALe",
+    "group": ":MATH Commands",
+    "page": "2-98"
+  },
+  {
+    "header": ":MATH:OFFSet",
+    "group": ":MATH Commands",
+    "page": "2-99"
+  },
+  {
+    "header": ":MATH:INVert",
+    "group": ":MATH Commands",
+    "page": "2-99"
+  },
+  {
+    "header": ":MATH:RESet",
+    "group": ":MATH Commands",
+    "page": "2-100"
+  },
+  {
+    "header": ":MATH:FFT:SOURce",
+    "group": ":MATH Commands",
+    "page": "2-100"
+  },
+  {
+    "header": ":MATH:FFT:WINDow",
+    "group": ":MATH Commands",
+    "page": "2-100"
+  },
+  {
+    "header": ":MATH:FFT:SPLit",
+    "group": ":MATH Commands",
+    "page": "2-101"
+  },
+  {
+    "header": ":MATH:FFT:UNIT",
+    "group": ":MATH Commands",
+    "page": "2-101"
+  },
+  {
+    "header": ":MATH:FFT:HSCale",
+    "group": ":MATH Commands",
+    "page": "2-102"
+  },
+  {
+    "header": ":MATH:FFT:HCENter",
+    "group": ":MATH Commands",
+    "page": "2-103"
+  },
+  {
+    "header": ":MATH:FFT:MODE",
+    "group": ":MATH Commands",
+    "page": "2-103"
+  },
+  {
+    "header": ":MATH:FILTer:TYPE",
+    "group": ":MATH Commands",
+    "page": "2-104"
+  },
+  {
+    "header": ":MATH:FILTer:W1",
+    "group": ":MATH Commands",
+    "page": "2-105"
+  },
+  {
+    "header": ":MATH:FILTer:W2",
+    "group": ":MATH Commands",
+    "page": "2-106"
+  },
+  {
+    "header": ":MATH:OPTion:STARt",
+    "group": ":MATH Commands",
+    "page": "2-106"
+  },
+  {
+    "header": ":MATH:OPTion:END",
+    "group": ":MATH Commands",
+    "page": "2-107"
+  },
+  {
+    "header": ":MATH:OPTion:INVert",
+    "group": ":MATH Commands",
+    "page": "2-107"
+  },
+  {
+    "header": ":MATH:OPTion:SENSitivity",
+    "group": ":MATH Commands",
+    "page": "2-108"
+  },
+  {
+    "header": ":MATH:OPTion:DIStance",
+    "group": ":MATH Commands",
+    "page": "2-108"
+  },
+  {
+    "header": ":MATH:OPTion:ASCale",
+    "group": ":MATH Commands",
+    "page": "2-109"
+  },
+  {
+    "header": ":MATH:OPTion:THReshold1",
+    "group": ":MATH Commands",
+    "page": "2-109"
+  },
+  {
+    "header": ":MATH:OPTion:THReshold2",
+    "group": ":MATH Commands",
+    "page": "2-110"
+  },
+  {
+    "header": ":MATH:OPTion:FX:SOURce1",
+    "group": ":MATH Commands",
+    "page": "2-110"
+  },
+  {
+    "header": ":MATH:OPTion:FX:SOURce2",
+    "group": ":MATH Commands",
+    "page": "2-111"
+  },
+  {
+    "header": ":MATH:OPTion:FX:OPERator",
+    "group": ":MATH Commands",
+    "page": "2-111"
+  },
+  {
+    "header": ":MASK:ENABle",
+    "group": ":MASK Commands",
+    "page": "2-112"
+  },
+  {
+    "header": ":MASK:SOURce",
+    "group": ":MASK Commands",
+    "page": "2-113"
+  },
+  {
+    "header": ":MASK:OPERate",
+    "group": ":MASK Commands",
+    "page": "2-113"
+  },
+  {
+    "header": ":MASK:MDISplay",
+    "group": ":MASK Commands",
+    "page": "2-114"
+  },
+  {
+    "header": ":MASK:SOOutput",
+    "group": ":MASK Commands",
+    "page": "2-114"
+  },
+  {
+    "header": ":MASK:OUTPut",
+    "group": ":MASK Commands",
+    "page": "2-115"
+  },
+  {
+    "header": ":MASK:X",
+    "group": ":MASK Commands",
+    "page": "2-115"
+  },
+  {
+    "header": ":MASK:Y",
+    "group": ":MASK Commands",
+    "page": "2-115"
+  },
+  {
+    "header": ":MASK:CREate",
+    "group": ":MASK Commands",
+    "page": "2-116"
+  },
+  {
+    "header": ":MASK:PASSed?",
+    "group": ":MASK Commands",
+    "page": "2-116"
+  },
+  {
+    "header": ":MASK:FAILed?",
+    "group": ":MASK Commands",
+    "page": "2-116"
+  },
+  {
+    "header": ":MASK:TOTal?",
+    "group": ":MASK Commands",
+    "page": "2-116"
+  },
+  {
+    "header": ":MASK:RESet",
+    "group": ":MASK Commands",
+    "page": "2-116"
+  },
+  {
+    "header": ":MEASure:SOURce",
+    "group": ":MEASure Commands",
+    "page": "2-121"
+  },
+  {
+    "header": ":MEASure:COUNter:SOURce",
+    "group": ":MEASure Commands",
+    "page": "2-121"
+  },
+  {
+    "header": ":MEASure:COUNter:VALue?",
+    "group": ":MEASure Commands",
+    "page": "2-122"
+  },
+  {
+    "header": ":MEASure:CLEar",
+    "group": ":MEASure Commands",
+    "page": "2-122"
+  },
+  {
+    "header": ":MEASure:RECover",
+    "group": ":MEASure Commands",
+    "page": "2-122"
+  },
+  {
+    "header": ":MEASure:ADISplay",
+    "group": ":MEASure Commands",
+    "page": "2-123"
+  },
+  {
+    "header": ":MEASure:AMSource",
+    "group": ":MEASure Commands",
+    "page": "2-123"
+  },
+  {
+    "header": ":MEASure:SETup:MAX",
+    "group": ":MEASure Commands",
+    "page": "2-124"
+  },
+  {
+    "header": ":MEASure:SETup:MID",
+    "group": ":MEASure Commands",
+    "page": "2-124"
+  },
+  {
+    "header": ":MEASure:SETup:MIN",
+    "group": ":MEASure Commands",
+    "page": "2-125"
+  },
+  {
+    "header": ":MEASure:SETup:PSA",
+    "group": ":MEASure Commands",
+    "page": "2-125"
+  },
+  {
+    "header": ":MEASure:SETup:PSB",
+    "group": ":MEASure Commands",
+    "page": "2-126"
+  },
+  {
+    "header": ":MEASure:SETup:DSA",
+    "group": ":MEASure Commands",
+    "page": "2-126"
+  },
+  {
+    "header": ":MEASure:SETup:DSB",
+    "group": ":MEASure Commands",
+    "page": "2-127"
+  },
+  {
+    "header": ":MEASure:STATistic:DISPlay",
+    "group": ":MEASure Commands",
+    "page": "2-127"
+  },
+  {
+    "header": ":MEASure:STATistic:MODE",
+    "group": ":MEASure Commands",
+    "page": "2-128"
+  },
+  {
+    "header": ":MEASure:STATistic:RESet",
+    "group": ":MEASure Commands",
+    "page": "2-128"
+  },
+  {
+    "header": ":MEASure:STATistic:ITEM",
+    "group": ":MEASure Commands",
+    "page": "2-129"
+  },
+  {
+    "header": ":MEASure:ITEM",
+    "group": ":MEASure Commands",
+    "page": "2-130"
+  },
+  {
+    "header": ":REFerence:DISPlay",
+    "group": ":REFerence Commands",
+    "page": "2-131"
+  },
+  {
+    "header": ":REFerence<n>:ENABle",
+    "group": ":REFerence Commands",
+    "page": "2-131"
+  },
+  {
+    "header": ":REFerence<n>:SOURce",
+    "group": ":REFerence Commands",
+    "page": "2-132"
+  },
+  {
+    "header": ":REFerence<n>:VSCale",
+    "group": ":REFerence Commands",
+    "page": "2-132"
+  },
+  {
+    "header": ":REFerence<n>:VOFFset",
+    "group": ":REFerence Commands",
+    "page": "2-133"
+  },
+  {
+    "header": ":REFerence<n>:RESet",
+    "group": ":REFerence Commands",
+    "page": "2-133"
+  },
+  {
+    "header": ":REFerence<n>:CURRent",
+    "group": ":REFerence Commands",
+    "page": "2-133"
+  },
+  {
+    "header": ":REFerence<n>:SAVe",
+    "group": ":REFerence Commands",
+    "page": "2-134"
+  },
+  {
+    "header": ":REFerence<n>:COLor",
+    "group": ":REFerence Commands",
+    "page": "2-134"
+  },
+  {
+    "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-136"
+  },
+  {
+    "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-136"
+  },
+  {
+    "header": "[:SOURce[<n>]]:FREQuency[:FIXed]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-137"
+  },
+  {
+    "header": "[:SOURce[<n>]]:PHASe[:ADJust]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-137"
+  },
+  {
+    "header": "[:SOURce[<n>]]:PHASe:INITiate",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-138"
+  },
+  {
+    "header": "[:SOURce[<n>]]:FUNCtion[:SHAPe]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-138"
+  },
+  {
+    "header": "[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-139"
+  },
+  {
+    "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-139"
+  },
+  {
+    "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-140"
+  },
+  {
+    "header": "[:SOURce[<n>]]:PULSe:DCYCle",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-140"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD[:STATe]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-141"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD:TYPe",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-141"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD:AM[:DEPTh]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-142"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FREQuency",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-142"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FREQuency",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-142"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FUNCtion",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-143"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FUNCtion",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-143"
+  },
+  {
+    "header": "[:SOURce[<n>]]:MOD:FM[:DEVIation]",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-144"
+  },
+  {
+    "header": "[:SOURce[<n>]]:APPLy?",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-144"
+  },
+  {
+    "header": "[:SOURce[<n>]]:APPLy:NOISe",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-145"
+  },
+  {
+    "header": "[:SOURce[<n>]]:APPLy:PULSe",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-145"
+  },
+  {
+    "header": "[:SOURce[<n>]]:APPLy:RAMP",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-145"
+  },
+  {
+    "header": "[:SOURce[<n>]]:APPLy:SINusoid",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-145"
+  },
+  {
+    "header": "[:SOURce[<n>]]:APPLy:SQUare",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-145"
+  },
+  {
+    "header": "[:SOURce[<n>]]:APPLy:USER",
+    "group": "[:SOURce[<n>]] Commands",
+    "page": "2-145"
+  },
+  {
+    "header": ":STORage:IMAGe:TYPE",
+    "group": ":STORage Commands",
+    "page": "2-147"
+  },
+  {
+    "header": ":STORage:IMAGe:INVERT",
+    "group": ":STORage Commands",
+    "page": "2-147"
+  },
+  {
+    "header": ":STORage:IMAGe:COLor",
+    "group": ":STORage Commands",
+    "page": "2-148"
+  },
+  {
+    "header": ":SYSTem:AUToscale",
+    "group": ":SYSTem Commands",
+    "page": "2-149"
+  },
+  {
+    "header": ":SYSTem:BEEPer",
+    "group": ":SYSTem Commands",
+    "page": "2-150"
+  },
+  {
+    "header": ":SYSTem:ERRor[:NEXT]?",
+    "group": ":SYSTem Commands",
+    "page": "2-150"
+  },
+  {
+    "header": ":SYSTem:GAM?",
+    "group": ":SYSTem Commands",
+    "page": "2-150"
+  },
+  {
+    "header": ":SYSTem:LANGuage",
+    "group": ":SYSTem Commands",
+    "page": "2-150"
+  },
+  {
+    "header": ":SYSTem:LOCKed",
+    "group": ":SYSTem Commands",
+    "page": "2-151"
+  },
+  {
+    "header": ":SYSTem:PON",
+    "group": ":SYSTem Commands",
+    "page": "2-151"
+  },
+  {
+    "header": ":SYSTem:OPTion:INSTall",
+    "group": ":SYSTem Commands",
+    "page": "2-151"
+  },
+  {
+    "header": ":SYSTem:OPTion:UNINSTall",
+    "group": ":SYSTem Commands",
+    "page": "2-152"
+  },
+  {
+    "header": ":SYSTem:RAM?",
+    "group": ":SYSTem Commands",
+    "page": "2-152"
+  },
+  {
+    "header": ":SYSTem:SETup",
+    "group": ":SYSTem Commands",
+    "page": "2-152"
+  },
+  {
+    "header": "[:TRACe[<n>]]:DATA",
+    "group": "[:TRACe[<n>]] Commands",
+    "page": "2-153"
+  },
+  {
+    "header": "[:TRACe[<n>]]:DATA:DAC16",
+    "group": "[:TRACe[<n>]] Commands",
+    "page": "2-154"
+  },
+  {
+    "header": "[:TRACe[<n>]]:DATA:DAC",
+    "group": "[:TRACe[<n>]] Commands",
+    "page": "2-155"
+  },
+  {
+    "header": "[:TRACe[<n>]]:DATA:POINts",
+    "group": "[:TRACe[<n>]] Commands",
+    "page": "2-156"
+  },
+  {
+    "header": "[:TRACe[<n>]]:DATA:POINts:INTerpolate",
+    "group": "[:TRACe[<n>]] Commands",
+    "page": "2-156"
+  },
+  {
+    "header": "[:TRACe[<n>]]:DATA:VALue",
+    "group": "[:TRACe[<n>]] Commands",
+    "page": "2-157"
+  },
+  {
+    "header": "[:TRACe[<n>]]:DATA:LOAD?",
+    "group": "[:TRACe[<n>]] Commands",
+    "page": "2-157"
+  },
+  {
+    "header": ":TIMebase:DELay:ENABle",
+    "group": ":TIMebase Commands",
+    "page": "2-158"
+  },
+  {
+    "header": ":TIMebase:DELay:OFFSet",
+    "group": ":TIMebase Commands",
+    "page": "2-159"
+  },
+  {
+    "header": ":TIMebase:DELay:SCALe",
+    "group": ":TIMebase Commands",
+    "page": "2-160"
+  },
+  {
+    "header": ":TIMebase[:MAIN]:OFFSet",
+    "group": ":TIMebase Commands",
+    "page": "2-161"
+  },
+  {
+    "header": ":TIMebase[:MAIN]:SCALe",
+    "group": ":TIMebase Commands",
+    "page": "2-162"
+  },
+  {
+    "header": ":TIMebase:MODE",
+    "group": ":TIMebase Commands",
+    "page": "2-162"
+  },
+  {
+    "header": ":TRIGger:MODE",
+    "group": ":TRIGger Commands",
+    "page": "2-163"
+  },
+  {
+    "header": ":TRIGger:COUPling",
+    "group": ":TRIGger Commands",
+    "page": "2-164"
+  },
+  {
+    "header": ":TRIGger:STATus?",
+    "group": ":TRIGger Commands",
+    "page": "2-164"
+  },
+  {
+    "header": ":TRIGger:SWEep",
+    "group": ":TRIGger Commands",
+    "page": "2-164"
+  },
+  {
+    "header": ":TRIGger:HOLDoff",
+    "group": ":TRIGger Commands",
+    "page": "2-165"
+  },
+  {
+    "header": ":TRIGger:NREJect",
+    "group": ":TRIGger Commands",
+    "page": "2-165"
+  },
+  {
+    "header": ":TRIGger:POSition?",
+    "group": ":TRIGger Commands",
+    "page": "2-166"
+  },
+  {
+    "header": ":TRIGger:EDGe:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-167"
+  },
+  {
+    "header": ":TRIGger:EDGe:SLOPe",
+    "group": ":TRIGger Commands",
+    "page": "2-167"
+  },
+  {
+    "header": ":TRIGger:EDGe:LEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-168"
+  },
+  {
+    "header": ":TRIGger:PULSe:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-169"
+  },
+  {
+    "header": ":TRIGger:PULSe:WHEN",
+    "group": ":TRIGger Commands",
+    "page": "2-170"
+  },
+  {
+    "header": ":TRIGger:PULSe:WIDTh",
+    "group": ":TRIGger Commands",
+    "page": "2-170"
+  },
+  {
+    "header": ":TRIGger:PULSe:UWIDth",
+    "group": ":TRIGger Commands",
+    "page": "2-171"
+  },
+  {
+    "header": ":TRIGger:PULSe:LWIDth",
+    "group": ":TRIGger Commands",
+    "page": "2-171"
+  },
+  {
+    "header": ":TRIGger:PULSe:LEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-172"
+  },
+  {
+    "header": ":TRIGger:SLOPe:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-173"
+  },
+  {
+    "header": ":TRIGger:SLOPe:WHEN",
+    "group": ":TRIGger Commands",
+    "page": "2-174"
+  },
+  {
+    "header": ":TRIGger:SLOPe:TIME",
+    "group": ":TRIGger Commands",
+    "page": "2-174"
+  },
+  {
+    "header": ":TRIGger:SLOPe:TUPPer",
+    "group": ":TRIGger Commands",
+    "page": "2-175"
+  },
+  {
+    "header": ":TRIGger:SLOPe:TLOWer",
+    "group": ":TRIGger Commands",
+    "page": "2-175"
+  },
+  {
+    "header": ":TRIGger:SLOPe:WINDow",
+    "group": ":TRIGger Commands",
+    "page": "2-176"
+  },
+  {
+    "header": ":TRIGger:SLOPe:ALEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-176"
+  },
+  {
+    "header": ":TRIGger:SLOPe:BLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-177"
+  },
+  {
+    "header": ":TRIGger:VIDeo:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-178"
+  },
+  {
+    "header": ":TRIGger:VIDeo:POLarity",
+    "group": ":TRIGger Commands",
+    "page": "2-178"
+  },
+  {
+    "header": ":TRIGger:VIDeo:MODE",
+    "group": ":TRIGger Commands",
+    "page": "2-179"
+  },
+  {
+    "header": ":TRIGger:VIDeo:LINE",
+    "group": ":TRIGger Commands",
+    "page": "2-179"
+  },
+  {
+    "header": ":TRIGger:VIDeo:STANdard",
+    "group": ":TRIGger Commands",
+    "page": "2-180"
+  },
+  {
+    "header": ":TRIGger:VIDeo:LEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-180"
+  },
+  {
+    "header": ":TRIGger:PATTern:PATTern",
+    "group": ":TRIGger Commands",
+    "page": "2-182"
+  },
+  {
+    "header": ":TRIGger:PATTern:LEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-183"
+  },
+  {
+    "header": ":TRIGger:DURATion:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-184"
+  },
+  {
+    "header": ":TRIGger:DURATion:TYPe",
+    "group": ":TRIGger Commands",
+    "page": "2-185"
+  },
+  {
+    "header": ":TRIGger:DURATion:WHEN",
+    "group": ":TRIGger Commands",
+    "page": "2-186"
+  },
+  {
+    "header": ":TRIGger:DURATion:TUPPer",
+    "group": ":TRIGger Commands",
+    "page": "2-186"
+  },
+  {
+    "header": ":TRIGger:DURATion:TLOWer",
+    "group": ":TRIGger Commands",
+    "page": "2-187"
+  },
+  {
+    "header": ":TRIGger:TIMeout:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-188"
+  },
+  {
+    "header": ":TRIGger:TIMeout:SLOPe",
+    "group": ":TRIGger Commands",
+    "page": "2-188"
+  },
+  {
+    "header": ":TRIGger:TIMeout:TIMe",
+    "group": ":TRIGger Commands",
+    "page": "2-189"
+  },
+  {
+    "header": ":TRIGger:RUNT:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-190"
+  },
+  {
+    "header": ":TRIGger:RUNT:POLarity",
+    "group": ":TRIGger Commands",
+    "page": "2-190"
+  },
+  {
+    "header": ":TRIGger:RUNT:WHEN",
+    "group": ":TRIGger Commands",
+    "page": "2-191"
+  },
+  {
+    "header": ":TRIGger:RUNT:WUPPer",
+    "group": ":TRIGger Commands",
+    "page": "2-191"
+  },
+  {
+    "header": ":TRIGger:RUNT:WLOWer",
+    "group": ":TRIGger Commands",
+    "page": "2-192"
+  },
+  {
+    "header": ":TRIGger:RUNT:ALEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-192"
+  },
+  {
+    "header": ":TRIGger:RUNT:BLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-193"
+  },
+  {
+    "header": ":TRIGger:WINDows:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-194"
+  },
+  {
+    "header": ":TRIGger:WINDows:SLOPe",
+    "group": ":TRIGger Commands",
+    "page": "2-194"
+  },
+  {
+    "header": ":TRIGger:WINDows:POSition",
+    "group": ":TRIGger Commands",
+    "page": "2-195"
+  },
+  {
+    "header": ":TRIGger:WINDows:TIMe",
+    "group": ":TRIGger Commands",
+    "page": "2-195"
+  },
+  {
+    "header": ":TRIGger:WINDows:ALEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-196"
+  },
+  {
+    "header": ":TRIGger:WINDows:BLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-196"
+  },
+  {
+    "header": ":TRIGger:DELay:SA",
+    "group": ":TRIGger Commands",
+    "page": "2-197"
+  },
+  {
+    "header": ":TRIGger:DELay:SLOPA",
+    "group": ":TRIGger Commands",
+    "page": "2-197"
+  },
+  {
+    "header": ":TRIGger:DELay:SB",
+    "group": ":TRIGger Commands",
+    "page": "2-198"
+  },
+  {
+    "header": ":TRIGger:DELay:SLOPB",
+    "group": ":TRIGger Commands",
+    "page": "2-198"
+  },
+  {
+    "header": ":TRIGger:DELay:TYPe",
+    "group": ":TRIGger Commands",
+    "page": "2-199"
+  },
+  {
+    "header": ":TRIGger:DELay:TUPPer",
+    "group": ":TRIGger Commands",
+    "page": "2-199"
+  },
+  {
+    "header": ":TRIGger:DELay:TLOWer",
+    "group": ":TRIGger Commands",
+    "page": "2-200"
+  },
+  {
+    "header": ":TRIGger:SHOLd:DSrc",
+    "group": ":TRIGger Commands",
+    "page": "2-201"
+  },
+  {
+    "header": ":TRIGger:SHOLd:CSrc",
+    "group": ":TRIGger Commands",
+    "page": "2-201"
+  },
+  {
+    "header": ":TRIGger:SHOLd:SLOPe",
+    "group": ":TRIGger Commands",
+    "page": "2-202"
+  },
+  {
+    "header": ":TRIGger:SHOLd:PATTern",
+    "group": ":TRIGger Commands",
+    "page": "2-202"
+  },
+  {
+    "header": ":TRIGger:SHOLd:TYPe",
+    "group": ":TRIGger Commands",
+    "page": "2-202"
+  },
+  {
+    "header": ":TRIGger:SHOLd:STIMe",
+    "group": ":TRIGger Commands",
+    "page": "2-203"
+  },
+  {
+    "header": ":TRIGger:SHOLd:HTIMe",
+    "group": ":TRIGger Commands",
+    "page": "2-203"
+  },
+  {
+    "header": ":TRIGger:NEDGe:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-204"
+  },
+  {
+    "header": ":TRIGger:NEDGe:SLOPe",
+    "group": ":TRIGger Commands",
+    "page": "2-204"
+  },
+  {
+    "header": ":TRIGger:NEDGe:IDLE",
+    "group": ":TRIGger Commands",
+    "page": "2-205"
+  },
+  {
+    "header": ":TRIGger:NEDGe:EDGE",
+    "group": ":TRIGger Commands",
+    "page": "2-205"
+  },
+  {
+    "header": ":TRIGger:NEDGe:LEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-205"
+  },
+  {
+    "header": ":TRIGger:RS232:SOURce",
+    "group": ":TRIGger Commands",
+    "page": "2-206"
+  },
+  {
+    "header": ":TRIGger:RS232:WHEN",
+    "group": ":TRIGger Commands",
+    "page": "2-207"
+  },
+  {
+    "header": ":TRIGger:RS232:PARity",
+    "group": ":TRIGger Commands",
+    "page": "2-207"
+  },
+  {
+    "header": ":TRIGger:RS232:STOP",
+    "group": ":TRIGger Commands",
+    "page": "2-208"
+  },
+  {
+    "header": ":TRIGger:RS232:DATA",
+    "group": ":TRIGger Commands",
+    "page": "2-208"
+  },
+  {
+    "header": ":TRIGger:RS232:WIDTh",
+    "group": ":TRIGger Commands",
+    "page": "2-208"
+  },
+  {
+    "header": ":TRIGger:RS232:BAUD",
+    "group": ":TRIGger Commands",
+    "page": "2-209"
+  },
+  {
+    "header": ":TRIGger:RS232:BUSer",
+    "group": ":TRIGger Commands",
+    "page": "2-209"
+  },
+  {
+    "header": ":TRIGger:RS232:LEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-210"
+  },
+  {
+    "header": ":TRIGger:IIC:SCL",
+    "group": ":TRIGger Commands",
+    "page": "2-211"
+  },
+  {
+    "header": ":TRIGger:IIC:SDA",
+    "group": ":TRIGger Commands",
+    "page": "2-211"
+  },
+  {
+    "header": ":TRIGger:IIC:WHEN",
+    "group": ":TRIGger Commands",
+    "page": "2-212"
+  },
+  {
+    "header": ":TRIGger:IIC:AWIDth",
+    "group": ":TRIGger Commands",
+    "page": "2-212"
+  },
+  {
+    "header": ":TRIGger:IIC:ADDRess",
+    "group": ":TRIGger Commands",
+    "page": "2-213"
+  },
+  {
+    "header": ":TRIGger:IIC:DIRection",
+    "group": ":TRIGger Commands",
+    "page": "2-213"
+  },
+  {
+    "header": ":TRIGger:IIC:DATA",
+    "group": ":TRIGger Commands",
+    "page": "2-213"
+  },
+  {
+    "header": ":TRIGger:IIC:CLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-214"
+  },
+  {
+    "header": ":TRIGger:IIC:DLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-214"
+  },
+  {
+    "header": ":TRIGger:SPI:SCL",
+    "group": ":TRIGger Commands",
+    "page": "2-215"
+  },
+  {
+    "header": ":TRIGger:SPI:SDA",
+    "group": ":TRIGger Commands",
+    "page": "2-216"
+  },
+  {
+    "header": ":TRIGger:SPI:WHEN",
+    "group": ":TRIGger Commands",
+    "page": "2-216"
+  },
+  {
+    "header": ":TRIGger:SPI:WIDTh",
+    "group": ":TRIGger Commands",
+    "page": "2-216"
+  },
+  {
+    "header": ":TRIGger:SPI:DATA",
+    "group": ":TRIGger Commands",
+    "page": "2-217"
+  },
+  {
+    "header": ":TRIGger:SPI:TIMeout",
+    "group": ":TRIGger Commands",
+    "page": "2-217"
+  },
+  {
+    "header": ":TRIGger:SPI:SLOPe",
+    "group": ":TRIGger Commands",
+    "page": "2-217"
+  },
+  {
+    "header": ":TRIGger:SPI:CLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-218"
+  },
+  {
+    "header": ":TRIGger:SPI:DLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-218"
+  },
+  {
+    "header": ":TRIGger:SPI:SLEVel",
+    "group": ":TRIGger Commands",
+    "page": "2-219"
+  },
+  {
+    "header": ":TRIGger:SPI:MODE",
+    "group": ":TRIGger Commands",
+    "page": "2-219"
+  },
+  {
+    "header": ":TRIGger:SPI:CS",
+    "group": ":TRIGger Commands",
+    "page": "2-220"
+  },
+  {
+    "header": ":WAVeform:SOURce",
+    "group": ":WAVeform Commands",
+    "page": "2-222"
+  },
+  {
+    "header": ":WAVeform:MODE",
+    "group": ":WAVeform Commands",
+    "page": "2-223"
+  },
+  {
+    "header": ":WAVeform:FORMat",
+    "group": ":WAVeform Commands",
+    "page": "2-223"
+  },
+  {
+    "header": ":WAVeform:DATA?",
+    "group": ":WAVeform Commands",
+    "page": "2-224"
+  },
+  {
+    "header": ":WAVeform:XINCrement?",
+    "group": ":WAVeform Commands",
+    "page": "2-227"
+  },
+  {
+    "header": ":WAVeform:XORigin?",
+    "group": ":WAVeform Commands",
+    "page": "2-227"
+  },
+  {
+    "header": ":WAVeform:XREFerence?",
+    "group": ":WAVeform Commands",
+    "page": "2-228"
+  },
+  {
+    "header": ":WAVeform:YINCrement?",
+    "group": ":WAVeform Commands",
+    "page": "2-228"
+  },
+  {
+    "header": ":WAVeform:YORigin?",
+    "group": ":WAVeform Commands",
+    "page": "2-228"
+  },
+  {
+    "header": ":WAVeform:YREFerence?",
+    "group": ":WAVeform Commands",
+    "page": "2-229"
+  },
+  {
+    "header": ":WAVeform:STARt",
+    "group": ":WAVeform Commands",
+    "page": "2-229"
+  },
+  {
+    "header": ":WAVeform:STOP",
+    "group": ":WAVeform Commands",
+    "page": "2-229"
+  },
+  {
+    "header": ":WAVeform:PREamble?",
+    "group": ":WAVeform Commands",
+    "page": "2-230"
+  }
+]

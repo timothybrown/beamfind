@@ -123,8 +123,8 @@ _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
 _CODE = re.compile(r"[A-Z]{1,2}[0-9]|W-?[0-9.]+ST[A-Z]")
 # Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0") and
 # then parts in capitals and digits after underscores ("COMPOSITE_YT"), which both forms
-# keep; or they are digits alone ("100000").
-_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+")
+# keep; or they are digits alone ("100000") or with one capital after them ("20M").
+_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+[A-Z]?")
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 _WIRE_TEXT = re.compile(r"[!-~]+")  # printable ASCII without spaces
@@ -256,7 +256,7 @@ class Argument(_Model):
                 raise ValueError(
                     f"{value!r} isn't a value: write capitals (the short form),"
                     " then lower-case letters, then digits, then any _PARTS in"
-                    " capitals and digits; or digits alone"
+                    " capitals and digits; or digits, with at most one capital after them"
                 )
             for form in {short_form(value), value.upper()}:
                 first = owners.setdefault(form, i)

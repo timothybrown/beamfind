@@ -69,6 +69,7 @@ def save(
     dt="0.25",
     preamble=None,
     digital=None,
+    settings=None,
 ):
     with store.stage() as stage:
         for i in range(1, channels + 1):
@@ -86,7 +87,8 @@ def save(
                 | (preamble or {}),
                 points=len(codes),
                 filter_hz=20e6,
-                settings={"volts_per_div": 0.5, "sentinel_codes": [-127]},
+                settings={"volts_per_div": 0.5, "sentinel_codes": [-127]}
+                | (settings or {}),
             )
         if digital is not None:
             stage.add_digital(**digital)
@@ -107,11 +109,59 @@ def save(
         )
 
 
-async def test_window_raw_or_buckets_by_max_points(bench):
+@pytest.mark.parametrize(
+    "said,line,tail",
+    [
+        ({"unit": "A"}, " (in A)", ", in A"),
+        ({"inverted": True}, " (inverted)", ", inverted"),
+        (
+            {"unit": "unknown", "inverted": True},
+            " (in an unknown unit, inverted)",
+            ", in an unknown unit, inverted",
+        ),
+        ({"inverted": False, "points": "screen"}, "", ""),
+    ],
+)
+async def test_a_channel_that_isnt_plain_volts_says_so(bench, said, line, tail):
+    """What a program takes for volts is volts, and nothing says raw of the screen."""
+    app, clock, client = bench
+    codes = np.array([0, 1, 2, 3, 4, 5, 6, 127], dtype=np.int8)  # the last is cut off
+    record = save(app.capture_store, clock, codes, settings=said)
+    unit, inverted = said.get("unit"), said.get("inverted", False)
+    screen = "points" in said
+    info, data = await read_capture(client, "capture_info", capture_id=record.id)
+    assert text(info).endswith(f"  CH1{line}")
+    channel = data["channels"]["CH1"]
+    assert (channel.get("unit"), channel.get("inverted", False)) == (unit, inverted)
+    args = {"capture_id": record.id, "channel": "CH1", "start_s": -1, "stop_s": 5}
+    for most, mode in ((8, "screen" if screen else "raw"), (4, "buckets")):
+        args["max_points"] = most
+        out, data = await read_capture(client, "capture_window", **args)
+        line = " ".join([f"  8 points ({mode}){tail}", *data["notes"]])
+        assert text(out).endswith(line)
+        assert data["clipped"] == 1 and "1 point was at the edge" in data["notes"][0]
+        assert (data["mode"], data.get("unit")) == (mode, unit)
+        assert ("volts" in data) is (unit is None)
+        if mode != "buckets":
+            assert data["values" if unit else "volts"][:3] == [-0.75, -0.25, 0.25]
+        notes = " ".join(data["notes"])
+        assert ("opposite sign" in notes) is inverted
+        for word in ("not its own samples", "older recording", "counted as clipped"):
+            assert (word in notes) is screen
+
+
+# A sentinel code, and the lowest and the highest code, where the scope's range ends.
+@pytest.mark.parametrize("code,clipped", [(-127, 0), (-128, 1), (127, 1)])
+async def test_window_raw_or_buckets_by_max_points(bench, code, clipped):
     app, clock, client = bench
     record = save(
-        app.capture_store, clock, np.array([2, 4, -127, 8, 10, 6, 0, 12], dtype=np.int8)
+        app.capture_store, clock, np.array([2, 4, code, 8, 10, 6, 0, 12], dtype=np.int8)
     )
+    note = (
+        "1 point was at the edge of the scope's range."
+        " The signal may go further than these numbers."
+    )
+    notes = [note] * clipped
     args = {"capture_id": record.id, "channel": "CH1", "start_s": -0.25, "stop_s": 1.0}
     raw = await client.call_tool("capture_window", args | {"max_points": 6})
     assert not raw.is_error, raw.content
@@ -126,6 +176,14 @@ async def test_window_raw_or_buckets_by_max_points(bench):
     assert buckets["max"] == [3.25, 4.25]
     assert buckets["min_times_s"] == [-0.25, 1.0]
     assert buckets["max_times_s"] == [0.25, 0.5]
+    for found in (raw, bucketed):
+        assert found.structured_content.get("clipped", 0) == clipped
+        assert ("clipped" in found.structured_content) is bool(clipped)
+        assert found.structured_content["notes"] == notes
+        assert all(note in text(found) for note in notes)
+    # Only the points of the window count.
+    after = await client.call_tool("capture_window", args | {"start_s": 0.25})
+    assert "clipped" not in after.structured_content and not after.is_error
     for changes in ({"max_points": 2001}, {"start_s": 2.0}, {"channel": "CH9"}):
         error = await client.call_tool("capture_window", args | changes)
         assert error.is_error

@@ -28,7 +28,7 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
 **2. Ask whether any other program is using them.** Leave out any that's in use.
 
 **3. Ask each who it is.** For USB, give `bench_identify` up to 16 `devices`, each with
-its `usb_path` and `devnum`. For a meter or a load, see "On a serial port". Say what
+its `usb_path` and `devnum`. For a meter or a load on a serial cable, see "On a serial port". Say what
 each is, and whether Beamfind was tried on a real one. This empties an AFG2021's error
 list: tell the user what was in it, and if any may be left.
 
@@ -115,6 +115,11 @@ get Beamfind's notes on the new instruments. Reconnect brings just their tools.
 
 ## Supply
 
+Go by the supply's `driver`, and use only its part. The two makes are stopped at the
+panel in different ways. If the user has both, say which steps are for which.
+
+### Keithley 2220 and 2230 (`keithley2230`)
+
 - Give `volts` and `amps` for every channel and for both combined outputs, `V1+V2` and
   `I1+I2`. `"none"` allows that value's rated maximum.
 - For a board, suggest a little over its voltage, such as 3.6 V for 3.3 V or 5.5 V for
@@ -135,10 +140,59 @@ get Beamfind's notes on the new instruments. Reconnect brings just their tools.
 - **Have the user turn Output Recall off** (Menu > User Settings). With it on, outputs
   can come back on at power-up (p. 20).
 
+### Rigol DP800 (`rigol_dp800`)
+
+UG is Rigol's *DP800 User's Guide*, UGH04109-1110. PG is its *DP800 Programming Guide*,
+PGH03109-1110.
+
+- **Say first that this driver is written from Rigol's manuals, and that nobody has tried
+  it on a real supply.** Step 5's `unconfirmed` question is about that.
+- **Never connect a battery, a charged capacitor bank or another supply to an output.**
+  This supply can't take power in (UG p. III). Ask before going on.
+- **Have the user see at the panel that these are off.** Beamfind sets nothing and turns
+  nothing on while it finds one of the first two on. The third blocks CH1 and CH2. If the
+  keys do nothing, step 3 left the supply in remote: press **Back** first.
+  - Each output's timer and delayer: select the output, but not with its On/Off key. Then
+    press **Timer**, which opens their page. The menu there switches each (UG p. 2-15).
+  - The trigger inputs, if the supply has that option: **Enable** has to be off for each
+    of D0 to D3 (UG pp. 2-38 and 2-39).
+  - On a DP832, **Track** has to say Off for CH1 and for CH2, and Utility > System >
+    Track Set > On/Off has to say Disable (UG pp. 2-11 and 2-12).
+- Give `volts` and `amps` for each output it has: CH1, CH2 and CH3 on a DP832, CH1 and
+  CH2 on a DP821 or DP822. There are no combined outputs. `"none"` allows the output's
+  rating. For a board, suggest a little over its voltage and the current it draws. For an
+  unused output suggest 0 V and 0.1 A, with neither of the shutoffs below. Limits don't
+  bind the panel.
+- **Ask whether the supply itself should also shut an output off at its limits,** with
+  `supply_volts_cap` and `supply_amps_cap`. Put it to them like this, figures included:
+
+  > Beamfind can set the supply's own shutoffs to your limits each time it turns an
+  > output on. It never loosens one that's tighter. They aren't exact: one can act 0.5%
+  > and 0.5 V, or 0.5% and 0.5 A, below or above its level. So an over-current shutoff
+  > under about 0.5 A tells little, though the current you set still limits the output.
+  > And with a volts limit close to the voltage you use, the output can shut off at once.
+
+  Those figures are Rigol's (UG p. 5-3). For a DP822 say that there are none. Each needs
+  a number as its limit.
+- **Our own advice, not Rigol's:** with those shutoffs, suggest a volts limit about 1 V
+  above the working voltage, and an amps limit about 0.6 A above what the load draws.
+- Ask if any outputs are wired together, in series or in parallel. On a DP832 Rigol allows
+  only CH1 with CH2 or with CH3, never CH2 with CH3 (UG p. 2-8). **Beamfind doesn't know
+  about it, and switches them one after the other.** Say it in `wiring` for each of them,
+  and choose limits whose sum is safe.
+- **Beamfind runs its timer.** Tell the user the generator's conditions and have them make
+  its check here too. A turn-on proposes 3600 s. For another, give `timer_default_s`.
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press the
+  On/Off key beside each output that's on, and only those. It toggles: on an output that's
+  off, it turns it on. If a key does nothing, somebody may have locked it (UG p. 2-70): use
+  the power switch. Don't use the key for all outputs: it can turn them all on (UG
+  p. 1-5).
+
 ## Generator
 
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
   to 3.5 V even with CH1 off.** Connect it only to an input that can take 3.5 V.
+  For an AFG3021B, one that can take 5 V: its manuals say TTL and give no highest voltage.
 - Use `load="high_z"` unless the user confirms a 50 Ω termination at the receiving end.
   Then use `load=50`. **Declaring 50 Ω with a high-impedance input doubles the actual
   voltage relative to the display.**
@@ -180,6 +234,9 @@ Each call needs another approval. **Try several speeds only through `other_speed
 
 ## Meter
 
+A Keysight 34461A connects by USB and has its own points at the end of this section. The
+others are for a meter on a serial cable.
+
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
 - Its cable must have a single port and a unique USB serial number.
@@ -203,6 +260,14 @@ Each call needs another approval. **Try several speeds only through `other_speed
   USB-serial cable to the DB-9.
 - It has no limits or timer. **`bench_safe` skips it, and it has no off tool. Have the
   user isolate the circuit before moving any lead.**
+
+For a Keysight 34461A (`keysight34461a`):
+
+- `current_jack` is `3A`, `10A` or `none`: have the user look, front and rear.
+- `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a
+  3.3 V pulse after each measurement,** so ask what's connected to it.
+- Beamfind never selects current on it. In current it sends no setting and starts no
+  measurement, so have the user choose another function at the panel first.
 
 ## Load
 
@@ -277,6 +342,6 @@ First call `bench_file_read` again. After an edit, restart as in step 8.
 
 Point the user to
 [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml).
-Give them the scan's `support_request` to check and send, or help them write the USB IDs
-and names, with no serial number, not even in an `*IDN?` reply. Never share the full
-scan.
+Give them the scan's `support_request` to fill in, check and send, or help them write the
+USB IDs and names, with no serial number, not even in an `*IDN?` reply. Never share the
+full scan.

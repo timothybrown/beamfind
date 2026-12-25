@@ -21,7 +21,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
   <em>One waveform of 131,072 points. Claude loaded it into a Tektronix AFG2021 generator and turned the output on through Beamfind, after we approved it in Claude Code's prompt. The screen is an analog Tektronix 2465B, which Beamfind doesn't drive.</em>
 </p>
 
-Your instruments plug in to a Linux computer, the **lab machine**, by USB (a meter through a USB-serial cable). Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
+Your instruments plug in to a Linux computer, the **lab machine**, by USB (most meters through a USB-serial cable) or, for a few, over your network. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
 > [!WARNING]
 > **Beamfind can turn on power.**
@@ -37,12 +37,13 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Kind | Models | Tried on a real bench |
 |---|---|---|
 | Supply | Keithley 2220-30-1 and 2230-30-1, and their G, J and GJ versions | 2230-30-1, firmware 1.15-1.03 |
+| Supply | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
 | Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
-| Meter | Tektronix DMM4020, Fluke 8808A, Fluke 45 | DMM4020, firmware 2.5 D2.0 |
-| Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |
+| Meter | Tektronix DMM4020, Fluke 8808A, Fluke 45, and the Keysight 34461A from its manual, without current | DMM4020, firmware 2.5 D2.0 |
+| Generator | Tektronix AFG2021 and AFG3021B | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link. The AFG3021B's driver is from its manuals, and nobody has tried it |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.3.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning, and a model whose commands come from its manual only once you accept that), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.3.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
@@ -133,14 +134,14 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 - You are responsible for what's connected, for the limits you set and for every approval you give. Check the wiring yourself, and approve at the bench or within reach of it.
 - Use fuses and current limits that suit the circuit. Check that whatever you power can take the instrument's full output if something goes wrong. Limit the source that feeds a load too: more current can flow before the load shuts itself off. If it does, find the cause, then switch it off and on at its power switch: Beamfind won't turn it on before that.
 - A limit of `"none"` allows the instrument's full rating.
-- A generator or load can stay on, even past its timer, if Beamfind stops, the lab machine sleeps or the USB link drops. Don't leave a battery on a load unattended.
+- A generator, a load or a Rigol supply can stay on, even past its timer, if Beamfind stops, the lab machine sleeps or the USB link drops. Don't leave a battery on a load unattended.
 - Before you touch the wiring, run `bench_safe`, which ends every grant. Check that everything reads off, treat unknown as on, and isolate the circuit from its sources.
 
 **To stop an instrument,** switch its power off, or ask Claude to run `bench_safe` (`beamfind safe` in a shell on the lab machine). A supply with Output Recall on turns its outputs back on when its power returns. For a load, disconnecting its source is surest. What can catch you out:
 
 - **A meter:** `bench_safe` skips it, and its power switch may not open a current path, so isolate the circuit from its sources.
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off.
-- **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps for your [supply](guide/supply.md), [generator](guide/generator.md) or [load](guide/load.md) first.
+- **Output keys on the panel toggle.** Pressed while the output is off, they turn it on. Learn the panel steps for your [Keithley](guide/supply.md) or [Rigol](guide/rigol-dp800.md) supply, [generator](guide/generator.md) or [load](guide/load.md) first.
 
 ## Contributing
 
@@ -151,6 +152,6 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 ## More
 
 - **Guides:** [safety](guide/safety.md), [install and update](guide/install.md), [bench file](guide/bench-file.md), [simulator and testing](guide/simulator.md)
-- **By instrument:** [supply](guide/supply.md), [scope](guide/scope.md), [meter](guide/meter.md), [generator](guide/generator.md), [load](guide/load.md)
+- **By instrument:** [Keithley supply](guide/supply.md), [Rigol supply](guide/rigol-dp800.md), [scope](guide/scope.md), [meter](guide/meter.md), [generator](guide/generator.md), [load](guide/load.md)
 
-**License.** [Apache License 2.0](LICENSE). Beamfind is provided "as is", with no warranty of any kind and no liability for damage to equipment or anything else. Keithley, Tektronix, Fluke and OWON are trademarks of their owners. Beamfind is not affiliated with or endorsed by them. Built with Claude Code, and partly with OpenAI's Codex, under the author's direction and review.
+**License.** [Apache License 2.0](LICENSE). Beamfind is provided "as is", with no warranty of any kind and no liability for damage to equipment or anything else. Keithley, Rigol, Tektronix, Fluke, Keysight and OWON are trademarks of their owners. Beamfind is not affiliated with or endorsed by them. Built with Claude Code, and partly with OpenAI's Codex, under the author's direction and review.

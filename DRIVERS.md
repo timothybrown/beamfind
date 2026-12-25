@@ -154,19 +154,28 @@ including the one inside the identity reply. Keep reports made with `--keep-seri
 Start in `src/beamfind/instruments/base.py`. Write one `Driver` subclass per family.
 It can serve many instruments and models.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/driver-tree-dark.svg">
+  <img alt="The tree of driver classes. Driver is at the root. Below it are the classes for supplies, oscilloscopes, meters, generators and loads. Supplies split by how they switch their outputs, oscilloscopes by how they show that a record is new, and meters by whether they measure current. At the ends are the families, each with its models and whether one was tried on a real bench." src="assets/driver-tree-light.svg">
+</picture>
+
+A family goes as far right as it can: whatever a class above it does already, it doesn't do again. The
+connection isn't part of the tree, since each family names its transport.
+
+The picture comes from the code. After you add a family or a class, draw it again with
+`uv run python tools/driver_tree.py`. A new class also needs its words in that file's `CLASSES`.
+
 ### Reuse the equipment class
 
 Put shared tools and rules in a `Driver` subclass decorated with `@equipment_class`. Leave `model`
-unset there. For a scope, subclass the existing `ScopeDriver` in `src/beamfind/scope/driver.py`.
-It owns the tools and their sequencing. The family supplies the operations they call, such as
-`channel_get`, `channel_set`, `arm_single` and `waveform_read`.
+unset there. For a scope, subclass one of the [scope types](#scope-families). It owns the tools and
+their sequencing. The family supplies the operations they call, such as `channel_get`, `channel_set`,
+`arm_single` and `waveform_read`.
 
-Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges,
-average counts and bandwidth limits. Implement every required hook. They include an acquisition
-counter, which the capture code in `src/beamfind/scope/capture.py` reads on every poll, the setup
-hooks and `screen_image`, so a family without one of those has to extend the class first, with tests.
-Leave the digital hooks raising `Unsupported` for a family with no digital lines.
-`ScopeDriver.check_class` checks the class.
+Describe the family with `ScopeCapabilities`: how its replies and probes read, its offset ranges, average
+counts, bandwidth limits and the divisions that a record covers. Implement every required hook. Leave the
+digital hooks raising `Unsupported` for a family with no digital lines. `check_class` checks the class, and
+each type's its own.
 
 An older driver may still give `ScopeCapabilities` the fields
 `clear_safe_when_busy`, `error_model`, `single_style`, `done_check`, `acq_counter`,
@@ -185,7 +194,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
 
 - `src/beamfind/instruments/keithley2230.py` defines `Keithley2230(SupplyLimitsTools, MainSwitchSupply)`,
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
-- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
+- `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
+  `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
+- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(CountingScope)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
@@ -213,6 +224,35 @@ The service needs access to an instrument on `usbtmc` that Beamfind didn't know 
 that it loads the driver, then run `beamfind doctor`. The udev rule it gives covers the USB IDs of every
 loaded driver, private ones too.
 
+### Scope families
+
+Every scope is a `ScopeDriver` (`src/beamfind/scope/driver.py`): the status and screenshot tools, the frame of a
+change of settings, the lease's rules, and how a recording's channels are kept. Pick what to subclass:
+
+- **`CountingScope`** (`src/beamfind/scope/counting.py`) if the scope has an acquisition counter that a new
+  recording restarts. Its capture code (`src/beamfind/scope/capture.py`) reads the counter on every poll,
+  since that's its proof that a recording is new. It has the capture, arm, fetch and setup tools, so the
+  family needs their hooks too. Its configure tool (`src/beamfind/scope/configure.py`) offers what the
+  Tektronix takes, its record lengths and holdoff included.
+- **`UncountedScope`** (`src/beamfind/scope/uncounted.py`) if it has none. Its capture only reads the screen, and
+  says that the age and the trigger of what's there aren't known. Its channels can be in amps or watts, and
+  inverted. Settings are read back in place of being checked first, so the family only gives the ratios that
+  a probe can have. `waveform_read` raises `Turned` if the numbers that scale the points changed while they
+  were read. **Never make up a count:** one that isn't the
+  scope's own satisfies every check, and an old recording passes as a new one.
+- **`ScopeDriver`** itself if neither fits. The family then has no capture, and declares a configure tool with
+  arguments of its own, which runs through `_configure`.
+
+**A type with recordings needs `sample_meaning`:** the codes at which a sample is clipped, the values' unit,
+and whether the scope inverted the channel. Nothing there has a default, since a wrong guess gives wrong
+data without an error. `capture_info` and `capture_window` read a recording's scaling under the names `XZERO`,
+`XINCR`, `YMULT`, `YOFF` and `YZERO` in its preamble, and its samples as signed. For a scope that sends
+unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes. A channel that
+wouldn't read back with the numbers it has in the capture isn't kept.
+
+A driver written before there were two types subclasses `CountingScope` now, and needs `record_divisions` in
+its `ScopeCapabilities` and `sample_meaning`.
+
 ### Meter families
 
 Every meter is a `MeterDriver` (`src/beamfind/meter/driver.py`): no outputs, a `MeterModelRow` for each
@@ -224,6 +264,10 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 - **`MeterDriver`** itself if it never does, with the family's own tools. It still needs `read_sample`, which
   `take_readings` (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
+  If the bench file has to say where the current lead is, declare `current_jacks` here too. The base has no
+  approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
+  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example: its `_guard` asks for
+  the function right before each setting and each measurement.
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
@@ -267,7 +311,7 @@ that transport in simulation too. The AFG panel stays local during USB control.
 | What the class needs | What the family supplies |
 |---|---|
 | Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
-| Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. |
+| Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. Override `range_problem` for a model from its manual, whose ranges can depend on other settings: nobody has seen it refuse a value outside them. |
 | Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries. The class also calls `read_output` before a restart. If that interrupts your family's panel, say so in its guide page, as [the load's](guide/load.md#the-loads-panel) does. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
 | Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `panel_stop` gives the physical stop action. |
 | Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
@@ -420,6 +464,50 @@ What holds for both, whoever writes the sequence:
 Don't set `instrument_label` in `SupplyDriver` or `MainSwitchSupply`: it would change what the
 Keithley's reports call the instrument.
 
+#### A supply with a switch for each output
+
+Subclass `SeparateSwitchSupply` and follow `RigolDP800` in `src/beamfind/instruments/rigol_dp800.py`.
+The class owns the eight tools, the order of everything they send, the approval's text, the timer and
+every turn-off. Your family translates. It never decides whether something may go out.
+
+`check_class` wants a `local_key` (the panel key that ends remote), `no_class_requests` with the
+reason, a `check_wire` of your own and `SupplyModelRow` entries, and refuses an override of the
+class's own methods. Leave `limits_model` alone. A row without `channels` is a model that Beamfind
+only recognises.
+
+Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last four in this table have a
+default, for a supply without shutoffs of its own or without anything that restarts an output.
+
+| Hooks | What they do |
+|---|---|
+| `rated` | The ratings, steps and shutoffs of an output on the identified model, as a `Rated`. No I/O |
+| `connected` | What's read once per connection, such as the options. A full status calls it again |
+| `read_output`, `send_off`, `send_on` | One switch each. `send_off` and `send_on` send the commands and ask nothing |
+| `read_setpoints`, `write_setpoint`, `read_measured` | The settings, and what an output gives |
+| `movers` | Each thing that could change an output by itself, such as tracking or a timer in the supply, and whether it's on, off or unknown |
+| `read_error`, `release_panel` | One error from the supply's list, and the command that gives the panel back |
+| `panel_stop`, `fixed_outputs` | How a person stops it, and what no turn-off reaches. No I/O |
+| `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. Clear one only by a command that leaves the output off |
+| `restarters` | Those of the `movers` that can turn an output on again after an OFF |
+
+What a family has to keep to:
+
+- **Unread is `None` or unknown.** For every reply of the wrong form, call `misread` with the command as
+  it was sent. The link may be a reply behind, so a turn-on then stops, and a stop calls every output unknown.
+- **`check_wire` is the last guard.** It sees every command. Refuse there what the model lacks, and
+  everything that can energize unless `energizing` is true. Always let an OFF pass.
+- **Every command names its output.** If one acts on whichever output is selected at the panel, as the
+  DP800's timer query does, select the output, ask, and see that it's still selected.
+- **A mover that you leave out is a way past the approval.** Look in the manual for tracking, coupled
+  switches, timers, delays, sequences and trigger inputs.
+
+**The checks.** Follow `tests/instruments/test_rigol_dp.py`. Build an `Adapter` from
+`tests/supply/conformance.py`, parametrize over `CHECKS` and await
+`run_conformance(ADAPTER, tmp_path=tmp_path, monkeypatch=monkeypatch, only=check)`. Every one of these
+tests is also judged by the supply check, `tests/supply_check.py`. It reads the wire, the simulated
+supply and the journal, never asks the driver, and holds them to the nine rules in its docstring. It's
+written for the DP800's commands, so a second family has to give it its own.
+
 ### Share what the output classes share
 
 The generator and load classes use five shared modules. Use them for a new class with outputs.
@@ -469,12 +557,16 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
+  For a device that's probably one of the family but isn't served, put its IDs in `named_ids`, with what
+  `bench_scan` should say about it. It's never sent anything.
+  If the maker doesn't publish the IDs of the family's other models, say so in `unlisted_ids`: setup adds it
+  about a device with your `vid` that no driver lists.
 - Set `name_seen` only for a name reported by a real instrument. Start `bench_checked` at `frozenset()`
   until you have evidence for that model.
 - Set `from_manual=True` for a model whose commands you could only take from its manual. See
   [below](#a-model-from-its-manual).
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
-  analog channel count, bandwidth and record lengths.
+  analog channel count, bandwidth and record lengths, and a `profile` if the model needs one.
 - Override the row's `supported` to return `False` for a model that Beamfind only recognises. `bench_scan`
   leaves it out of the supported models.
 - Override the row's `channel_names` with the model's channels, which `bench_identify` offers with it.
@@ -509,6 +601,8 @@ confirmed models beside it. For the driver they mean this:
   profile counts too, but `verified_on_bench` names no profile, so it doesn't.
 - **Every command that a stop sends must be cited,** its error read too, or the stop fails in the middle.
   Run each kind of stop in the simulator.
+- **The name in `*IDN?` is often a guess too.** Override `unlisted` if the manual gives another name than
+  the row's, so that the refusal asks for the reply. `src/beamfind/instruments/tek_afg3000.py` does.
 - **Declare these on the class,** or `check_driver` refuses it: a `profile` on the row,
   `identity_sequence = IdentitySequence()`, `no_class_requests` with the reason, for USBTMC, and `idle_read`
   if it has outputs. Leave `reauthorize_on_quarantine` false.
@@ -525,6 +619,10 @@ confirmed models beside it. For the driver they mean this:
 - **An output that never reads on or off leaves no way back after a lost reply.** Every stop then reports
   each output as unknown, a pending timer tries for good, and only `beamfind restart --force` helps. So a
   bench sheet reads each output on and off first.
+- **One without outputs, such as a scope, is absent after a lost reply,** and its next call opens it again,
+  with `*IDN?` first. A type's own work in the background, such as the watch on a scope's arm, must send
+  nothing either: see `by_itself` in `src/beamfind/scope/watch.py`. If only a power cycle ends a hang, say so in
+  `absent_next_step`: the usual text only asks whether the instrument is on and connected.
 - **`on_connect` waits for somebody's first call.** Start-up only runs `idle_read`, so that must read the
   outputs and nothing else.
 
@@ -652,7 +750,9 @@ default deadline, and that the first speed, at 8N1, is the factory setting.
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
-`ScopeDriver.check_class` refuses an override. A load family likewise inherits every connection, write,
+`check_class` refuses an override. It can't refuse one in a private class marked `@equipment_class`, so
+such a class has to call the inherited method: without `ScopeDriver.begin_write` and `before_write`, a
+scope that the user took back would still be written to. A load family likewise inherits every connection, write,
 stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
 Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
@@ -927,7 +1027,8 @@ Use `tests/conftest.py`'s `unit_config` fixture, put `state_dir` under `tmp_path
 fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must never open real
 hardware or use real bench state.
 
-- Run the equipment class's conformance suite first. For a `CurrentPathMeter`, follow
+- Run the equipment class's conformance suite first. A meter on USBTMC runs its `USBTMC_CHECKS`, as
+  `tests/instruments/test_keysight34461a.py` does. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`
@@ -943,9 +1044,9 @@ hardware or use real bench state.
   setups and waveform transfers. The module docstring lists assumptions from the first
   family. Adapt those that do not hold for the next one.
 
-  The `bench` fixture in `tests/scope/bench.py` builds only the Tek family and its simulator.
-  The scope class suite in `tests/scope/` runs on Tek alone until the new family's plan makes
-  `bench` take a family.
+  The `bench` fixture in `tests/scope/bench.py` takes a `family`, on the simulated Tek.
+  `tests/scope/made_up.py` has some that nobody owns: use it to test what a type or the base asks of
+  one. The rest of the scope class suite in `tests/scope/` runs on Tek alone.
 - Add family tests for identity mismatches, unavailable channels, malformed replies and lost
   connections. For outputs, test a stop during a lease, drain and quarantine. Verify the commands
   sent and the reported states.
@@ -1109,7 +1210,8 @@ A model whose commands come from its manual (`from_manual`) is confirmed on one 
 
 1. Read the last line. **Only "Every cited query was answered, with no error" confirms the model.**
    "Every other" means that a line above names queries that weren't seen and that `command_query` doesn't
-   take: only a tool may send them, or the catalog cites them without their argument. Look at each.
+   take: only a tool may send them, the catalog cites them without their argument, or the supply
+   lacks the option they need. Look at each.
    Otherwise it says INCOMPLETE and why, such as an error, a gap in the log or a query that's missing, and
    it takes another run.
 2. Check the steps, and read the line "Settings not tried". Nobody has seen those work on this model: they

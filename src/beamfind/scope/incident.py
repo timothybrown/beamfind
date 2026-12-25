@@ -409,10 +409,10 @@ class HangRecovery:
         vendor, one of the driver's product IDs and the bench serial). Otherwise the
         probe counts against the link it opened: only an on_connect that completes,
         with no fault met on the way, makes the unit OK, under the new connection's
-        generation, and ends the incident. Anything else closes the connection and
-        leaves the unit quarantined, with that link counted as probed: only a new
-        devnum gets the next probe. The item it runs in (``ctx``) gets the outcome
-        as a note."""
+        generation, and ends the incident. If the set-up has to wait (``_may_set_up``),
+        the identity alone does. Anything else closes the connection and leaves the unit
+        quarantined, with that link counted as probed: only a new devnum gets the next
+        probe. The item it runs in (``ctx``) gets the outcome as a note."""
         worker = self._worker
         with worker._lock:
             draining = worker.draining
@@ -471,9 +471,12 @@ class HangRecovery:
             with pctx._as_worker():
                 identity = worker._driver.identify(pctx)
             worker._confirm_identity(identity)
-            pctx._stage = "on_connect"
-            with pctx._as_worker():
-                worker._driver.on_connect(pctx)
+            # A new firmware can be one that nobody has confirmed.
+            sets_up = worker._may_set_up(ctx._item)
+            if sets_up:
+                pctx._stage = "on_connect"
+                with pctx._as_worker():
+                    worker._driver.on_connect(pctx)
             transport = worker._transport
             fault = pctx._gone or pctx._ambiguous
             if fault is None and (transport is None or transport.poisoned):
@@ -499,12 +502,13 @@ class HangRecovery:
                 latest,
             )
             return True, latest
-        worker._on_connect_done = True
-        worker._withdraw_connect_notice()
+        if sets_up:
+            worker._on_connect_done = True
+            worker._withdraw_connect_notice()
         generation = worker.state.generation
         back = (
             f"back in service on connection {generation}: its reset USB link ({link})"
-            " passed the identity check and set-up"
+            f" passed the identity check{' and set-up' if sets_up else ''}"
         )
         worker._set_health(Health.OK, back)
         worker._set_incident(None)

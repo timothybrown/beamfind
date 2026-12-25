@@ -444,9 +444,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
         """Read each output's switch, its settings and what it gives.
         Null readings are unknown. The notes say if an output that's off still has
-        voltage on it. With full, also read what can change an output by itself. To
-        raise limits, give after with every output's limits, changed where they should
-        go up, and copy the change line into limits_raise."""
+        voltage on it. This doesn't read the supply's own shutoffs: preview_output_on
+        does, and says if one tripped. With full, also read what can change an output by
+        itself. To raise limits, give after with every output's limits, changed where
+        they should go up, and copy the change line into limits_raise."""
         return await self._submit(
             call,
             "status",
@@ -846,13 +847,13 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         a clear: that a clear leaves the output off is one sentence in a manual."""
         outputs, unit = [one.output for one in found], self.unit.name
         cleared, sent, stopped = [], [], ""
+        approved = [replace(one, trips=one.after) for one in found]
         try:
             for one in found:
                 self._set_shutoffs(ctx, one, cleared)
-            for one in found:
+            for one in approved:
                 live = self._read_one(ctx, one.output)
-                held = self._read_ready(ctx, one.output)
-                now = held.unlike(replace(one, trips=one.after))
+                now = self._read_ready(ctx, one.output).unlike(one)
                 if live != "off" or now:  # what reads on is said below
                     also = f" It {listed(now)}." if now else ""
                     raise ToolError(f"{one.output} isn't as you approved it.{also}")
@@ -864,7 +865,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         except NOT_SENT as error:
             stopped = self._why(error)
         if sent:
-            return self._read_after(ctx, change, found, len(sent), stopped)
+            return self._read_after(ctx, change, approved, len(sent), stopped)
         what = f"Beamfind sent no ON. {stopped}"
         if any(one.after != one.trips for one in found):
             what += " The supply's own shutoffs may be set by now."
@@ -897,10 +898,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         stopped: str = "",
     ) -> OutputOnResult | FailedRaise:
         """What an approved call did to these outputs, as it should have left them. It's
-        done only if each reads on, set to that, and no shutoff says that it tripped: no
+        done only if each reads on and like that, and no shutoff says that it tripped: no
         guide says what the switch reads after a trip. ``stopped`` is why only the first
         ``sent`` were sent an ON, and with none ``sent`` they were on before."""
         unit, measured, set_to, tripped = self.unit.name, {}, {}, {}
+        wrong = []
         outputs = [one.output for one in found]
         # The journal gets what is read from here on, however far that comes.
         seen = {"outputs": {}, "tripped": tripped} | (
@@ -911,10 +913,21 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             readings = seen["outputs"] = self._read_outputs(ctx)
             for one in found:
                 output, on = one.output, readings[one.output] == "on"
-                set_to[output] = self.read_setpoints(ctx, output)
+                volts, amps = set_to[output] = self.read_setpoints(ctx, output)
                 measured[output] = self.read_measured(ctx, output, on)
                 trips = self.read_trips(ctx, output).items()
                 tripped[output] = [SHUTOFFS[q][0] for q, t in trips if t.tripped]
+                # What wasn't read is odd already, and a trip has a line of its own.
+                if None in (volts, amps):
+                    volts, amps = one.volts, one.amps
+                unread = {None, "unknown"}
+                read = {q: t for q, t in trips if not (t.tripped or unread & {*t})}
+                held = replace(one, volts=volts, amps=amps, trips=read)
+                if now := held.unlike(one):
+                    wrong.append(
+                        f"{output} isn't as you approved it. It {listed(now)}."
+                        f" {unit}_output_off turns it off."
+                    )
         except TurnOffFirst:
             went = outputs[:sent] if stopped else outputs
             seen["reason"] = f"{self._went_first()}, so it wasn't checked to the end."
@@ -922,13 +935,6 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             way = f"Once it has finished, call {unit}_status."
             return FailedRaise(ToolError(what, unit=unit, next_step=way))
         on = [output for output in outputs if readings[output] == "on"]
-        wrong = [
-            f"{one.output} isn't set as you approved it: it's {at(*set_to[one.output])}."
-            f" {unit}_output_off turns it off."
-            for one in found
-            if set_to[one.output] != (one.volts, one.amps)
-            and None not in set_to[one.output]  # one that wasn't read is odd already
-        ]
         doubt = wrong or stopped or self._odd or any(tripped.values())
         # Done would also drop an earlier timer whose turn-off is waiting by now.
         if on == outputs and not (doubt or ctx.turn_off_waiting):
@@ -962,10 +968,25 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         **how: Any,
     ) -> Any:
         """Run a tool's sequence, a writing one unless ``how`` says, and raise the
-        failure if it returned one."""
+        failure if it returned one. One that raises gives the panel back as well."""
         unit = self.unit.name
+
+        def framed(ctx: SequenceContext) -> Any:
+            try:
+                return sequence(ctx)
+            except BaseException as error:
+                ctx.skip_error_collection()  # the worker's query would take the panel
+                link = ctx.transport
+                if ctx.unit.remote != "local" and link and not link.poisoned:
+                    try:
+                        with ctx.cleanup(), ctx.framing():
+                            self._give_back(ctx)
+                    except Exception as failure:  # noqa: BLE001 - a note on the error
+                        error.add_note(f"{self._in_remote()} {failure}")
+                raise
+
         result = await call.app.workers[unit].submit(
-            sequence,
+            framed,
             label=f"{unit}_{name}",
             authority=call.authority,
             deadline_s=READ_S,
@@ -1242,11 +1263,13 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         return self._turn_off(ctx, [channel], sending).outputs[channel]
 
     def _clean_stop(self, ctx: SequenceContext) -> bool:
-        """Turn off what has a timer pending. An output on without one was left on by
-        choice, or turned on at the panel."""
+        """Turn off what has a timer pending, and with none ask nothing. An output on
+        without one was left on by choice, or turned on at the panel."""
         timed = [o for o in self.unit.limits if self.timer.pending_op(o) is not None]
         if timed:
             self._turn_off(ctx, timed)
+        else:
+            ctx.skip_error_collection()
         return bool(timed)
 
     # Turning off. Nothing refuses it.

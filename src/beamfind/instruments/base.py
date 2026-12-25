@@ -130,6 +130,7 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
 MAX_TOOL_NAME = 49
 # A driver's model: what a unit's ``driver`` names in the bench file.
 MODEL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+SHEET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # A key of a unit's wiring table that a driver declares (``wiring_keys``).
 WIRING_KEY = re.compile(r"[a-z][a-z0-9_]*")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
@@ -140,6 +141,11 @@ CATALOG_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 IDENTITY_NEXT_STEP = (
     "check that the bench file's serials and driver name the instrument on this USB"
     " port; a model the driver doesn't list is refused"
+)
+
+# Where a request for a new model goes.
+SUPPORT_FORM = (
+    "https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml"
 )
 
 # Where @tool records its declaration on the function.
@@ -774,7 +780,9 @@ class Driver:
       ``line_framing``, has no ``vid`` and no row with a ``pid`` (the IDs are the
       cable's), and uses ``StbMode.NONE``. A serial instrument needs every cable
       and line field in ``config.SERIAL_FIELDS``. A USBTMC instrument takes none
-      of them and no ``current_jack``.
+      of them, and a ``current_jack`` only if it's a meter with ``current_jacks``.
+    - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
+      what bench_scan says about such a device. Nothing is sent to it.
     - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
       instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
       only the identity query goes out on open.
@@ -799,6 +807,8 @@ class Driver:
       status-byte read, and why. Every transport to it, setup's too, is then barred from
       them before it opens, and must be a plain ``UsbtmcTransport``. None, the default,
       bars nothing. A scope's class declares it.
+    - ``unlisted_ids``: what setup adds about a USBTMC device with this ``vid`` and a
+      product ID that no driver lists, for a family whose maker doesn't publish them.
 
     How a quarantine ends:
 
@@ -824,6 +834,7 @@ class Driver:
     aliases: ClassVar[tuple[str, ...]] = ()
     # Which of those names is for each model ``*IDN?`` gives, for bench_scan's note.
     aliases_by_model: ClassVar[Mapping[str, str]] = {}
+    named_ids: ClassVar[Mapping[str, str]] = {}
     models: ClassVar[tuple[ModelRow, ...]]
     # None keeps str.strip()'s original whitespace rules for existing families.
     idn_padding: ClassVar[str | None] = None
@@ -857,6 +868,7 @@ class Driver:
     wiring_keys: ClassVar[frozenset[str] | None] = None
     identity_sequence: ClassVar[IdentitySequence | None] = None
     no_class_requests: ClassVar[str | None] = None
+    unlisted_ids: ClassVar[str | None] = None
     simulator: ClassVar[
         Callable[
             [UnitConfig, Path | None, str | None, str | None],
@@ -1411,6 +1423,17 @@ class Driver:
         attributes."""
         return field.strip() or None
 
+    @classmethod
+    def unlisted(cls, maker: str, model: str, reply: str) -> str:
+        """Why no row fits ``*IDN?``'s ``reply``: the model under another maker, or not
+        listed at all. A family may say more. What it takes from ``reply`` mustn't have
+        the serial number in it. A classmethod, as ``parse_firmware`` is."""
+        makers = sorted({row.idn_maker for row in cls.models if row.idn_model == model})
+        if makers:
+            expected = " or ".join(repr(known) for known in makers)
+            return f"maker: expected {expected} for model {model!r}, found {maker!r}"
+        return f"model {model!r} isn't one this driver lists"
+
     def row_problem(self, row: ModelRow) -> str | None:
         """Why this unit can't be the row's model, such as a channel layout the bench
         file doesn't give it, or None. Its text joins the identity's refusal. The
@@ -1671,7 +1694,7 @@ def _identity_in(
     wrong = []
     row = driver.row_for(maker, model)
     if row is None:
-        wrong.append(_unlisted(driver, maker, model))
+        wrong.append(driver.unlisted(maker, model, reply))
     problem = serial_problem(serial)
     if problem is not None:
         wrong.append(problem)
@@ -1717,15 +1740,6 @@ def _behind_adapter(driver: Driver, reply: str) -> Identity:
         next_step="have the user check the adapter's address, and gateway_serial in the"
         " bench file",
     )
-
-
-def _unlisted(driver: Driver | type[Driver], maker: str, model: str) -> str:
-    """Why no row fits: the model under another maker, or not listed at all."""
-    makers = sorted({row.idn_maker for row in driver.models if row.idn_model == model})
-    if makers:
-        expected = " or ".join(repr(known) for known in makers)
-        return f"maker: expected {expected} for model {model!r}, found {maker!r}"
-    return f"model {model!r} isn't one this driver lists"
 
 
 def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:
@@ -2022,7 +2036,13 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
                 f"{where}: the {cls.model} driver reaches its instrument through a"
                 f" USB-serial cable, so the bench file can't give {', '.join(extra)}"
             )
-    elif cls.transport_kind == "usbtmc" and given:
+    elif cls.transport_kind == "usbtmc" and (
+        given := [
+            name
+            for name in given
+            if name != "current_jack" or not getattr(cls, "current_jacks", None)
+        ]
+    ):
         raise ConfigError(
             f"{where}: the {cls.model} driver reaches its instrument by USBTMC, so"
             f" the bench file can't give {', '.join(given)}"
@@ -2068,6 +2088,12 @@ def equipment_class[T: type](cls: T) -> T:
         raise TypeError(f"{cls!r} isn't a Driver subclass that names no model")
     _EQUIPMENT_CLASSES.add(cls)
     return cls
+
+
+def equipment_type(cls: type[Driver]) -> type[Driver]:
+    """The nearest equipment class that ``cls`` is a family of. Where a class has types
+    of its own, a type may change what the class does, and a family keeps the type's."""
+    return next(c for c in cls.__mro__ if c in _EQUIPMENT_CLASSES)
 
 
 def _check_layers(cls: type[Driver]) -> None:
@@ -2212,7 +2238,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "bench_sheet": (
         "None or the name of a file in bench-sheets, without .md",
-        lambda v: v is None or (isinstance(v, str) and bool(MODEL_NAME.fullmatch(v))),
+        lambda v: v is None or (isinstance(v, str) and bool(SHEET_NAME.fullmatch(v))),
     ),
     "direct_sequence_s": (
         "a positive, finite number of seconds",
@@ -2273,6 +2299,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "no_class_requests": (
         "None or non-empty text: why the instrument gets no USBTMC class request",
+        lambda v: v is None or _words(v),
+    ),
+    "unlisted_ids": (
+        "None or non-empty text: what may be behind a product ID nobody lists",
         lambda v: v is None or _words(v),
     ),
     "wiring_keys": (
@@ -2428,8 +2458,8 @@ _LIMITS_HOOKS = ("resolve", "check_policy")
 
 
 def inherits(cls: type, owner: type, name: str) -> bool:
-    """Whether ``cls`` has ``owner``'s own ``name``, not one of its own."""
-    return inspect.getattr_static(cls, name) is vars(owner)[name]
+    """Whether ``cls`` has ``owner``'s ``name``, not one of its own."""
+    return inspect.getattr_static(cls, name) is inspect.getattr_static(owner, name)
 
 
 def own_methods(owner: type) -> list[str]:

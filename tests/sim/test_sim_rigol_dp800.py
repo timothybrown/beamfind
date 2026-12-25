@@ -11,8 +11,6 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.rigol_dp800 import OPTIONS, SimRigolDP800
 from beamfind.transports.base import DeviceGone
 
-SIM_ASSUMPTIONS = sim_assumptions("rigol_dp800")
-
 NO_ERROR = '0,"No error"'
 UNKNOWN = '-113,"Undefined header; keyword cannot be found"'
 CONFLICT = '-221,"Settings conflict"'
@@ -512,13 +510,23 @@ def test_a_replug_keeps_everything_and_a_power_cycle_what_the_setting_says(last)
 PAGES = {"1": 13, "2": 158, "3": 6, "4": 18, "5": 12}
 
 
-def test_every_assumption_cites_a_page_or_says_it_is_a_guess():
-    for assumption in SIM_ASSUMPTIONS:
+@pytest.mark.parametrize(
+    "simulator,pages",
+    [
+        ("rigol_dp800", PAGES),
+        ("tek_afg3000", {"1": 6, "2": 104, "3": 20, "4": 4}),
+        ("rigol_ds1000z", {"1": 6, "2": 230, "3": 18}),
+    ],
+)
+def test_every_assumption_cites_a_page_or_says_it_is_a_guess(simulator, pages):
+    """For each simulator that models what a manual says."""
+    assumptions = sim_assumptions(simulator)
+    for assumption in assumptions:
         assert "Not yet settled on the bench" in assumption, assumption
         assert not INTERNAL.search(assumption), assumption
         cited = re.findall(r"\b([1-5])-(\d+)", assumption)
         assert cited or re.search(r"\b[Gg]uess", assumption), assumption
-        assert all(1 <= int(page) <= PAGES[chapter] for chapter, page in cited)
-    openings = [assumption.split(":")[0] for assumption in SIM_ASSUMPTIONS]
+        assert all(1 <= int(page) <= pages[chapter] for chapter, page in cited)
+    openings = [assumption.split(":")[0] for assumption in assumptions]
     assert len(openings) == len(set(openings))
     assert all(len(opening) < 40 for opening in openings)

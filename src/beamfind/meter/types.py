@@ -45,9 +45,11 @@ class Reading(_Record):
     ``function`` is the display's function as its command mnemonic (``VDC``),
     ``unit`` the unit the reply carried (format 2) or the function implies, and
     ``range_code`` the display's range as the family's table numbers it; each None
-    when unknown. ``value`` is set exactly when ``validity`` is ``"ok"``. ``read_at``
-    records the wall time when Beamfind received the reply. For ``no_data``, it
-    marks when the read attempt ended or Beamfind skipped the sample.
+    when unknown. ``range`` is that range as a number, from a family that gives it: in
+    the function's unit, or in volts for frequency and period. ``value`` is set exactly
+    when ``validity`` is ``"ok"``. ``read_at`` records the wall time when Beamfind
+    received the reply. For ``no_data``, it marks when the read attempt ended or Beamfind
+    skipped the sample.
     ``measured_at`` is the wall time the meter took the measurement, where the
     family can tell, else None."""
 
@@ -55,6 +57,7 @@ class Reading(_Record):
     function: str | None
     unit: str | None
     range_code: int | None
+    range: float | None = Field(default=None, exclude_if=lambda given: given is None)
     value: float | None = Field(allow_inf_nan=False)
     validity: Validity
     read_at: float

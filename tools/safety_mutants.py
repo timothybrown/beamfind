@@ -470,7 +470,7 @@ _BACKGROUND_REOPEN = (
 _APP = "src/beamfind/app.py"
 _USBTMC = "src/beamfind/transports/usbtmc.py"
 _CAPTURE = "src/beamfind/scope/capture.py"
-_SCOPE_DRIVER = "src/beamfind/scope/driver.py"
+_COUNTING = "src/beamfind/scope/counting.py"
 _WATCH = "src/beamfind/scope/watch.py"
 _INCIDENT = "src/beamfind/scope/incident.py"
 _DISCOVERY = "src/beamfind/transports/discovery.py"
@@ -677,6 +677,28 @@ _LOAD_CABLE_IDS = (
     "            or len(nodes) != 1\n"
     "        ):\n"
 )
+_SUPPLY_DRIVER = "src/beamfind/supply/driver.py"
+_RIGOL = "src/beamfind/instruments/rigol_dp800.py"
+_RIGOL_CATALOG = "catalogs/rigol_dp800.json"
+# How a test on the supply's rig fails by what the supply check found.
+_SUPPLY_FINDS = 'assert not findings, "\\n".join(findings)'
+_CLEAR_SET = '"wire": ":SOURce{n}:VOLTage:PROTection:CLEar", "effect": "ENERGIZE"'
+_CLEAR_REFUSED = (
+    _CLEAR_SET + '},\n      "refused": "never sent because it also turns the output on.'
+    " Beamfind clears a trip only as part of <unit>_output_on. A tripped output is off,"
+    ' so it can stay as it is"'
+)
+_CLEAR_ALLOWED = (
+    _CLEAR_SET
+    + ', "internal": "Only as part of <unit>_output_on", "manual_by_profile":'
+    ' {"dp832": {":SOURce1:VOLTage:PROTection:CLEar": "DP800 PG p. 2-93"}}}'
+)
+
+
+def _supply_check(check: str) -> tuple[str, ...]:
+    return (f"tests/instruments/test_rigol_dp.py::test_conformance[{check}]",)
+
+
 MUTANTS = (
     Mutant(
         "A",
@@ -2593,7 +2615,7 @@ MUTANTS = (
         None,
         (
             (
-                _SCOPE_DRIVER,
+                _COUNTING,
                 "if arm.generation != ctx.unit.generation or ctx.unit.health is not Health.OK:",
                 "if ctx.unit.health is not Health.OK:",
             ),
@@ -2635,7 +2657,7 @@ MUTANTS = (
         "SCOPE_RUNNING_ELSEWHERE",
         "fetch ignores a call still running on another unit",
         None,
-        ((_SCOPE_DRIVER, "            if running:\n", "            if False:\n"),),
+        ((_COUNTING, "            if running:\n", "            if False:\n"),),
         tests=(
             "tests/test_scope_property.py::test_fetch_waits_for_the_parallel_configure",
         ),
@@ -2698,7 +2720,7 @@ MUTANTS = (
         "SCOPE_SAVE_FIRST",
         "skip saving the setup before the first change of a lease",
         None,
-        ((_SCOPE_DRIVER, "if session is None or kept == epoch:", "if True:"),),
+        ((_COUNTING, "if session is None or kept == epoch:", "if True:"),),
         (f"{_SCOPE_FAMILY}::test_conformance[writing_hooks_save_first]",),
         "assert at is not None and at + len(reading) <= writes[0], (",
     ),
@@ -2814,7 +2836,7 @@ MUTANTS = (
         None,
         (
             (
-                _SCOPE_DRIVER,
+                _COUNTING,
                 "if not turning_off and arm is not None and self._arm_permit is None:",
                 "if False:",
             ),
@@ -3114,6 +3136,25 @@ MUTANTS = (
             ),
         ),
         "assert t.poisoned",
+    ),
+    Mutant(
+        "KEYSIGHT_CURRENT_UNGUARDED",
+        "a setting or a measurement goes to a 34461A that is in a current function",
+        None,
+        (
+            (
+                "src/beamfind/instruments/keysight34461a.py",
+                "        if function in _FUNCTIONS:\n            return function\n",
+                "        return function\n",
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_keysight34461a.py"
+                "::test_in_current_nothing_is_set_and_nothing_measured[dc]"
+            ),
+        ),
+        "assert refused is not None and REFUSED in refused.what",
     ),
     Mutant(
         "GEN_ON_BEFORE_COMMIT",
@@ -3753,7 +3794,7 @@ MUTANTS = (
         None,
         (
             (
-                "src/beamfind/instruments/_rigol_dp.py",
+                "src/beamfind/instruments/rigol_dp800.py",
                 '            found[f"{output}\'s tracking"] = state\n',
                 "",
             ),
@@ -3803,6 +3844,124 @@ MUTANTS = (
             ),
         ),
         "assert r.sets(found.sent) == [*all_of_it[:2], fill(a.on)]",
+    ),
+    # The rest are caught by the supply check alone (``tests/supply_check.py``), in tests
+    # that don't assert on them themselves.
+    Mutant(
+        "SUPPLY_NO_LAST_LOOK",
+        "a supply's outputs go on without the last look at what was approved",
+        None,
+        (
+            (
+                _SUPPLY_DRIVER,
+                "            for one in approved:\n                live",
+                "            for one in ():\n                live",
+            ),
+        ),
+        _supply_check("what_the_preview_proposes_goes_through"),
+        _SUPPLY_FINDS,
+    ),
+    Mutant(
+        "SUPPLY_SYNC_UNREAD",
+        "a supply's output goes on while the on/off sync takes another one along",
+        None,
+        (
+            (
+                _RIGOL,
+                '            found["On/off sync"] = self._switch(ctx, "system.sync")\n',
+                "            pass\n",
+            ),
+        ),
+        _supply_check("what_only_the_supply_check_judges"),
+        _SUPPLY_FINDS,
+    ),
+    Mutant(
+        # The worker refuses values above the limits too, so it's told the old ones.
+        "SUPPLY_LIVE_UNCHECKED",
+        "a live change of a supply's output skips the check of its new values",
+        None,
+        (
+            (
+                _SUPPLY_DRIVER,
+                (
+                    "targets = {q: self._target(output, q, v, notes)"
+                    " for q, v in wanted.items()}\n            after"
+                ),
+                "targets = {q: exact(v) for q, v in wanted.items()}\n            after",
+            ),
+            (_SUPPLY_DRIVER, "            self._check_settings(after)\n", ""),
+            (
+                _SUPPLY_DRIVER,
+                "ChannelLimit(volts=after.volts, amps=after.amps)",
+                "ChannelLimit(volts=before.volts, amps=before.amps)",
+            ),
+        ),
+        _supply_check("what_only_the_supply_check_judges"),
+        _SUPPLY_FINDS,
+    ),
+    Mutant(
+        "SUPPLY_TIMER_UNRECORDED",
+        "a supply's turn-on journals its timer and never starts it",
+        None,
+        (
+            (
+                _APPROVED,
+                _BEGIN,
+                '        if self.timer.instrument != "supply":\n    ' + _BEGIN,
+            ),
+        ),
+        _supply_check("limits_go_up_only_by_the_prompt_and_the_line_it_shows"),
+        _SUPPLY_FINDS,
+    ),
+    Mutant(
+        "SUPPLY_STOP_ASKS_ERRORS",
+        "after a lost reply the service's stop, with nothing to turn off, asks a supply"
+        " for its errors",
+        None,
+        (
+            (
+                _SUPPLY_DRIVER,
+                "        else:\n            ctx.skip_error_collection()\n",
+                "",
+            ),
+        ),
+        _supply_check("a_query_that_is_never_answered_costs_one_stop_its_link"),
+        _SUPPLY_FINDS,
+    ),
+    Mutant(
+        # The family's line alone never reaches the wire: the catalog refuses that
+        # spelling, so it takes both edits.
+        "SUPPLY_CLEAR_TURNS_ON",
+        "a trip is cleared by the spelling that also turns the output on",
+        None,
+        (
+            (
+                _RIGOL,
+                'ctx.send(f"output.{_TRIPS[quantity]}.clear", {"channel": output})',
+                'ctx.send("source.voltage.protection.clear", {"n": int(output[2:])})',
+            ),
+            (_RIGOL_CATALOG, _CLEAR_REFUSED, _CLEAR_ALLOWED),
+        ),
+        _supply_check("what_only_the_supply_check_judges"),
+        _SUPPLY_FINDS,
+    ),
+    Mutant(
+        "SUPPLY_OFF_UNREAD",
+        "after an ON a supply's other outputs are called off from before it",
+        None,
+        (
+            (
+                _SUPPLY_DRIVER,
+                'readings = seen["outputs"] = self._read_outputs(ctx)\n',
+                (
+                    'readings = dict.fromkeys(self.unit.limits, "off")\n'
+                    "            readings |= {o: self._read_one(ctx, o) for o in outputs}\n"
+                    '            seen["outputs"] = readings\n'
+                ),
+            ),
+        ),
+        _supply_check("high_volts_need_their_own_line"),
+        _SUPPLY_FINDS,
     ),
 )
 
