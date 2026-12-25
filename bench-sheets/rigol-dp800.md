@@ -151,7 +151,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 - **Expect:** either CH1 is `on`, or it reads `off` and a note says that an earlier trip may still block it. Every other output is `off`. **Both are good results.** By Rigol's own words it may stay blocked, and nobody has tried.
 - **Ask:** "Is CH1 on? Is there any message on the screen?"
 - **Then:** `supply_output_off()`. **Expect:** every output reads `off`.
-- **If CH1 stayed off:** do step 21 now, and not again later. A power switch leaves errors in the log, and a report with an error in it can't confirm your model. Then ask the person to switch the supply off at its power switch, and on again. When it has started, do step 2 again, then step 6, and go on. **Write down** in step 14 whether CH1 comes on again. The person adds what the later steps show to the issue, as a comment.
+- **If CH1 stayed off:** do step 21 now, and not again later. A power switch can leave errors in the log, and a report with an error in it can't confirm your model. Then ask the person to switch the supply off at its power switch, and on again. When it has started, do step 2 again, then step 6, and go on. **Write down** in step 14 whether CH1 comes on again. The person adds what the later steps show to the issue, as a comment.
 - **If not:**
   - No note names a shutoff that tripped: **Note it**, and go on without a turn-on if the preview is blocked.
   - Anything else is on, or stays on: **Stop**.
@@ -204,7 +204,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 - **Ask,** once every output reads `off`: "How long after CH1 did CH2 rise? If the screen shows about 0 V for both, take the probes off."
 
 **21. Make the report now, before part 5.** If you made it in step 13, go on with part 5. Otherwise fill in the form in [result.md](result.md) and call `bench_report` with it, as it says there. It names the queries that are still missing. Send each of those once with `command_query`, and call `bench_report` again. A query about a trigger line goes out only to a supply with the trigger option: without it, the report says that `command_query` doesn't take it, and that's fine.
-- **Why now:** part 5 leaves errors in the log, and a report with an error in it can't confirm your model.
+- **Why now:** part 5 can leave errors in the log, and a report with an error in it can't confirm your model.
 
 ## Part 5: faults
 
