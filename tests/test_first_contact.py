@@ -14,7 +14,7 @@ from typing import NamedTuple
 import pytest
 
 from beamfind.app import App
-from beamfind.config import BenchConfig, load_bench
+from beamfind.config import BenchConfig
 from beamfind.first_contact import (
     AnswerRefused,
     NoFullAnswer,
@@ -31,12 +31,13 @@ from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import Health
+from tests.conftest import every_family
 from tests.test_generator_grants import SleepingClock
 from tests.test_server import running, settle
 
 pytestmark = pytest.mark.anyio
 
-EXAMPLE = load_bench(Path(__file__).resolve().parents[1] / "deploy/bench.example.toml")
+EXAMPLE = every_family(Path("/nowhere"))
 NODE = DeviceNode(Path("/dev/found"), "1-2", "", "", "")
 BAUD = {"meter": 9600, "load": 115200}
 
@@ -155,6 +156,21 @@ BEFORE = {
     ),
     "supply, no reply": Case(
         "supply",
+        lose_reply,
+        ["0.00 open", r"0.00 write b'*IDN?\n' 30.00", "2.00 read 257 2.00"],
+        ["2.00 close"],
+        ["2.00 close"],
+        NoFullAnswer,
+    ),
+    "psu": Case(
+        "psu",
+        None,
+        ["0.00 open", r"0.00 write b'*IDN?\n' 30.00", "0.21 read 257 2.00"],
+        [r"0.21 write b':OUTPut? CH1\n' 30.00"],
+        ["0.21 close"],
+    ),
+    "psu, no reply": Case(
+        "psu",
         lose_reply,
         ["0.00 open", r"0.00 write b'*IDN?\n' 30.00", "2.00 read 257 2.00"],
         ["2.00 close"],

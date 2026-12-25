@@ -175,9 +175,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     # The layout is known from the bench file even before identification.
     def _configured_row(self, unit: UnitConfig) -> GeneratorModelRow:
-        rows = [r for r in self.models if set(r.channels) == unit.limits.keys()]
+        supported = [r for r in self.models if r.supported]
+        rows = [r for r in supported if set(r.channels) == unit.limits.keys()]
         if not rows:
-            wanted = " or ".join(", ".join(r.channels) for r in self.models)
+            wanted = " or ".join(", ".join(r.channels) for r in supported)
             given = ", ".join(unit.limits) or "no channels"
             raise ConfigError(
                 f"Generator {unit.name} needs limits for {wanted}. You supplied {given}."
@@ -193,6 +194,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 raise ConfigError(f"units.{unit.name}.limits.{channel} — {e}") from None
 
     def row_problem(self, row: GeneratorModelRow) -> str | None:
+        if not row.supported:
+            return f"Beamfind doesn't support the {row.idn_model} yet"
         if row != self._configured_row(self.unit):
             return "this model does not match the configured generator channels"
         return None
@@ -626,6 +629,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 next_step="Choose a frequency at or below that, or another shape.",
             )
 
+    def require_range(
+        self, changes: dict[str, Setting], current: ChannelStatus
+    ) -> None:
+        """Refuse what the family's ``range_problem`` objects to, before any of it is
+        sent."""
+        problem = self.range_problem(changes, current.settings)
+        if problem is not None:
+            raise ToolError(
+                f"{problem} None of these settings was sent.", unit=self.unit.name
+            )
+
     def _configure(
         self,
         ctx: SequenceContext,
@@ -644,6 +658,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 )
             if changes:
                 current = self.prepare_off(ctx, channel, before, changes)
+                self.require_range(changes, current)
             else:
                 current = self.display_basis(ctx, channel, before)
             # A display repair can change how levels read. Report unrelated
@@ -1140,12 +1155,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return self.timer
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
-        return self._turn_off(ctx, list(self.unit.limits), emergency=False)
+        return self._everything_off(ctx, emergency=False)
 
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
         """Clear the connection to a quarantined or wedged generator and check
         its identity. Request a stop on each switchable output and read it."""
-        return self._turn_off(ctx, list(self.unit.limits), emergency=True)
+        return self._everything_off(ctx, emergency=True)
+
+    def _everything_off(self, ctx: SequenceContext, *, emergency: bool) -> SafeReport:
+        report = self._turn_off(ctx, list(self.unit.limits), emergency=emergency)
+        for channel, state in report.outputs.items():
+            if state != "off":
+                ctx.note(f"{channel} reads {state} after this. {self.panel_stop()}")
+        return report
 
     @tool(
         name="output_off",
@@ -2113,6 +2135,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         current = self._live_start(ctx, channel, before)
         bound = self._covered_bound(channel, cover, current)
         shown_before = self._shown_covered(ctx, channel, before, arming)
+        self.require_range(changes, current)
         order = self._live_order(current, changes, bound)
         if order is None:
             raise ToolError(
@@ -2190,6 +2213,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         an outside signal straight inside but never leave one outside. Refuses a
         new envelope outside the limits or not containing the new peaks."""
         self._require_frequency(change, current.settings)
+        self.require_range(change, current)
         row = self._configured_row(self.unit)
         unit = self.unit.name
         limits = self.signed_limits(channel).limits

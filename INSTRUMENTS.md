@@ -34,6 +34,23 @@ The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't fi
 - **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](guide/supply.md#series-and-parallel). In track mode it can turn outputs off and leave the mode.
 - **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
 
+### Rigol DP800 (`rigol_dp800` driver)
+
+**This driver is written from Rigol's manuals, and nobody has tried it on a real supply yet.** It takes a USB cable to the supply's USB DEVICE port. The [Rigol page](guide/rigol-dp800.md) says how to use it.
+
+| Model | CH1 | CH2 | CH3 | Commands | Bench-checked firmware |
+|---|---|---|---|---|---|
+| `DP832`, `DP832A` | 30 V, 3 A | 30 V, 3 A | 5 V, 3 A | From its manual | — |
+| `DP822`, `DP822A` | 20 V, 5 A | 5 V, 16 A | — | From its manual | — |
+| `DP821`, `DP821A` | 60 V, 1 A | 8 V, 10 A | — | From its manual | — |
+
+The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
+
+- **It needs your word first.** Until somebody has confirmed a model and its firmware, Beamfind takes no call but a turn-off without [`unconfirmed = true`](guide/bench-file.md) in the bench file. [Stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it, too. Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/rigol-dp800.md) with Claude. The short version takes about 15 minutes.
+- **The DP831, DP813 and DP811 aren't supported,** with or without an A. Beamfind recognises them and refuses to add them. The DP831 has a negative output, and the other two have one output with two ranges.
+- **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, and recalling saved settings. Beamfind changes no output that one of them could move.
+
 ## Oscilloscopes
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
@@ -129,6 +146,19 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC. The dr
 - **CH1** has a [service timer](guide/generator.md#the-generator-timer). A lost USB link can leave CH1 on past the deadline. Know the [panel stop action](guide/generator.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
 - **Waveform files.** Pass the absolute path on the machine running Beamfind as `file` to `afg_arb_load`. Use UTF-8 text or CSV (up to 4 MiB) with 2 to 131,072 sample codes, one whole number from 0 to 16382 per line. Each line may start with a numeric index or time followed by a comma, spaces or tabs. Use the same number of columns throughout. A header must contain a word. Numbers alone are data. Since pandas labels an unnamed column `0`, name the column or pass `header=False`.
+
+### Tektronix AFG3021B (`tek_afg3000` driver)
+
+| Model | Switchable output | Fixed output | Driven | Bench-checked firmware |
+|---|---|---|---|---|
+| AFG3021B | CH1 | Trigger Out | Yes, from its manuals | — |
+| AFG3011, AFG3101, AFG3251, AFG3011C, AFG3021C, AFG3051C, AFG3101C, AFG3251C | CH1 | not listed here | No | — |
+| AFG3022B, AFG3102, AFG3252, AFG3022C, AFG3052C, AFG3102C, AFG3252C | CH1, CH2 | not listed here | No | — |
+
+**Nobody has tried this driver on a real AFG3021B.** It was written from Tektronix's manuals, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry, and you approve every turn-on. It works like the AFG2021's, with [these differences](guide/generator.md#the-afg3021b). To help get it confirmed, run the [generator sheet](bench-sheets/generator.md).
+
+- **Its USB ID and its name are inferred.** The ID, `0699:0346`, comes from other projects. One page gives it to an AFG3102, which Beamfind would refuse by its name. The manual says that the reply to `*IDN?` has `AFG3021`. If yours does, Beamfind refuses it too and shows the line that we need.
+- **The other AFG3000 models** are only known by name. Their USB IDs aren't in Tektronix's manuals, so `bench_scan` can't tell which one it is. Send its `support_request` with the model from the front panel.
 
 ## Electronic loads
 

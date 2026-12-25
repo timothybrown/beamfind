@@ -199,6 +199,7 @@ def bench_config(tmp_path):
     ("name", "driver"),
     [
         ("supply", "keithley2230"),
+        ("supply-rigol", "rigol_dp800"),
         ("scope", "tek_mso2000"),
         ("meter", "dmm4020"),
         ("generator", "tek_afg"),
@@ -206,7 +207,7 @@ def bench_config(tmp_path):
     ],
 )
 def test_each_small_example_bench_passes_the_check(tmp_path, name, driver):
-    """deploy/examples/ has one bench file for each kind of instrument, and each
+    """deploy/examples/ has a bench file for each family's instruments, and each
     passes ``beamfindd --check`` by itself."""
     example = (DEPLOY / "examples" / f"{name}.toml").read_text(encoding="utf-8")
     config = tmp_path / "bench.toml"

@@ -130,6 +130,7 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
 MAX_TOOL_NAME = 49
 # A driver's model: what a unit's ``driver`` names in the bench file.
 MODEL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+SHEET_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # A key of a unit's wiring table that a driver declares (``wiring_keys``).
 WIRING_KEY = re.compile(r"[a-z][a-z0-9_]*")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
@@ -140,6 +141,11 @@ CATALOG_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 IDENTITY_NEXT_STEP = (
     "check that the bench file's serials and driver name the instrument on this USB"
     " port; a model the driver doesn't list is refused"
+)
+
+# Where a request for a new model goes.
+SUPPORT_FORM = (
+    "https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml"
 )
 
 # Where @tool records its declaration on the function.
@@ -799,6 +805,8 @@ class Driver:
       status-byte read, and why. Every transport to it, setup's too, is then barred from
       them before it opens, and must be a plain ``UsbtmcTransport``. None, the default,
       bars nothing. A scope's class declares it.
+    - ``unlisted_ids``: what setup adds about a USBTMC device with this ``vid`` and a
+      product ID that no driver lists, for a family whose maker doesn't publish them.
 
     How a quarantine ends:
 
@@ -857,6 +865,7 @@ class Driver:
     wiring_keys: ClassVar[frozenset[str] | None] = None
     identity_sequence: ClassVar[IdentitySequence | None] = None
     no_class_requests: ClassVar[str | None] = None
+    unlisted_ids: ClassVar[str | None] = None
     simulator: ClassVar[
         Callable[
             [UnitConfig, Path | None, str | None, str | None],
@@ -1411,6 +1420,17 @@ class Driver:
         attributes."""
         return field.strip() or None
 
+    @classmethod
+    def unlisted(cls, maker: str, model: str, reply: str) -> str:
+        """Why no row fits ``*IDN?``'s ``reply``: the model under another maker, or not
+        listed at all. A family may say more. What it takes from ``reply`` mustn't have
+        the serial number in it. A classmethod, as ``parse_firmware`` is."""
+        makers = sorted({row.idn_maker for row in cls.models if row.idn_model == model})
+        if makers:
+            expected = " or ".join(repr(known) for known in makers)
+            return f"maker: expected {expected} for model {model!r}, found {maker!r}"
+        return f"model {model!r} isn't one this driver lists"
+
     def row_problem(self, row: ModelRow) -> str | None:
         """Why this unit can't be the row's model, such as a channel layout the bench
         file doesn't give it, or None. Its text joins the identity's refusal. The
@@ -1671,7 +1691,7 @@ def _identity_in(
     wrong = []
     row = driver.row_for(maker, model)
     if row is None:
-        wrong.append(_unlisted(driver, maker, model))
+        wrong.append(driver.unlisted(maker, model, reply))
     problem = serial_problem(serial)
     if problem is not None:
         wrong.append(problem)
@@ -1717,15 +1737,6 @@ def _behind_adapter(driver: Driver, reply: str) -> Identity:
         next_step="have the user check the adapter's address, and gateway_serial in the"
         " bench file",
     )
-
-
-def _unlisted(driver: Driver | type[Driver], maker: str, model: str) -> str:
-    """Why no row fits: the model under another maker, or not listed at all."""
-    makers = sorted({row.idn_maker for row in driver.models if row.idn_model == model})
-    if makers:
-        expected = " or ".join(repr(known) for known in makers)
-        return f"maker: expected {expected} for model {model!r}, found {maker!r}"
-    return f"model {model!r} isn't one this driver lists"
 
 
 def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:
@@ -2212,7 +2223,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "bench_sheet": (
         "None or the name of a file in bench-sheets, without .md",
-        lambda v: v is None or (isinstance(v, str) and bool(MODEL_NAME.fullmatch(v))),
+        lambda v: v is None or (isinstance(v, str) and bool(SHEET_NAME.fullmatch(v))),
     ),
     "direct_sequence_s": (
         "a positive, finite number of seconds",
@@ -2273,6 +2284,10 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "no_class_requests": (
         "None or non-empty text: why the instrument gets no USBTMC class request",
+        lambda v: v is None or _words(v),
+    ),
+    "unlisted_ids": (
+        "None or non-empty text: what may be behind a product ID nobody lists",
         lambda v: v is None or _words(v),
     ),
     "wiring_keys": (
