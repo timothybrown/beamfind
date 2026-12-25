@@ -90,9 +90,12 @@ def test_each_message_waits_for_the_one_before_and_a_stop_less():
     link, port, script, clock = opened({b"Q?": [(0.05, b"7")]})
 
     def sent(command, hurried=False):
+        # What the worker waits before its last look for a stop is all there is.
+        due = clock.now + link.pause_s()
         if hurried:
             link.hurry()
         link.send(command, clock.now + 9)
+        assert hurried or clock.now == pytest.approx(due)
         if command == "Q?":
             link.receive(contract(COUNT, 1), clock.now + 9)
 
