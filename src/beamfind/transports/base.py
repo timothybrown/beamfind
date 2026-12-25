@@ -150,6 +150,11 @@ class Transport(Protocol):
     worker only ever opens a new connection. One whose instrument sends readings unasked
     has ``listen(contract, deadline)`` for them (``SequenceContext.listen``).
 
+    One that keeps a pause between messages says how much of it is left in ``pause_s()``, in
+    seconds. The worker waits that long before its last look for a stop, and ``send`` then
+    has nothing left to wait for. A stop itself skips that look, so its way is as short as
+    before.
+
     A transport whose clear the worker may send through ``SequenceContext.clear``
     also describes it, in two attributes the worker reads with ``getattr`` (they
     aren't members of the protocol, so a transport without them has no such clear):

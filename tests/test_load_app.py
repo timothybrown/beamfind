@@ -700,3 +700,24 @@ async def test_only_a_read_of_off_after_a_turn_off_ends_the_timer(bench, clock, 
         assert r.sent.count("mark") == r.sent.count(OFF) == 2
         assert r.sent[-2:] == ["end", "save"] and r.sent.count("end") == 1
         assert r.pending is None and r.ended == [op_id] and not r.sim.input_on
+
+
+async def test_a_stop_in_the_links_pause_holds_the_turn_on_back(
+    clock, monkeypatch, bench
+):
+    """The load needs a pause after each message, and INP 1 comes behind the last one. A
+    stop accepted in it is in time."""
+    sleep, stops = type(clock).sleep, []
+
+    def pausing(self, seconds):
+        sleep(self, seconds)
+        if not stops and r.driver.energizing == "input":
+            stops.append(seconds)
+            r.worker.begin_safe()
+
+    monkeypatch.setattr(type(clock), "sleep", pausing)
+    r = bench()
+    async with serving(r):
+        result = await r.tool("load_input_on", **await r.arguments(timer_s=600))
+        assert stops and result.is_error and "A stop ran" in text(result), text(result)
+        assert ON not in r.tap.received and not r.sim.input_on
