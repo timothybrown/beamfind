@@ -49,6 +49,7 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
+from beamfind.transports.open import declares_links
 from beamfind.transports.serial import NO_ANSWER, LineSettings, SerialTransport
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode, _without_class_requests
@@ -138,6 +139,7 @@ def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
         (
             declared_sequence(cls),
             cls.transport_to.__func__,
+            cls.reached_by if declares_links(cls) else None,
             cls.no_class_requests is None,
         )
         for cls in drivers

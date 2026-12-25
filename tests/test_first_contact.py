@@ -26,6 +26,7 @@ from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import discovery, owon_oel
+from beamfind.transports import open as opening
 from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.serial import LineFraming, LineSettings
@@ -484,7 +485,7 @@ def ask(
         return SimSerialPort(sim, settings, clock=clock.monotonic, sleep=clock.sleep)
 
     monkeypatch.setattr(discovery, "FdKernelPort", usb)
-    monkeypatch.setattr(fluke45, "open_serial_port", serial)
+    monkeypatch.setattr(opening, "open_serial_port", serial)
     monkeypatch.setattr(owon_oel, "open_serial_port", serial)
     settings = None
     if cls.transport_kind == "serial":

@@ -100,21 +100,16 @@ from beamfind.meter.types import (
     Validity,
 )
 from beamfind.sim.fluke45 import SimDMM4020
-from beamfind.transports import discovery
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
     DeviceGone,
     InstrumentRefused,
-    Transport,
     TransportError,
-    checked_open,
 )
+from beamfind.transports.open import Serial
 from beamfind.transports.serial import (
     LineFraming,
-    LineSettings,
-    SerialTransport,
-    open_serial_port,
 )
 from beamfind.workers import (
     TAKEN_BACK,
@@ -273,24 +268,6 @@ def _identity_line(reply: str) -> str | None:
     return kept[0] if len(kept) == 1 else None
 
 
-def _link_to(
-    node: discovery.DeviceNode,
-    settings: LineSettings,
-    check: Callable[[], None] | None = None,
-) -> SerialTransport:
-    """The cable at ``node``, unopened, with the family's stream test. ``check`` runs
-    each time it opens, before anything is sent."""
-    return SerialTransport(
-        checked_open(lambda: open_serial_port(node, settings), check),
-        settings,
-        clock=time.monotonic,
-        sleep=time.sleep,
-        node=str(node.path),
-        usb_path=node.usb_path,
-        stream_line=settings.framing.stream_line,
-    )
-
-
 def _simulator(
     unit: UnitConfig,
     state_file: object,
@@ -349,7 +326,7 @@ class Fluke45Family(CurrentPathMeter):
     predicates = frozenset(
         {*CURRENT_PATH_PREDICATES, ON_FLUKE45, ON_DMM4020, HOLD_BEYOND_PROFILE}
     )
-    transport_kind = "serial"
+    reached_by = (Serial(),)
     line_framing = LineFraming(stream_line=stream_line)
     menu_speeds: ClassVar = {
         "fluke45": _F45_SPEEDS,
@@ -389,30 +366,6 @@ class Fluke45Family(CurrentPathMeter):
         # as last sent is the class's (``wire_mode_as_sent``).
         self.last_probe: ProbeRecord | None = None
         self._mismatch: jack_record.Mismatch | None = None
-
-    @classmethod
-    def open_transport(cls, unit: UnitConfig) -> Transport:
-        """The cable the bench file names, found now by its USB IDs and serial, at
-        the unit's line settings, with the family's stream test. Nothing is opened
-        until the worker opens it."""
-        assert unit.usb_vid is not None and unit.usb_pid is not None
-        node = discovery.find_serial(unit.usb_vid, unit.usb_pid, unit.usb_serial)
-        if node is None:
-            raise TransportError(
-                f"no USB-serial cable {unit.usb_vid}:{unit.usb_pid} with serial"
-                f" {unit.usb_serial!r} is plugged in"
-            )
-        return _link_to(node, cls.line_settings_for(unit))
-
-    @classmethod
-    def transport_to(
-        cls,
-        node: discovery.DeviceNode,
-        settings: LineSettings | None,
-        check: Callable[[], None],
-    ) -> Transport:
-        assert settings is not None
-        return _link_to(node, settings, check)
 
     # Identity
 

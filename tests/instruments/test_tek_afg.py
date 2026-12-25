@@ -981,7 +981,7 @@ async def test_on_and_off_wire_text(tmp_path, unit_config):
 
 def test_the_row(monkeypatch, unit_config):
     found = UsbtmcTransport(lambda: None, TekAFGFamily.stb_mode, "1-2", node="/dev/x")
-    monkeypatch.setattr("beamfind.instruments.tek_afg.open_usbtmc", lambda *args: found)
+    monkeypatch.setattr("beamfind.transports.open.open_usbtmc", lambda *args: found)
     unit = unit_config(driver="tek_afg", limits={"CH1": {}}, wiring={})
     transport = TekAFGFamily.open_transport(unit)
     assert isinstance(transport, TekAFGTransport)
