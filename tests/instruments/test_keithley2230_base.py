@@ -1048,7 +1048,7 @@ async def test_a_turn_off_that_leaves_a_channel_on_names_bench_safe(
     # turns the outputs off.
     rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
-    panel_on(rig.sim, "CH1")
+    panel_on(rig.sim, "CH1", "CH2")
     if channels is None:
         rig.sim.ignore_next("OUTPUT OFF")
     else:
@@ -3119,6 +3119,38 @@ async def test_output_off_one_channel_while_another_is_live(make_rig):
     assert rig.busy() == ["CH2 on", *PAIR_REASONS]
 
 
+@layouts
+@pytest.mark.parametrize(
+    "what", ["alone", "disabled already", "another", "unread", "not selected"]
+)
+async def test_output_off_of_the_only_enabled_channel_is_the_master_alone(
+    make_rig, unit_config, layout, what
+):
+    """Its enable stays as it is then, and the result says so as it was read. In any
+    doubt whether another is enabled, only its own controls go off."""
+    rig = make_rig(**rig_options(unit_config, layout))
+    await rig.initialize()
+    panel_on(rig.sim, "CH1", *([OTHER[layout.name]] if what == "another" else []))
+    if what == "disabled already":
+        rig.sim.panel_enable("CH1", False)
+    if what == "unread":
+        rig.sim.garble_next("OUTPUT:ENABLE?")
+    if what == "not selected":
+        # A 2220's remote proof selects CH2 too, before the look at the others does.
+        for _ in range(2 if len(layout.channels) == 2 else 1):
+            rig.sim.ignore_next("INSTRUMENT:SELECT CH2")
+    mark = len(rig.sim.received)
+    report = await rig.call("output_off", {"channels": ["CH1"]})
+    sent = rig.sent_since(mark)
+    alone = what in ("alone", "disabled already")
+    assert ("OUTPUT OFF" in sent, "OUTPUT:ENABLE 0" in sent) == (alone, not alone)
+    assert report.outputs["CH1"] == "off" and "CH1" not in rig.sim.live()
+    said = " ".join(report.notes)
+    assert ("CH1 is still enabled" in said) is (what == "alone")
+    assert ("this left CH1 disabled" in said) is not alone
+    assert rig.sim.channels["CH1"].enabled is (what == "alone")
+
+
 pair_targets = pytest.mark.parametrize(
     "targets", [["CH2"], ["CH1"], ["CH1", "CH2"]], ids=["CH2", "CH1", "both"]
 )
@@ -3278,6 +3310,9 @@ async def test_unpaired_stop_keeps_the_wire_and_result(
     whole = set(targets) == set(layout.channels)
     if whole:
         expected.append("OUTPUT OFF")
+    elif mode == "NONE":  # one other that's enabled settles that they aren't alone
+        others = [name for name in layout.channels if name not in targets]
+        expected += [*select(others[0]), "OUTPUT:ENABLE?"]
     for name in () if whole else targets:
         expected += [*select(name), "CHANNEL:OUTPUT OFF", "OUTPUT:ENABLE 0"]
     expected.append("OUTPUT?")
@@ -3830,17 +3865,17 @@ async def test_a_channel_list_turn_off_goes_on_past_a_failed_selection(make_rig)
     # R36(d): the other channels are still turned off, and the report is kept.
     rig = make_rig()
     await rig.initialize()
-    panel_on(rig.sim, "CH1", "CH2")
+    panel_on(rig.sim, "CH1", "CH2", "CH3")
     rig.sim.panel_select("CH2")
     rig.sim.ignore_next("INSTRUMENT:SELECT CH1")  # the turn-off's, after the toggle
     report = await rig.call("output_off", {"channels": ["CH1", "CH2"]})
     assert (
-        report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"} | PAIR_UNKNOWN
+        report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "on"} | PAIR_UNKNOWN
     )
-    assert rig.sim.live() == {"CH1"}
+    assert rig.sim.live() == {"CH1", "CH3"}
     assert "supply_output_off() with no channels" in report.details["CH1"]
     assert any("CH1" in note and "bench_safe" in note for note in report.notes)
-    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
+    assert rig.busy() == ["CH1 unknown", "CH3 on", *PAIR_REASONS]
     assert (rig.sim.remote, rig.sim.selected) == (False, "CH2")
 
 
@@ -3850,6 +3885,7 @@ async def test_a_channel_not_turned_off_is_off_when_the_master_is(make_rig):
     rig = make_rig()
     await rig.initialize()
     rig.sim.panel_enable("CH1", True)  # enabled, master off: not live
+    rig.sim.panel_enable("CH3", True)  # or the master's OFF is all that goes out
     rig.sim.panel_select("CH2")  # so the toggle (CH2, CH3, CH2) never selects CH1
     mark = len(rig.sim.received)
     rig.sim.ignore_next("INSTRUMENT:SELECT CH1")  # the turn-off's, after the toggle
@@ -4004,7 +4040,7 @@ async def test_a_deadline_overrun_still_returns_to_local(make_rig):
     # past its deadline still restores the selection and returns to local.
     rig = make_rig()
     await rig.initialize()
-    panel_on(rig.sim, "CH2")
+    panel_on(rig.sim, "CH1", "CH2")
     release = rig.hold_next("OUTPUT:ENABLE 0")
     task = asyncio.create_task(rig.call("output_off", {"channels": ["CH2"]}))
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 0"])

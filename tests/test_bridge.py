@@ -925,33 +925,52 @@ def test_a_second_loss_during_the_replay_replays_again(
 ):
     """Whatever the service sends before it answers the replay is dropped. If it dies
     before it answers, or as it does, the bridge reconnects and replays again, and a
-    turn-off held since the first loss is still sent once."""
-    client = start_bridge()
-    peer = service.accept()
-    token = hello_token(peer)
-    open_session(client, peer, era)
-    service.restart()
-    for number in (1, 2):
+    turn-off held since the first loss is still sent once. As it dies the bridge may be
+    too quick to see the end, and send the turn-off into it. Then the client is told, once,
+    to call it again. That's rare, so one try in three has to end the usual way."""
+    for _ in range(3 if answers else 1):
+        client = start_bridge()
         peer = service.accept()
-        assert hello_token(peer) == token
-        assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}", era)
-        if number == 1:
-            client.send(call(5, "bench_safe"))
-            time.sleep(QUIET_S)  # held before the second loss
-        peer.send({"jsonrpc": "2.0", "method": "notifications/message", "params": {}})
-        peer.send(result(0, stale=True))
-        if number == 1:
-            if answers:
-                # More lines after it, so that the bridge reads the end before it has
-                # passed them all on, however the threads run.
-                note = {"jsonrpc": "2.0", "method": "notifications/message"}
-                answer = result("beamfind-bridge-replay-1", capabilities={})
-                peer.send(json_line(answer) + json_line(note) * 500)
-            service.restart()
-    answer_replay(peer, 2, era)
-    assert peer.message() == call(5, "bench_safe")
-    got = ids(round_trip(client, peer, 1))
-    assert got == [None] * (500 if answers else 0) + [1]  # no answer for the stop
+        token = hello_token(peer)
+        open_session(client, peer, era)
+        service.restart()
+        for number in (1, 2):
+            peer = service.accept()
+            assert hello_token(peer) == token
+            assert peer.message() == replay_of(f"beamfind-bridge-replay-{number}", era)
+            if number == 1:
+                client.send(call(5, "bench_safe"))
+                time.sleep(QUIET_S)  # held before the second loss
+            note = {"jsonrpc": "2.0", "method": "notifications/message"}
+            peer.send(note | {"params": {}})
+            peer.send(result(0, stale=True))
+            if number == 1:
+                if answers:
+                    # With more lines after it, the bridge mostly reads the end before it
+                    # has passed them all on.
+                    answer = result("beamfind-bridge-replay-1", capabilities={})
+                    peer.send(json_line(answer) + json_line(note) * 500)
+                service.restart()
+        answer_replay(peer, 2, era)
+        client.send(request(1, "ping"))
+        passed_on = [peer.message()]
+        if passed_on == [call(5, "bench_safe")]:
+            passed_on.append(peer.message())
+        peer.send(result(1))
+        got = [client.message()]
+        while got[-1].get("id") != 1:
+            got.append(client.message())
+        notes = [None] * (500 if answers else 0)
+        if len(passed_on) == 2 or not answers:
+            assert passed_on == [call(5, "bench_safe"), request(1, "ping")]
+            assert ids(got) == [*notes, 1]  # no answer for the stop
+            return
+        assert passed_on == [request(1, "ping")] and ids(got) == [*notes, 5, 1]
+        [said] = got[-2]["result"]["content"]
+        assert got[-2]["result"]["isError"] and said["text"] == bridge.RESTARTED_OFF
+        client.close_stdin()
+        assert client.wait() == 0
+    raise AssertionError("the held turn-off never went on to the next service")
 
 
 @pytest.mark.parametrize(

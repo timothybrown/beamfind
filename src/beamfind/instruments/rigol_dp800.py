@@ -18,6 +18,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import IdentitySequence, OutputState, ToolError
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.supply.driver import SeparateSwitchSupply
+from beamfind.supply.hooks import SupplyWords
 from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.transports.base import ContractViolation
@@ -95,6 +96,20 @@ class RigolDP800(SeparateSwitchSupply):
         "Nobody has tried it on a real one, so stay within reach of its panel."
     )
     local_key = "Back"  # DP800 UG p. 1-7
+    words = SupplyWords(
+        comes_on=(
+            "After your Yes, power can take 15 seconds to come on. Leave the panel alone"
+            " until then."
+        ),
+        follows="follows at once",
+        raise_volts="press Back, select {output}, press OVP and raise its level",
+        raise_any="press Back, select the output, press OVP or OCP",
+        # A clear may take only the label away (DP800 PG pp. 2-55, 2-86).
+        stays_off=(
+            "An earlier trip may still block it, and switching the supply off and on may"
+            " clear that."
+        ),
+    )
     bench_sheet = "rigol-dp800"
     identity_sequence = IdentitySequence()
     no_class_requests = (
@@ -125,9 +140,10 @@ class RigolDP800(SeparateSwitchSupply):
         volts, amps, steps, trip_steps = row.figures[row.channels.index(output)]
         fine = FINE in (self._options or ())
         volts_step = Decimal("0.001" if fine else "0.01")
+        amps_level = Decimal(trip_steps[fine])  # its step, and the lowest one
         shutoffs = {
-            "volts": Shutoff(volts_step, row.tolerance),
-            "amps": Shutoff(Decimal(trip_steps[fine]), row.tolerance),
+            "volts": Shutoff(volts_step, volts_step, row.tolerance),
+            "amps": Shutoff(amps_level, amps_level, row.tolerance),
         }
         return Rated(volts, amps, volts_step, Decimal(steps[fine]), shutoffs)
 

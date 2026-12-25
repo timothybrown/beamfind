@@ -1,0 +1,1035 @@
+{
+  "model": "hp5335a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "notes": "<unit>_measure sends these device commands together, in one message. None goes out by itself as a direct command. <unit>_read takes a reading and sends the counter nothing, and <unit>_status checks its network adapter.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "10.14",
+      "group": "IEEE 488.2",
+      "description": "Reads the maker, model, serial and firmware of the network adapter. The counter has no such command.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it goes to the adapter, not to the counter: use <unit>_status",
+        "verified_by_profile": {
+          "hp5335a": {
+            "*IDN?": "2026-12-24 a VXI-11 adapter, asked at inst0"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.pq",
+      "header": "PQ",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Asks for the settings as 30 bytes. It changes none.",
+      "pattern": "PQ",
+      "set": {
+        "wire": "PQ",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "PQ": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.fn1",
+      "header": "FN1",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Measures the frequency on input A.",
+      "pattern": "FN1",
+      "set": {
+        "wire": "FN1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "FN1": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.fn17",
+      "header": "FN17",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Measures the frequency on input B.",
+      "pattern": "FN17",
+      "set": {
+        "wire": "FN17",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "FN17": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.fn9",
+      "header": "FN9",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Measures the period on input A.",
+      "pattern": "FN9",
+      "set": {
+        "wire": "FN9",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "FN9": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.fn3",
+      "header": "FN3",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Counts the events on input A.",
+      "pattern": "FN3",
+      "set": {
+        "wire": "FN3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "FN3": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.fn14",
+      "header": "FN14",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Measures the trigger levels of both inputs.",
+      "pattern": "FN14",
+      "set": {
+        "wire": "FN14",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "FN14": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.md0",
+      "header": "MD0",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Math off.",
+      "pattern": "MD0",
+      "set": {
+        "wire": "MD0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "MD0": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.sd0",
+      "header": "SD0",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Standard deviation off.",
+      "pattern": "SD0",
+      "set": {
+        "wire": "SD0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "SD0": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.sm0",
+      "header": "SM0",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Mean off.",
+      "pattern": "SM0",
+      "set": {
+        "wire": "SM0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "SM0": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ss0",
+      "header": "SS0",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Smoothing off.",
+      "pattern": "SS0",
+      "set": {
+        "wire": "SS0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "SS0": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.so0",
+      "header": "SO0",
+      "page": "3-28",
+      "group": "Device commands",
+      "description": "Sends no second value with a statistic.",
+      "pattern": "SO0",
+      "set": {
+        "wire": "SO0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "SO0": "HP 5335A OSM p. 3-28"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.gm0",
+      "header": "GM0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "The normal gate mode.",
+      "pattern": "GM0",
+      "set": {
+        "wire": "GM0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "GM0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ga.01",
+      "header": "GA.01",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "A gate of 10 ms.",
+      "pattern": "GA.01",
+      "set": {
+        "wire": "GA.01",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "GA.01": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ga.1",
+      "header": "GA.1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "A gate of 100 ms.",
+      "pattern": "GA.1",
+      "set": {
+        "wire": "GA.1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "GA.1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ga1",
+      "header": "GA1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "A gate of 1 s.",
+      "pattern": "GA1",
+      "set": {
+        "wire": "GA1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "GA1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.cy1",
+      "header": "CY1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Measures again and again.",
+      "pattern": "CY1",
+      "set": {
+        "wire": "CY1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "CY1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.cy3",
+      "header": "CY3",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Measures once for each start.",
+      "pattern": "CY3",
+      "set": {
+        "wire": "CY3",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "CY3": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.dr0",
+      "header": "DR0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "The display shows the measurement.",
+      "pattern": "DR0",
+      "set": {
+        "wire": "DR0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "DR0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.wa0",
+      "header": "WA0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Drops a reading that nobody listens for.",
+      "pattern": "WA0",
+      "set": {
+        "wire": "WA0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "WA0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.wa1",
+      "header": "WA1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Keeps each reading until somebody listens, and measures no more until then.",
+      "pattern": "WA1",
+      "set": {
+        "wire": "WA1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "WA1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.sr0",
+      "header": "SR0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Asks for no service.",
+      "pattern": "SR0",
+      "set": {
+        "wire": "SR0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "SR0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.re",
+      "header": "RE",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Starts a new measurement.",
+      "pattern": "RE",
+      "set": {
+        "wire": "RE",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "RE": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.rh0",
+      "header": "RH0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Range hold off.",
+      "pattern": "RH0",
+      "set": {
+        "wire": "RH0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "RH0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.xe0",
+      "header": "XE0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "External arming off.",
+      "pattern": "XE0",
+      "set": {
+        "wire": "XE0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "XE0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.co0",
+      "header": "CO0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Inputs A and B separate.",
+      "pattern": "CO0",
+      "set": {
+        "wire": "CO0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "CO0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.au0",
+      "header": "AU0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Auto trigger off.",
+      "pattern": "AU0",
+      "set": {
+        "wire": "AU0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AU0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.au1",
+      "header": "AU1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Auto trigger on, for both inputs.",
+      "pattern": "AU1",
+      "set": {
+        "wire": "AU1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AU1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.tr0",
+      "header": "TR0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Trigger levels from the panel, which auto trigger needs.",
+      "pattern": "TR0",
+      "set": {
+        "wire": "TR0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "TR0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.tr1",
+      "header": "TR1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Trigger levels as programmed.",
+      "pattern": "TR1",
+      "set": {
+        "wire": "TR1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "TR1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ap0",
+      "header": "AP0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input A's trigger preset off.",
+      "pattern": "AP0",
+      "set": {
+        "wire": "AP0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AP0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ap1",
+      "header": "AP1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input A's trigger preset on: with auto trigger, the middle of the signal.",
+      "pattern": "AP1",
+      "set": {
+        "wire": "AP1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AP1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.as0",
+      "header": "AS0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input A triggers on the rising edge.",
+      "pattern": "AS0",
+      "set": {
+        "wire": "AS0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AS0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.as1",
+      "header": "AS1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input A triggers on the falling edge.",
+      "pattern": "AS1",
+      "set": {
+        "wire": "AS1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AS1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.aa0",
+      "header": "AA0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A is DC coupled.",
+      "pattern": "AA0",
+      "set": {
+        "wire": "AA0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AA0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.aa1",
+      "header": "AA1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A is AC coupled.",
+      "pattern": "AA1",
+      "set": {
+        "wire": "AA1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AA1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ax0",
+      "header": "AX0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A isn't attenuated.",
+      "pattern": "AX0",
+      "set": {
+        "wire": "AX0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AX0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ax1",
+      "header": "AX1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A is attenuated ten times.",
+      "pattern": "AX1",
+      "set": {
+        "wire": "AX1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AX1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.af0",
+      "header": "AF0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A's low-pass filter off.",
+      "pattern": "AF0",
+      "set": {
+        "wire": "AF0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AF0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.af1",
+      "header": "AF1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A's low-pass filter on, for signals under 100 kHz.",
+      "pattern": "AF1",
+      "set": {
+        "wire": "AF1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AF1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.az0",
+      "header": "AZ0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A has 1 megohm.",
+      "pattern": "AZ0",
+      "set": {
+        "wire": "AZ0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AZ0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.az1",
+      "header": "AZ1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A has 50 ohms.",
+      "pattern": "AZ1",
+      "set": {
+        "wire": "AZ1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AZ1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bp0",
+      "header": "BP0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input B's trigger preset off.",
+      "pattern": "BP0",
+      "set": {
+        "wire": "BP0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BP0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bp1",
+      "header": "BP1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input B's trigger preset on: with auto trigger, the middle of the signal.",
+      "pattern": "BP1",
+      "set": {
+        "wire": "BP1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BP1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bs0",
+      "header": "BS0",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input B triggers on the rising edge.",
+      "pattern": "BS0",
+      "set": {
+        "wire": "BS0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BS0": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bs1",
+      "header": "BS1",
+      "page": "3-29",
+      "group": "Device commands",
+      "description": "Input B triggers on the falling edge.",
+      "pattern": "BS1",
+      "set": {
+        "wire": "BS1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BS1": "HP 5335A OSM p. 3-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ba0",
+      "header": "BA0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B is DC coupled.",
+      "pattern": "BA0",
+      "set": {
+        "wire": "BA0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BA0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.ba1",
+      "header": "BA1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B is AC coupled.",
+      "pattern": "BA1",
+      "set": {
+        "wire": "BA1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BA1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bx0",
+      "header": "BX0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B isn't attenuated.",
+      "pattern": "BX0",
+      "set": {
+        "wire": "BX0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BX0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bx1",
+      "header": "BX1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B is attenuated ten times.",
+      "pattern": "BX1",
+      "set": {
+        "wire": "BX1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BX1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bf0",
+      "header": "BF0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B's low-pass filter off.",
+      "pattern": "BF0",
+      "set": {
+        "wire": "BF0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BF0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bf1",
+      "header": "BF1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B's low-pass filter on, for signals under 100 kHz.",
+      "pattern": "BF1",
+      "set": {
+        "wire": "BF1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BF1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bz0",
+      "header": "BZ0",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B has 1 megohm.",
+      "pattern": "BZ0",
+      "set": {
+        "wire": "BZ0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BZ0": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bz1",
+      "header": "BZ1",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B has 50 ohms.",
+      "pattern": "BZ1",
+      "set": {
+        "wire": "BZ1",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BZ1": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.at",
+      "header": "AT",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input A's trigger level in volts, in steps of 10 mV. At ten times attenuation it's a tenth of the level at the input.",
+      "pattern": "AT",
+      "set": {
+        "wire": "AT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "min": -5,
+            "max": 5
+          }
+        ],
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "AT": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    },
+    {
+      "id": "code.bt",
+      "header": "BT",
+      "page": "3-30",
+      "group": "Device commands",
+      "description": "Input B's trigger level in volts, in steps of 10 mV. At ten times attenuation it's a tenth of the level at the input.",
+      "pattern": "BT",
+      "set": {
+        "wire": "BT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "min": -5,
+            "max": 5
+          }
+        ],
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp5335a": {
+            "BT": "HP 5335A OSM p. 3-30"
+          }
+        }
+      }
+    }
+  ]
+}

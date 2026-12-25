@@ -14,7 +14,8 @@ class MainSwitchSupply(SupplyDriver):
       nothing comes on that the prompt didn't show.
     - **It is sent** once, by the main switch, with every output off before it.
     - **An OFF reaches** the outputs named, by their own switches, or everything by the
-      main switch: also when an output named is, or may be, joined to another.
+      main switch: also when an output named is, or may be, joined to another, or when no
+      other is enabled.
 
     A family has its own sequences so far. The first is ``Keithley2230``."""
 

@@ -61,6 +61,7 @@ from beamfind.supply.approval import (
     exact,
     reads,
     shown,
+    trip_line,
     turn_on_notes,
     turned_on_notes,
 )
@@ -70,7 +71,7 @@ from beamfind.supply.high_voltage import (
     high_voltage_refusal,
     high_voltage_text,
 )
-from beamfind.supply.hooks import SupplyHooks
+from beamfind.supply.hooks import SupplyHooks, SupplyWords
 from beamfind.supply.limits import (
     LIMITS_WORDS,
     SUPPLY_LIMITS,
@@ -98,6 +99,7 @@ from beamfind.supply.types import (
     StatusArgs,
     SupplyLimitsResult,
     SupplyStatus,
+    Trip,
 )
 from beamfind.supply.voltage import voltage_line, voltage_unread
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
@@ -120,6 +122,27 @@ TIMER_GONE = "The timer's deadline passed.", "The service timer stopped."
 NOT_SENT = (TurnOffFirst, ToolError, Refused, DeadlineExceeded)
 MOVES = {"on": "is on", "unknown": "couldn't be read"}
 TURNS_ON = {"on": "is on and", "unknown": "couldn't be read. If it's on, it"}
+
+
+def _check_said(cls: type[SupplyHooks]) -> None:
+    """Refuse a family that forgot what only it can say, or that nobody could read."""
+    texts = [*cls.words, *([] if cls.no_clear is None else [cls.no_clear])]
+    for which, why in (cls.no_level, cls.unreadable):
+        texts += [why] if which else []
+    for text in texts:
+        plain = text.replace("{output}", "") if isinstance(text, str) else ""
+        if not plain.strip() or {*"{}"} & {*plain}:
+            raise TypeError(f"not a text with no brace but {{output}}: {text!r}")
+    readable = SHUTOFFS.keys() - {*cls.unreadable.which}
+    for needed, hook, instead in (
+        (readable, "read_trips", "unreadable"),
+        (readable - {*cls.no_level.which}, "write_trip", "no_level"),
+        (readable and cls.no_clear is None, "clear_trip", "no_clear"),
+    ):
+        if needed and inherits(cls, SupplyHooks, hook):
+            raise TypeError(f"implement {hook}, or say in {instead} why not")
+    if not readable and (cls.trip_reads_on or cls.no_clear is not None):
+        raise TypeError("trip_reads_on and no_clear need a trip that can be read")
 
 
 def _lines(found: Mapping[str, OutputState], words: Mapping[str, str]) -> list[str]:
@@ -173,6 +196,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             raise TypeError("the supply class declares all supply tools")
         if cls.limits_model is not SUPPLY_LIMITS:
             raise TypeError("a separate-switch supply keeps SUPPLY_LIMITS, both caps")
+        if not isinstance(cls.words, SupplyWords):
+            raise TypeError("set words, what holds for this family alone (SupplyWords)")
+        _check_said(cls)
 
     # Limits. A turn-off never reads them.
 
@@ -204,6 +230,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         """Only an identified supply's ratings are known."""
+        if problem := self._no_level_problem(channel, policy):
+            return problem
         if self.row is None:
             return None
         if channel not in self.row.channels:
@@ -212,15 +240,31 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         found += [self._cap_problem(channel, quantity, policy) for quantity in SHUTOFFS]
         return next(filter(None, found), None)
 
+    def _no_level_problem(self, output: str, table: Mapping[str, Any]) -> str | None:
+        """Why these limits can't ask for a shutoff that has no level to set."""
+        for which, why in (self.no_level, self.unreadable):
+            for quantity in which:
+                if table.get(cap := f"supply_{quantity}_cap") is True:
+                    what = f"Beamfind can't set the supply's {SHUTOFFS[quantity][0]}"
+                    return f"{output}.{cap}: {what}, since {why}"
+        return None
+
+    def _unreadable_line(self) -> list[str]:
+        which, why = self.unreadable
+        names = listed([SHUTOFFS[quantity][0] for quantity in which])
+        line = f"Beamfind can't set or read the supply's {names}, since {why}."
+        return [line] if which else []
+
     def _cap_problem(
         self, output: str, quantity: Quantity, policy: ChannelPolicy
     ) -> str | None:
         """Why the supply's own shutoff can't be where ``policy`` asks for it: below its
         lowest level, or so low that no setting fits a step below it."""
-        cap, rated = self._cap(output, quantity, policy), self.rated(output)
-        step, unit = getattr(rated, f"{quantity}_step"), SHUTOFFS[quantity][1]
-        least = max(rated.shutoffs[quantity].step, step)
-        if cap is None or cap >= least:
+        if (cap := self._cap(output, quantity, policy)) is None:
+            return None
+        rated, unit = self.rated(output), SHUTOFFS[quantity][1]
+        least = max(rated.shutoffs[quantity].lowest, getattr(rated, f"{quantity}_step"))
+        if cap >= least:
             return None
         return (
             f"{output}.{quantity}: {shown(policy[quantity])} {unit} is too low for the"
@@ -254,7 +298,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         return ChannelLimit(volts=volts, amps=amps)
 
     def limit_notices(self) -> list[str]:
-        found = []
+        found = self._unreadable_line()
         for output in self.unit.limits if self.row else ():
             policy, rated = self.policy(output), self.rated(output)
             if line := unlimited(output, policy, rated):
@@ -467,6 +511,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             if full:
                 movers = _lines(self.movers(ctx, list(outputs)), MOVES)
                 setup = self.connected(ctx).setup
+            tripped = self._found_tripped(ctx, outputs) if self.trip_reads_on else []
             errors = self.collect_errors(ctx)
             if full and self._odd is None:
                 self._unanswered = False
@@ -489,8 +534,18 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             movers=movers,
             setup=setup,
             errors=errors,
-            notes=[*left.values(), *self._doubt()],
+            notes=[*tripped, *left.values(), *self._doubt()],
         )
+
+    def _found_tripped(
+        self, ctx: SequenceContext, outputs: Mapping[str, OutputStatus]
+    ) -> list[str]:
+        """A line for each output with a trip, on a supply whose switch may not show it."""
+        found = [
+            trip_line(output, self._trips(ctx, output), status.output)
+            for output, status in outputs.items()
+        ]
+        return [line for line in found if line]
 
     def _output_status(self, ctx: SequenceContext, output: str) -> OutputStatus:
         live = self._read_one(ctx, output)
@@ -577,6 +632,13 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 f"{output}'s {quantity} went down from {asked} to {target}, since they go"
                 f" in steps of {step}."
             )
+        lowest = self.rated(output).lowest_amps
+        if quantity == "amps" and target < lowest:
+            raise ToolError(
+                f"{shown(value)} A is too little for {output}. The least is {lowest} A.",
+                unit=self.unit.name,
+                next_step=f"Set at least {lowest} A.",
+            )
         return target
 
     def _check_most(self, output: str, quantity: Quantity, value: float) -> None:
@@ -649,11 +711,24 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """What an output holds, under ``policy`` or the limits in force. Refused if anything of it couldn't be read, or if any
         answer so far was odd, since the link may then be a reply behind."""
         volts, amps = self.read_setpoints(ctx, output)
-        trips = self.read_trips(ctx, output)
-        self._refuse_unread(output, volts, amps, *chain(*trips.values()))
+        trips = self._trips(ctx, output)
+        self._refuse_unread(output, volts, amps, *self._as_read(trips))
         policy = policy or self.policy(output)
         caps = {quantity: self._cap(output, quantity, policy) for quantity in trips}
         return Ready(output, volts, amps, trips, caps)
+
+    def _trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
+        """An output's shutoffs. One that the family left out by mistake is unread."""
+        trips = self.read_trips(ctx, output)
+        for quantity, (name, _) in SHUTOFFS.items():
+            if quantity not in (*trips, *self.unreadable.which):
+                self._odd = self._odd or f"{output}'s {name} wasn't read"
+        return trips
+
+    def _as_read(self, trips: Mapping[Quantity, Trip]) -> list[object]:
+        """What was read of these shutoffs, without the level where there's none."""
+        without = self.no_level.which
+        return [*chain(*(t[1:] if q in without else t for q, t in trips.items()))]
 
     def _refuse_unread(self, output: str, *values: object) -> None:
         if self._odd is not None or None in values or "unknown" in values:
@@ -667,6 +742,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     def _ready(self, ctx: SequenceContext, output: str) -> Ready:
         """An output as a turn-on needs it: off, and set to what may go on."""
         live, unit = self._read_now(ctx, output), self.unit.name
+        if live == "on" and self.trip_reads_on:
+            trips = self._trips(ctx, output)
+            self._refuse_unread(output, *self._as_read(trips))
+            self._refuse_tripped(output, trips, live)
         if live != "off":
             way = f"{unit}_set_live changes an output that's on."
             raise ToolError(
@@ -675,14 +754,25 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 next_step=way if live == "on" else f"Use {unit}_output_off first.",
             )
         one = self._read_ready(ctx, output)
+        if self.no_clear is not None:
+            self._refuse_tripped(output, one.trips, live)
         self._check_settings(one)
         return one
+
+    def _refuse_tripped(
+        self, output: str, trips: Mapping[Quantity, Trip], live: OutputState
+    ) -> None:
+        """Refuse a trip that no turn-on clears, or none while the output reads on."""
+        if line := trip_line(output, trips, live):
+            unit = self.unit.name
+            way = self.no_clear or f"Use {unit}_output_off first."
+            raise ToolError(line, unit=unit, next_step=way.format(output=output))
 
     def _check_settings(self, one: Ready) -> None:
         """Refuse what an output may not go on at, or be changed to while it's on."""
         self._check_most(one.output, "volts", one.volts)
         self._check_most(one.output, "amps", one.amps)
-        one.check_panel(self.rated(one.output).volts_step, self.local_key)
+        one.check_panel(self.rated(one.output).volts_step, self.words.raise_volts)
 
     def _approval(
         self, ctx: SequenceContext, found: Sequence[Ready], timer_s: float | str
@@ -701,6 +791,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 found,
                 timer_s,
                 self.rated,
+                self.words,
+                self.no_level.why,
+                self._unreadable_line(),
                 untested=ctx.unit.identity.unconfirmed,
             ),
         }
@@ -915,13 +1008,17 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 output, on = one.output, readings[one.output] == "on"
                 volts, amps = set_to[output] = self.read_setpoints(ctx, output)
                 measured[output] = self.read_measured(ctx, output, on)
-                trips = self.read_trips(ctx, output).items()
+                trips = self._trips(ctx, output).items()
                 tripped[output] = [SHUTOFFS[q][0] for q, t in trips if t.tripped]
                 # What wasn't read is odd already, and a trip has a line of its own.
                 if None in (volts, amps):
                     volts, amps = one.volts, one.amps
                 unread = {None, "unknown"}
-                read = {q: t for q, t in trips if not (t.tripped or unread & {*t})}
+                read = {
+                    q: t
+                    for q, t in trips
+                    if not (t.tripped or unread & {*self._as_read({q: t})})
+                }
                 held = replace(one, volts=volts, amps=amps, trips=read)
                 if now := held.unlike(one):
                     wrong.append(
@@ -947,6 +1044,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             tripped,
             stopped,
             f"{unit}_output_off",
+            self.words.stays_off,
             timed=wall is not None,
             was_on=not sent,
         )
@@ -1102,6 +1200,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     def _proposed_change(self, after: LimitTables) -> str:
         before = {output: self.policy(output) for output in self.unit.limits}
+        self._refuse_no_level(after)
         proposed = complete_policies(self, after, LIMITS_WORDS)
         try:
             kind = classify(self.limits_model, before, proposed)
@@ -1112,6 +1211,12 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             why = " ".join(filter(None, problems)) or "They leave nothing to raise"
             raise ToolError(f"Not the limits of a raise. {why}.")
         return change_line(self.unit.name, before, proposed)
+
+    def _refuse_no_level(self, after: LimitTables) -> None:
+        """Say why before anything else that may be wrong with this change."""
+        for output, table in after.items():
+            if problem := self._no_level_problem(output, table):
+                raise ToolError(f"{problem}.", unit=self.unit.name)
 
     def _check_lower(self, ctx: SequenceContext, after: Policies) -> None:
         """Off, the next turn-on sets its shutoffs. Not off, an output has to fit already,
@@ -1127,8 +1232,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 fits = one.volts <= limit.volts and one.amps <= limit.amps
                 if fits and all(t[:2] == one.after[q][:2] for q, t in trips):
                     continue
-                own = listed([f"{SHUTOFFS[q][0]} at {reads(q, t)}" for q, t in trips])
-                problem = f"{output} is on {at(one.volts, one.amps)}, with its {own}."
+                own = listed([reads(q, t) for q, t in trips])
+                own = f", with its {own}" if own else ""
+                problem = f"{output} is on {at(one.volts, one.amps)}{own}."
             raise ToolError(
                 f"The limits are unchanged. {problem}",
                 unit=self.unit.name,
@@ -1139,6 +1245,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
     ) -> SupplyLimitsResult:
         def read() -> tuple[Policies, Policies, str]:
+            self._refuse_no_level(args.limits)
             before, after = lower_policies(self, args.limits, LIMITS_WORDS)
             with self._reading(ctx, "limits change"):
                 self._check_lower(ctx, after)
@@ -1168,6 +1275,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> SupplyLimitsResult | FailedRaise:
         unit, identity = self.unit.name, ctx.unit.identity
+        self._refuse_no_level(args.after)
 
         def check(before: Policies, after: Policies) -> CheckedRaise:
             change = change_line(unit, before, after)
@@ -1199,7 +1307,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if any(t["supply_volts_cap"] or t["supply_amps_cap"] for t in raised):
             ctx.note(
                 "A shutoff that's already on at the supply stays as it is. To raise one"
-                f" there: press {self.local_key}, select the output, press OVP or OCP."
+                f" there: {self.words.raise_any}."
             )
         return result
 

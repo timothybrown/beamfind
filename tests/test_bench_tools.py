@@ -1161,9 +1161,9 @@ async def test_set_live_is_refused_through_the_server(app, session, route):
 @pytest.mark.usefixtures("set_live_disabled")
 async def test_the_refusals_route_changes_a_live_channel(app, session):
     """Ruling R78 (the re-review's Sol #1): with set_live's switch off, its refusal
-    gives a route that works. Turning off only the live channel leaves the master on, so
-    supply_output_on would refuse; every output off (no channel list), then
-    supply_configure, then supply_output_on, ends with the new setpoints live."""
+    gives a route that works. Turning off the only enabled channel by name turns the
+    master off too and leaves it enabled: then supply_configure and supply_output_on end
+    with the new setpoints live."""
     sim = app.sims["supply"]
     async with Client(server=build_server(app), mode="legacy") as c:
         await turn_on_ch1(c)  # CH1 live at 5 V and 0.2 A
@@ -1178,19 +1178,10 @@ async def test_the_refusals_route_changes_a_live_channel(app, session):
         )
         assert refused.is_error
         assert "supply_output_off and no channel list" in text(refused)
-        # Only that channel off: the master stays on, and output_on would refuse.
-        partial = await c.call_tool("supply_output_off", {"channels": ["CH1"]})
-        assert not partial.is_error, text(partial)
-        check_off(sim, partial.structured_content["outputs"], ["CH1"])
-        assert sim.master and sim.live() == set()
-        blocked = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
-        assert blocked.structured_content["blocked"]
-        # The route the refusal gives.
-        off = await c.call_tool("supply_output_off", {})
-        check_stop(sim, off)
-        assert not off.is_error and not sim.master, text(off)
-        enable = {"channels": {"CH1": {"enabled": True}}}
-        assert not (await c.call_tool("supply_configure", enable)).is_error
+        off = await c.call_tool("supply_output_off", {"channels": ["CH1"]})
+        assert not off.is_error, text(off)
+        check_off(sim, off.structured_content["outputs"], ["CH1"])
+        assert not sim.master and sim.live() == set()
         await configure_ch1(c, 4.0, 0.2)
         preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
         plan = preview.structured_content

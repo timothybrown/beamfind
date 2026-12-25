@@ -24,7 +24,8 @@ class Measured:
 
 
 class Trip(NamedTuple):
-    """One of an output's own shutoffs, as it read. None is unread."""
+    """One of an output's own shutoffs, as it read. None is unread, or the level of one
+    that has none."""
 
     level: float | None
     on: OutputState

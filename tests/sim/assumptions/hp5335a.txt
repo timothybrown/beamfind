@@ -1,0 +1,61 @@
+# What the pretend counter in src/beamfind/sim/hp5335a.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space. It's a 5335A with Option 040 by
+# its Operating and Service Manual (05335-90021), with the pages as printed, and its addendum
+# for firmware 1.1 (add. p.). What they don't say is marked as a guess.
+
+A reading: a letter, 14 characters with the number at their end, E, a sign and two digits,
+then CR and LF (p. 3-32), with no end signal. Settled on the bench (2026-12-23) for one
+counter, for a frequency on firmware 1.0.
+
+The exponent is a multiple of 3 (p. 3-34). Not yet settled on the bench.
+
+Firmware 1.0 sends .001 where 1.1 sends 0.001 (add. p. 6). Not yet settled on the bench.
+
+Firmware 1.1 may send the last measurement's letter before the right one (add. p. 7).
+Guess: whenever the letter changes. Not yet settled on the bench.
+
+The settings, asked for with PQ, are 30 bytes with the end signal (p. 3-29). Settled on the
+bench (2026-12-23) for one counter on firmware 1.0.
+
+Firmware 1.1 can send one byte more, left over from the last measurement (add. p. 6). Guess:
+always, and at the front. Not yet settled on the bench.
+
+A reading that nobody listens for when it's done is dropped, and a new measurement begins
+(p. 3-34). Settled on the bench (2026-12-23) for one counter: after a change of frequency
+the next reading was always the new one.
+
+With WA1 a reading waits, and nothing more is measured until it has gone out or a command
+comes (p. 3-34). Not yet settled on the bench.
+
+A command takes 45 ms (p. 3-33 gives 25 to 75 ms). Guess, the strictest one: whoever listens
+sooner hangs the counter for good. Not yet settled on the bench.
+
+A command other than FN and RE doesn't stop a measurement under way. That's the stricter
+guess, since its reading is then one from before the settings. Not yet settled on the bench.
+
+RE starts a new measurement, in single cycle too (pp. 3-4, 3-5). Not yet settled on the
+bench.
+
+Auto trigger needs 3 s (p. 3-36). Guess: a measurement begun sooner gives a wrong number.
+Not yet settled on the bench.
+
+On firmware 1.0 AU1 does nothing while TR1 is on (p. 3-34, add. p. 5). The pretend counter
+does the same as 1.1. Not yet settled on the bench.
+
+Totals: over a set gate time they start and stop by themselves (p. 3-16). On firmware 1.0
+they're wrong in any cycle but single (add. p. 4). Guess: by 7 counts. The gate is open for
+1.5 ms more than set on 1.0, and 0.2 ms on 1.1 (add. p. 3). The pretend gate has no other
+error, though the manual allows 2 % and 2 ms (p. 3-31). Not yet settled on the bench.
+
+No signal: no reading ever comes. Settled on the bench (2026-12-24) for one counter, for a
+frequency on firmware 1.0.
+
+A total of nothing: firmware 1.0 sends none, and 1.1 sends 0 (add. p. 4). Not yet settled on
+the bench.
+
+A command that it doesn't know gives an error on its display (p. 3-28). Guess: the rest of
+the message isn't carried out, and nothing is measured until the next message. Not yet
+settled on the bench.
+
+Over 5 V at 50 ohms damages an input (p. 1-2). Guess: at once. Not yet settled on the bench.

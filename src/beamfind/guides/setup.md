@@ -236,13 +236,14 @@ Each call needs another approval. **Try several speeds only through `other_speed
 
 ## Behind a network adapter
 
-For now that's an HP 3456A on a GPIB adapter that speaks VXI-11. Beamfind never searches
-the network or the bus, so ask the user for:
+For now that's an HP 3456A voltmeter or an HP 5335A counter on a GPIB adapter that speaks
+VXI-11. Beamfind never searches the network or the bus, so ask the user for:
 
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
   It should be a fixed one.
 - **the GPIB address set on the instrument.** On an HP 3456A, pressing RESET shows it for a
-  second, but puts all the meter's settings back: ask before they do.
+  second, but puts all the meter's settings back: ask before they do. An HP 5335A shows it
+  when it's switched on.
 - **whether another program is using that bus.** If so, wait until it's done.
 
 Then call `bench_identify_network`, with `sends` and `note` from the driver's row in
@@ -250,14 +251,17 @@ Then call `bench_identify_network`, with `sends` and `note` from the driver's ro
 Each call needs another approval.
 
 **The instrument can't say who it is, so in place of step 4:** is `adapter` the user's own?
-Does `heard` fit what the display showed? It has no unit, and may be from a while ago. Does
+Does `heard` fit what the display showed? A meter's has no unit, and may be from a while
+ago. Does
 the bus cable lead to this instrument? If anything doesn't fit, stop. An adapter that
-doesn't answer `*IDN?` itself can't be used yet. For one whose serial number is 0, or a
-meter that can't be heard, the user can write the entry by hand: `guide/bench-file.md`,
+doesn't answer `*IDN?` itself can't be used yet. For one whose serial number is 0, or an
+instrument that can't be heard, the user can write the entry by hand: `guide/bench-file.md`,
 "An instrument behind a network adapter".
 
-- For an HP 3456A, `wiring` needs `input`. It has no limits, timer or off tool, and
-  `bench_safe` skips it.
+- **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
+  signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
+- For an HP 3456A, `wiring` needs `input`, and for an HP 5335A `input_a`, `input_b` and
+  `rear`. They have no limits, timer or off tool, and `bench_safe` skips them.
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
   `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way.
 
