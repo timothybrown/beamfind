@@ -1,6 +1,7 @@
 """A bench test's report: the commands it gives as evidence, what is blanked in it, the
 link to the form, and the sheet that ``/mcp__beamfind__bench_test`` gives."""
 
+import ast
 import json
 import re
 from contextlib import asynccontextmanager
@@ -22,7 +23,9 @@ from tests.test_server import connected, new_session, running, settle, text
 pytestmark = pytest.mark.anyio
 
 ROOT = Path(__file__).resolve().parents[1]
+RIGOL = (ROOT / "deploy" / "examples" / "supply-rigol.toml").read_text(encoding="utf-8")
 EXAMPLE = (ROOT / "deploy" / "bench.example.toml").read_text(encoding="utf-8")
+EXAMPLE += RIGOL.replace("[units.supply", "[units.psu")
 FORM = ROOT / ".github" / "ISSUE_TEMPLATE" / "bench-sheet-result.yml"
 SHEETS = {
     "supply": "supply",
@@ -30,7 +33,10 @@ SHEETS = {
     "meter": "meter",
     "afg": "generator",
     "load": "load",
+    "psu": "rigol-dp800",
 }
+# What a sheet calls its instrument, if that isn't its name on this bench.
+CALLED = {"psu": "supply"}
 ASKED = {
     "parts": "1 to 3",
     "mismatch": "None",
@@ -336,7 +342,8 @@ async def test_the_prompt_gives_each_instrument_its_sheet(tmp_path, monkeypatch)
         assert [a.name for a in prompts["bench_test"].arguments] == ["instrument"]
         for unit, sheet in SHEETS.items():
             said = await given(instrument=unit)
-            assert f"# {sheet.capitalize()} sheet" in said
+            page = (ROOT / "bench-sheets" / f"{sheet}.md").read_text(encoding="utf-8")
+            assert page.strip() in said
             assert "# Bench sheet result" in said and f"`{unit}`" in said
             [began] = re.findall(r"began at `(.+?)`", said)
             assert datetime.fromisoformat(began).timestamp() == int(b.app.wall())
@@ -363,12 +370,36 @@ def test_the_form_has_every_field_that_the_link_fills():
     assert tuple(shown) == report.LITERAL
 
 
-async def test_every_tool_that_a_sheet_names_exists(tmp_path):
+def calls_in(page):
+    """Each call that a sheet writes out: the tool, and its arguments by name. What stands
+    between angle brackets is for Claude to fill in, and gives None."""
+    for found in re.finditer(r"\b([a-z]+_[a-z_]+)\((?!\))", page):
+        text, depth, end = page[found.end() - 1 :], 0, 0
+        for end, c in enumerate(text, 1):
+            depth += (c == "(") - (c == ")")
+            if not depth:
+                break
+        given = re.sub(r'"?<[^>]+>"?', "None", text[:end])
+        given = re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", given))
+        call = ast.parse(f"f{given}", mode="eval").body
+        yield found[1], {k.arg: ast.literal_eval(k.value) for k in call.keywords}
+
+
+async def test_every_tool_and_argument_that_a_sheet_names_exists(tmp_path):
     async with example_bench(tmp_path) as b:
-        tools = {spec.name for spec in b.app.registry.specs()}
+        tools = {spec.name: spec for spec in b.app.registry.specs()}
     for unit, sheet in SHEETS.items():
         said = (ROOT / "bench-sheets" / f"{sheet}.md").read_text(encoding="utf-8")
         said += (ROOT / "bench-sheets" / "result.md").read_text(encoding="utf-8")
+        name = rf"\b{CALLED.get(unit, unit)}_(?!(?:volts|amps)_cap)"
+        said = re.sub(name, f"{unit}_", said)
         named = set(re.findall(rf"\b(?:bench|command|{unit})_[a-z_]+(?=[(`])", said))
         assert f"{unit}_status" in named and "bench_report" in named
-        assert named <= tools
+        assert named <= tools.keys()
+        calls = list(calls_in(said))
+        assert len(calls) > 5, sheet
+        for tool, given in calls:
+            model = tools[tool].input_model
+            assert given.keys() <= model.model_fields.keys(), (sheet, tool, given)
+            if None not in given.values():
+                model.model_validate(given)

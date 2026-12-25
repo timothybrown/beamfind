@@ -93,6 +93,7 @@ class RigolDP800(SeparateSwitchSupply):
     checked_text = None
     untested_sentence = "It should work, but stay within reach of its panel."
     local_key = "Back"  # DP800 UG p. 1-7
+    bench_sheet = "rigol-dp800"
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to a DP800 but a stop's last"
