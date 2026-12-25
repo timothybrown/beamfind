@@ -18,6 +18,8 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. Ask where the leads are before every change of function. Leads go on only once the right function is set and read back, and come off before the next one. Never have the Front/Rear switch moved with a signal on either side (p. 15).
 
+**Before every step at the panel, call `bench_release(instruments=["meter"])`.** After a setting, Beamfind keeps the meter for three minutes. It would take a change at the panel for somebody taking the meter back, and refuse settings until the person approves `bench_reclaim`.
+
 ## Before the first call
 
 **Ask the person to check,** with the meter still theirs:
@@ -32,7 +34,7 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 1. `bench_status()`, then `meter_status()`. **Expect:** the model, and the function, range and Front/Rear switch that the panel shows. **Ask:** "What does the panel show? Does it say Remote now, or react to its keys?"
 2. `meter_configure(function="dc_volts", range="auto", nplc=10, trigger="immediate")`. **Expect:** `stopped` is null. **Ask:** "What does the panel show? Is it measuring by itself again?"
 3. The next ones, each with `meter_read()` after it: `ohms_2w` and `ohms_4w` with `range="auto", nplc=10`, `ac_volts` and `frequency` with `range="auto"`, then `continuity` and `diode` with nothing else. **Expect:** no useful number, since nothing is connected, but an overload in both ohms functions. Write down what continuity and diode give. **Ask, each time:** "Which function does the panel show?"
-4. Have the person choose period, then temperature, at the panel. `meter_status()` after each. **Expect:** that function.
+4. `bench_release`. Have the person choose period, then temperature, at the panel. `meter_status()` after each. **Expect:** that function.
 5. Send these with `command_query`, one at a time: `VOLT:IMP:AUTO?`, `VOLT:AC:BAND?`, `FREQ:APER?`, `CURR:DC:TERM?`, `SYST:LFR?`. **Expect:** an answer to each, and no error.
 
 ## Part 2: first readings
@@ -40,16 +42,16 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 6. No lead yet. `meter_configure(function="dc_volts", range=10)`. **Expect:** `stopped` is null, and the panel shows DC volts. Then put the leads on the battery and on the volts inputs of the side that the Front/Rear switch shows. `meter_read(mode="settled")`. **Expect:** 1.2 to 1.7 V. **Ask:** "What does the display show?"
 7. `meter_configure(range=0.1)`, then `meter_read()`. **Expect:** `validity` is `overload`.
 8. **Take the battery off.** `meter_configure(function="ohms_2w", range="auto")`. **Expect:** the panel shows ohms. Then put the leads on the loose resistor, connected to nothing else. `meter_read(mode="settled")`. **Expect:** about its marked value.
-9. Have the person press **Null** at the panel once, so that it's on. `meter_read()`. **Expect:** about 0, and a note that null is on. Then `command_set` with `RES:NULL OFF`, and `meter_read()` again. **Expect:** the resistor's value.
+9. `bench_release`. Have the person press **Null** at the panel once, so that it's on. `meter_read()`. **Expect:** about 0, and a note that null is on. Then `command_set` with `RES:NULL OFF`, and `meter_read()` again. **Expect:** the resistor's value.
 
 ## Part 3: current, with nothing in the amps jacks
 
-10. Every lead off. Have the person choose DC current at the panel. `meter_status()`, then `meter_configure(function="dc_volts")` and `meter_read()`. **Expect:** the status names DC current and the terminals. The other two are **Refused**, and the panel still shows DC current. **If not, stop.** **Ask:** "Does the panel react, or do you have to press Local?"
-11. The same with AC current. Then have the person choose DC volts at the panel.
+10. Every lead off. `bench_release`. Have the person choose DC current at the panel. `meter_status()`, then `meter_configure(function="dc_volts")` and `meter_read()`. **Expect:** the status names DC current and the terminals. The other two are **Refused**, and the panel still shows DC current. **If not, stop.** **Ask:** "Does the panel react, or do you have to press Local?"
+11. The same with AC current, `bench_release` first. Then `bench_release` again, and have the person choose DC volts at the panel.
 12. Pull the USB cable, `meter_status()`, and plug it back in. Wait 10 seconds and call it again. Then switch the meter off and on, wait until it has started, and call it once more. **Expect:** it answers again both times. **Ask:** "Which function did it start in?"
 
 **Whether a circuit in the amps jack stays closed** isn't tested here. That takes a circuit made for it and a scope, and Beamfind doesn't measure current on this meter for that reason.
 
 ## Put it back
 
-Every lead is off, or where the bench file says it belongs. The person puts back the settings they wrote down, at the panel. The trigger is left at one immediate reading, and the readings stored before are gone. Then fill in the form in [result.md](result.md) and call `bench_report`.
+Every lead is off, or where the bench file says it belongs. `bench_release`. The person puts back the settings they wrote down, at the panel. The trigger is left at one immediate reading, and the readings stored before are gone. Then fill in the form in [result.md](result.md) and call `bench_report`.

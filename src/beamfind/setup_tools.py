@@ -2190,6 +2190,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
             raise ToolError(f"to add {unit}, after needs {', '.join(missing)}")
         if driver is not None and driver.transport_kind != "serial":
             extra = [name for name in OPTIONAL_FIELDS if name in after]
+            if "current_jack" in extra and getattr(driver, "current_jacks", None):
+                extra.remove("current_jack")
             if extra:
                 raise ToolError(
                     f"the {driver.model} driver reaches its instrument by USBTMC, so"

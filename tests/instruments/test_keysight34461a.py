@@ -25,7 +25,7 @@ from beamfind.workers import Health
 from tests.test_bench_identify import Bus, identify
 from tests.test_benchfile_units import example_path
 from tests.test_server import settle
-from tests.test_setup_tools import edited, served
+from tests.test_setup_tools import edit, edited, served
 
 pytestmark = pytest.mark.anyio
 
@@ -110,7 +110,8 @@ async def test_in_current_nothing_is_set_and_nothing_measured(
                 assert refused is not None and REFUSED in refused.what
                 assert said in refused.what
                 assert "no change of function and no new" in refused.what
-                assert (NOT_GIVEN_BACK in notes(refused)) is (hold == "free")
+                assert NOT_GIVEN_BACK in notes(refused)
+                assert ("bench_release" in refused.next_step) is (hold == "held")
         rig.hold = "free"
         status = await rig.status()
         [latest] = (await rig.read(mode="latest")).readings
@@ -157,8 +158,9 @@ async def test_current_chosen_in_the_middle_ends_the_call(tmp_path):
             "function VOLT -> CURR. It may have been taken in current",
         ),
         ({"VOLT_NULL": True, "VOLT_NULL_VAL": 5.0}, "null False -> True"),
+        ({"garbled": {"FUNC": "?"}}, "function VOLT -> unknown. It may have been"),
     ],
-    ids=["current", "null"],
+    ids=["current", "null", "unreadable"],
 )
 async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change, said):
     """Nothing can stop it, but 0 V from a nulled or a current reading would mislead."""
@@ -166,11 +168,65 @@ async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change
         await rig.status()
         rig.sim.running, rig.sim.signal["VOLT"] = False, 5.0
         count = len(rig.lines)
-        rig.after_reply("function", lambda n: n == 2 and rig.sim.panel(**change))
+        change = dict(change)
+        garbled = change.pop("garbled", {})
+
+        def act(n):
+            if n == 2:
+                rig.sim.garbled = garbled
+                rig.sim.panel(**change)
+
+        rig.after_reply("function", act)
         result = await rig.read(mode="burst", count=3)
         assert result.partial and result.readings == [] and said in result.reason
         assert acted(rig.lines[count:])[0] == "READ?"
         assert rig.lines[count:].count("READ?") == 1
+        # The same around the last setting, where only the function can show it.
+        if change == {"function": "CURR"}:
+            rig.sim.panel(function="VOLT")
+            rig.after_reply("function", lambda n: n == 6 and rig.sim.panel(**change))
+            done = await configure(rig, trigger="immediate")
+            assert "The last setting may have reached it in current" in done.stopped
+        elif garbled:  # and a number whose null can't be read says so
+            rig.sim.garbled = {}
+            later = {"VOLT:NULL": "?"}
+            rig.after_reply("read", lambda n: setattr(rig.sim, "garbled", later))
+            result = await rig.read()
+            assert "couldn't read whether null" in notes(result)
+
+
+@pytest.mark.parametrize(
+    "function,name,limit,unit",
+    [
+        ("dc_volts", "VOLT", 10, "V DC"),
+        ("ac_volts", "VOLT:AC", 100, "V AC"),
+        ("ohms_2w", "RES", 1e4, "ohm"),
+        ("ohms_4w", "FRES", 1e5, "ohm"),
+        ("frequency", "FREQ", 1, "Hz"),
+        ("continuity", "CONT", None, "ohm"),
+        ("diode", "DIOD", None, "V DC"),
+    ],
+)
+async def test_each_function_is_the_one_asked_for(
+    tmp_path, function, name, limit, unit
+):
+    """DC volts in place of AC would show 0 V on live mains."""
+    async with rig_for(tmp_path) as rig:
+        rig.sim.running = False
+        rig.sim.signal[name] = 0.5
+        asked = {} if limit is None else {"range": limit}
+        done = await configure(rig, function=function, **asked)
+        assert done.stopped is None and rig.sim.function == name
+        if limit is not None:
+            header = {"FREQ": "FREQ:VOLT", "FRES": "RES"}.get(name, name)
+            assert rig.sim.values[f"{header}:RANG"] == limit
+            null = {"FRES": "RES"}.get(name, name)  # shared, pp. 344 to 350
+            rig.sim.values |= {f"{null}:NULL": True, f"{null}:NULL:VAL": 0.25}
+            rig.driver.forget()  # or it says that somebody changed the null
+        result = await rig.read()
+        [reading] = result.readings
+        assert (reading.unit, reading.value) == (unit, 0.5 if limit is None else 0.25)
+        assert ("takes 0.25 off" in notes(result)) is (limit is not None)
 
 
 # Each setting that can be sent: by the driver alone, or by command_set too.
@@ -247,6 +303,12 @@ async def test_which_names_it_takes(tmp_path, monkeypatch):
         await settle(app)
         new, old, hp, other = await identify(client, *replies)
         scanned = edited(await client.call_tool("bench_scan"))["devices"]
+        wiring = {"volts": "nothing", "current": "nothing", "vm_comp": "nothing"}
+        entry = {"unconfirmed": True, "wiring_date": "2026-12-24", "wiring": wiring}
+        entry |= new["add"] | {"current_jack": "3A"}
+        await client.call_tool("bench_file_read")
+        added = edited(await edit(client, "dmm", after=entry))
+    assert "current_jack" in str(added["changes"])
     for found in (new, old):
         assert found["add"]["driver"] == "keysight34461a"
         assert {"current_jack", "unconfirmed"} <= set(found["add_also_needs"])

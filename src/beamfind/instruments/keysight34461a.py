@@ -113,7 +113,7 @@ class _Function:
 _FUNCTIONS = {
     "VOLT": _Function("DC volts", "V DC", "voltage.dc", "voltage.dc", True),
     "VOLT:AC": _Function("AC volts", "V AC", "voltage.ac", "voltage.ac"),
-    "VOLT:RAT": _Function("DC ratio", None, "voltage.dc", None, True),
+    "VOLT:RAT": _Function("DC ratio", "V/V", "voltage.dc", None, True),
     "RES": _Function("2-wire ohms", "ohm", "resistance", "resistance", True),
     "FRES": _Function("4-wire ohms", "ohm", "fresistance", "fresistance", True),
     "FREQ": _Function("frequency", "Hz", "frequency", "frequency"),
@@ -147,8 +147,8 @@ _LONGEST_DELAY_S = 1.0  # beside a measurement's own time, within READ?'s 20 s
 _VALUE = re.compile(r"([+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)(?: +(\S.*))?", re.IGNORECASE)
 
 NOT_GIVEN_BACK = (
-    "Beamfind didn't give the meter's panel back, since that might start it measuring by"
-    " itself. Press Local at the meter when the circuit can take it."
+    "Beamfind doesn't give the meter's panel back now, since that might start it measuring"
+    " by itself. Press Local at the meter when the circuit can take it."
 )
 
 
@@ -269,6 +269,9 @@ def _differences(old: Settings, new: Settings) -> list[str]:
     return [f"{name} {getattr(old, name)} -> {getattr(new, name)}" for name in names]
 
 
+_UNREAD = "Beamfind couldn't read whether null or scaling changes readings."
+
+
 def _state_notes(now: Settings) -> list[str]:
     """What makes the number something else than the input (pp. 102, 103 and 219)."""
     notes = []
@@ -281,7 +284,7 @@ def _state_notes(now: Settings) -> list[str]:
             " mean a result out of bounds."  # p. 220
         )
     if now.null is None or now.scaling is None:
-        notes.append("Beamfind couldn't read whether null or scaling changes readings.")
+        notes.append(_UNREAD)
     return notes
 
 
@@ -382,8 +385,8 @@ class Keysight34461A(MeterDriver):
     def connection_notes(self, identity: Identity) -> list[str]:
         note = (
             "Asking the meter who it is may have put its panel in remote. The next call"
-            " gives the panel back, or press Local. Going back to local clears its"
-            " stored readings."
+            " gives the panel back, except in current, or press Local. Going back to"
+            " local clears its stored readings."
         )
         return [note]
 
@@ -425,8 +428,9 @@ class Keysight34461A(MeterDriver):
             f" {sent}",
             unit=self.unit.name,
             next_step=(
-                "when the circuit can take it, choose another function at the meter,"
-                " then call this again"
+                f"{'call bench_release, then ' if ctx.remote_hold() == 'held' else ''}"
+                "when the circuit can take it, have the user choose another function at"
+                " the meter, and call this again"
             ),
         )
 
@@ -566,6 +570,8 @@ class Keysight34461A(MeterDriver):
         self._framed = None
         if ctx.remote_hold() == "held":
             ctx.record_remote("held")
+            if self._seen is not None and self._seen.function not in _FUNCTIONS:
+                ctx.note(NOT_GIVEN_BACK)  # nor when the session lets it go
         else:
             self._give_back(ctx)
 
@@ -659,7 +665,10 @@ class Keysight34461A(MeterDriver):
     def _unchanged(self, ctx: SequenceContext, before: Settings) -> Settings:
         """The settings after a measurement, if they are those from before it."""
         now = self._seen = self._settings(ctx)
-        if changed := _differences(before, now):
+        changed = _differences(before, now)
+        if now.function is None:
+            changed = [f"function {before.function} -> unknown"]
+        if changed:
             maybe = " It may have been taken in current."
             raise ConfigurationChanged(
                 "The meter's settings changed during a measurement, so Beamfind doesn't"
@@ -734,7 +743,10 @@ class Keysight34461A(MeterDriver):
                 next_step="take a burst and compare its readings",
             )
         result = take_readings(self, ctx, args, wall)
-        for note in (*_state_notes(now), *_reading_notes(result.readings, now)):
+        state = _state_notes(now)
+        if not state and any(r.modifiers is None for r in result.readings):
+            state = [_UNREAD]
+        for note in (*state, *_reading_notes(result.readings, now)):
             ctx.note(note)
         return result
 
@@ -885,6 +897,12 @@ class Keysight34461A(MeterDriver):
             errors = self.collect_errors(ctx)
             if errors:
                 stopped = f"{stopped or ''} The meter reported {'; '.join(errors)}."
+            if after.function not in _FUNCTIONS:
+                where = _CURRENT[after.function].words if after.function else "unknown"
+                stopped = (
+                    f"{stopped or ''} The meter's function is now {where}. The last"
+                    " setting may have reached it in current."
+                )
         return ConfigureResult(
             before=before,
             after=after,
