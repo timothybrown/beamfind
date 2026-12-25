@@ -30,11 +30,12 @@ from beamfind.scope.types import (
     DigitalSamples,
     Line,
     LineSettings,
+    RecordPlace,
     Source,
     Timebase,
     TriggerChange,
 )
-from beamfind.scope.watch import PendingArm, WatchRecord, verdict
+from beamfind.scope.watch import PendingArm, WatchRecord, by_itself, verdict
 from beamfind.transports.base import ContractViolation
 
 if TYPE_CHECKING:
@@ -46,6 +47,10 @@ POLL_S = 0.1
 # Allow a stopped change's delayed zero and a completion's delayed count
 # (up to 1 s and about 0.6 s respectively on the bench, 2026-12-13).
 COUNT_SETTLE_S = 1.0
+ZERO_POLL_S = 0.02  # between two looks at a count that was just set to 0
+# How far an Average's count can be behind on a scope that needs the zero before RUN
+# (up to 0.4 s on a TDS 784C, bench 2026-12-25).
+LATE_COUNT_S = 0.4
 # A trigger at a READY's read, or the timeout after it, is seen only by a state
 # read after it: the wait's last read goes out this soon after. A line trigger
 # comes within a mains cycle (20 ms at 50 Hz), so one present as the fill ends
@@ -102,6 +107,15 @@ COUNT_ZERO = (
     "was taken, a Single was stopped early, or nothing has been acquired since "
     "power-on. A channel turned on since then returns data that isn't from this "
     "record, and the scope gives no sign of it."
+)
+COUNT_SAYS_NOTHING = (
+    "This scope's acquisition count doesn't show whether settings were changed after this "
+    "record was taken. A channel turned on since then can hold an older record, and the "
+    "scope gives no sign of it."
+)
+NOT_WATCHED = (
+    "Beamfind asked the scope nothing between the arm and this fetch. A Single pressed "
+    "at its panel in between would look the same."
 )
 STOPPED_SINGLE = (
     "Beamfind stopped an unfinished Single at {time} and can't tell that a record has "
@@ -258,6 +272,8 @@ class CaptureSequence:
     # restart there. A Sample Single acquires once.
     average: bool = False
     expected: int | None = field(default=None, kw_only=True)
+    # The count was set to 0 before RUN (_zero), so whatever it reads is this run's.
+    zeroed: bool = field(default=False, kw_only=True)
     # Normal trigger mode was confirmed before the RUN, so every running poll
     # reads the setting. Otherwise only once a trigger may have been seen.
     normal_set: bool = False
@@ -386,6 +402,7 @@ class CaptureSequence:
         armed_once = (
             self.ready_wall is not None or self.settled_at is not None or established
         )
+        caught_up = False
         # The first Average record can finish between NUMACq? and ARMED.
         # Confirm a zero immediately, before the mode query. A fall from
         # an established count already proves a restart and stays final.
@@ -397,7 +414,13 @@ class CaptureSequence:
             and self.count == 0
             and not self.restarted
         ):
-            self.observe_count(self.driver.poll_acquisition_counter(self.ctx), now)
+            at = now
+            if self.zeroed:  # a record's count may still be on its way
+                self.driver.sleep(LATE_COUNT_S)
+                at = self.ctx.clock()
+            self.observe_count(self.driver.poll_acquisition_counter(self.ctx), at)
+            # ARMED was read before the wait, and the Average may be over by now.
+            caught_up = self.zeroed and self.count > 0
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
             self._ready_since = None
@@ -453,7 +476,11 @@ class CaptureSequence:
             progress and self.count < self.expected and state in ("armed", "ready")
         )
         if (
-            (state == "armed" and not between and (armed_once or progress))
+            (
+                state == "armed"
+                and not (between or caught_up)
+                and (armed_once or progress)
+            )
             or (state == "auto" and established)
             # Only Auto mode shows AUTO. Inside the display window it can be
             # the previous Single's.
@@ -609,11 +636,16 @@ class _Spans:
     rearm_s: float = REARM_S
 
 
-def _spans(base: Timebase, unit: str, divisions: int) -> _Spans:
-    """With the delay on, the record's centre is the delay after the trigger (Prog
+def _spans(
+    base: Timebase, unit: str, divisions: int, place: RecordPlace | None = None
+) -> _Spans:
+    """As the family places the record (``record_place``). Else, with the delay on, the record's centre is the delay after the trigger (Prog
     2-167, 2-168). With it off, HORizontal:POSition (Prog 2-169), which isn't read,
     can put the trigger anywhere in the record. Unread, the delay mode can be
     either. A record takes its ``divisions`` however it lies."""
+    if place is not None:
+        before, after = place.before_s, place.after_s
+        return _Spans(before, before, after, place.seconds, before + after)
     assert base.seconds_per_div is not None
     record = divisions * base.seconds_per_div
     cases = []
@@ -938,19 +970,53 @@ def _preflight(
         raise ToolError(
             "couldn't read the time per division and record length", unit=unit
         )
+    driver.check_single(ctx, base, asked.names)
     plan = _Plan(
         points,
         1 if count == 1 else 2,
         count,
         10 if args.timeout_s is None else args.timeout_s,
         args.if_no_trigger == "force",
-        _spans(base, unit, driver.capabilities.record_divisions),
+        _placed(driver, ctx, base, asked),
         ctx.deadline,
         asked=asked,
     )
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
     plan.budget(ctx)
     return plan
+
+
+def _placed(
+    driver: CountingScope, ctx: SequenceContext, base: Timebase, asked: _Asked
+) -> _Spans:
+    place = driver.record_place(ctx, base, asked.names)
+    divisions = driver.capabilities.record_divisions
+    return _spans(base, ctx.unit.name, divisions, place)
+
+
+def _zero(driver: CountingScope, ctx: SequenceContext) -> bool:
+    """Bring the stopped scope's count to 0 before RUN, if the family can
+    (``zero_count``), and say whether it is. Any count after RUN is then a new record's,
+    also when that was over before the first look at it. It has to read 0 twice, and
+    without that nothing is armed."""
+    if not driver.zeroes_count:
+        return False
+    driver.zero_count(ctx)
+    until = ctx.clock() + COUNT_SETTLE_S
+    zeros = 0
+    while zeros < 2:
+        ctx.check_cancelled()
+        zeros = zeros + 1 if driver.poll_acquisition_counter(ctx) == 0 else 0
+        if ctx.clock() >= until and not zeros:
+            raise ToolError(
+                "the scope's acquisition count didn't go to 0 before the start, so a new"
+                " record couldn't be told from the old one. Nothing was started",
+                unit=ctx.unit.name,
+                next_step="call again, and leave the scope's panel alone meanwhile",
+            )
+        driver.sleep(ZERO_POLL_S)
+    driver.count_restarted()
+    return True
 
 
 def _force(seq: CaptureSequence, plan: _Plan) -> None:
@@ -1169,6 +1235,22 @@ def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
     }
 
 
+def _settings_now(
+    driver: CountingScope, ctx: SequenceContext, plan: _Plan
+) -> dict | None:
+    """What a capture compares its settings with at its end, on a scope whose count
+    doesn't show that one was changed at the panel. None on any other."""
+    if not driver.zeroes_count:
+        return None
+    return {
+        "timebase": asdict(driver.timebase_get(ctx)),
+        "trigger": asdict(driver.trigger_get(ctx)),
+        "channels": {
+            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+        },
+    }
+
+
 def _line_settings(
     driver: CountingScope,
     ctx: SequenceContext,
@@ -1313,8 +1395,9 @@ def _fetch(
             # The composition follows the live mode (Prog 2-126, B-2).
             # WFID can still describe a record from before a restore. Do
             # not keep a narrow transfer of an Average, or the converse.
+            # A scope that has no word for it leaves it out.
             composition = "SINGULAR_YT" if plan.average else "COMPOSITE_YT"
-            if wf.provenance["composition"] != composition:
+            if wf.provenance.get("composition", composition) != composition:
                 raise ToolError(PANEL, unit=ctx.unit.name)
             description = wf.provenance["wfid"].rsplit(",", 1)[-1].strip()
             other = "Sample" if plan.average else "Average"
@@ -1411,7 +1494,12 @@ def _cleanup(
                         unit=ctx.unit.name,
                     )
                 # A sequence exists only once Normal was confirmed and armed.
-                if stopped and seq is not None and restore != "normal":
+                if (
+                    stopped
+                    and seq is not None
+                    and restore != "normal"
+                    and not driver.zeroes_count
+                ):
                     driver.count_restarted()
 
 
@@ -1458,6 +1546,8 @@ def capture_new(
                 raise ToolError(
                     "couldn't confirm Normal trigger mode", unit=ctx.unit.name
                 )
+            settings_at_start = _settings_now(driver, ctx, plan)
+            zeroed = _zero(driver, ctx)  # after every setting, right before RUN
             driver.arm_single(ctx)
             seq = CaptureSequence(
                 driver,
@@ -1469,6 +1559,8 @@ def capture_new(
                 average=plan.average,
                 expected=plan.expected,
                 normal_set=True,
+                reset_seen=zeroed,
+                zeroed=zeroed,
             )
             if driver.stop_after(ctx) != "sequence":
                 raise ToolError(NOT_NEW, unit=ctx.unit.name)
@@ -1478,6 +1570,9 @@ def capture_new(
             settings = _settings(seq, plan)
             lines = _line_settings(driver, ctx, plan.asked)
             waves = _fetch(driver, ctx, plan, stage, settings, lines)
+            if settings_at_start is not None:
+                settled = _settings(seq, plan)
+                _check_unchanged(settings_at_start, settled, ctx.unit.name, "start")
         finally:
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, restore, seq)
@@ -1558,6 +1653,8 @@ def capture_on_screen(
         if not warnings:
             raise _partial(driver, count, target)
         warnings.append(PARTIAL_AVERAGE.format(count=count, target=target))
+    if count and driver.zeroes_count:
+        warnings.append(COUNT_SAYS_NOTHING)
 
     channels = {}
     for ch in asked.channels:
@@ -1755,7 +1852,8 @@ def _arm_plan(
             "couldn't read the time per division and record length", unit=unit
         )
     asked = _asked(driver, ctx, args.channels)
-    spans = _spans(base, unit, driver.capabilities.record_divisions)
+    driver.check_single(ctx, base, asked.names)
+    spans = _placed(driver, ctx, base, asked)
     plan = _Plan(points, 1, 1, 10, False, spans, ctx.deadline, asked=asked)
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
     plan.check_fetch(unit)
@@ -1849,6 +1947,7 @@ def arm_new(
         conditions = driver.trigger_set(ctx, TriggerChange(mode="normal"))
         if conditions.mode != "normal":
             raise ToolError("couldn't confirm Normal trigger mode", unit=unit)
+        zeroed = _zero(driver, ctx)
         driver.arm_single(ctx)
         seq = CaptureSequence(
             driver,
@@ -1859,6 +1958,7 @@ def arm_new(
             shortest_record_s=plan.spans.shortest,
             average=False,
             normal_set=True,
+            reset_seen=zeroed,
         )
         if driver.stop_after(ctx) != "sequence":
             raise ToolError(
@@ -1939,9 +2039,10 @@ _SETTING_LABELS = {
 }
 
 
-def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
+def _check_unchanged(at_arm: dict, read: dict, unit: str, since: str = "arm") -> None:
     """Refuse a record taken with other timebase, channel or trigger settings than
-    the arm's: a change at the panel while armed starts a new acquisition."""
+    the arm's, or a capture's at its start: a change at the panel while armed starts a
+    new acquisition, and one after it leaves the record with settings that aren't its."""
     pairs = [("the timebase", at_arm["timebase"], read["timebase"])]
     pairs += [
         (ch, settings, read["channels"].get(ch, {}))
@@ -1964,15 +2065,20 @@ def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
         if unread:
             raise ToolError(
                 f"couldn't read {what}'s {', '.join(unread)}, so can't tell the"
-                " record is the arm's",
+                f" record is the {since}'s",
                 unit=unit,
             )
     for what, before, after in pairs:
         changed = [k for k, v in before.items() if v is not None and after.get(k) != v]
         if changed:
             raise ToolError(
-                f"{NOT_NEW}: {what}'s {', '.join(changed)} changed since the arm,"
-                " so the scope began another acquisition",
+                f"{NOT_NEW}: {what}'s {', '.join(changed)} changed since the {since},"
+                " so the scope began another acquisition"
+                + (
+                    ""
+                    if since == "arm"
+                    else " or the settings read aren't the record's"
+                ),
                 unit=unit,
             )
 
@@ -2032,11 +2138,14 @@ def fetch_new(
         ceiling=ctx.deadline,
     )
     watch = arm.watch
+    watched = by_itself(ctx.unit) and not driver.shares_bus
     polls = 0
+    late = False  # the trigger was already there at the first look after the arm
 
     def note(seq: CaptureSequence) -> None:
-        nonlocal polls
+        nonlocal polls, late
         polls += 1
+        late |= polls == 1 and not watched and seq.triggered_at is not None
         if (
             polls == 1
             and (watch.done_wall is not None or watch.saw_stop)
@@ -2113,6 +2222,8 @@ def fetch_new(
             _check_unchanged(arm.settings_at_arm, settings, unit)
             _check_lines_unchanged(arm.settings_at_arm["lines"], lines, unit)
             waves = _fetch(driver, ctx, plan, stage, settings, lines)
+            if driver.zeroes_count:
+                _check_unchanged(arm.settings_at_arm, _settings(seq, plan), unit)
         finally:
             if ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, arm.trigger_mode_to_restore, seq)
@@ -2122,6 +2233,11 @@ def fetch_new(
         seen = [
             w for w in (watch.first_triggered_wall, seq.trigger_wall) if w is not None
         ]
+        if late:  # the bracket says between when
+            seen = []
+        said = judged.note
+        if not watched:  # a forced one's note speaks of the watch
+            said = f"{'' if seq.forced else judged.note or ''} {NOT_WATCHED}".strip()
         return _publish(
             ctx,
             store,
@@ -2138,5 +2254,5 @@ def fetch_new(
             turn_on=[],
             settings=settings,
             stimulus=judged.stimulus,
-            note=judged.note,
+            note=said,
         )

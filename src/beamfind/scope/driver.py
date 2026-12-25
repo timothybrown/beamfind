@@ -127,6 +127,7 @@ from beamfind.scope.watch import ArmView
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.stores import StoreRefused
 from beamfind.transports.base import ContractViolation
+from beamfind.transports.open import kinds_of
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
     TAKEN_BACK,
@@ -463,10 +464,16 @@ class DigitalScope(Driver, metaclass=ABCMeta):
                 " (READ_STB) is a class control request, which the class never"
                 " sends a scope"
             )
-        if cls.no_class_requests is None:
+        by_usb = "usbtmc" in kinds_of(cls)
+        if by_usb and cls.no_class_requests is None:
             raise TypeError(
                 f"{name}.no_class_requests must stay as the class declares it, or say why"
                 " in other words: a clear can hang a scope's USB link until a power cycle"
+            )
+        if cls.reached_by and not by_usb and cls.quarantine_exit != "safe":
+            raise TypeError(
+                f'{name}.quarantine_exit must be "safe": no USB link leads to it that'
+                " Beamfind could reset"
             )
         rows = [row for row in cls.models if not isinstance(row, ScopeModelRow)]
         if rows:

@@ -18,6 +18,7 @@ from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope.configure import ConfigureOut, _setting
 from beamfind.scope.driver import DigitalScope
 from beamfind.scope.types import ChannelChange, SampleMeaning
+from beamfind.transports.open import Vxi11
 
 # What a family of the base alone doesn't write, the counter first, and two hooks that
 # call super().
@@ -115,6 +116,43 @@ class Unsigned(Clamp):
     def sample_meaning(self, raw):
         clipped = (0, 255) if self.forgets == "clipping" else (-128, 127)
         return SampleMeaning(clipped, "V", None)
+
+
+class Zeroing(TekMSO2000Family):
+    """Its count can read 1 at the first look after RUN, so it's set to 0 before."""
+
+    model = "zeroing_scope"
+    writes_position = True
+    place = None
+
+    def zero_count(self, ctx):
+        here = self.channel_get(ctx, "CH1").position_div
+        if self.writes_position:
+            self.channel_set(ctx, "CH1", ChannelChange(position_div=here))
+
+    def check_single(self, ctx, base, asked):
+        on = {ch for ch in ("CH1", "CH2") if self.channel_on(ctx, ch)}
+        if base.seconds_per_div < (20e-9 if len(on.union(asked)) == 1 else 100e-9):
+            raise ToolError(
+                "this would take many acquisitions here", unit=self.unit.name
+            )
+
+    def record_place(self, ctx, base, asked):
+        return self.place
+
+
+class OnABus(Zeroing):
+    """The same behind a network adapter, whose bus it shares."""
+
+    model = "bus_scope"
+    reached_by = (Vxi11(behind_adapter=True),)
+    vid = None
+    models = tuple(replace(row, pid=None) for row in TekMSO2000Family.models)
+    no_class_requests = None
+    quarantine_exit = "safe"
+    reauthorize_on_quarantine = False
+    quarantine_next_step = None
+    identity_sequence = IdentitySequence()
 
 
 class Manual(TekMSO2000Family):
