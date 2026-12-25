@@ -38,7 +38,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 |---|---|---|
 | Supply | Keithley 2220-30-1 and 2230-30-1, and their G, J and GJ versions | 2230-30-1, firmware 1.15-1.03 |
 | Supply | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
-| Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
+| Oscilloscope | Tektronix MSO/DPO2000 and 2000B. From its manual: [TDS 540C, 754C and 784C](guide/tek-tds.md) behind a GPIB adapter that speaks VXI-11 | MSO2024B, firmware v1.56, digital lines included. A TDS 784C was measured for its driver, but nobody has tried the driver on one yet |
 | Meter | Tektronix DMM4020, Fluke 8808A and Fluke 45. From their manuals: Keysight 34461A, without current, and [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) behind a GPIB adapter that speaks VXI-11 | DMM4020, firmware 2.5 D2.0. HP 3456A: DC volts, through our own adapter. Nobody has tried the 34461A |
 | Counter | [HP 5335A](guide/counter.md) with Option 040, from its manual, behind a GPIB adapter that speaks VXI-11 | Nobody has tried it yet |
 | Generator | Tektronix AFG2021 and AFG3021B | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link. The AFG3021B's driver is from its manuals, and nobody has tried it |
