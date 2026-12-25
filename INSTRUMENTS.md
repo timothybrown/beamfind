@@ -110,7 +110,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 
 - **The TDS 540C is black and white,** so its screenshot comes in another format. Nobody has seen one come through yet.
 - **An input at 50 Ω is shown and never switched.** It takes 5 V rms and no more.
-- **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, setting any trigger but edge, and every other TDS model.
+- **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model.
 
 ## Meters
 

@@ -984,7 +984,11 @@ def _preflight(
     )
     plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
     caps = driver.capabilities
-    plan.budget(ctx, caps.setup_s + caps.turn_on_s * len(asked.channels))
+    slow_s = caps.setup_s
+    if caps.turn_on_s:
+        off = [ch for ch in asked.channels if not driver.channel_on(ctx, ch)]
+        slow_s += caps.turn_on_s * len(off)
+    plan.budget(ctx, slow_s)
     return plan
 
 
@@ -1433,20 +1437,28 @@ def _fetch(
         again = f"read it again without {names}. A new capture would replace it"
         # The lines' samples show that there is a recording, and so does a count, or a
         # channel that has one.
-        others = driver.zeroes_count and len(waves.channels) > len(suspects)
-        if waves.digital is not None or plan.expected or others:
+        others = len(waves.channels) > len(suspects)
+        if (
+            waves.digital is not None
+            or plan.expected
+            or (others and driver.zeroes_count)
+        ):
             raise ToolError(
                 f"the scope has a recording, but {names} {'is' if one else 'are'} off"
                 f" the scale throughout in it, or {'isn' if one else 'aren'}'t part of"
                 " it",
                 unit=ctx.unit.name,
-                next_step=f"{again}: before that, move the trace back onto the screen",
+                next_step=(
+                    again
+                    if others or waves.digital is not None
+                    else "take a new capture, with the trace back on the screen"
+                ),
             )
-        later = f", or turned on after it, or {'was' if one else 'were'}"
+        was = "was" if one else "were"
+        later = f", or {names} {was} turned on after it" if driver.zeroes_count else ""
         raise ToolError(
-            f"either the scope has no recording, or {names}"
-            f" {'was' if one else 'were'}{later if driver.zeroes_count else ''} off the"
-            " scale throughout",
+            f"either the scope has no recording{later}, or {names} {was} off the scale"
+            " throughout",
             unit=ctx.unit.name,
             next_step=again
             if len(waves.channels) > len(suspects)
@@ -1495,6 +1507,7 @@ def _cleanup(
         try:
             before = _stop(driver, ctx, seq)
             stopped = True
+            driver.end_single(ctx)
             return before
         finally:
             # A failed confirmation mustn't prevent the put-back. Ambiguous
@@ -1516,7 +1529,22 @@ def _cleanup(
                     driver.count_restarted()
 
 
-def _turn_on(driver: CountingScope, ctx: SequenceContext, names: list[str]) -> None:
+def _say_left(ctx: SequenceContext, unit: str, restore: str | None) -> None:
+    """After a lost reply nothing more is sent, so the trigger mode stays as the call set
+    it, and the next one would take that for the user's."""
+    lost = ctx.transport is None or ctx.transport.poisoned
+    if lost and ctx.wrote and restore not in (None, "normal"):
+        ctx.note(
+            f"{unit}'s trigger mode was {restore}, and this call may have left it at normal."
+            f" Set it with {unit}_configure before the next recording."
+        )
+
+
+def _turn_on(
+    driver: CountingScope, ctx: SequenceContext, names: list[str], points: int
+) -> None:
+    """Turn them on. On a scope where more channels can leave each a shorter record than
+    the ``points`` that the call was planned with, stop there if it did."""
     for name in names:
         if name in _LINES:
             read = driver.line_set(ctx, name, enabled=True)
@@ -1524,6 +1552,15 @@ def _turn_on(driver: CountingScope, ctx: SequenceContext, names: list[str]) -> N
             read = driver.channel_set(ctx, name, ChannelChange(enabled=True))
         if read.enabled is not True:
             raise ToolError(f"couldn't confirm {name} is on", unit=ctx.unit.name)
+    if not (names and driver.zeroes_count):
+        return
+    if (now := driver.timebase_get(ctx).record_length_actual) != points:
+        raise ToolError(
+            f"with {' and '.join(names)} on, the record length changed from {points} to"
+            f" {now or 'one that was not read'}. Nothing was recorded",
+            unit=ctx.unit.name,
+            next_step="call again. The channels stay on, and the scope is stopped",
+        )
 
 
 def capture_new(
@@ -1552,7 +1589,7 @@ def capture_new(
         before_stop = None
         seq = None
         try:
-            _turn_on(driver, ctx, turn_on)
+            _turn_on(driver, ctx, turn_on, plan.points)
             _stop(driver, ctx)
             restore = original
             if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
@@ -1589,6 +1626,7 @@ def capture_new(
         finally:
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, restore, seq)
+            _say_left(ctx, ctx.unit.name, restore)
 
         return _publish(
             ctx,
@@ -1872,12 +1910,13 @@ def _arm_plan(
     plan.check_fetch(unit)
     # The arm's own wait must fit too: 5 s preparation, the pre-trigger fill
     # with its margin, 3 s for a slow display, the READY hold, and 5 s left.
-    seconds = 5 + plan.pretrigger_s + 3 + HOLD_S + 5
+    display = 3 + driver.capabilities.run_s
+    seconds = 5 + plan.pretrigger_s + display + HOLD_S + 5
     left = ctx.remaining_s()
     if seconds > left:
         raise ToolError(
             f"the arm needs {seconds:g} s to show READY (5 s preparation +"
-            f" {plan.pretrigger_s:g} s pre-trigger fill + 3 s display + {HOLD_S:g} s"
+            f" {plan.pretrigger_s:g} s pre-trigger fill + {display:g} s display + {HOLD_S:g} s"
             f" hold + 5 s margin), more than the {left:.2f} s left of the 120 s"
             " limit; nothing armed",
             unit=unit,
@@ -1949,17 +1988,7 @@ def arm_new(
     armed = False
     seq = None
     try:
-        _turn_on(driver, ctx, turn_on)
-        # More channels can leave each a shorter record. Here nothing else would show it.
-        if turn_on and driver.zeroes_count:
-            now = driver.timebase_get(ctx).record_length_actual
-            if now != base.record_length_actual:
-                raise ToolError(
-                    f"with {' and '.join(turn_on)} on, the record length changed from"
-                    f" {base.record_length_actual} to {now or 'one that was not read'}",
-                    unit=unit,
-                    next_step="call again. The channels stay on",
-                )
+        _turn_on(driver, ctx, turn_on, plan.points)
         # What the fetch compares its record's settings with.
         channels = {
             ch: shown(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
@@ -1988,8 +2017,9 @@ def arm_new(
                 "couldn't confirm the scope runs a Single; nothing armed", unit=unit
             )
         # The pre-trigger fill with its margin, and 3 s for a display slow to
-        # show READY, within the time admitted.
-        bound = min(ctx.deadline - 5, seq.started + plan.pretrigger_s + 3.0)
+        # show READY, or more on a slower scope, within the time admitted.
+        slow_s = 3.0 + driver.capabilities.run_s
+        bound = min(ctx.deadline - 5, seq.started + plan.pretrigger_s + slow_s)
         ready = wait_ready(seq, pretrigger_s=plan.pretrigger_s, deadline=bound)
         _check_arm(seq, unit)
         if ready.triggered_first:
@@ -2010,6 +2040,8 @@ def arm_new(
             and not ctx.transport.poisoned
         ):
             _cleanup(driver, ctx, restore, seq)
+        if not armed:
+            _say_left(ctx, unit, restore)
     assert seq.ready_at is not None and ready.ready_wall is not None
     assert seq.ready_request_wall is not None  # the hold confirmed a READY read
     armed_wall = driver.services.wall()

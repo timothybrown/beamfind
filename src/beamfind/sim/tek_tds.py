@@ -59,6 +59,7 @@ MODE_NAMES = {
 
 REPLY_S = 0.01
 RUN_S = (0.0, 0.25)  # what passes between a RUN and the next command of its message
+FIRST_S = 1.3  # the most that the first reply after a RUN took
 SELECT_S = 5.3  # the most that a reply took after a channel was turned on or off
 SETUP_S = 2.2
 PICTURE_S = 6.2
@@ -324,6 +325,7 @@ class SimTekTDS:
         self.title = '"Application\nMenu"'
         self.run_s = RUN_S
         self.select_s = SELECT_S
+        self.first_s = FIRST_S
         self.off = False
         self.reply_s = REPLY_S
         self._clock = clock
@@ -693,6 +695,7 @@ class SimTekTDS:
         word = value.upper()
         if word in ("RUN", "ON") or word.isdigit() and int(word):
             self._start()
+            self._slow_until = max(self._slow_until, self._now() + self.first_s)
             self._time += self.run_s[self._runs % len(self.run_s)]
             self._runs += 1
             self._advance()

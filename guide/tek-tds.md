@@ -9,7 +9,7 @@ These Tektronix scopes are reached over GPIB, through an adapter that speaks VXI
 - **InstaVu has to be off for a recording.** In InstaVu a Single never ends, so Beamfind refuses it and says how to turn InstaVu off. It isn't rare: the scope can come up in InstaVu when you switch it on.
 - **Fast settings need one more step.** With Repetitive Signal on, which is the factory setting, the scope builds a fast record from many acquisitions. Beamfind refuses a recording below the times in [the table](#fast-signals).
 - **Between `scope_arm` and `scope_fetch` nobody watches.** Asking would take the bus from other programs. So the result says that the trigger came in between, and not when.
-- **It can be slow.** Most answers take 30 to 40 ms, but the one after a channel is turned on took 5 s, and a screenshot takes about 6 s. Beamfind waits up to 15 s for an answer.
+- **It can be slow.** Most answers take 30 to 40 ms, but the one after a channel is turned on took 5 s, and a screenshot takes about 6 s. The first answer after a recording starts can take more than a second. Beamfind's time limits allow for all that.
 - **The scope changes what it can't have, and says nothing.** 500,000 points became 250,000, and 10 ns a division 12.5 ns. Compare `accepted` with what was asked.
 
 ## The inputs
@@ -52,18 +52,20 @@ The 784C's were measured, and the others follow from their sample rates (070-987
 
 ## Recordings
 
-- **More channels can mean shorter records.** With three or four on, 130,000 points is the most (070-9874-02, p. 2-11). If `scope_arm` has to turn channels on and that shortens the record, it stops there: call it again.
+- **More channels can mean shorter records.** With three or four on, 130,000 points is the most (070-9874-02, p. 2-11). If `scope_arm` has to turn channels on and that shortens the record, it stops there: call it again. So does `scope_capture`.
 - **A new recording is really new.** Before each one Beamfind sets the scope's count of acquisitions to 0, by writing CH1's position again as it was.
 - **Sample and Average can be recorded.** Hi Res, Envelope and Peak Detect can't, nor can FastFrame, extended acquisition length or the delayed time base.
 - **Reading the screen gives that record's own volts and times,** whatever has been set since. The settings shown are the scope's now.
 - **A channel that you turned on after the recording isn't in it.** On the screen Beamfind can't tell it from a signal that lies below the scale throughout, so it refuses that channel and names both causes. Move the trace onto the screen and take a new recording.
+- **RUN/STOP goes on working as before.** A Single changes the scope's Stop After setting. Beamfind puts it back to "RUN/STOP button only" if it was that.
+- **If the connection breaks during a recording,** the scope can be left at Normal trigger mode. The message says which mode it had.
 - **Leave the panel alone during a capture,** and between `scope_arm` and `scope_fetch`. Beamfind compares the settings before and after, but it doesn't see everything.
 
 ## Screenshots and setups
 
 - **The scope has no PNG,** so Beamfind takes its bitmap and makes one. The TDS 540C is black and white, and nobody has seen its picture come through yet.
-- **`scope_setup_restore` sends only the settings that differ,** each by its own command, and leaves the scope stopped. It names what it doesn't send: the inputs' resistance, and what Beamfind can't change either, such as cursors, math and colors.
+- **`scope_setup_restore` sends only the settings that differ,** each by its own command, and leaves the scope stopped. If a setting still differs, it says so. Beamfind has no command for some, such as the inputs' resistance, cursors, math and colors.
 
 ## Not supported
 
-Triggers other than edge can be read, not set, and so can the auxiliary input as the trigger's source. Beamfind starts no calibration, never locks the panel and doesn't touch the scope's disks. Other TDS models are refused, since nobody has checked whether they take the same commands.
+`scope_configure` sets an edge trigger on a channel or the power line. For other triggers and the auxiliary input use the panel: `scope_status` shows their type. Beamfind starts no calibration, never locks the panel and doesn't touch the scope's disks. Other TDS models are refused, since nobody has checked whether they take the same commands.

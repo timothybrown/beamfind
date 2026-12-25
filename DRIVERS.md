@@ -246,7 +246,7 @@ data without an error. `capture_info` and `capture_window` read a recording's sc
 unsigned bytes, take 128 off each sample, off `YOFF` and off both clipping codes. A channel that
 wouldn't read back with the numbers it has in the capture isn't kept.
 
-**Three hooks of `CountingScope` are for a scope that isn't like the Tektronix MSO2000.** Leave out what yours
+**Four hooks of `CountingScope` are for a scope that isn't like the Tektronix MSO2000.** Leave out what yours
 doesn't need:
 
 - `zero_count` if a record can be over before the first look at the count, which is then the same as before. It sets
@@ -255,6 +255,7 @@ doesn't need:
   also takes from it that other settings leave the count as it is. So it compares the settings before and after a
   recording, and warns when it reads one from the screen. Then `may_be_placeholder` has to recognize a channel that
   was turned on after the recording.
+- `end_single` if a Single leaves a setting behind that changes what the panel's keys do.
 - `check_single` to refuse a recording before anything is written, if the scope wouldn't make it in one
   acquisition, or in the average's count of them. Go by the channels that will be on, and say how to get around it.
 - `record_place` if a record is longer than the screen, or the scope says where in it the trigger is.

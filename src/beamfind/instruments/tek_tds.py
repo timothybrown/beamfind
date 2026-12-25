@@ -175,8 +175,9 @@ LEFT_SHOWN = 12
 # Beamfind's own on every connection, and the run state, which a restore leaves stopped.
 _NOT_COMPARED = (":HEADER", ":VERBOSE", ":ACQUIRE:STATE")
 
-# Builder's numbers. A transfer behind an adapter: 100,000 bytes took 0.56 s on the bench.
-TRANSFER_START_S = 1.0
+# Builder's numbers. A transfer behind an adapter: 100,000 bytes took 0.56 s on the bench, and
+# an answer after a setting up to 2.8 s.
+TRANSFER_START_S = 5.0
 TRANSFER_BPS = 100e3
 
 TRIGGER_STATE_NOTICE = (
@@ -236,6 +237,7 @@ class TekTDS(TekScope):
         holdoff_s=(250e-9, 12.0),  # TDS PM p. 2-287
         setup_s=5.5,  # both as the bench had them at the most
         turn_on_s=5.3,
+        run_s=2.0,  # 1.28 s, of 31 times
         scale_moves_level=True,  # bench
     )
 
@@ -252,6 +254,13 @@ class TekTDS(TekScope):
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )
+
+    def _header_off(self, ctx: SequenceContext) -> None:
+        """And every name spelled out, which ``WAVFrm?`` and ``SET?`` have anyway. Another
+        program on the bus can have changed that since the last call."""
+        super()._header_off(ctx)
+        with ctx.framing():
+            ctx.send("verbose", {"state": "ON"})
 
     # Channels
 
@@ -351,6 +360,21 @@ class TekTDS(TekScope):
         )
 
     # What a record needs
+
+    # Whether RUN/STOP ran the scope continuously before Beamfind's Single.
+    _ran_on = False
+
+    def arm_single(self, ctx: SequenceContext) -> None:
+        self._ran_on = self.stop_after(ctx) == "runstop"
+        super().arm_single(ctx)
+
+    def end_single(self, ctx: SequenceContext) -> None:
+        """Here a Single stays in the Acquire menu, and the panel's RUN/STOP then takes one
+        record and stops (user manual 070-9869-00, p. 3-36). This leaves the record and its
+        count alone (bench)."""
+        if self._ran_on:
+            ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
+            self._ran_on = False
 
     def zero_count(self, ctx: SequenceContext) -> None:
         reply = self._q(ctx, "channel.position", 1)
@@ -456,7 +480,6 @@ class TekTDS(TekScope):
             ctx.send(entry, args)
         estimate = TRANSFER_START_S + points * width / TRANSFER_BPS
         with ctx.busy(3 * estimate, f"{ch} waveform transfer"):
-            self._spell_out(ctx)
             # An off channel gives no reply at all, so this goes last.
             self._still_on(ctx, ch, n, "the transfer")
             reply = ctx.query_bytes("waveform")
@@ -469,17 +492,12 @@ class TekTDS(TekScope):
                     f"it says {fields['NR_PT']} points of {fields['BYT_NR']} bytes, and"
                     f" has {len(codes)} bytes"
                 )
+            preamble = _first_point(fields)
         except ValueError as error:
             ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {error}")
         mode = self._check_record(ch, fields, points=points, width=width)
         self._say_worked_out(ctx, ch, _number(fields["XINCR"]))
-        return RawWaveform(ch, _first_point(fields), codes, width, None, mode=mode)
-
-    def _spell_out(self, ctx: SequenceContext) -> None:
-        """Have the scope spell its names out in what follows, as ``HEADer OFF`` leaves them
-        out elsewhere. Another program on the bus can change that at any time."""
-        with ctx.framing():
-            ctx.send("verbose", {"state": "ON"})
+        return RawWaveform(ch, preamble, codes, width, None, mode=mode)
 
     def _say_worked_out(
         self, ctx: SequenceContext, ch: str, step: float | None
@@ -587,7 +605,6 @@ class TekTDS(TekScope):
 
     def setup_text(self, ctx: SequenceContext) -> str:
         """``SET?``, about 6.5 kB in 2 to 4 s (bench). A menu title may hold a line feed."""
-        self._spell_out(ctx)
         try:
             text = ctx.query("setup.read").strip(_REPLY_SPACE)
         except ContractViolation as error:
@@ -719,7 +736,7 @@ _NOT_A_RECORD = (
     ),
     (
         "horizontal.mode",
-        "MAI MAIN",
+        "MAI MAIN INTENSIF INTENSIFIED",  # the last shows the main record too (p. 2-173)
         "the screen shows the delayed time base",
         "HORizontal:MODe MAIn",
     ),
@@ -820,14 +837,14 @@ def _first_point(fields: Mapping[str, str]) -> dict[str, str]:
     """The preamble with the first point's time in XZERO, as the stored one has it. The
     scope's own numbers stay beside it."""
     step, fine, place = (_number(fields[name]) for name in ("XINCR", "XZERO", "PT_OFF"))
-    kept = dict(fields) | {
+    if None in (step, fine, place):
+        raise ValueError("it doesn't say when its first point was")
+    return dict(fields) | {
+        "XZERO": repr(fine - step * place),
+        "PT_OFF": "0",
         "SCOPE_XZERO": fields["XZERO"],
         "SCOPE_PT_OFF": fields["PT_OFF"],
-        "PT_OFF": "0",
     }
-    if None not in (step, fine, place):
-        kept["XZERO"] = repr(fine - step * place)
-    return kept
 
 
 def png_of(bitmap: bytes) -> bytes:

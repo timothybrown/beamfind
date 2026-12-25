@@ -18,6 +18,7 @@ class Scope:
         self.clock = FakeClock()
         self.sim = SimTekTDS(clock=self.clock.monotonic)
         self.sim.signals["CH1"] = Signal("sine", 0.5, 1000.0)
+        self.sim.first_s = 0.0  # which has a line of its own
         self.clock.sleep(1)  # it runs from the start
 
     def raw(self, text):

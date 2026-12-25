@@ -30,7 +30,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
 2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
-3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture after 6 to 10 s, in the scope's colors. The channels that are on, their scales, the time a division, and the trigger's source and level are the same in both. A P6205 probe shows `input_ohms` 50.
+3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture after 10 to 20 s, in the scope's colors. The channels that are on, their scales, the time a division, and the trigger's source and level are the same in both. A P6205 probe shows `input_ohms` 50. **If `trigger_state` is `instavu`,** send `command_set(instrument="scope", command="DISplay:MODe NORMal")` now. The restore at the end brings InstaVu back.
 4. **At the scope:** "Did a printout start, or did anything change on the screen?" **Expect:** no.
 
 ## Part 2: set it
@@ -47,7 +47,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
        run=true)
    ```
 
-   The offset and the position are there on purpose: the volts have to be right for a trace that was moved, too. **Expect:** each `accepted` is what was asked, or close to it. If a capture later says that InstaVu is on, do what it says.
+   The offset and the position are there on purpose: the volts have to be right for a trace that was moved, too. **Expect:** each `accepted` is what was asked, or close to it.
 6. `scope_screenshot()`. **Expect:** a square wave, with these settings.
 7. `scope_configure(timebase={"record_length": 500000})`. **Expect:** `accepted` may be less, and `scope_status()` says the same. Then `5000` again.
 
@@ -76,5 +76,5 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## Put it back
 
-23. `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** the scope stopped, and no note that a setting still differs, unless somebody changed one at the panel that Beamfind can't set. Then `scope_status()`. **Expect:** the settings of step 3.
+23. `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** the scope stopped, and the settings back. A note may name a setting that Beamfind has no command for: the scope can change one by itself, such as the delayed time base's scale after fast settings. **Write it down.** Then `scope_status()`. **Expect:** the settings of step 3.
 24. `scope_configure(run=true)` if the scope was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md) and call `bench_report`.

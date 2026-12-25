@@ -228,24 +228,29 @@ def pixels(png):
 
 @pytest.mark.parametrize("model", ["TDS 784C", "TDS 540C"])
 async def test_the_screenshot_is_the_scopes_bitmap_and_its_settings_go_back(
-    bench, model
+    bench, monkeypatch, model
 ):
     """Even while a Single waits, which goes on waiting. The 540C is black and white, and
     knows no palette."""
 
     def waits(sim):
         sim.signals["CH1"] = Signal()
+        sim.turn("TRIGger:MAIn:MODe", "NORMal")
         for command in ("STATE STOP", "STOPAfter SEQuence", "STATE RUN"):
             sim.turn(*f"ACQuire:{command}".split())
 
     async with bench(waits, model=model) as (call, sim, _, _):
-        sim.turn("TRIGger:MAIn:MODe", "NORMal")
         before = dict(sim.settings)
+        monkeypatch.setattr(
+            sim, "_trigger_state", lambda *_: "PARTIAL"
+        )  # a delay's events
         out = await call("screenshot")
+        assert fields(out, "trigger_state") == "triggered"
         image = next(c for c in out.content if c.type == "image")
         wide, high, colors, rows = pixels(base64.b64decode(image.data))
         assert (wide, high) == (640, 480)
-        assert sim.settings == before and fields(out, "running") is True
+        assert sim.settings.items() ^ before.items() == set()
+        assert fields(out, "running") is True
         changed = {"port", "format", "layout"}
         if model == "TDS 784C":
             # The simulator's columns have the colors 0 to 255, each blue n, green n / 2.
@@ -351,10 +356,13 @@ async def test_each_capture_is_a_new_record_however_fast(bench):
     async with bench(lambda s: s.turn("HORizontal:MAIn:SCAle", "1E-6")) as r:
         call, sim, _, _ = r
         sim.signals["CH1"] = Signal("sine", 0.5, 1e5)
-        for _ in range(4):
+        for stop_after in ("RUNSTop", "SEQuence") * 2:
+            sim.turn("ACQuire:STOPAfter", stop_after)
             before = len(sim.records)
             await call("capture", channels=["CH1"])
             assert len(sim.records) > before
+            # RUN/STOP at the panel does what it did.
+            assert sim.settings["ACQuire:STOPAfter"] == stop_after.upper()
 
 
 DEEP = (("HORizontal:RECORDLength", "50000"),)  # a hundred screens
@@ -443,7 +451,7 @@ async def test_a_read_from_the_screen_gives_that_record_whatever_was_set_since(b
         )  # the count is 0 now, and CH1 still has its record
         assert "or isn't part of it" in await call("capture", fails=True, **both)
         why = await call("capture", fails=True, **screen | {"channels": ["CH2"]})
-        assert "turned on after it, or was off the scale" in why
+        assert "or CH2 was turned on after it, or CH2 was off the scale" in why
         sim.turn("HORizontal:FASTframe:STATE", "ON")
         assert "aren't one record" in await call("capture", fails=True, **screen)
         sim.turn("HORizontal:FASTframe:STATE", "OFF")
@@ -468,7 +476,7 @@ async def test_a_signal_below_the_screen_is_a_clipped_recording(bench, mode):
         assert "or the channel was off as the record was taken" in srv.text(out)
         why = await call("capture", fails=True, channels=["CH1"], record="on_screen")
         assert "off the scale throughout in it, or isn't part of it" in why
-        assert "new capture" in why and "back onto the screen" in why
+        assert "new capture" in why and "back on the screen" in why
 
 
 async def test_an_armed_scope_gives_its_record_to_the_fetch(bench):
@@ -481,19 +489,22 @@ async def test_an_armed_scope_gives_its_record_to_the_fetch(bench):
         await call("arm", channels=["CH1"])
         sim.signals["CH1"] = Signal("sine", 0.5, 1000.0)
         clock.sleep(1)
+        sim.turn("HORizontal:MODe", "INTENSIFied")  # which records the same
         out = await call("fetch")
         assert fields(out, "trigger") == "triggered"
         assert np.ptp(recorded(app, out, "CH1")[1]) == pytest.approx(1, abs=0.02)
         assert sim.settings["TRIGger:MAIn:MODe"] == "AUTO"
+        assert sim.settings["ACQuire:STOPAfter"] == "RUNSTOP"
 
 
-async def test_a_record_that_more_channels_make_shorter_isnt_armed(bench):
-    """The fetch would refuse it, and the transient would be lost."""
+@pytest.mark.parametrize("tool", ["capture", "arm"])
+async def test_a_record_that_more_channels_make_shorter_isnt_started(bench, tool):
+    """It would be refused in the end, and the transient would be lost."""
     length = "HORizontal:RECORDLength", "250000"
     async with bench(lambda s: s.turn(*length)) as (call, sim, _, _):
         sim.signals["CH1"] = Signal()
         three = {"channels": ["CH1", "CH2", "CH3"]}
-        assert "from 250000 to 130000" in await call("arm", fails=True, **three)
+        assert "from 250000 to 130000" in await call(tool, fails=True, **three)
         assert "ACQuire:STATE RUN" not in sim.received
         await call("arm", **three)
 
@@ -502,6 +513,24 @@ async def test_a_new_scale_that_moves_the_trigger_level_says_so(bench):
     async with bench(lambda s: s.turn("TRIGger:MAIn:LEVel", "0.25")) as r:
         out = await r[0]("configure", channels={"CH1": {"volts_per_div": 0.5}})
         assert "changed from 0.25 V to 0.24 V" in str(fields(out, "notes"))
+
+
+async def test_a_lost_reply_says_what_the_trigger_mode_was(bench):
+    """Nothing more is sent then, so it stays at normal, which the next call would take
+    for the user's."""
+    async with bench() as (call, sim, _, _):
+        hear = sim.hear
+
+        def deaf(data, end):
+            heard = hear(data, end)
+            if b"WAVFrm?" in data:
+                sim._reply = None
+            return heard
+
+        sim.hear = deaf
+        why = await call("capture", fails=True, channels=["CH1"])
+        assert sim.settings["TRIGger:MAIn:MODe"] == "NORMAL"
+        assert "trigger mode was auto" in why and "scope_configure" in why
 
 
 async def test_nothing_starts_if_the_position_cant_be_read(bench):
@@ -539,6 +568,7 @@ async def test_a_slow_scope_still_has_the_time(bench, monkeypatch):
         (b"NR_PT 500", b"NR_PT 499", "499 points of 1 bytes"),
         (b";:CURVE #3500", b";:CURVE #3501", "declares 501 bytes"),
         (b"XINCR", b"XWHAT", "its fields are"),
+        (b"PT_OFF 250", b"PT_OFF ?", "when its first point was"),
         (b'YUNIT "Volts"', b'YUNIT "Amps"', 'YUNIT isn\'t "Volts"'),
     ],
 )
@@ -587,7 +617,7 @@ async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench)
         assert (
             after.pop("CH2:IMPedance") == "FIFTY" and kept.pop("CH2:IMPedance") == "MEG"
         )
-        its_own = {"ACQuire:STOPAfter": 0, "VERBose": 0}
+        its_own = {"VERBose": 0}
         assert after | its_own == kept | its_own
         assert fields(out, "running") is False
         assert "CH2:IMPEDANCE (FIFTY, saved as MEG)" in str(fields(out, "notes"))

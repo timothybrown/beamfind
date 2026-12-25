@@ -307,7 +307,7 @@ def _lease_end(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> 
         return
     driver.leave_arm_notice(
         f"{ended} Its clean-up didn't finish, so the scope may still be armed in"
-        " Normal trigger mode."
+        f" Normal trigger mode. It was {mode} before."
     )
     watch = arm.watch
     stop = watch.done_wall is None or STARTED_ACQUIRING in watch.unexplained
@@ -318,6 +318,7 @@ def _lease_end(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> 
                 wall = driver.services.wall()
                 driver.stop(ctx)
                 driver.record_lease_stop(wall)
+            driver.end_single(ctx)
             ctx.send("trigger.mode", {"mode": _MODE_WIRE[mode]})
 
     driver.in_sequence(ctx, clean, writes=True, arm_permit="cleanup")

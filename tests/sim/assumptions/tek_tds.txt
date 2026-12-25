@@ -35,7 +35,8 @@ of the 361 settings. ACQuire:STATE is among them, so a setup that is sent back c
 scope, and a menu title that somebody made has a line feed in it. Settled on the bench
 (2026-12-25) for the form and the time.
 
-Slow replies: after a channel is turned on or off the next reply comes up to 5.3 s later, and
+Slow replies: the first one after a RUN came 0.2 to 1.3 s later, and here it's always 1.3 s.
+After a channel is turned on or off the next reply comes up to 5.3 s later, and
 after a whole setup it was 5.5 s. Here it's 5.3 s, always, for the first of them. Settled on the
 bench (2026-12-25) for the longest times.
 

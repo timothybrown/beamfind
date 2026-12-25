@@ -362,6 +362,7 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         stopped, as a clean-up's put-back, so it goes on a call cancelled
         meanwhile."""
         with ctx.cleanup():
+            self.end_single(ctx)
             accepted = self.trigger_set(ctx, TriggerChange(mode=mode))
         if accepted.mode != mode:
             raise ToolError(
@@ -584,6 +585,11 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         """The acquisition count. On a reply in none of the known forms, return None
         (not read) at once, sending nothing more: in a wait loop the class reads it
         with ``poll_acquisition_counter``, which treats that as ambiguous I/O."""
+
+    def end_single(self, ctx: SequenceContext) -> None:
+        """Put back what ``arm_single`` set beside starting the scope, now that it's
+        stopped again, if there was one since the last time. The base has nothing to put
+        back."""
 
     def zero_count(self, ctx: SequenceContext) -> None:
         """Set the stopped scope's acquisition count to 0 with a write that changes
@@ -1463,6 +1469,7 @@ _COUNTING_HOOKS = frozenset(
         *(CountingScope.__abstractmethods__ - DigitalScope.__abstractmethods__),
         "may_be_placeholder",
         "zero_count",
+        "end_single",
         "check_single",
         "record_place",
     }
