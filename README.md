@@ -9,7 +9,7 @@
   <a href="https://github.com/timothybrown/beamfind/actions/workflows/checks.yml"><img alt="Checks" src="https://github.com/timothybrown/beamfind/actions/workflows/checks.yml/badge.svg?branch=main"></a>
 </p>
 
-Beamfind lets Claude Code read and drive the instruments on your test bench: power supplies, electronic loads, signal generators, oscilloscopes and multimeters. For example, you ask:
+Beamfind lets Claude Code read and drive the instruments on your test bench, over serial, USB, LAN and GPIB (VXI-11): power supplies, electronic loads, signal generators, oscilloscopes and multimeters. For example, you ask:
 
 > Turn on CH1 of the supply at 3.3 V, limited to 0.5 A, for ten minutes.
 
@@ -21,7 +21,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
   <em>One waveform of 131,072 points. Claude loaded it into a Tektronix AFG2021 generator and turned the output on through Beamfind, after we approved it in Claude Code's prompt. The screen is an analog Tektronix 2465B, which Beamfind doesn't drive.</em>
 </p>
 
-Your instruments plug in to a Linux computer, the **lab machine**, by USB (most meters through a USB-serial cable) or, for a few, over your network. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
+Your instruments connect to a Linux computer, the **lab machine**: by USB, by serial through a USB-serial cable, or over your network. GPIB goes through a network adapter that speaks VXI-11, so far for one meter. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
 > [!WARNING]
 > **Beamfind can turn on power.**
@@ -48,7 +48,7 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (most 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
 > [!TIP]
-> **Not listed? Your own agent can add it,** if it has a serial port, or a USB port that speaks USBTMC. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
+> **Not listed? Your own agent can add it,** if it has a serial port, or a USB port that speaks USBTMC. So can a meter on GPIB, behind an adapter that speaks VXI-11. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
 
 ## Try the demo
 
