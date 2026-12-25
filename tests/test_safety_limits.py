@@ -558,6 +558,7 @@ def test_reclaim_rechecks_a_waiting_cap_after_panel_combine(
     try:
         b.lower_a_live_cap()
         b._end_step()
+        monkeypatch.setattr(machine, "holder", "CH1")  # its stop leaves CH2 live
         b.reclaim(combine=True, then_write="supply_configure")
         b._end_step()
         assert "CH2" in b.oracle.lower_found
