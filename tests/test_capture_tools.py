@@ -144,7 +144,8 @@ async def test_a_channel_that_isnt_plain_volts_says_so(bench, said, line, tail):
             assert data["values" if unit else "volts"][:3] == [-0.75, -0.25, 0.25]
         notes = " ".join(data["notes"])
         assert ("opposite sign" in notes) is inverted
-        assert ("not its own samples" in notes) is screen
+        for word in ("not its own samples", "older recording", "counted as clipped"):
+            assert (word in notes) is screen
 
 
 async def test_window_raw_or_buckets_by_max_points(bench):

@@ -19,6 +19,7 @@ from beamfind.config import BenchConfig
 from beamfind.instruments._rigol_ds1000z import RigolDS1000Z
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.loader import load_drivers
+from beamfind.scope.uncounted import AGE
 from beamfind.sim.rigol_ds1000z import Answers, Signal, SimRigolDS1000Z
 
 pytestmark = pytest.mark.anyio
@@ -289,13 +290,19 @@ def turn(sim, scale=2.0):
     sim.panel_set("CHAN1", scale=scale)
 
 
+def start(sim):
+    """Its status goes on reading as stopped for a while, and the next channel is newer."""
+    sim.panel_run_stop()
+    sim.clock.__self__.sleep(0.5)
+
+
 # What somebody does just before the scope is asked for a channel's points, by how many
 # times it was asked, what the result says first, and which channels it has.
 @pytest.mark.parametrize(
     "answers,runs,acts,first,has",
     [
-        ({}, False, {}, "The scope read as stopped before and after", "CH1 CH2"),
-        ({"line_feed": False}, False, {}, "The scope read as stopped", "CH1 CH2"),
+        ({}, False, {}, "The channels were read one after another", "CH1 CH2"),
+        ({"line_feed": False}, False, {}, "were read one after another", "CH1 CH2"),
         ({}, True, {}, "The scope ran while it was read", "CH1 CH2"),
         ({}, False, {1: turn}, "CH1 scale_per_div from 1 V to 2 V", "CH1 CH2"),
         (
@@ -306,10 +313,10 @@ def turn(sim, scale=2.0):
             "CH2",
         ),
         (
-            {},  # its status still reads as stopped, and the second channel is newer
+            {},
             False,
-            {2: lambda sim: (sim.panel_run_stop(), sim.clock.__self__.sleep(0.5))},
-            "unless somebody started the scope",
+            {2: start},
+            "were read one after another",
             "CH1 CH2",
         ),
         (
@@ -362,9 +369,10 @@ async def test_the_screens_points_are_one_record_or_the_result_says_they_may_not
             assert app.capture_store.list() == []
             return
         out = await call("scope_capture", record="on_screen")
-        assert first in out["notes"][0]
-        assert any("How old it is and what triggered it" in n for n in out["notes"])
-        assert not re.search(r"\b(new|captured)\b", json.dumps(out), re.IGNORECASE)
+        assert out["notes"][0] == AGE and first in " ".join(out["notes"])
+        if not (runs or acts):  # nor that they're of one recording
+            assert len(out["notes"]) == 2 and first in out["notes"][1]
+        assert not re.search(r"\bnew\b(?! points)|\bcaptured", json.dumps(out))
         assert " ".join(out["channels"]) == has
         with app.capture_store.reader(out["capture_id"]) as record:
             waves = {
@@ -382,12 +390,10 @@ async def test_the_screens_points_are_one_record_or_the_result_says_they_may_not
         )
         wrong = Judge().judge(sim, began, claim)
         several = "samples: they are of several records"
-        if first.startswith("unless somebody"):
+        if start in acts.values():
             assert wrong == [several]  # so the word that they may be is needed
-        elif "different moments" in str(out["notes"]):
-            assert wrong in ([], [several])
         else:
-            assert wrong == []
+            assert wrong in ([], [several] if runs else [])
         if "CH1" in waves and 1 not in acts:
             ends = (waves["CH1"].codes == -128) | (waves["CH1"].codes == 127)
             assert 0 < ends.sum() == out["channels"]["CH1"]["clipped"]

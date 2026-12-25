@@ -76,8 +76,10 @@ triggered it, isn't known.
 FOLLOWS_S = 2.0
 SCREEN_S = 60.0
 AGE = (
-    "This was read from the screen. How old it is and what triggered it aren't known."
-    " Each channel is the points of the screen, not the scope's own samples."
+    "This was read from the screen. Its age and its trigger aren't known. A scope stopped"
+    " while it was recording can show an older recording behind the new points. A signal"
+    " that was cut off before the scale or the offset was changed isn't counted as"
+    " clipped. Each channel is the points of the screen, not the scope's own samples."
 )
 
 type Value = bool | int | float | str
@@ -667,7 +669,8 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         Give record="on_screen": this tool takes no new recording, and how old the one on
         the screen is and what triggered it aren't known. It saves the points of the
         screen, not the scope's own samples, for every channel that is on, or for those
-        named. Read the notes first: they say if the scope ran or was changed meanwhile.
+        named. Read the notes first: they say what the screen can hide, and if the scope
+        ran or was changed meanwhile.
         Each channel's numbers are in the unit named beside them. For the shape of the
         signal, use capture_window, or capture_info with preview=true."""
         unit = self.unit.name
@@ -749,7 +752,7 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                     f"nothing on the screen could be read. {' '.join(left_out)}",
                     unit=self.unit.name,
                 )
-            notes = left_out + self._moments(before, after, len(wanted)) + [AGE]
+            notes = [AGE, *left_out, *self._moments(before, after, len(wanted))]
             notes += in_words({ch: before.channels[ch] for ch in waves})
             if before.timebase.mode == "roll":
                 notes.append("The scope is in roll mode, where time 0 isn't a trigger.")
@@ -817,7 +820,7 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
     def _moments(
         self, before: ScreenStatus, after: ScreenStatus, channels: int
     ) -> list[str]:
-        """Whether the channels show one moment, as far as that can be told."""
+        """Why the channels may not show one moment. Nothing shows that they do."""
         was, now = before.flat(), after.flat()
         said = []
         turned = [
@@ -829,20 +832,15 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         if turned:
             said.append(
                 f"Somebody changed the scope while it was read: {', '.join(turned)}. The"
-                " channels may show different moments, and the settings here are those"
-                " from before."
+                " settings here are those from before."
             )
         words = listed(dict.fromkeys(str(s.scope_says) for s in (before, after)))
         if before.running is not False or after.running is not False:
+            said.append(f"The scope ran while it was read (it said {words}).")
+        if channels > 1:
             said.append(
-                f"The scope ran while it was read (it said {words}), so the channels may"
-                " show different moments."
-            )
-        elif channels > 1 and not turned:
-            said.append(
-                "The scope read as stopped before and after, so the channels are from one"
-                " recording, unless somebody started the scope just before or while it"
-                " was read."
+                "The channels were read one after another, so they may show different"
+                " moments."
             )
         return said
 

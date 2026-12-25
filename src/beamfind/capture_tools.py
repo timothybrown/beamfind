@@ -227,7 +227,9 @@ def _described(result: CaptureWindowResult, settings: dict) -> CaptureWindowResu
             result.mode = "screen"
         result.notes.append(
             "These are the points that the scope's screen showed, not its own samples."
-            " What happened between two of them may not show."
+            " What happened between two of them may not show. Their age and trigger aren't"
+            " known. An older recording can stand behind the new points, and a signal cut"
+            " off before the scale or the offset was changed isn't counted as clipped."
         )
     return result
 
