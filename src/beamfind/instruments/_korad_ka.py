@@ -84,7 +84,7 @@ def judged(said: Said) -> tuple[OutputState, tuple[str, str] | None]:
     does then. Only the two statuses can say off, and the volts and amps can only speak
     against it."""
     both = said.before, said.after
-    codes = " and ".join(f"0x{status:02X}" for status in both)
+    codes = " and ".join(dict.fromkeys(f"0x{status:02X}" for status in both))
     if _TRIPPED in both:
         why = (
             f"It answered {codes}, as one did after its OVP or OCP had tripped, and that"

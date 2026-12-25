@@ -34,7 +34,7 @@ HELD = "something holds its terminals at 12.10 V, such as a battery"
         ((0x1D, 0.0, 0.0, 0x1D), "unknown", "one output can't"),
         ((0x11, 12.1, 0.0, 0x11), "unknown", HELD),
         ((0x11, 0.5, 0.0, 0x11), "unknown", "0.50 V, such as a battery"),
-        ((0x11, 0.0, 0.01, 0x11), "unknown", "0x11 and 0x11, with 0.00 V, 0.010 A"),
+        ((0x11, 0.0, 0.01, 0x11), "unknown", "0x11, with 0.00 V, 0.010 A"),
         ((0x11, 5.0, 0.5, 0x11), "unknown", "don't fit together"),
         ((0x51, 5.0, 0.0, 0x11), "unknown", "don't fit together"),
         ((0x11, 0.0, 0.0, 0x51), "unknown", "don't fit together"),
