@@ -327,8 +327,8 @@ class RigolDP800(SeparateSwitchSupply):
     def panel_stop(self) -> str:
         """The keys work in remote (DP800 PG p. 2-121), but they can be locked."""
         return (
-            "Press the On/Off key of each output that's on. If one stays on, switch the"
-            " supply off."
+            "Use the power switch if you aren't sure what's on. Otherwise press the On/Off"
+            " key of each output that's on, and only of those: it toggles."
         )
 
     def fixed_outputs(self) -> Mapping[str, str]:
