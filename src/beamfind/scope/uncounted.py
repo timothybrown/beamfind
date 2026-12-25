@@ -19,6 +19,7 @@ on the screen, and says each time that its age and its trigger aren't known.
 import dataclasses
 import math
 from abc import ABCMeta, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -82,6 +83,10 @@ triggered it, isn't known.
 # its old state for 1.4 s.
 FOLLOWS_S = 2.0
 SCREEN_S = 60.0
+LOCKS = {
+    "locked": "The keys at the scope's panel are locked, and not by Beamfind.",
+    "unknown": "Whether the keys at the scope's panel are locked couldn't be read.",
+}
 NOTHING_TO_SEND = (
     "If it waits for a trigger or its screen was cleared, it may have nothing to send:"
     " let it trigger first."
@@ -260,16 +265,23 @@ def _flat(source: SettingsIn | ScreenStatus, **options: bool) -> dict[str, Any]:
     }
 
 
+class Taken(Setting):
+    """``unit`` is there if the value has one."""
+
+    unit: str | None = Field(None, exclude_if=lambda unit: unit is None)
+
+
 class Changed(BaseModel):
     before: Value
     after: Value
+    unit: str | None = Field(None, exclude_if=lambda unit: unit is None)
 
 
 class SettingsOut(ToolResult):
     """Each setting asked for, by its name, such as "CH1 offset", and each other one that
     changed with them."""
 
-    settings: dict[str, Setting] = Field(default_factory=dict)
+    settings: dict[str, Taken] = Field(default_factory=dict)
     also_changed: dict[str, Changed] = Field(default_factory=dict)
 
 
@@ -309,7 +321,7 @@ def amount(value: object, unit: str | None) -> str:
     return f"{text} (in an unknown unit)" if unit == "unknown" else f"{text} {unit}"
 
 
-def in_words(channels: dict[str, ChannelOut]) -> list[str]:
+def in_words(channels: Mapping[str, ChannelOut | ChannelNumbers]) -> list[str]:
     """What has to be known before a channel's numbers are taken for volts."""
     said = []
     for ch, channel in channels.items():
@@ -439,12 +451,14 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         identity = ctx.unit.identity
         assert identity is not None
         source = channels.get(trigger.source or "")
+        lock = self.panel_lock_state(ctx)
         frozen = ctx.frozen_notice
         result = ScreenStatus(
             model=identity.row.idn_model,
             firmware=identity.firmware,
             health=ctx.unit.health,
             notices=[
+                *([] if lock == "unlocked" else [LOCKS[lock]]),
                 *in_words(channels),
                 *ctx.unit.notices,
                 *([] if frozen is None else [frozen]),
@@ -548,12 +562,19 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                 " run, set the trigger mode to auto or normal too",
                 unit=self.unit.name,
             )
-        if trigger.mode is not None:
+        timed = (time.seconds_per_div, time.offset_s) != (None, None)
+        if timed and before.timebase.mode != "yt":
+            raise ToolError(
+                "seconds_per_div and offset_s are only set in the YT time mode, and the"
+                f" scope's reads {before.timebase.mode or 'as none that is known'}",
+                unit=self.unit.name,
+                next_step="choose YT at the scope's panel, or leave these two out",
+            )
+        if trigger.mode is not None:  # first, since it can start a stopped scope
             self.trigger_set(ctx, TriggerChange(mode=trigger.mode))
-        if args.run:
-            self.run(ctx)
-        if args.run or (trigger.mode is not None and before.running is False):
-            self._follow(ctx, running=True)  # a new mode can start a stopped scope
+        if args.run is False:  # then the rest is set on a stopped scope
+            self.stop(ctx)
+            self._follow(ctx, running=False)
         for ch, asked in args.channels.items():
             change = ChannelChange(
                 enabled=asked.enabled,
@@ -587,15 +608,18 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
         )
         if change != TriggerChange():
             self.trigger_set(ctx, change)
-        if args.run is False:
-            self.stop(ctx)
-            self._follow(ctx, running=False)
+        if args.run:
+            self.run(ctx)
+        if args.run or (
+            args.run is None and trigger.mode is not None and before.running is False
+        ):
+            self._follow(ctx, running=True)
         return self._outcome(args.asked(), before, self._status(ctx))
 
     def _follow(self, ctx: SequenceContext, *, running: bool) -> None:
         """Wait until the status shows it, but no longer than an old one can stand."""
         end = ctx.clock() + FOLLOWS_S
-        while self.running(ctx) is not running and ctx.clock() < end:
+        while self.poll_running(ctx) is not running and ctx.clock() < end:
             self.sleep(0.1)
 
     def _outcome(
@@ -617,12 +641,17 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
             if not _took(n, value, after, self.codes_per_div)
         ]
         changed = {
-            name: Changed(before=_value(was[name]), after=_value(value))
+            name: Changed(
+                before=_value(was[name]), after=_value(value), unit=after.unit_of(name)
+            )
             for name, value in now.items()
             if value != was[name]
         }
         if wrong:
-            also = [f"{n} from {c.before} to {c.after}" for n, c in changed.items()]
+            also = [
+                f"{n} from {amount(was[n], c.unit)} to {amount(now[n], c.unit)}"
+                for n, c in changed.items()
+            ]
             late = "timebase record_length" in wrong and before.running is False
             raise ToolError(
                 f"the scope didn't take every setting. {'; '.join(map(differs, wrong))}."
@@ -635,14 +664,21 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                     else "ask for a value that this scope has, or put back what changed"
                 ),
             )
+        named = {name.partition(" ")[0] for name in asked}
+        if "trigger level" in {*asked, *changed}:
+            named.add(after.trigger.source or "")
         result = SettingsOut(
             settings={
-                name: Setting(requested=value, accepted=_value(now[name]))
+                name: Taken(
+                    requested=value,
+                    accepted=_value(now[name]),
+                    unit=after.unit_of(name),
+                )
                 for name, value in asked.items()
             },
             also_changed={n: c for n, c in changed.items() if n not in asked},
             notes=in_words(
-                {c: after.channels[c] for c in after.channels if c in _named(asked)}
+                {c: after.channels[c] for c in after.channels if c in named}
             ),
         )
         result.notes += [
@@ -766,7 +802,6 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                     next_step=NOTHING_TO_SEND,
                 )
             notes = [AGE, *left_out, *self._moments(before, after, len(wanted))]
-            notes += in_words({ch: before.channels[ch] for ch in waves})
             if before.timebase.mode == "roll":
                 notes.append("The scope is in roll mode, where time 0 isn't a trigger.")
             if before.acquisition.mode == "average":
@@ -774,6 +809,7 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                     "How many acquisitions the average has so far isn't known."
                 )
             numbers = {ch: _numbers(wf) for ch, wf in waves.items()}
+            notes += in_words(numbers)
             warnings = [
                 f"{ch} has {n.clipped} points at the edge of the range that the screen's"
                 " points have, or with nothing recorded"
@@ -856,10 +892,6 @@ class UncountedScope(ScopeDriver, metaclass=ABCMeta):
                 " moments."
             )
         return said
-
-
-def _named(asked: dict[str, Value]) -> set[str]:
-    return {name.partition(" ")[0] for name in asked}
 
 
 def _value(value: Value | None) -> Value:

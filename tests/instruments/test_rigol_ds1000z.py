@@ -124,11 +124,20 @@ async def test_an_amps_channel_and_an_inverted_one_say_so_everywhere(bench):
         assert "The scope had this error from before: -113" in str(status["notes"])
         assert "keys at the scope's panel are locked" in str(status["notices"])
         assert sim.locked and all("?" in message for message in tap.received)
+        sim.locked = False  # since then
+        assert "are locked" not in str((await call("scope_status"))["notices"])
         assert "CH1's numbers are in A, not in volts." in status["notices"]
         assert any("CH1 is inverted" in notice for notice in status["notices"])
         assert "triggered" not in json.dumps(status) and status["scope_says"] == "TD"
         out = await call("scope_configure", channels={"CH1": {"scale_per_div": 3.0}})
         assert "3 A was asked for, and the scope took 2 A" in str(out["notes"])
+        # A level is in its source's unit, also one that another setting moves.
+        out = await call("scope_configure", trigger={"level": 0.25})
+        assert out["settings"]["trigger level"]["unit"] == "A"
+        assert "CH1's numbers are in A, not in volts." in out["notes"]
+        out = await call("scope_configure", channels={"CH1": {"probe_ratio": 5.0}})
+        assert out["also_changed"]["trigger level"]["unit"] == "A"
+        await call("scope_configure", channels={"CH1": {"probe_ratio": 10.0}})
         out = await call("scope_configure", channels={"CH1": {"offset": 0.5}})
         assert out["settings"]["CH1 offset"]["accepted"] == 0.5
         assert "CH1's numbers are in A, not in volts." in out["notes"]
@@ -207,6 +216,11 @@ def channel(**settings):
         ({"stopped": True}, {"trigger": {"mode": "normal"}}, {"running": (False, True)}),
         ({"stopped": True}, {"run": True}, {}),
         ({}, {"run": False}, {}),
+        ({}, {"run": False, "timebase": {"offset_s": 1.005}}, None),
+        ({"stopped": True}, {"run": False, "trigger": {"mode": "normal"}}, {}),
+        ({"sweep": "SING"}, {"run": True}, "in the single mode"),
+        ({"time_mode": "ROLL"}, {"timebase": {"seconds_per_div": 0.5}}, "in the YT time mode"),
+        ({"time_mode": "ROLL"}, {"acquisition": {"mode": "peak"}}, {}),
         ({}, {"acquisition": {"mode": "peak"}}, {}),
     ],
 )  # fmt: skip
@@ -219,8 +233,9 @@ async def test_a_setting_is_checked_read_back_and_what_it_drags_along(
             sim.panel_set("CHAN1", vernier=True)
         if "offset" in before:
             sim.panel_set("CHAN1", offset=before["offset"])
-        if "level" in before:
-            sim.panel_set(level=before["level"])
+        for name in ("level", "sweep", "time_mode"):
+            if name in before:
+                sim.panel_set(**{name: before[name]})
         if "type" in before:
             sim.panel_set(trigger_type=before["type"])
         if before.get("stopped"):
@@ -250,6 +265,9 @@ async def test_a_setting_is_checked_read_back_and_what_it_drags_along(
                 for name, change in out["also_changed"].items()
                 if name != "timebase sample_rate_hz"
             } == {name: pytest.approx(change) for name, change in found.items()}
+        # Its offset may get no answer in roll mode.
+        rolls = "time_mode" in before
+        assert (":TIMebase:OFFSet?" in tap.received) is not rolls
 
 
 async def test_a_set_that_the_scope_didnt_take_is_an_error_with_both_values(bench):
@@ -273,7 +291,7 @@ async def test_a_set_that_the_scope_didnt_take_is_an_error_with_both_values(benc
         # One bad value leaves the others set, and the error says so.
         both = {"timebase": {"seconds_per_div": 1e-3, "offset_s": 1.5}}
         said = await call("scope_configure", fails=True, **both)
-        assert "changed timebase seconds_per_div from 1e-06 to 0.001" in said
+        assert "changed timebase seconds_per_div from 1e-06 s to 0.001 s" in said
         twice = {"record": "on_screen", "channels": ["CH1", "CH1"]}
         assert "name each channel once" in await call("scope_capture", True, **twice)
         # A level only goes with a channel, and may get no answer without one.
@@ -286,6 +304,61 @@ async def test_a_set_that_the_scope_didnt_take_is_an_error_with_both_values(benc
         tap.drop = lambda message: re.match(r":WAVeform:SOURce \D+2", message)
         said = await call("scope_capture", fails=True, record="on_screen")
         assert "didn't take the waveform's source" in said
+        tap.drop = None
+        for wrong, taken in (
+            ((b"1.000000e-05", b"1.000000e-04"), False),  # ten times the time
+            ((b"0,0,1200,", b"0,0,+1200,"), True),
+            ((b"0,0,1200,", b"0,2,1200,"), False),  # the memory's
+        ):
+            tap.rewrite = lambda message, wrong=wrong: (
+                (lambda reply: reply.replace(*wrong))
+                if message == ":WAVeform:PREamble?"
+                else None
+            )
+            await call("scope_capture", fails=not taken, record="on_screen")
+        done = iter(range(2, 1000))  # an average's count goes on while it's read
+        tap.rewrite = lambda message: (
+            (lambda reply: reply.replace(b",1200,1,", b",1200,%d," % next(done)))
+            if message == ":WAVeform:PREamble?"
+            else None
+        )
+        assert not (await call("scope_capture", record="on_screen"))["left_out"]
+        # A wait goes no further on an answer that says nothing.
+        asked = len(tap.received)
+        tap.rewrite = lambda message: (
+            (lambda reply: b"?\n")
+            if message == ":TRIGger:STATus?" and ":STOP" in tap.received[asked:]
+            else None
+        )
+        assert "run state read as none" in await call(
+            "scope_configure", True, run=False
+        )
+        assert tap.received[-1] == ":TRIGger:STATus?"
+
+
+def channel_as_sent(out, ch):
+    """What a result says of a channel's settings, by the simulator's names."""
+    said = out["settings"]["channels"][ch]
+    unit = {"V": "VOLT", "A": "AMP", "W": "WATT", "unknown": "UNKN"}[said["unit"]]
+    return {
+        "on": said["enabled"],
+        "scale": said["scale_per_div"],
+        "offset": said["offset"],
+        "probe": said["probe_ratio"],
+        "coupling": said["coupling"].upper(),
+        "invert": said["inverted"],
+        "unit": unit,
+    }
+
+
+def scope_as_sent(out):
+    time, trigger = out["settings"]["timebase"], out["settings"]["trigger"]
+    return {
+        "time_scale": time["seconds_per_div"],
+        "time_offset": time["offset_s"],
+        "level": trigger["level"],
+        "source": f"CHAN{trigger['source'][2:]}",
+    }
 
 
 def turn(sim, scale=2.0):
@@ -307,6 +380,20 @@ def start(sim):
         ({"line_feed": False}, False, {}, "were read one after another", "CH1 CH2"),
         ({}, True, {}, "The scope ran while it was read", "CH1 CH2"),
         ({}, False, {1: turn}, "CH1 scale_per_div from 1 V to 2 V", "CH1 CH2"),
+        (
+            {},
+            False,
+            {1: lambda sim: sim.panel_set("CHAN1", unit="AMP")},
+            "CH1's numbers are in A",
+            "CH1 CH2",
+        ),
+        (
+            {},
+            False,
+            {1: lambda sim: sim.panel_set(time_scale=2e-3)},
+            "timebase seconds_per_div from 0.001 s to 0.002 s",
+            "CH1 CH2",
+        ),
         (
             {},
             False,
@@ -382,12 +469,19 @@ async def test_the_screens_points_are_one_record_or_the_result_says_they_may_not
                 for ch in out["channels"]
             }
             assert record.notes == out["notes"]
+        changed = "Somebody changed" in str(out["notes"])  # and these are from before
         claim = Claim(
             about=tuple(f"CHAN{ch[2:]}" for ch in waves),
             channels={
-                f"CHAN{ch[2:]}": ClaimedChannel(wf.volts(), wf.t0, wf.dt)
+                f"CHAN{ch[2:]}": ClaimedChannel(
+                    wf.volts(),
+                    wf.t0,
+                    wf.dt,
+                    {} if changed else channel_as_sent(out, ch),
+                )
                 for ch, wf in waves.items()
             },
+            settings={} if changed else scope_as_sent(out),
             screen=True,
         )
         wrong = Judge().judge(sim, began, claim)

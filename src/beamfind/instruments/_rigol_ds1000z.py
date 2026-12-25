@@ -266,22 +266,9 @@ class RigolDS1000Z(UncountedScope):
     # Session
 
     def on_connect(self, ctx: SequenceContext) -> None:
-        """Reads only: the errors from before, so that no call takes them for its own,
-        and whether the keys are locked."""
+        """Reads only: the errors from before, so that no call takes them for its own."""
         for error in self.read_errors(ctx):
             ctx.note(f"The scope had this error from before: {error}")
-        lock = self.panel_lock_state(ctx)
-        notice = {
-            "unlocked": None,
-            "locked": "The keys at the scope's panel are locked, and not by Beamfind.",
-            "unknown": "Whether the keys at the scope's panel are locked couldn't be read.",
-        }
-
-        def edit(notices: list[str]) -> list[str]:
-            kept = [n for n in notices if n not in notice.values()]
-            return kept if notice[lock] is None else [*kept, notice[lock]]
-
-        ctx.edit_notices(edit)
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         return self.read_errors(ctx)
@@ -362,11 +349,13 @@ class RigolDS1000Z(UncountedScope):
     # Time
 
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
+        """Not the offset in roll mode, which has none while it runs (p. 2-161)."""
         depth = self._reply(ctx, "acquire.depth")
-        points = int(depth) if depth.isdecimal() and int(depth) else None
+        points = int(depth) if _WHOLE.fullmatch(depth) and int(depth) > 0 else None
+        rolls = self._word(ctx, "timebase.mode", _TIME_MODES) == "roll"
         return Timebase(
             seconds_per_div=self._above_0(ctx, "timebase.scale"),
-            delay_s=self._real(ctx, "timebase.offset"),
+            delay_s=None if rolls else self._real(ctx, "timebase.offset"),
             record_length_nominal=AUTO if depth == "AUTO" else points,
             record_length_actual=points,
         )
@@ -508,25 +497,29 @@ class RigolDS1000Z(UncountedScope):
             ("source", "source", f"CHANnel{n}", f"CHAN{n}"),
             ("mode", "mode", "NORMal", "NORM"),
             ("format", "format", "BYTE", "BYTE"),
-            ("start", "point", 1, "1"),
-            ("stop", "point", SCREEN_POINTS, str(SCREEN_POINTS)),
+            ("start", "point", 1, 1),
+            ("stop", "point", SCREEN_POINTS, SCREEN_POINTS),
         ):
             ctx.send(f"waveform.{entry}", {name: value})
-            if (reply := self._reply(ctx, f"waveform.{entry}")) != reads:
+            reply = self._reply(ctx, f"waveform.{entry}")
+            whole = isinstance(reads, int) and _WHOLE.fullmatch(reply)
+            if (int(reply) if whole else reply) != reads:
                 raise ToolError(
                     f"the scope didn't take the waveform's {entry}: it reads {reply!r},"
                     f" not {reads}",
                     unit=self.unit.name,
                 )
         preamble = self._reply(ctx, "waveform.preamble")
+        details = self.channel_details(ctx, ch)
         with ctx.busy(10, f"reading {ch} from the screen"):
             self._check_on(ctx, ch)
             codes = ctx.query_bytes("waveform.data")
         if len(codes) != SCREEN_POINTS:
             raise Turned(f"it came as {len(codes)} points, not {SCREEN_POINTS}")
         after = self._reply(ctx, "waveform.preamble")
+        same = details == self.channel_details(ctx, ch)
         scale = self._above_0(ctx, "channel.scale", n)
-        details = self.channel_details(ctx, ch)
+        time_scale = self._above_0(ctx, "timebase.scale")
         fields = preamble.split(",")
         numbers = [float(f) if _NUMBER.fullmatch(f) else math.nan for f in fields]
         if len(fields) != 10 or numbers[:3] != [0, 0, SCREEN_POINTS] or numbers[6] != 0:
@@ -534,16 +527,18 @@ class RigolDS1000Z(UncountedScope):
                 f"its preamble isn't that of the screen's {SCREEN_POINTS} points:"
                 f" {preamble!r}"
             )
-        if after != preamble:
+        # The fourth field may count the averages that are done.
+        if not same or after.split(",")[4:] != fields[4:]:
             raise Turned("somebody was changing it while it was read")
         step, origin, reference = numbers[7:]
-        fits = scale is not None and math.isclose(
-            step, scale / self.codes_per_div, rel_tol=1e-3
-        )
-        if not fits or not math.isfinite(origin + reference + numbers[4] + numbers[5]):
+        # Pp. 2-227 and 2-228.
+        fits = math.isclose(step, (scale or 0) / self.codes_per_div, rel_tol=1e-3)
+        fits &= math.isclose(numbers[4], (time_scale or 0) / 100, rel_tol=0.01)
+        if not fits or not math.isfinite(origin + reference + numbers[5]):
             raise Turned(
-                f"its numbers don't fit its scale ({fields[7]} a step), so it may not be"
-                " in the recording that the scope holds"
+                f"its numbers don't fit its scale or the time ({fields[7]} a step,"
+                f" {fields[4]} s a point), so it may not be in the recording that the"
+                " scope holds"
             )
         if details.unit is None:
             raise ToolError(f"couldn't read {ch}'s unit", unit=self.unit.name)
