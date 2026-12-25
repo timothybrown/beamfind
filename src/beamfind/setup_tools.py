@@ -363,7 +363,7 @@ ASK_ABOUT_MANUAL = (
 # The one offer of a bench test, with the add, so that nothing has to remember it.
 BENCH_TEST_OFFER = (
     "Nobody has confirmed this model and firmware yet. Offer the user a bench test, once:"
-    " about 10 minutes for the short version{}. A report of it is what gets them confirmed"
+    " 10 to 15 minutes for the short version{}. A report of it is what gets them confirmed"
     " for everybody. If they say no, don't ask again. On a yes, tell them to type"
     " `/mcp__beamfind__bench_test {}` once setup is done, in the fresh conversation."
 )
@@ -1813,7 +1813,7 @@ def _serial_taken(config: BenchConfig, serial: str) -> str | None:
 
 def _suggested_name(driver: type[Driver], taken: set[str]) -> str:
     """What the instrument is, with a number if that name is ``taken``."""
-    name = driver.instrument_label
+    name = driver.suggested_name or driver.instrument_label
     if issubclass(driver, ScopeDriver):
         name = "scope"
     elif issubclass(driver, SupplyDriver):
@@ -3030,8 +3030,13 @@ def _change_lines(
     """One line for each value the edit changed, a table's by its key."""
     was = {} if old is None else old.model_dump(exclude={"name"})
     now = {} if new is None else new.model_dump(exclude={"name"})
+    # The default stands in every new entry, but means nothing without outputs.
+    untimed = old is None and new is not None and not new.limits
+    untimed = untimed and "timer_default_s" not in new.model_fields_set
     lines = []
     for name in _FIELDS:
+        if name == "timer_default_s" and untimed:
+            continue
         if name == "limits" and limits:
             for line in limits:
                 a, b = ("(absent)", line) if old is None else (line, "(absent)")

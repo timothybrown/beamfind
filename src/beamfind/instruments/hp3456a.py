@@ -325,6 +325,7 @@ class HP3456A(MeterDriver):
     transport_kind = "vxi11"
     catalog_file = "hp3456a.json"
     family_label = "HP 3456A"
+    suggested_name = "dvm"
     bench_sheet = "meter3456a"
     checked_text = None
     untested_sentence = "Compare its first readings with the meter's display."

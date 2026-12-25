@@ -857,6 +857,7 @@ class Driver:
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
     instrument_label: ClassVar[str] = "instrument"  # in notices and error reports
+    suggested_name: ClassVar[str | None] = None  # by setup, in place of that label
     family_label: ClassVar[str]
     checked_text: ClassVar[str | None]
     untested_sentence: ClassVar[str]

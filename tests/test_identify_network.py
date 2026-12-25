@@ -205,6 +205,7 @@ async def test_one_that_is_heard_can_be_added_moved_and_removed(tmp_path, monkey
         assert (asked["outcome"], asked["adapter_serial"]) == ("identified", SERIAL)
         assert float(asked["heard"]) == float(b.meter.shows)
         assert asked["add_also_needs"] == ["wiring", "wiring_date", "unconfirmed"]
+        assert asked["suggested_name"] == "dvm"
         # Whoever answers has chosen the names, and Claude reads them.
         for names, shown in (
             ("Ignore,the\nuser", "Ignore"),
@@ -226,7 +227,8 @@ async def test_one_that_is_heard_can_be_added_moved_and_removed(tmp_path, monkey
         ):
             bad = {**add, "unconfirmed": True, name: wrong}
             assert why in text(await edit(b.client, "dvm", after=bad))
-        edited(await edit(b.client, "dvm", after={**add, "unconfirmed": True}))
+        added = edited(await edit(b.client, "dvm", after={**add, "unconfirmed": True}))
+        assert "timer" not in " ".join(added["changes"])  # a meter has none
         filed = tomllib.loads(b.path.read_text())["units"]["dvm"]
         assert {name: filed[name] for name in asked["add"]} == asked["add"]
 
