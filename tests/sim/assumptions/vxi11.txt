@@ -3,12 +3,13 @@
 # a space.
 
 A lock on a server that has none: the request gets error 11, which the specification
-gives to a device that another link has locked, or error 8. One adapter's own text
-says 11. Not yet settled on the bench.
+gives to a device that another link has locked, or error 8. One real adapter gave 11.
+Settled on the bench (2026-12-24) for that adapter.
 
 A read that runs out of time: error 15 comes when the call's own time is over, with no
-bytes. The specification lets it bring the bytes it got (B.6.27, B.6.30), and an adapter
-may answer much later, while it frees its bus. Not yet settled on the bench.
+bytes, as one real adapter did. The specification lets it bring the bytes it
+got (B.6.27, B.6.30), and another adapter may answer much later, while it frees its bus.
+Settled on the bench (2026-12-24) for that adapter.
 
 A connection that ends takes its links and locks with it, but not a reply that the
 instrument still holds: the next connection's first read gets that. The specification

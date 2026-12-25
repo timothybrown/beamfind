@@ -43,6 +43,11 @@ class NotSent(TransportError):
     program has it, say. What was sent before it stands."""
 
 
+class NothingHeard(NotSent):
+    """The instrument had nothing to say in time, and nothing had asked it to: a reading
+    that Beamfind only listened for (``Vxi11Transport.listen``)."""
+
+
 class DeadlineExceeded(NotSent):
     """The deadline had passed before any I/O started, so nothing was sent."""
 
@@ -136,7 +141,8 @@ class Transport(Protocol):
 
     One that reaches its instrument over a network says so in ``networked`` (True). It has
     no device node, USB path or kernel log to report, and no clear: after a lost reply the
-    worker only ever opens a new connection.
+    worker only ever opens a new connection. One whose instrument sends readings unasked
+    has ``listen(contract, deadline)`` for them (``SequenceContext.listen``).
 
     A transport whose clear the worker may send through ``SequenceContext.clear``
     also describes it, in two attributes the worker reads with ``getattr`` (they
