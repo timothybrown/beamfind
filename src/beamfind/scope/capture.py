@@ -402,6 +402,7 @@ class CaptureSequence:
         armed_once = (
             self.ready_wall is not None or self.settled_at is not None or established
         )
+        caught_up = False
         # The first Average record can finish between NUMACq? and ARMED.
         # Confirm a zero immediately, before the mode query. A fall from
         # an established count already proves a restart and stays final.
@@ -414,10 +415,12 @@ class CaptureSequence:
             and not self.restarted
         ):
             at = now
-            if self.zeroed:  # its first record's count may still be on its way
+            if self.zeroed:  # a record's count may still be on its way
                 self.driver.sleep(LATE_COUNT_S)
                 at = self.ctx.clock()
             self.observe_count(self.driver.poll_acquisition_counter(self.ctx), at)
+            # ARMED was read before the wait, and the Average may be over by now.
+            caught_up = self.zeroed and self.count > 0
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
             self._ready_since = None
@@ -473,7 +476,11 @@ class CaptureSequence:
             progress and self.count < self.expected and state in ("armed", "ready")
         )
         if (
-            (state == "armed" and not between and (armed_once or progress))
+            (
+                state == "armed"
+                and not (between or caught_up)
+                and (armed_once or progress)
+            )
             or (state == "auto" and established)
             # Only Auto mode shows AUTO. Inside the display window it can be
             # the previous Single's.
@@ -1642,12 +1649,12 @@ def capture_on_screen(
         )
     if count == 0:
         warnings.append(COUNT_ZERO)
-    elif driver.zeroes_count:
-        warnings.append(COUNT_SAYS_NOTHING)
     elif count < target:
         if not warnings:
             raise _partial(driver, count, target)
         warnings.append(PARTIAL_AVERAGE.format(count=count, target=target))
+    if count and driver.zeroes_count:
+        warnings.append(COUNT_SAYS_NOTHING)
 
     channels = {}
     for ch in asked.channels:
@@ -2228,7 +2235,9 @@ def fetch_new(
         ]
         if late:  # the bracket says between when
             seen = []
-        said = " ".join(filter(None, (judged.note, None if watched else NOT_WATCHED)))
+        said = judged.note
+        if not watched:  # a forced one's note speaks of the watch
+            said = f"{'' if seq.forced else judged.note or ''} {NOT_WATCHED}".strip()
         return _publish(
             ctx,
             store,
@@ -2245,5 +2254,5 @@ def fetch_new(
             turn_on=[],
             settings=settings,
             stimulus=judged.stimulus,
-            note=said or None,
+            note=said,
         )

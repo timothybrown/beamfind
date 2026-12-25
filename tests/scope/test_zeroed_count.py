@@ -165,6 +165,8 @@ async def test_a_record_read_from_the_screen_says_what_its_count_does_not_show(b
         tap.after = dies
         cut = await call(client, "capture", channels=["CH1"], timeout_s=0)
         assert cut.bad and 4 < sim.numacq < 64, (cut.said, sim.numacq)
+        shown = await call(client, "capture", channels=["CH1"], record="on_screen")
+        assert "the average may be incomplete" in str(shown.out["warnings"])
         sim.num_avg = 4
         shown = await call(client, "capture", channels=["CH1"], record="on_screen")
         assert "Beamfind stopped an unfinished Single" in str(shown.out["warnings"])
@@ -192,13 +194,29 @@ async def test_a_setting_changed_at_the_panel_during_the_transfer_refuses_the_re
         assert took.bad and "CH1's volts_per_div changed since the" in took.said
 
 
-async def test_an_average_whose_count_is_behind_is_no_restart(bench):
-    async with bench(family=Zeroing, **PROMPT) as (client, sim, _, _, _):
-        sim.trigger_source, sim.signals["CH1"] = "CH1", LINE
-        sim.acq_mode, sim.num_avg, sim.time_scale = "AVE", 4, 0.2
+@pytest.mark.parametrize(
+    ("averages", "seconds_per_div", "later_s"), [(4, 0.2, 0), (2, 0.02, 1)]
+)
+async def test_an_average_whose_count_is_behind_is_no_restart(
+    bench, averages, seconds_per_div, later_s
+):
+    """Its first record's, or its last one's if the signal comes after READY."""
+    async with bench(family=Zeroing, **PROMPT) as (client, sim, tap, _, clock):
+        sim.acq_mode, sim.num_avg = "AVE", averages
+        sim.time_scale, sim.trigger_source = seconds_per_div, "CH1"
+        started = []
+
+        def comes(text):
+            clock.sleep(0.01)
+            if text == RUN:
+                started.append(clock.now)
+            if started and clock.now >= started[0] + later_s:
+                sim.signals["CH1"] = LINE
+
+        tap.after = comes
         took = await call(client, "capture", channels=["CH1"])
         assert not took.bad, took.said
-        assert took.out["settings"]["acquisition"]["numacq"] == 4
+        assert took.out["settings"]["acquisition"]["numacq"] == averages
 
 
 @pytest.mark.parametrize(
