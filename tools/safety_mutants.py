@@ -3116,6 +3116,25 @@ MUTANTS = (
         "assert t.poisoned",
     ),
     Mutant(
+        "KEYSIGHT_CURRENT_UNGUARDED",
+        "a setting or a measurement goes to a 34461A that is in a current function",
+        None,
+        (
+            (
+                "src/beamfind/instruments/keysight34461a.py",
+                "        if function in _FUNCTIONS:\n            return function\n",
+                "        return function\n",
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_keysight34461a.py"
+                "::test_in_current_nothing_is_set_and_nothing_measured[dc]"
+            ),
+        ),
+        "assert refused is not None and REFUSED in refused.what",
+    ),
+    Mutant(
         "GEN_ON_BEFORE_COMMIT",
         "the generator's turn-on sends OUTPut1 ON before ctx.commit journals the"
         " intent",
