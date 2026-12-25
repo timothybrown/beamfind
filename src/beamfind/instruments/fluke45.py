@@ -58,13 +58,12 @@ from beamfind.instruments.base import (
     untested_notice,
 )
 from beamfind.meter import mismatch as jack_record
-from beamfind.meter.driver import (
+from beamfind.meter.current_path import (
     ConfigureArgs,
     ConfigureResult,
     CurrentPathArgs,
+    CurrentPathMeter,
     CurrentPathResult,
-    MeterDriver,
-    MeterModelRow,
 )
 from beamfind.meter.effects import (
     CONDITIONS,
@@ -94,6 +93,7 @@ from beamfind.meter.types import (
     JackMismatch,
     JackStatus,
     MeterConfiguration,
+    MeterModelRow,
     ProbeOutcome,
     ProbeRecord,
     Reading,
@@ -311,7 +311,7 @@ def _simulator(
     )
 
 
-class Fluke45Family(MeterDriver):
+class Fluke45Family(CurrentPathMeter):
     """The Fluke 45 dialect family. See the module docstring."""
 
     model = "fluke45"
