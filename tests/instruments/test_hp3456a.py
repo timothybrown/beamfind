@@ -266,15 +266,19 @@ async def test_after_a_lost_reply_the_next_call_connects_and_drops_the_old_readi
         assert [bool(r["errors"]) for r in heard] == [False, False, True, False, False]
 
 
-def message(settings, trigger="") -> bytes:
-    """What Beamfind sends for a reading: the same settings each time, then these."""
+def message(settings, trigger="", autozero=True) -> bytes:
+    """What Beamfind sends for a reading: the same settings each time, then these. Auto
+    zero goes off only after S0, since a shifted function refuses that (p. 3-4)."""
     fixed = "T4FL0Z1M0RS0SO0P0O1W1STNW-1STDS0R1"
+    if not autozero:
+        fixed = fixed.replace("Z1", "") + "Z0"
     return f"{fixed}{settings}{trigger}\n".encode()
 
 
-def quick(settings) -> bytes:
+def quick(settings, autozero=True) -> bytes:
     """The quick measurement that a call begins with, in the same function and range."""
-    return message(re.sub(r"(FL1)?(R\d).*", r"\2W0.01STIW4STG", settings), "T3")
+    fast = re.sub(r"(FL1)?(R\d).*", r"\2W0.01STIW4STG", settings)
+    return message(fast, "T3", autozero)
 
 
 VOLTS = "F1R1W10STIW6STG"
@@ -318,12 +322,11 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
             assert len(b.server.calls) == calls and b.meter.written == []
             return
         assert value(result) == 1.234567
-        ordered = [message(settings), message(settings, "T3"), b"T1\n"]
-        went_out = [message(settings), quick(settings), *ordered]
-        if asked.get("autozero") is False:
-            went_out = [codes.replace(b"Z1", b"Z0") for codes in went_out]
-            assert "Auto zero was off" in text(result)
-        assert b.meter.written == went_out
+        zero = asked.get("autozero", True)
+        first = message(settings, "", zero)
+        ordered = [first, message(settings, "T3", zero), b"T1\n"]
+        assert b.meter.written == [first, quick(settings, zero), *ordered]
+        assert ("Auto zero is off, and stays off" in text(result)) is not zero
         off_in_ac = asked["function"] == "VAC" and asked.get("filter") is False
         assert ("Below 400 Hz" in text(result)) is off_in_ac
         said = result.structured_content
@@ -349,6 +352,7 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
         {"F": 5, "R": 9, "I": 100, "restarts": False},  # under way until it's done
         {"M": 3},
         {"S": 1},
+        {"S": 1, "autozero": False},  # which is refused in a shifted function
         {"N": 3},
         {"F": 4, "running": False},
     ],
@@ -360,6 +364,7 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
         await b.read()
         say, orders, keys = b.meter.say, [], dict(before)
         b.meter.restarts = keys.pop("restarts", True)
+        zero = keys.pop("autozero", True)
 
         def at_the_panel():
             b.meter.panel(**keys)
@@ -368,7 +373,7 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
 
         def after_the_first(size, wait_s):
             said = say(size, wait_s)
-            if b.meter.written[-1:] == [message(VOLTS, "T3")] and not orders:
+            if b.meter.written[-1:] == [message(VOLTS, "T3", zero)] and not orders:
                 orders.append(said)
                 if b.meter.restarts:  # or else nothing helps against the panel now
                     at_the_panel()
@@ -384,16 +389,17 @@ async def test_a_reading_from_before_the_order_is_never_taken_for_it(tmp_path, b
 
         at_the_panel()
         b.meter.hear, b.meter.say = finishes_as_the_trigger_comes, after_the_first
-        result = await b.call("dvm_measure", function="VDC", count=2)
+        asked = {"function": "VDC", "autozero": zero}
+        result = await b.call("dvm_measure", **asked, count=2)
         assert not result.is_error and orders, text(result)
         readings = result.structured_content["readings"]
         assert [(r["value"], r["unit"]) for r in readings] == [(1.5, "V")] * 2
         assert not any(r["may_be_arbitrarily_old"] for r in readings)
         # One that sends its last reading again and again can't be trusted at all.
         b.meter.say = lambda size, wait_s: (0.0, b"+1.500000E+0\r\n", True)
-        again = await b.call("dvm_measure", function="VDC")
+        again = await b.call("dvm_measure", **asked)
         assert again.is_error and "goes on sending in Hold" in text(again)
-        assert b.meter.written[-2:] == [message(VOLTS), b"T1\n"]
+        assert b.meter.written[-2:] == [message(VOLTS, "", zero), b"T1\n"]
 
 
 @pytest.mark.parametrize(

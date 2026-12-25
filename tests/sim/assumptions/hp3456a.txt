@@ -42,8 +42,8 @@ Program codes take effect one after the other in the order of the message, with 
 between them, and W, spaces, CR, LF and small letters but e mean nothing (pp. 3-23 and 3-29). Guess:
 a code takes no time. Not yet settled on the bench.
 
-A code that the meter refuses, or a range that the function lacks, puts an error on the
-display (p. 3-4). Guess: the rest of that message isn't carried out, and no reading comes
+A code that the meter refuses, a range that the function lacks, the filter in ohms, or
+autozero off in a shifted function puts an error on the display (p. 3-4). Guess: the rest of that message isn't carried out, and no reading comes
 until a message that's valid. If a real one ignored the code and measured all the same, the
 reading would be in other settings than asked. Not yet settled on the bench.
 

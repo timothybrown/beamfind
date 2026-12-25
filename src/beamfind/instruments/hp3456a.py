@@ -133,11 +133,10 @@ _SPEEDS = {
     10: ("W10STI", "W6STG"),
     100: ("W100STI", "W6STG"),
 }
-# Hold; filter off; autozero, whose code goes in the braces; math, reading storage and
-# system output off, text with its end signal; one reading for each trigger, the meter's
-# own delay; no shifted function, and autorange, which every function has, so that no step
-# on the way is invalid (p. 3-4).
-_FIXED = "T4 FL0 {} M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
+# Hold; autozero on, filter, math, reading storage and system output off, text with its
+# end signal; one reading for each trigger, the meter's own delay; no shifted function, and
+# autorange, which every function has, so that no step on the way is invalid (p. 3-4).
+_FIXED = "T4 FL0 Z1 M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
 # For AC below 400 Hz, the mains too, the filter has to be on (p. 3-9), so there it is
 # unless the call says otherwise. It adds 0.8 s, and 0.65 s in DC (Table 3-3). Ohms can't
 # use it (p. 1-5).
@@ -173,8 +172,8 @@ FILTER_OFF = (
     " without it."
 )
 ZERO_OFF = (
-    "Auto zero was off, which adds a little error, and more if the meter's temperature"
-    " has changed."
+    "Auto zero is off, and stays off. That adds a little error, and more as the meter's"
+    " temperature changes. In 4-wire ohms a change of the leads isn't corrected either."
 )
 MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
 OVERWRITTEN = (
@@ -256,8 +255,9 @@ class MeasureArgs(ToolInput):
     )
     autozero: StrictBool = Field(
         default=True,
-        description="False measures the meter's own zero only when a setting changes,"
-        " not for each reading",
+        description="False: the meter measures its own zero only when a setting changes."
+        " Beamfind sends the settings for each reading, so there it makes little"
+        " difference. It shows in what the meter measures by itself afterwards",
     )
 
     @property
@@ -466,8 +466,10 @@ class HP3456A(MeterDriver):
         chosen = "R1" if args.range == "auto" else ranges[args.range]
 
         def codes(*texts: str) -> list[str]:
-            fixed = _FIXED.format("Z1" if args.autozero else "Z0")
-            whole = [*fixed.split(), function, *texts]
+            fixed = _FIXED.split()
+            if not args.autozero:  # only now: a shifted function refuses it (p. 3-4)
+                fixed = [*(code for code in fixed if code != "Z1"), "Z0"]
+            whole = [*fixed, function, *texts]
             return [f"code.{text.lower()}" for text in whole]
 
         filtered = ["FL1"] if args.filtered else []
@@ -513,8 +515,9 @@ class HP3456A(MeterDriver):
             pass
         now = (
             f"Beamfind told it to measure by itself again, in {args.function}, range"
-            f" {args.range},"
-            f" {args.speed:g} power line cycles."
+            f" {args.range}, {args.speed:g} power line cycles, filter"
+            f" {'on' if args.filtered else 'off'}, auto zero"
+            f" {'on' if args.autozero else 'off'}."
             if again
             else "Beamfind couldn't tell it to measure by itself again. Before"
             f" {self.unit.name}_read the user has to press LOCAL, then INT."
@@ -569,8 +572,8 @@ class HP3456A(MeterDriver):
         meter then keeps this function, range and speed and measures by itself, with its
         panel locked but for LOCAL. Nobody should use the panel during the call.
         The filter takes noise off a DC reading. In AC below 400 Hz, the mains included, a
-        reading isn't accurate without it. autozero off keeps the meter from switching its
-        input for each reading, for circuits of high impedance. It adds a little error.
+        reading isn't accurate without it. Turn autozero off only if the user asks: it
+        adds a little error, and is for what the meter then measures by itself.
         A reading takes about 1 s at 10 power line cycles and 5 s at 100, and with the
         filter 1 s more. A call takes 1 s more for its start. No new reading begins after 60 s. The
         meter confirms no setting: ask the user what its display shows. Check validity,

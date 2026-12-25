@@ -56,6 +56,8 @@ class Sim3456A:
         if shows is not None:
             self.shows = shows
         self.settings |= keys
+        if self.settings["S"]:
+            self.settings["Z"] = 1  # it turns autozero on by itself (p. 3-6)
         if running is False:
             self.settings["T"], self._ends = 4, None
         elif running or keys:
@@ -111,8 +113,10 @@ class Sim3456A:
             low, high = _RANGES[int(self.settings["F"])]
             wrong_range = not low <= self.settings["R"] <= high
             wrong_range = wrong_range and self.settings["R"] != 1
-            if wrong_range or (self.settings["F"] > 3 and self.settings["FL"]):
-                self._fail()  # errors 3 and 2 (p. 3-4)
+            filters_ohms = self.settings["F"] > 3 and self.settings["FL"]
+            no_zero = self.settings["S"] and not self.settings["Z"]
+            if wrong_range or filters_ohms or no_zero:
+                self._fail()  # errors 3, 2 and 1 (p. 3-4)
                 return
 
     def _fail(self) -> None:
