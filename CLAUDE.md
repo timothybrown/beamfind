@@ -1,11 +1,11 @@
 # Beamfind
 
-Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 and Rigol DP800 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, the Keysight 34461A, Tektronix AFG2021 and AFG3021B generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, then `guide/safety.md`: the safety model and the bench safety rules.
+Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 and Rigol DP800 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, the Keysight 34461A, the HP 3456A, Tektronix AFG2021 and AFG3021B generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, then `guide/safety.md`: the safety model and the bench safety rules.
 
 ## Layout
 
 - `src/beamfind/`: the service (`daemon.py`, `app.py`, `server.py`, `registry.py`, `workers.py`, `leases.py`, `arming.py`, `journal.py`, `connection.py`), the bench and direct-command tools (`bench_tools.py`, `command_tools.py`), the bench file (`config.py`), effect classes (`effects.py`), the bridge (`bridge.py`, standard library only) and the `beamfind` CLI (`cli.py`, `client.py`, and `doctor.py`, which checks the install and writes the udev rule).
-- `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py` and `tek_afg3000.py`, which is the AFG3021B's, from its manuals, and `keysight34461a.py`, from its manual.
+- `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py` and `tek_afg3000.py`, which is the AFG3021B's, from its manuals, and `keysight34461a.py` and `hp3456a.py`, each from its manual.
 - `src/beamfind/generator/` holds `GeneratorDriver`, the family hooks, signed limits and live changes.
 - `src/beamfind/output/`: what the classes with outputs share: what each output last read (`readings.py`) and the frame of an approved change (`approved.py`).
 - `src/beamfind/supply/`: the base of every supply (`SupplyDriver` in `base.py`) and its two types. `MainSwitchSupply` (`main_switch.py`) is for one switch that lights every enabled output, as on the Keithley. `SeparateSwitchSupply` (`driver.py`, with its hooks in `hooks.py`) is for a switch for each output. `instruments/rigol_dp800.py` is its first family, and `sim/rigol_dp800.py` the simulator.
@@ -13,7 +13,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 and Rig
 - `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). `instruments/owon_oel.py` is its family, `transports/owon_oel.py` its serial link and `sim/owon_oel.py` its simulator.
 - `src/beamfind/service_timer.py`, `cover.py` and `limit_changes.py`: what the generator and load classes share, which is the timer Beamfind runs, a session's approval to make live changes, and the steps of a limits change.
 - `src/beamfind/transports/`: USBTMC through the kernel driver, RS-232 through a USB-serial cable (`serial.py`), VXI-11 over a network (`vxi11.py`), and finding devices and cables in sysfs.
-- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021, AFG3021B, 34461A and Fluke 45 family meter over a simulated serial port, and a pretend VXI-11 adapter). What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
+- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021, AFG3021B, 34461A, Fluke 45 family meter over a simulated serial port, and HP 3456A behind a pretend VXI-11 adapter). What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
 - `src/beamfind/demo.py` and `demo/`: `beamfind demo`, a simulated bench that Claude Code starts from the `demo` folder.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
@@ -64,6 +64,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
 - **Unknown is never reported as off.** What wasn't read is unknown. Off means read as off.
 - **Identity before writes.** Nothing is written on a new connection before `*IDN?` matches the bench file and the driver.
   The one exception is a Fluke 45-family meter's single audited Ctrl-C before `*IDN?`.
+  An instrument behind a network adapter that can't be asked `*IDN?` is identified by the adapter: its `*IDN?` must give the serial number in the bench file, on the same connection. The bench file names the instrument's address, and each reply must have the form its driver expects. That's only for drivers without outputs, and a standing notice says that Beamfind takes the user's word for what sits at that address.
 - **Setup's first contact.** Before an instrument is in the bench file, only three calls may send it anything, and only to the device the call names. `bench_identify` sends to a USBTMC device whose vendor and product IDs a loaded driver claims. `bench_identify_port` sends to the serial port and driver the user approved in Claude Code's prompt for that call, at the line settings and speeds that prompt showed. An approved add may repeat the first for a USB instrument, and never opens a serial port. Each sends its family's identity sequence and nothing else, with no connection setup and no recovery:
   - Keithley 2220 and 2230, and the Tektronix scopes: `*IDN?` once, with no clear and no status request.
   - AFG2021: the link's bounded resync, `*IDN?` once, then the error-list read every connection makes.
@@ -73,9 +74,10 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
 
   The device is checked to be the one named before the first byte. A USB instrument that doesn't answer isn't asked again until it's replugged or power-cycled. A new driver takes part only once it declares its sequence, and a built-in one is added to this list.
 - **Only verified commands.** What is sent is the catalog form's own wire text with its arguments rendered, and a query only once the bench has verified its exact text. After ambiguous I/O, nothing more is sent on that descriptor until it is cleared or reopened.
+  Some old instruments send a reading when they're asked to talk, with no command. Beamfind may read one that way, and the audit log says that it only listened.
   The one exception is a model whose commands come from its manual, until a bench report has confirmed that model on that firmware. Until then:
   - Only commands whose manual page the catalog gives for that model go out, sets included.
-  - Without `unconfirmed = true` in its bench-file entry, every call but a turn-off is refused. That line is the user's decision, and setup asks them for it.
+  - Without `unconfirmed = true` in its bench-file entry, every call but a turn-off is refused. That line is the user's decision, and setup asks them for it. For an instrument behind a network adapter, they write it by hand.
   - When Beamfind connects by itself, it sends only `*IDN?` and the queries that read whether each output is on, unless a turn-off is due.
   - No arming grant covers it, only a turn-off may clear its connection after a lost reply, and it shows a standing notice.
 - **The simulator models only what the bench has shown.** Where it must guess, it guesses the stricter way, and the guess goes in `SIM_ASSUMPTIONS`, which says for each behaviour whether the bench has settled it. The simulator of a driver written from its manual models what the manual says instead: each entry cites its page and reads "Not yet settled on the bench" until a bench report settles it.
