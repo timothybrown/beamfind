@@ -1,5 +1,5 @@
 """The catalog of Korad's KA3005P family. Two makers' command sheets are the only source of
-its commands, and Tenma's has a program beside Korad's, run on each of the three."""
+its commands, and Tenma's has a program beside Korad's, run on two of its models."""
 
 import re
 from pathlib import Path
@@ -22,7 +22,7 @@ from beamfind.transports.serial import LineFraming, LineSettings
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 FRAMING = LineFraming(b"", (), None, after_reply_s=0.25, after_set_s=0.6, quiet_s=0.1)
 LINE = LineSettings(9600, 8, "none", 1, "none", FRAMING)
-TENMAS = "the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"
+TENMAS = "the program tenma-serial, run on a 72-2535 and a 72-2540"
 # Each profile's model and where its commands are. The sheets agree on every page here.
 PROFILES = {
     "korad": ("KA3005P", "KA Syntax V4.0 p. {}"),
@@ -34,15 +34,15 @@ PROFILES = {
 QUERIES = {
     "*IDN?": ("2", "quiet", 40, rb"[A-Z]+ (320-|72-|KA)\w+ V5\.8 SN:1234567\x01"),
     "STATUS?": ("2", "count", 1, rb"\x11"),
-    "VSET1?": ("1", "count", 5, rb"20\.50"),
-    "ISET1?": ("1", "quiet", 6, rb"2\.225[ 2]"),
-    "VOUT1?": ("1", "count", 5, rb"00\.00"),
-    "IOUT1?": ("1", "count", 5, rb"0\.000"),
+    "VSET1?": ("1", "quiet", 8, rb"20\.50"),
+    "ISET1?": ("1", "quiet", 8, rb"2\.225[ 2]"),
+    "VOUT1?": ("1", "quiet", 8, rb"00\.00"),
+    "IOUT1?": ("1", "quiet", 8, rb"0\.000"),
 }
-# What only the driver sends, with its page and effect.
+# What only the driver sends, with its page, its effect and the most that it takes.
 SETS = {
-    "VSET1:20.50": ("1", Effect.CONFIGURE),
-    "ISET1:2.225": ("1", Effect.CONFIGURE),
+    "VSET1:20.50": ("1", Effect.CONFIGURE, 60),
+    "ISET1:2.225": ("1", Effect.CONFIGURE, 5),
     "OUT1": ("2", Effect.ENERGIZE),
     "OUT0": ("2", Effect.ENERGIZE),
 }
@@ -81,7 +81,10 @@ def test_what_goes_out_has_its_page_and_is_taken_and_the_rest_is_refused(profile
         found |= form.manual_by_profile[profile]
         link.send(text, end)
         if text in SETS:
-            assert form.effect is SETS[text][1] and form.internal
+            _, effect, *top = SETS[text]
+            assert form.effect is effect and form.internal
+            limits = [(arg.min, arg.max, arg.safety) for arg in form.args]
+            assert limits == [(0, most, True) for most in top]
             for tool in ("command_set", "command_live"):
                 with pytest.raises(ToolError, match="use psu_"):
                     check_form(tool, catalog, parsed, "psu")

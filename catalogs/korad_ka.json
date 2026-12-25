@@ -21,7 +21,7 @@
         "manual_by_profile": {
           "korad": ["*IDN?"],
           "rnd": {"*IDN?": "RND 320-KA Syntax V3.0 p. 2"},
-          "tenma": {"*IDN?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"*IDN?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       }
     },
@@ -41,7 +41,7 @@
         "manual_by_profile": {
           "korad": ["STATUS?"],
           "rnd": {"STATUS?": "RND 320-KA Syntax V3.0 p. 2"},
-          "tenma": {"STATUS?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"STATUS?": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       }
     },
@@ -61,19 +61,19 @@
         "manual_by_profile": {
           "korad": ["VSET1:"],
           "rnd": {"VSET1:": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"VSET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"VSET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       },
       "query": {
         "wire": "VSET{x}?",
         "effect": "PASSIVE",
-        "reply": "count",
-        "max_bytes": 5,
+        "reply": "quiet",
+        "max_bytes": 8,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["VSET1?"],
           "rnd": {"VSET1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"VSET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"VSET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       }
     },
@@ -93,19 +93,19 @@
         "manual_by_profile": {
           "korad": ["ISET1:"],
           "rnd": {"ISET1:": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"ISET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"ISET1:": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       },
       "query": {
         "wire": "ISET{x}?",
         "effect": "PASSIVE",
         "reply": "quiet",
-        "max_bytes": 6,
+        "max_bytes": 8,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["ISET1?"],
           "rnd": {"ISET1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"ISET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"ISET1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       }
     },
@@ -120,13 +120,13 @@
       "query": {
         "wire": "VOUT{x}?",
         "effect": "PASSIVE",
-        "reply": "count",
-        "max_bytes": 5,
+        "reply": "quiet",
+        "max_bytes": 8,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["VOUT1?"],
           "rnd": {"VOUT1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"VOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"VOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       }
     },
@@ -141,13 +141,13 @@
       "query": {
         "wire": "IOUT{x}?",
         "effect": "PASSIVE",
-        "reply": "count",
-        "max_bytes": 5,
+        "reply": "quiet",
+        "max_bytes": 8,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["IOUT1?"],
           "rnd": {"IOUT1?": "RND 320-KA Syntax V3.0 p. 1"},
-          "tenma": {"IOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"IOUT1?": "KA Syntax V4.0 p. 1, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       }
     },
@@ -166,7 +166,7 @@
         "manual_by_profile": {
           "korad": ["OUT0", "OUT1"],
           "rnd": {"OUT0": "RND 320-KA Syntax V3.0 p. 2", "OUT1": "RND 320-KA Syntax V3.0 p. 2"},
-          "tenma": {"OUT0": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550", "OUT1": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535, a 72-2540 and a 72-2550"}
+          "tenma": {"OUT0": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540", "OUT1": "KA Syntax V4.0 p. 2, and the program tenma-serial, run on a 72-2535 and a 72-2540"}
         }
       }
     },
@@ -195,7 +195,7 @@
       "header": "OCP<Boolean>",
       "page": "2",
       "group": "Command Details",
-      "description": "Turns the overcurrent shutoff on or off. It acts at the set amps and has no level of its own.",
+      "description": "Turns the overcurrent shutoff on or off. Sources disagree on the level that it acts at.",
       "pattern": "OCP<state>",
       "infixes": {"state": [0, 1]},
       "refused": "never sent because turning it off, or clearing a trip with it, may bring the output back, and its state can't be read reliably. It's set at the panel"
@@ -205,7 +205,7 @@
       "header": "OVP<Boolean>",
       "page": "3",
       "group": "Command Details",
-      "description": "Turns the overvoltage shutoff on or off. It acts at the set volts and has no level of its own.",
+      "description": "Turns the overvoltage shutoff on or off. Sources disagree on the level that it acts at.",
       "pattern": "OVP<state>",
       "infixes": {"state": [0, 1]},
       "refused": "never sent because on one supply it tripped at once each time a program turned it on, and turning it off, or clearing a trip with it, may bring the output back. It's set at the panel"
