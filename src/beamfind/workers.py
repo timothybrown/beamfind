@@ -197,6 +197,8 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # The catalog entry for IEEE 488.2's *IDN?, in every catalog: the worker keeps the
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
+# How the audit log and a fault's report name a reading that nothing asked for.
+LISTENED = "listened, nothing sent"
 RESTARTING = "the service is restarting"
 # What a stop of an instrument's own that failed says to do next.
 TURN_OFF_FALLBACK = (
@@ -1244,6 +1246,35 @@ class SequenceContext:
         self._check_verified(form, text, entry_id)
         return self._read(entry_id, text, form, deadline_s)
 
+    def listen(self, contract: ReplyContract) -> bytes:
+        """The next message of an instrument that sends one unasked, on a transport that
+        can ``listen``. Nothing is sent to it, so no catalog entry stands for this. The
+        rest is as for a query: nothing before an accepted identity, the deadlines, the
+        faults, and one line in the audit log, which says that Beamfind listened. One that
+        has nothing to say in time is no fault (``NothingHeard``)."""
+        if not (self._worker._identified and self.unit.identity is not None):
+            raise Refused(
+                f"Beamfind didn't listen to {self.unit.name}: its identity hasn't been"
+                " checked on this connection"
+            )
+        transport = self._usable("a reading")
+        deadline = self._io_deadline("a reading")
+        self._in_flight = LISTENED
+        try:
+            heard = transport.listen(contract, deadline)
+        except NotSent:
+            self._in_flight = None
+            raise
+        except BaseException as e:
+            self._note_fault(e)
+            if not getattr(e, "write_not_started", False):
+                self._audit(LISTENED, None, [_describe(e)])
+            raise
+        self._sends_returned += 1
+        self._in_flight = None
+        self._audit(LISTENED, heard, [])
+        return heard
+
     def query_bytes(
         self,
         entry_id: str,
@@ -1764,6 +1795,27 @@ class SequenceContext:
             return ReplyContract(ReplyKind.PROMPT, form.max_bytes, form.deadline_s)
         return None
 
+    def _usable(self, text: str) -> Transport:
+        """The open transport, for ``text``. Nothing goes out once the sequence or the
+        call has ended, nor on a transport that needs recovery."""
+        if self._closed:
+            raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
+        if self._ended is not None:
+            if self._cleaning:
+                raise _SkippedCleanup(f"{text!r} wasn't sent")
+            raise Refused(self._ended)
+        transport = self.transport
+        if transport is None:
+            raise TransportError(f"the transport isn't open; {text!r} wasn't sent")
+        if transport.poisoned:  # nothing is sent, so nothing is audited
+            if self._cleaning:
+                raise _SkippedCleanup(f"{text!r} wasn't sent")
+            raise TransportError(
+                "the transport needs recovery after ambiguous I/O;"
+                f" {text!r} wasn't sent"
+            )
+        return transport
+
     def _transact(
         self,
         payload: str | bytes,
@@ -1796,22 +1848,7 @@ class SequenceContext:
             text = f"{block_header} <{len(payload)} bytes, sha256={digest}>"
         else:
             text = payload
-        if self._closed:
-            raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
-        if self._ended is not None:
-            if self._cleaning:
-                raise _SkippedCleanup(f"{text!r} wasn't sent")
-            raise Refused(self._ended)
-        transport = self.transport
-        if transport is None:
-            raise TransportError(f"the transport isn't open; {text!r} wasn't sent")
-        if transport.poisoned:  # nothing is sent, so nothing is audited
-            if self._cleaning:
-                raise _SkippedCleanup(f"{text!r} wasn't sent")
-            raise TransportError(
-                "the transport needs recovery after ambiguous I/O;"
-                f" {text!r} wasn't sent"
-            )
+        transport = self._usable(text)
         if isinstance(payload, bytes):
             send = getattr(transport, "send_bytes", None)
             if send is None:
@@ -3556,9 +3593,10 @@ class InstrumentWorker:
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
+        by = "by hand" if self._networked else "with bench_file_edit"
         how = (
             "is refused until the user accepts that. If they do, add `unconfirmed = true`"
-            " to its entry with bench_file_edit and restart Beamfind."
+            f" to its entry {by} and restart Beamfind."
         )
         if not self._output_bearing:
             return f"Every call {how}"

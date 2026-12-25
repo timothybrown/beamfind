@@ -6,7 +6,7 @@ from statistics import fmean
 from typing import TYPE_CHECKING
 
 from beamfind.meter.types import Display, ReadArgs, Reading, ReadResult, Statistics
-from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
+from beamfind.transports.base import AmbiguousIO, DeviceGone, NotSent
 from beamfind.workers import SequenceContext
 
 if TYPE_CHECKING:
@@ -112,7 +112,7 @@ def take_readings(
         except ConfigurationChanged as change:
             reason = str(change)
             break
-        except (AmbiguousIO, DeadlineExceeded, DeviceGone) as error:
+        except (AmbiguousIO, NotSent, DeviceGone) as error:
             if not readings:
                 raise
             reason = f"The next sample could not be read ({error})."

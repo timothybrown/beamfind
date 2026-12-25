@@ -414,6 +414,7 @@ def access(app: App) -> dict:
         "module": _module(root),
         "groups": sorted(_group_name(gid) for gid in _own_groups()),
         "not_set_up": found_not_set_up(app),
+        "network": [n for n, u in app.file_config.units.items() if u.address],
         # An instrument that's added but waits for a restart counts.
         "set_up": bool(app.config.units or app.waiting_for_restart),
     }
@@ -674,6 +675,11 @@ def access_lines(report: Report, answer: dict, share: Path) -> None:
     report.note(
         "An instrument that isn't listed is switched off, unplugged or not supported."
     )
+    if network := answer.get("network"):  # a service from before it has none
+        report.note(
+            f"Behind a network adapter, so not checked here: {', '.join(network)}. Ask"
+            " Claude for its status."
+        )
     if answer["not_set_up"]:
         report.note(answer["not_set_up"])
     if not report.fixes and not answer["set_up"]:

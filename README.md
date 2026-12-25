@@ -21,7 +21,7 @@ Claude sets up the channel, and Claude Code asks you to approve the turn-on. If 
   <em>One waveform of 131,072 points. Claude loaded it into a Tektronix AFG2021 generator and turned the output on through Beamfind, after we approved it in Claude Code's prompt. The screen is an analog Tektronix 2465B, which Beamfind doesn't drive.</em>
 </p>
 
-Your instruments plug in to a Linux computer, the **lab machine**, by USB (most meters through a USB-serial cable). Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
+Your instruments plug in to a Linux computer, the **lab machine**, by USB (most meters through a USB-serial cable) or, for a few, over your network. Beamfind runs there as a service and gives Claude Code tools to use them, over MCP (Model Context Protocol). Claude Code runs there too, or on another computer over ssh. No VISA library or vendor driver is needed.
 
 > [!WARNING]
 > **Beamfind can turn on power.**

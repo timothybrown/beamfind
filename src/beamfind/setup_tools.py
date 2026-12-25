@@ -288,6 +288,12 @@ def _one_line(text: str) -> str:
 
 # bench_scan
 
+BY_HAND = (
+    "The user adds, changes and removes an instrument behind a network adapter by hand:"
+    " see that section of guide/bench-file.md."
+)
+NOT_SEARCHED = f"bench_scan doesn't search the network. {BY_HAND}"
+
 
 @dataclass(frozen=True)
 class ScannedDevice(ScannedNode):
@@ -357,7 +363,7 @@ class SupportedModels(BaseModel):
     the words that bench_identify_port's prompt must show."""
 
     driver: str
-    connects_by: Literal["USB", "serial cable"]
+    connects_by: Literal["USB", "serial cable", "network"]
     models: list[str]
     from_manual: list[str] | None = Field(
         None,
@@ -582,6 +588,9 @@ def found_not_set_up(app: App) -> str | None:
     return " ".join(parts) or None
 
 
+_CONNECTS_BY = {"usbtmc": "USB", "serial": "serial cable", "vxi11": "network"}
+
+
 def _supported(app: App) -> list[SupportedModels]:
     """The models by the driver's name that an entry of theirs takes: a family can have
     several."""
@@ -598,7 +607,7 @@ def _supported(app: App) -> list[SupportedModels]:
                     on = ", ".join(sorted(row.bench_checked))
                     said = f"{model} (confirmed on {on})" if on else model
                     manual.setdefault(name, []).append(said)
-        by = "serial cable" if cls.transport_kind == "serial" else "USB"
+        by = _CONNECTS_BY[cls.transport_kind]
         rows += [
             SupportedModels(
                 driver=name,
@@ -882,6 +891,7 @@ def _scan(app: App) -> ScanResult:
             " plugged in by USB. If one is still missing, the lab machine's USB"
             " instrument driver (usbtmc) may not be loaded."
         )
+    scan.notes.append(NOT_SEARCHED)
     return scan
 
 
@@ -1242,6 +1252,8 @@ class _OnPort:
                 " drivers under supported. One that was put in place since Beamfind"
                 " started needs bench_restart first."
             )
+        if cls.transport_kind == "vxi11":
+            raise NothingSent(BY_HAND)
         if cls.transport_kind != "serial":
             raise NothingSent(
                 f"The {args.driver} driver reaches its instrument by USB, not through a"
@@ -1890,7 +1902,9 @@ def _read_file(app: App, proposed: ProposedLimits | None) -> BenchFileView:
     if file is None:
         raise ToolError(NO_BENCH_FILE)
     config, changed = file.read_status(lambda: app.file_config)
+    networked = any(entry.address is not None for entry in config.units.values())
     return BenchFileView(
+        notes=[BY_HAND] if networked else [],
         path=str(file.path),
         changed_on_disk=changed,
         waiting_for_restart=list(app.waiting_for_restart),
@@ -2167,6 +2181,12 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     """Step 3, the checks of the fields each action names. Reads no bench file."""
     unit = args.instrument
     before, after = _named(args.before), _named(args.after)
+    filed = app.file_config.units.get(unit)
+    named = app.driver_classes.get(after.get("driver", ""))
+    if (filed is not None and filed.address is not None) or (
+        named is not None and named.transport_kind == "vxi11"
+    ):
+        raise ToolError(f"{UNCHANGED} {BY_HAND}")
     tables = _as_json(args.before), _as_json(args.after)
     if args.without_reading_outputs and action != "remove":
         raise ToolError("Give without_reading_outputs only to remove an instrument.")

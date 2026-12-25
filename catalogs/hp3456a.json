@@ -1,0 +1,29 @@
+{
+  "model": "hp3456a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "notes": "No command goes to this meter. <unit>_read takes a reading, and <unit>_status checks its network adapter.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "10.14",
+      "group": "IEEE 488.2",
+      "description": "Reads the maker, model, serial and firmware of the network adapter. The meter has no such command.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "it goes to the adapter, not to the meter: use <unit>_status",
+        "verified_by_profile": {
+          "hp3456a": {
+            "*IDN?": "2026-12-24 a VXI-11 adapter, asked at inst0"
+          }
+        }
+      }
+    }
+  ]
+}

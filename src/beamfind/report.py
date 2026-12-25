@@ -46,7 +46,7 @@ from beamfind.instruments.base import (
 from beamfind.journal import JournalError, LogPart
 from beamfind.transports.base import ReplyKind
 from beamfind.words import listed
-from beamfind.workers import IDN_ENTRY
+from beamfind.workers import IDN_ENTRY, LISTENED
 
 if TYPE_CHECKING:
     from beamfind.app import App
@@ -181,7 +181,7 @@ class _Commands:
     def _add(self, record: dict, reply: str | None) -> None:
         text = _BLOCK.sub("", record["command"])
         parsed = self._parse(text)
-        shown = _left_out(text) if parsed is None else text
+        shown = text if parsed is not None or text == LISTENED else _left_out(text)
         if parsed is not None and _takes_text(parsed.form):
             shown = f"{text.split(' ', 1)[0]} (text)"
         elif text != record["command"]:
@@ -600,7 +600,11 @@ def _report(app: App, up_s: float, began: float, args: ReportArgs) -> ReportResu
         "commands": evidence,
     }
     units = [*app.config.units.values(), *app.file_config.units.values()]
-    serials = {s for u in units for s in (u.usb_serial, u.instrument_serial)}
+    own = [
+        (u.usb_serial, u.instrument_serial, u.gateway_serial or "", u.address or "")
+        for u in units
+    ]
+    serials = {private for each in own for private in each}
     makers = {
         row.idn_maker for cls in app.driver_classes.values() for row in cls.models
     }
