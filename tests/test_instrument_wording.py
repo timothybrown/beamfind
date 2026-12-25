@@ -52,7 +52,8 @@ async def test_instrument_wording(tmp_path):
         for name in tools
         if (spec := app.registry.get(name)).unit is not None
     }
-    assert set(families.values()) == {
+    # The 3456A isn't on the example bench.
+    assert {*families.values(), "hp3456a"} == {
         driver.model for driver in load_drivers(None).values()
     }
 
