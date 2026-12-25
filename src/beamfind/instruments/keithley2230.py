@@ -4395,8 +4395,9 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         advise: bool = False,
         read_mode: bool = False,
     ) -> SafeReport:
-        """Turn the master off for a whole-unit or possibly paired stop. Otherwise turn
-        both controls off on each named channel. Verify after SETTLE_S.
+        """Turn the master off for a whole-unit or possibly paired stop, and for channels
+        by name if no other is enabled: their enables stay as they are then. Otherwise
+        turn both controls off on each named channel. Verify after SETTLE_S.
         Framed as a turn-off (``_turning_off``): a takeover at its remote proof
         doesn't stop it (backlog 4).
 
@@ -4420,13 +4421,17 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 self._forget_live(
                     self.layout.channels if channels is None else channels
                 )
+                alone = False
                 if channels is None:
                     ctx.send("output.state", {"state": False})
                 else:
+                    alone = self._alone(ctx, channels)
+                    if alone:  # as the panel's Output button does
+                        ctx.send("output.state", {"state": False})
                     # How the two controls relate is a bench question (Task 30), so
                     # both are sent; CHANNEL:OUTPUT is only ever sent OFF. A channel
                     # whose selection fails is skipped, not the rest (R36(d)).
-                    for name in channels:
+                    for name in () if alone else channels:
                         try:
                             self._select(ctx, name)
                         except ToolError as e:
@@ -4472,9 +4477,15 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 self._store(ctx, snap)
             finally:
                 self._turning_off = None
-        disabled = [
-            n for n in channels or () if snap["channels"][n]["enabled"] is False
-        ]
+        read = {n: snap["channels"][n]["enabled"] for n in channels or ()}
+        disabled = [] if alone else [n for n, on in read.items() if on is False]
+        still = [n for n, on in read.items() if on and report.outputs.get(n) == "off"]
+        if advise and still:
+            them, are = ("it", "is") if len(still) == 1 else ("them", "are")
+            ctx.note(
+                f"{', '.join(still)} {are} still enabled, so the supply's Output button"
+                f" turns {them} on again, and so does {self.unit.name}_output_on"
+            )
         if advise and disabled:
             ctx.note(
                 f"this left {', '.join(disabled)} disabled. To enable it again, turn"
@@ -4489,6 +4500,22 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 read = ", ".join(f"{n} reads {report.outputs.get(n)}" for n in left)
                 ctx.note(f"{read} after this turn-off. {self.stop_failed()}")
         return report
+
+    def _alone(self, ctx: SequenceContext, channels: list[str]) -> bool:
+        """Whether every channel but ``channels`` reads disabled now, so that the master
+        reaches nothing else. In any doubt, no. It reads the enables alone and records
+        nothing, so that no notice or damaged record can hold up a stop."""
+        if self._combine != "NONE":
+            return False
+        try:
+            for name in self.layout.channels:
+                if name not in channels:
+                    self._select(ctx, name)
+                    if _bit(ctx.query("output.enable")) is not False:
+                        return False
+        except ToolError:
+            return False
+        return True
 
     def _off_check(
         self,
@@ -6895,11 +6922,14 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
 
     @tool(name="output_off", title="Turn off supply outputs", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
-        """Turn off the requested supply outputs, which can also turn off other channels.
+        """Turn supply outputs off. Without channels, which is what people mostly want, it
+        turns the whole supply off and leaves the enables alone. Name channels only if
+        others have to stay on.
         In series or parallel, or if the mode is unknown, naming CH1 or CH2
-        stops all outputs, even CH3 if present. Omit the list to stop all outputs.
-        Stopping some by name also disables them, so a later output_on leaves them off
-        until configure enables them. To keep one ready at 0 V, use set_live.
+        stops all outputs, even CH3 if present.
+        Stopping some by name while another is enabled also disables them, so a later
+        output_on leaves them off until configure enables them. If no other is enabled,
+        they stay enabled. To keep one ready at 0 V, use set_live.
         Never asks, jumps the queue, and works past leases, a restart and faults.
         Recovery from a fault stops the whole supply. Another session or a grant
         can turn an output on again. The result says so.
