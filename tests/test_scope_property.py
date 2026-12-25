@@ -61,7 +61,7 @@ from beamfind.generator.live import approval_notes
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter import mismatch as jack_record
 from beamfind.scope.watch import WATCH_INTERVAL_S
-from beamfind.service_timer import TIMER_LABEL, Wakeup
+from beamfind.service_timer import RETRY_S, TIMER_LABEL, Wakeup
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.owon_oel import SimOwonOEL
@@ -1485,6 +1485,10 @@ class ScopeBench(RuleBasedStateMachine):
                 break
             self._advance(WATCH_INTERVAL_S)
 
+    def _wakes(self):
+        """When each instrument's service timer acts next, a retry too, or None."""
+        return [book.next_wake() for book in self.app._timed_units().values()]
+
     def _advance(self, seconds, *, poll_scope=False):
         # Stop at the next watch poll or service timer's deadline, whichever comes
         # first. Any of the workers can change the schedule while it settles.
@@ -1497,9 +1501,9 @@ class ScopeBench(RuleBasedStateMachine):
                     watch = self.worker._background.get("arm-watch:scope")
                     if watch is not None:
                         due = min(due, watch.next_due)
-            # The load's as it was asked for too, whenever the service has it due.
-            wakes = self.afg_book.next_wake(), self.load_book.next_wake(), self.load_due
-            for wake in wakes:
+            # The load's and the DP800's also as they were asked for, whenever the service
+            # has them due.
+            for wake in (*self._wakes(), self.load_due, self.dp800_due):
                 # An unclaimed deadline left to its check is already past.
                 if wake is not None and wake > now:
                     due = min(due, wake)
@@ -2258,6 +2262,14 @@ class ScopeNoTrouble(ScopeBench):
 class ScopeWithHangs(ScopeBench):
     """The same bench with link faults, including a failed recovery."""
 
+    def _wedge(self):
+        # The recovery runs the clock on by up to a minute in one go. A timer whose
+        # turn-off failed tries again before that, as it would beside a real clock.
+        soon = self.clock.monotonic() + RETRY_S
+        if any(wake is not None and wake <= soon for wake in self._wakes()):
+            self._advance(RETRY_S, poll_scope=True)
+        self.sim.on_unanswered_read()
+
     @precondition(lambda self: not self.sim.gone and not self.sim.stalled)
     @rule(recovers=st.booleans())
     def hang(self, recovers):
@@ -2266,14 +2278,14 @@ class ScopeWithHangs(ScopeBench):
             if not recovers:
                 # SimUsb refuses a device without a re-authorization hook.
                 patch.setattr(self.tap, "reauthorize", None)
-            self.sim.on_unanswered_read()
+            self._wedge()
             self.scope_status()
 
     @precondition(lambda self: not self.sim.gone and not self.sim.stalled)
     @rule()
     def failed_identity_probe(self):
         self.sim.reauthorize_recovers = False
-        self.sim.on_unanswered_read()
+        self._wedge()
         self.scope_status()
 
     @precondition(lambda self: not self.sim.gone)
