@@ -8,6 +8,7 @@ they're rated for and allowed. The simulated ones start off, at 0 V."""
 import asyncio
 import itertools
 import json
+import os
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
+from supply_check import SupplyLog
 
 from beamfind import app as app_module
 from beamfind import daemon, setup_tools
@@ -23,6 +25,7 @@ from beamfind.instruments.base import ToolError, live_in
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import JournalError
 from beamfind.server import current_session
+from beamfind.sim import kernel
 from beamfind.supply.driver import SeparateSwitchSupply
 from beamfind.workers import Authority, Health, Refused
 from tests.conftest import FakeClock
@@ -37,6 +40,11 @@ from tests.test_server import (
     text,
     wait_for,
 )
+
+# The supply check (``supply_check``) judges every test that uses ``supply_rig``. Here is
+# how often somebody at the panel is the excuse for what it would call a finding. It's
+# never one anywhere else.
+EXCUSED = {"an_output_is_on_only_if_it_reads_on": 4}
 
 OUTPUTS = ("CH1", "CH2", "CH3")
 # Limits for the checks that turn an output on: CH1 and CH2 with both of their own
@@ -110,9 +118,19 @@ def fill(text: str, output: str = "CH1") -> str:
     return text.format(ch=output, n=output[2:])
 
 
+def judge(log):
+    """Hold what this test did to the supply's safety rules, once the service has
+    stopped. The mutation check knows the supply check's catches by this assertion."""
+    findings = log.check()
+    assert not findings, "\n".join(findings)
+    test = os.environ["PYTEST_CURRENT_TEST"].partition("[")[2].partition("]")[0]
+    assert len(log.excused) == EXCUSED.get(test, 0), log.excused
+
+
 class Rig:
-    def __init__(self, adapter, app, sim, tap, clock, people):
+    def __init__(self, adapter, app, sim, tap, clock, people, log):
         self.adapter, self.app, self.sim, self.tap = adapter, app, sim, tap
+        self.log = log
         self.clock, self.people = clock, people  # each a session and its client
         self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
         self.state = self.worker.state
@@ -129,12 +147,16 @@ class Rig:
         everything it led to was over."""
         mark = len(self.sent)
         session, client = self.people[who]
+        self.log.asking(session.token, name, arguments)
         before = current_session.set(session)
         try:
             result = await client.call_tool(name, arguments)
         finally:
             current_session.reset(before)
+        said = result.structured_content
+        self.log.answered(session.token, name, said, text(result))
         await settle(self.app)
+        self.log.note("tick")
         return SimpleNamespace(
             error=result.is_error,
             text=text(result),
@@ -206,17 +228,52 @@ class Rig:
         over the wire."""
         mark, book = len(self.sent), self.driver.timer
         self.clock.sleep(seconds)
+        self.log.note("chance")
         book._changed()  # the timer's loop looks at the clock again
         now = self.clock.now
         await wait_for(
             lambda: idle(self.app) and not (book.next_wake() or now + 1) <= now
         )
+        self.log.note("tick")
         return self.sent[mark:]
 
     def answer(self, query, reply):
         """Answer this query with other text, or with its own for None."""
         changed = None if reply is None else lambda _: reply.encode("ascii") + b"\n"
         self.tap.rewrite = lambda text: changed if text == query else None
+
+    def answer_once(self, query, reply):
+        """The same, only the first time."""
+        left = [reply.encode() + b"\n"]
+        self.tap.rewrite = lambda text: (
+            (lambda _: left.pop()) if text == query and left else None
+        )
+
+    def kill(self):
+        """Let the service end as if it was killed: it sends nothing more, and whatever
+        reply it waited for is still there to be read."""
+        kernel._data_for(self.tap).stale = False
+        self.app._turn_off_at_stop = lambda *_: asyncio.sleep(0)
+        self.log.note("given_up")
+
+    def before_on(self, act, *what):
+        """Do this once CH1's ON is sent, after the last look, and before it arrives."""
+        on = fill(self.adapter.on)
+        self.tap.before = lambda text: text == on and act(*what)
+
+    def after_on(self, act, *what):
+        """Do this once the supply has taken CH1's ON."""
+        on = fill(self.adapter.on)
+        self.tap.after = lambda text: text == on and act(*what)
+
+    def lose(self, message):
+        """The supply never gets this message."""
+        self.tap.drop = lambda text: text == message
+
+    def undo(self):
+        """Nothing more happens on the way, and the supply answers for itself."""
+        self.tap.before = self.tap.after = self.tap.drop = None
+        self.answer(None, None)
 
     def lose_link_after(self, message):
         """Pull the cable as soon as this has gone out."""
@@ -225,6 +282,15 @@ class Rig:
             self.sim.gone = self.sim.gone or text == message
 
         self.tap.after = pull
+
+    def replug(self):
+        self.sim.gone = True
+        self.sim.gone = False
+
+    def replug_after(self, message):
+        """Pull the cable and put it back, once, as soon as this has gone out."""
+        left = [message]
+        self.tap.after = lambda text: text in left and (left.clear(), self.replug())
 
     def stop_after(self, query, tool="psu_output_off", **arguments):
         """Ask for a stop as soon as this query has gone out. Returns a list that gets
@@ -246,15 +312,21 @@ class Rig:
 
 
 @asynccontextmanager
-async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
+async def supply_rig(adapter, tmp_path, monkeypatch, make=None, after=None, **how):
     """The service with one simulated supply. The driver is handed to it, since the
-    loader doesn't offer one whose name starts with an underscore."""
+    loader doesn't offer one whose name starts with an underscore. The supply check
+    judges what the test did as it ends. ``after`` is the rig of a service that has
+    stopped: this one is started on the same supply."""
     drivers = load_drivers(None) | {adapter.family.model: adapter.family}
     for module in (app_module, setup_tools):
         monkeypatch.setattr(module, "load_drivers", lambda drivers_dir: drivers)
-    clock = FakeClock()
-    sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
-    tap = DeviceTap(sim)
+    if after is None:
+        clock = FakeClock()
+        sim = (make or adapter.make_sim)(clock=clock.monotonic, **how)
+        tap = DeviceTap(sim)
+        log = SupplyLog(sim, "psu", serial=sim.serial, wall=clock.wall)
+    else:
+        clock, sim, tap, log = after.clock, after.sim, after.tap, after.log
     app = daemon.build_app(
         write_bench(tmp_path, adapter.bench),
         drivers_dir=tmp_path / "drivers",
@@ -266,6 +338,13 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
         wall=clock.wall,
         hand_back_poll_s=None,
     )
+    attach = app._attach_drivers
+
+    def attached():
+        attach()
+        log.watch(app)
+
+    monkeypatch.setattr(app, "_attach_drivers", attached)
     sessions = new_session(), new_session("session B")
     async with (
         running(app, *sessions),
@@ -274,7 +353,8 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, **how):
     ):
         await settle(app)
         people = [*zip(sessions, (first, second), strict=True)]
-        yield Rig(adapter, app, sim, tap, clock, people)
+        yield Rig(adapter, app, sim, tap, clock, people, log)
+    judge(log)
 
 
 CHECKS = {}
@@ -633,6 +713,23 @@ async def every_stop_goes_past_a_hold_a_drain_and_a_fault(r):
         await r.call("bench_release", instruments=["psu"])
         assert not (await r.call("psu_status")).error and not a.is_remote(r.sim)
         assert not any("remote" in n for n in (await r.bench())["notices"])
+
+        # The write of one OFF times out, the first or a later one, and never arrives.
+        for late in ([fill(a.off)], [fill(a.off, "CH3")]):
+
+            def times_out(text, late=late):
+                if text in late:
+                    late.clear()
+                    raise TimeoutError(text)
+
+            assert not (await r.call("psu_status")).error
+            r.on(*OUTPUTS)
+            r.tap.before = times_out
+            found = await r.call(stop, who=1)
+            r.tap.before = None
+            report = found.data.get("units", {}).get("psu", found.data)
+            assert report["outputs"] == dict.fromkeys(OUTPUTS, "off"), found.text
+            assert not late and not any(r.live().values())
     r.on("CH3")
     r.worker.drain()
     await r.stop()
@@ -719,7 +816,12 @@ async def a_stop_names_what_can_turn_an_output_on_again(r):
     found = await r.stop("CH2")
     assert "CH1 came on again" in found.text and not any(r.live().values())
     a.leave_volts(r.sim, "CH3", 3.7)
-    for tool in ("psu_output_off", "bench_safe"):  # it comes on as the stop still reads
+    # It comes on as the stop still reads. The last one got no right answer to its first
+    # *IDN?, and cleared the link.
+    for tool, clears in (("psu_output_off", 0), ("bench_safe", 0), ("bench_safe", 1)):
+        if clears:
+            r.replug()
+            r.answer_once("*IDN?", "OFF")
         a.ends_on(r.sim)
         found = await r.call(tool)
         said = f"{found.text}{found.data}"
@@ -762,6 +864,11 @@ async def a_query_that_is_never_answered_costs_one_stop_its_link(r):
         assert not (await r.call(tool, **arguments)).error
         assert lost in (await r.stop()).sent
         await r.call("bench_release", instruments=["psu"])
+    # The service then stops with nothing to turn off and the supply set aside. The supply
+    # check sees that it asks only who is there.
+    r.tap.drop = lambda text: text == fill(a.state)
+    assert (await r.call("psu_status")).error
+    r.tap.drop = None
 
 
 # The timer
@@ -1246,15 +1353,14 @@ async def a_stop_goes_first_at_every_step_of_a_turn_on(r):
 
 
 @check(limits=CAPPED)
-async def an_output_is_on_only_if_it_reads_on(r):
-    a = r.adapter
+async def a_turn_on_that_worked_says_what_it_read(r):
     r.set_up()
     meanwhile = []  # what bench_status says as each command of the call goes out
     r.tap.after = lambda text: (
         r.sets([text]) and meanwhile.append(live_in(r.state.snapshot, "CH1"))
     )
     found = await r.turn_on("CH1")
-    r.tap.after = None
+    r.undo()
     assert len(meanwhile) == 5 and {*meanwhile} == {"unknown"}
     assert found.data["outputs"] == {"CH1": "on", "CH2": "off", "CH3": "off"}
     assert found.data["measured"]["CH1"]["regulation"] == "CV"
@@ -1268,44 +1374,70 @@ async def an_output_is_on_only_if_it_reads_on(r):
     assert not psu["found_on"] and psu["no_timer"] == ["CH1"]
     await r.stop()
 
-    def answers(query, reply):
-        """Once the ON has gone out, this query gets another reply."""
 
-        def look(text):
-            if text == fill(a.on):
-                r.answer(fill(query), reply)
-
-        r.tap.after = look
-
-    def lost():
-        r.tap.drop = lambda text: text == fill(a.on)
-
-    def turned(volts, amps):
-        """Somebody sets these after the last look, right before the ON."""
-        r.tap.before = lambda text: (
-            text == fill(a.on) and a.set(r.sim, "CH1", volts, amps)
-        )
-
-    unlike = "CH1 isn't set as you approved it: it's at"
-    for arrange, live, said in (
-        (
-            lambda: turned(5.4, 0.5),
-            "on",
-            f"{unlike} 5.4 V, 0.5 A. psu_output_off turns",
+# Ways for a turn-on of CH1 to end other than as approved: what happens, how CH1 reads
+# after it, and what's said.
+UNLIKE, WAY = "CH1 isn't as you approved it. It", "psu_output_off turns it off."
+NOT_AS_APPROVED = (
+    (
+        lambda r, a: r.before_on(a.set, r.sim, "CH1", 5.4, 0.5),
+        "on",
+        f"{UNLIKE} is set at 5.4 V, 0.5 A. {WAY}",
+    ),
+    (
+        lambda r, a: r.before_on(a.set, r.sim, "CH1", 5, 0.6),
+        "on",
+        f"{UNLIKE} is set at 5 V, 0.6 A. {WAY}",
+    ),
+    (
+        lambda r, a: r.before_on(
+            partial(a.shutoff, on=True, level=20), r.sim, "CH1", "volts"
         ),
-        (lambda: turned(5, 0.6), "on", f"{unlike} 5 V, 0.6 A. psu_output_off turns"),
-        (lambda: answers(a.volts + "?", "?!"), "on", "another question"),
-        (lost, "off", "CH1 still reads off, and no shutoff says that it tripped"),
-        (lambda: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
-        (lambda: answers(a.state, "?!"), "unknown", "may be on"),
-        (lambda: answers(a.trips["volts"][2], "YES"), "on", "voltage shutoff tripped"),
-        (lambda: answers(a.trips["volts"][2], "?!"), "on", "another question"),
-    ):
-        arrange()
+        "on",
+        f"{UNLIKE} has its over-voltage shutoff at 20 V, on. {WAY}",
+    ),
+    (
+        lambda r, a: r.before_on(
+            partial(a.shutoff, on=False, level=1), r.sim, "CH1", "amps"
+        ),
+        "on",
+        f"{UNLIKE} has its over-current shutoff at 1 A, off. {WAY}",
+    ),
+    (
+        lambda r, a: r.after_on(r.answer, fill(a.volts) + "?", "?!"),
+        "on",
+        "another question",
+    ),
+    (
+        lambda r, a: r.lose(fill(a.on)),
+        "off",
+        "CH1 still reads off, and no shutoff says that it tripped",
+    ),
+    (lambda r, a: a.overload(r.sim), "off", "Its over-current shutoff tripped"),
+    (lambda r, a: r.after_on(r.answer, fill(a.state), "?!"), "unknown", "may be on"),
+    (
+        lambda r, a: r.after_on(r.answer, fill(a.trips["volts"][2]), "YES"),
+        "on",
+        "voltage shutoff tripped",
+    ),
+    (
+        lambda r, a: r.after_on(r.answer, fill(a.trips["volts"][2]), "?!"),
+        "on",
+        "another question",
+    ),
+)
+
+
+@check(limits=CAPPED)
+async def an_output_is_on_only_if_it_reads_on(r):
+    a = r.adapter
+    for arrange, live, said in NOT_AS_APPROVED:
+        r.set_up()
+        arrange(r, a)
         found = await r.turn_on("CH1")
-        r.tap.before = r.tap.after = r.tap.drop = None
-        r.answer(None, None)
+        r.undo()
         assert found.data["outputs"]["CH1"] == live and said in found.text, found.text
+        assert (UNLIKE in found.text) is said.startswith(UNLIKE), found.text
         held = r.sim.channel("CH1")
         held = [float(held.volts), float(held.amps)]
         assert found.data["set_to"]["CH1"] in (held, [None, held[1]]), found.text
@@ -1314,14 +1446,19 @@ async def an_output_is_on_only_if_it_reads_on(r):
         assert detail["outputs"] == found.data["outputs"] and "reason" not in detail
         assert bool(detail["tripped"]["CH1"]) is ("shutoff tripped" in said)
         await r.stop()
-        r.set_up()
         a.no_load(r.sim)
         r.sim.panel_clear_trip("CH1")
+
+
+@check(limits=CAPPED)
+async def one_that_was_sent_an_on_may_be_on_until_it_is_read(r):
+    a = r.adapter
+    r.set_up()
     # USB goes right after an ON with no timer. Nothing may call that idle.
     given = await r.propose("CH1", timer_s="none")
     r.lose_link_after(fill(a.on))
     assert (await r.call("psu_output_on", **given)).error and r.live()["CH1"]
-    r.tap.after = None
+    r.undo()
     assert "CH1" in r.state.maybe_on
     assert not (await daemon.idle_answer(r.app, drain=False))["idle"]
     r.sim.gone = False
@@ -1331,7 +1468,7 @@ async def an_output_is_on_only_if_it_reads_on(r):
     given = await r.propose("CH1")
     r.tap.drop = lambda text: text == fill(a.state) and r.live()["CH1"]
     found = await r.call("psu_output_on", **given)
-    r.tap.drop = None
+    r.undo()
     assert found.error and "CH1 may be on. Use psu_output_off" in found.text
     assert (await r.bench())["outputs"]["CH1"] == "unknown" and r.timed() == ["CH1"]
     await r.stop()
@@ -1529,6 +1666,116 @@ async def what_the_preview_proposes_goes_through(r):
     assert on.error and not on.sent
 
 
+@check(limits=CAPPED)
+async def what_only_the_supply_check_judges(r):
+    """Nothing here asserts anything. The supply check has to find what goes wrong."""
+    a = r.adapter
+
+    async def change(**wanted):
+        given = {"expect_before": {"volts": 3.0, "amps": 0.5}, "timer_s": 60.0}
+        await r.call("psu_set_live", channel="CH3", **given | wanted)
+
+    # Somebody switches something on after the preview that moves only the second output.
+    r.set_up()
+    given = await r.propose("CH3", "CH1")
+    for name in a.pair_only:
+        switch, _ = a.movers[name]
+        switch(r.sim, True)
+        await r.call("psu_output_on", **given)
+        switch(r.sim, False)
+    await r.stop()
+    a.trip(r.sim)
+    await r.turn_on("CH1")
+    await r.stop()
+    # The link goes once during a turn-on, whose approval was for that connection.
+    given = await r.propose("CH1")
+    r.replug_after(fill(a.state))
+    await r.call("psu_output_on", **given)
+    r.undo()
+    await r.stop()
+    # A live change past a limit, and one approved from other volts.
+    await r.turn_on("CH3")
+    await r.call("psu_limits_lower", limits={"CH3": {"amps": 1.5}})
+    await change(amps=2.0)
+    await change(amps=0.6, expect_before={"volts": 2.0, "amps": 0.5})
+    await r.stop()
+
+
+@check
+async def what_only_the_supply_check_judges_of_a_stop(r):
+    """Nothing here asserts anything either. CH1 is stopped, and CH3 is on too: somebody
+    turned both on at the panel after everything had read off."""
+    off, state = fill(r.adapter.off), fill(r.adapter.state)
+    await r.call("psu_status")
+    # The link goes before the stop has sent anything, after its OFF, and after each OFF
+    # that it sends. Or an answer was lost before it.
+    for how in ("before", "once", "always", "set aside"):
+        r.on("CH1", "CH3")
+        await r.call("bench_status")
+        if how == "before":
+            r.replug()
+        elif how == "once":
+            r.replug_after(off)
+        elif how == "always":
+            r.tap.after = lambda text: text == off and r.replug()
+        else:
+            r.lose(state)
+            await r.call("psu_status")
+            r.undo()
+        await r.call("psu_output_off", channels=["CH1"])
+        r.undo()
+        await r.call("bench_safe")
+
+
+@check(limits=CAPPED)
+async def a_promised_timer_turns_its_output_off_whatever_came_before(r):
+    """Each time only a timer is left to turn CH1 or CH3 off. The clock runs past it, and
+    then past the slack that the supply check gives it."""
+    off, state = fill(r.adapter.off), fill(r.adapter.state)
+
+    async def runs_out(*waits):
+        r.undo()
+        for seconds in (*waits, 61, 50):
+            await r.wait(seconds)
+        assert not any(r.live().values())
+
+    # The answer after CH1's ON is lost, so the call can't say that it's done.
+    r.set_up()
+    given = await r.propose("CH1")
+    r.tap.drop = lambda text: text == state and r.live()["CH1"]
+    assert (await r.call("psu_output_on", **given)).error
+    await runs_out()
+    # A stop's OFFs are lost, and what it reads says nothing.
+    await r.turn_on("CH1")
+    r.lose(off)
+    r.answer(state, "?!")
+    await r.call("psu_output_off")
+    await runs_out()
+    # The timer's own OFF is lost, and goes out again 10 s later.
+    await r.turn_on("CH1")
+    r.lose(off)
+    await r.wait(61)
+    await runs_out(11)
+    # Somebody turns it off and on again at the panel, and it's read in between.
+    await r.turn_on("CH1")
+    r.adapter.key(r.sim, "CH1")
+    await r.call("psu_status")
+    r.on("CH1")
+    await runs_out()
+    # Of two that came on together one is stopped.
+    await r.turn_on("CH1", "CH3")
+    await r.stop("CH1")
+    await runs_out()
+    # A live change gives CH3 a shorter one.
+    await r.turn_on("CH3", timer_s=600.0)
+    held = {"volts": 3.0, "amps": 0.5}
+    change = {"channel": "CH3", "expect_before": held, "amps": 0.6, "timer_s": 60.0}
+    assert not (await r.call("psu_set_live", **change)).error
+    await runs_out()
+    # The service's own stop has this one, as the check ends.
+    await r.turn_on("CH1")
+
+
 # Changing an output that's on
 
 
@@ -1576,7 +1823,9 @@ async def a_live_change_stays_within_what_was_approved(r):
         track(r.sim, False)
         r.answer(None, None)
 
-    # What goes down goes first, and nothing in between goes above either pair.
+    # What goes down goes first, and nothing in between goes above either pair. A shutoff
+    # that somebody switched off before doesn't matter to a change.
+    a.shutoff(r.sim, "CH1", "amps", on=False)
     for then, order in (((4.0, 0.8), (volts, amps)), ((5.1, 0.3), (amps, volts))):
         wanted = dict(zip(now, then, strict=True))
         found = await change(expect_before=now, **wanted)
@@ -1616,7 +1865,12 @@ async def a_live_change_is_done_only_if_it_reads_so(r):
         r.driver.timer.stopped()
 
     for arrange, said, status in (
-        (lost, "CH1 isn't set as you approved it: it's at 5 V, 0.5 A.", "unknown"),
+        (lost, "CH1 isn't as you approved it. It is set at 5 V, 0.5 A.", "unknown"),
+        (
+            lambda: after(lambda: a.shutoff(r.sim, "CH1", "amps", on=False, level=1)),
+            "It has its over-current shutoff at 1 A, off. psu_output_off turns it off.",
+            "unknown",
+        ),
         (
             lambda: after(lambda: a.key(r.sim, "CH1")),
             "CH1 now reads off, and no shutoff says that it tripped",
