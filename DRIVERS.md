@@ -22,7 +22,8 @@ it can reach the other instruments too. **Don't turn anything on with a new driv
   [a private driver, just for you](#a-private-driver-just-for-you).
 - **Others could use it too:** [a new family to contribute](#a-new-family-to-contribute).
 
-The instrument has to connect through Linux's `usbtmc` driver or a serial port. For loads, generators,
+The instrument has to connect through Linux's `usbtmc` driver or a serial port. One without outputs can
+also be [behind a network adapter](#reach-an-instrument-behind-a-network-adapter). For loads, generators,
 scopes, meters and supplies with a switch for each output, a shared equipment class holds most of the
 safety rules. A supply with one main switch brings its own sequences, so it's a bigger job:
 see [supply families](#supply-families).
@@ -223,6 +224,9 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 - **`MeterDriver`** itself if it never does, with the family's own tools. It still needs `read_sample`, which
   `take_readings` (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
+
+`src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`: it only listens to the meter's
+readings, and its results say that they have no unit.
 
 A driver written before there were two types, with `current_jacks` and the five hooks, subclasses
 `CurrentPathMeter` now. `ConfigureArgs` and the other argument classes moved with it.
@@ -556,6 +560,40 @@ Anything else counts as not plugged in. The port says nothing about what is behi
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
 accepts, so setup can show proposed limits. `bench_scan` names the family as a hint for a cable
 with those USB IDs.
+
+### Reach an instrument behind a network adapter
+
+`transport_kind = "vxi11"` is for an old instrument that has no `*IDN?`, behind an adapter that speaks
+VXI-11. `src/beamfind/instruments/hp3456a.py` is the example, and `src/beamfind/transports/vxi11.py` says what
+the transport sends and what it never does.
+
+- **The adapter stands in for the instrument.** The entry gives `address`, `link` and `gateway_serial`. The
+  base class opens the connection and accepts the adapter's `*IDN?` by its serial number. So the driver
+  has exactly one model row, no `vid`, no `identity_sequence` and no `no_class_requests`, and overrides neither
+  `open_transport` nor `check_identity`. The firmware reads `not reported`.
+- **Check the form of every reply,** since nothing else tells you that another instrument is at that address.
+- **`ctx.listen(contract)`** takes a reading that the instrument sends unasked. It passes the same identity
+  gate as a query, and the audit log says `listened, nothing sent`. `NothingHeard` means that none came in
+  time, which is no fault: say what to do at the panel.
+- **Messages go to the adapter only.** Nothing is ever written to the instrument's own link. A driver that has
+  something to send needs that added to the transport first.
+- **There's no clear.** After a lost reply the worker opens a new connection, and the instrument may still
+  hold an old reply. Allow for it.
+- **Setup doesn't know these entries.** The user writes them by hand.
+- **For the simulator,** put your device behind a `SimGateway` (`src/beamfind/sim/vxi11.py`), as
+  `sim_adapter` in `src/beamfind/sim/hp3456a.py` does.
+
+**`check_driver` refuses one with outputs.** Before that can change, solve these first:
+
+- **A cut connection doesn't stop a call.** The server may still carry out what it already had, even after
+  the off that a newer connection sent. So after a write that may have arrived, one reading of off on a
+  new connection doesn't prove that the output stays off.
+- **A lock can refuse a stop.** An earlier connection of Beamfind's own can hold the lock until the server
+  lets go of it. So a stop has to try again within its time.
+- **`NotSent` isn't handled everywhere.** `NOT_SENT` in `src/beamfind/supply/driver.py`, the timer in
+  `src/beamfind/service_timer.py` and `src/beamfind/load/driver.py` name only `DeadlineExceeded`. So they'd
+  judge a turn-on that a lock refused as one that may have arrived.
+- **Whose output is it?** The adapter's serial number doesn't say which instrument is behind it.
 
 ### Declare the identity sequence
 

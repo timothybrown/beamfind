@@ -1,5 +1,7 @@
 # Using the meter
 
+This page is about the Fluke 45 family on a serial cable. The HP 3456A has [a section of its own](#the-hp-3456a-behind-a-network-adapter).
+
 **Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings, fuses and the effect of opening or closing the circuit. Isolate and discharge the circuit before resistance, continuity or diode tests. These settings pass measuring current without needing marked approval.
 
 In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"mA"` or `"none"`. Set `wiring_date` to the date you checked it. Describe the voltage leads, current path and DB-9 connection in `[units.meter.wiring]` under `volts`, `current` and `connector`, including unused inputs. Check the [example](../deploy/bench.example.toml) against your own setup.
@@ -55,3 +57,16 @@ After a power cycle or a change of emulation mode, recheck the leads and `meter_
 **One lost reply doesn't end your session's hold on the meter.** An open panel menu makes the meter drop commands, so a lost reply can mean that someone is at the panel. Beamfind checks at once. If the meter answers and every setting it compares reads as before, the session goes on, and the result says that a reply was lost. It can't notice a new wire mode, compare limit or print rate set at the panel. The hold ends, and further settings need approval of `bench_reclaim`, if the meter still doesn't answer, if a setting has changed or can't be read, or if it's the second reply lost in the same hold. It also ends if the reply was lost after Beamfind sent a setting and before it had read that setting back, or if the reply could have reported a power cycle.
 
 Turn off print-only mode and close the meter's menus. Beamfind sends `PRINT 0` during link setup on the DMM4020 profile. The Fluke 45 profile lacks that command. Beamfind listens for one second and can miss intermittent output. Disable printing at the panel (Fluke 45 *Users Manual*, p. 5-3). If the line settings are wrong, compare `bench_file_read` with the RS-232 menu and correct just the changed fields through `bench_file_edit`, then `bench_restart` when idle.
+
+## The HP 3456A, behind a network adapter
+
+Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-11. [Write its entry by hand](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (03456-90006). **Nobody has confirmed this driver on a real meter yet.**
+
+**Beamfind only takes readings, and sends the meter nothing.** You set everything at its panel, which should stay yours the whole time. If its REMOTE light comes on, tell us.
+
+- **A reading is a number without a unit.** The meter sends `+1.234567E+0`, whether that's volts, ohms, a ratio or the result of its math (p. 3-25). So Claude asks you what the panel shows. If you change the function, say so: Beamfind can't notice.
+- **`dvm_read` with `fresh`** drops the reading that waits in the meter and gives the next one, so it takes two measurements. At 100 power line cycles that's about 7 s. `latest` gives the one that waits, of unknown age. `burst` takes several fresh ones. `settled` is refused, since the meter doesn't say its range.
+- **In Hold, or with a single or external trigger,** no new reading comes. The call ends after 10 s and says so. Press **INT** at the panel (p. 3-8). A long settling delay looks the same.
+- **Overload** is reported as overload, never as a number.
+- **Several readings per trigger** are refused. Store 1 in the register N RDGS/TRIG at the panel (p. 3-11).
+- **`dvm_status`** checks the adapter, and shows Beamfind's last reading and whether other programs are locked out. It asks the meter nothing.
