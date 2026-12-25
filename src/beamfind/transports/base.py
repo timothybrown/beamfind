@@ -38,7 +38,12 @@ class DeviceGone(TransportError):
     """The device was unplugged or its node vanished (ENODEV, ENOENT, ESHUTDOWN)."""
 
 
-class DeadlineExceeded(TransportError):
+class NotSent(TransportError):
+    """The transport refused before any of this command reached the instrument: another
+    program has it, say. What was sent before it stands."""
+
+
+class DeadlineExceeded(NotSent):
     """The deadline had passed before any I/O started, so nothing was sent."""
 
 
@@ -128,6 +133,10 @@ class Transport(Protocol):
     A transport whose every line gets a prompt back, which a set reads as a query
     does, says so in ``prompt_dialect`` (True); the worker reads it with
     ``getattr``, so a transport without it reads nothing after a set.
+
+    One that reaches its instrument over a network says so in ``networked`` (True). It has
+    no device node, USB path or kernel log to report, and no clear: after a lost reply the
+    worker only ever opens a new connection.
 
     A transport whose clear the worker may send through ``SequenceContext.clear``
     also describes it, in two attributes the worker reads with ``getattr`` (they
