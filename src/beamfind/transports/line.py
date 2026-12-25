@@ -118,7 +118,7 @@ class LineTransport(Transport):
         self._command = command
         if not self._take_strays(port, deadline, _BEFORE_SEND):
             raise DeadlineExceeded("deadline passed before sending the command")
-        self._poison(f"sending {command!r} broke off")
+        self.poison(f"sending {command!r} broke off")
         when = _BEFORE_SEND
         try:
             port.write_timeout = max(0.0, deadline - self._clock())
@@ -140,7 +140,7 @@ class LineTransport(Transport):
         if contract.kind not in _KINDS:
             raise ValueError(f"no reply to read here for a {contract.kind} contract")
         end = min(deadline, self._clock() + contract.deadline_s)
-        self._poison(f"reading the reply to {self._command!r} broke off")
+        self.poison(f"reading the reply to {self._command!r} broke off")
         got = bytearray()
         if contract.kind is ReplyKind.LINE:
             while b"\n" not in got:
@@ -172,7 +172,7 @@ class LineTransport(Transport):
             raise TransportError("not open")
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed before the clear")
-        self._poison("the serial port did not go quiet")
+        self.poison("the serial port did not go quiet")
         self._command = self.clear_text
         end = min(deadline, self._clock() + self.clear_budget_s)
         if not self._take_strays(self._port, end, quiet=True):
@@ -238,9 +238,9 @@ class LineTransport(Transport):
             raise TransportError(f"needs recovery: {self._why}")
         return self._port
 
-    def _poison(self, why: str) -> None:
+    def poison(self, reason: str) -> None:
         self.poisoned = True
-        self._why = why
+        self._why = reason
 
     def _lost(self, detail: str) -> AmbiguousIO:
         return AmbiguousIO("read", self._command, detail)
