@@ -27,10 +27,10 @@ from beamfind.generator.levels import (
     at_load,
     load_text,
 )
-from beamfind.instruments.base import SUPPORT_FORM, Driver, IdentitySequence
+from beamfind.instruments.base import SUPPORT_FORM, IdentitySequence
 from beamfind.instruments.tek_afg import _SLOTS, TekAFGFamily, _AFGRow, _pulse_fits
 from beamfind.sim.tek_afg3000 import SimAFG3021B
-from beamfind.transports.usbtmc import UsbtmcTransport
+from beamfind.transports.open import Usbtmc
 
 _STORED = ("edit", "file", *_SLOTS.values())  # the shapes of stored waveforms
 _SLOW = ("ramp", "sinc", "gaussian", "lorentz", "haversine")
@@ -150,10 +150,8 @@ class TekAFG3000(TekAFGFamily):
     # with every family has no room for more (``beamfind.server``).
 
     # A plain link: nobody has seen the AFG2021's resync on one.
-    sim_transport = UsbtmcTransport
+    reached_by = (Usbtmc(),)
     identity_sequence = IdentitySequence()
-    open_transport = classmethod(Driver.open_transport.__func__)
-    transport_to = classmethod(Driver.transport_to.__func__)
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an AFG3021B but a stop's last"
         " resort, since nobody has seen what one does there"

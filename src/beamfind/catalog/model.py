@@ -132,7 +132,7 @@ _WIRE_TEXT = re.compile(r"[!-~]+")  # printable ASCII without spaces
 # The replies that carry data. A set form with one of them is a request: it answers,
 # so only the driver sends it, and the worker reads its reply. The meter's prompt
 # isn't data: a set form answered by it is an ordinary set form.
-DATA_REPLIES = frozenset({ReplyKind.LINE, ReplyKind.BLOCK, ReplyKind.BINARY})
+DATA_REPLIES = frozenset(set(ReplyKind) - {ReplyKind.NONE, ReplyKind.PROMPT})
 # A raw form's one argument: the text it sends as it is.
 RAW_ARGUMENT = "text"
 
@@ -535,8 +535,8 @@ def _check_answer(kind: str, form: Form) -> None:
 
 
 def is_request(kind: str, form: Form) -> bool:
-    """Whether a form is a request: a set form that answers with data (``line``,
-    ``block`` or ``binary``), such as the scope's ``HARDCopy START``. A set form
+    """Whether a form is a request: a set form that answers with data
+    (``DATA_REPLIES``), such as the scope's ``HARDCopy START``. A set form
     answered by the meter's prompt isn't one."""
     return kind == "set" and form.reply in DATA_REPLIES
 

@@ -17,6 +17,8 @@ class ReplyKind(StrEnum):
     BLOCK = auto()  # an IEEE 488.2 definite-length block; the payload is returned
     BINARY = auto()  # bare bytes, such as the scope's HARDCopy PNG
     PROMPT = auto()  # the DMM's prompt protocol (serial transport only)
+    COUNT = auto()  # exactly max_bytes bytes, then silence (``LineTransport`` only)
+    QUIET = auto()  # bytes until there's silence (``LineTransport`` only)
 
 
 @dataclass(frozen=True)
@@ -192,5 +194,6 @@ class Transport(Protocol):
     def poison(self, reason: str) -> None:
         """Refuse all I/O, giving ``reason``, until cleared or reopened: what the
         driver read leaves the instrument's state unknown (``SequenceContext.poison``).
-        Nothing is sent."""
-        ...
+        Nothing is sent. This one is enough for the worker, which asks ``poisoned``
+        before each message. A transport's own keeps the reason for its errors too."""
+        self.poisoned = True

@@ -197,6 +197,7 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 # The catalog entry for IEEE 488.2's *IDN?, in every catalog: the worker keeps the
 # identity record from its replies (``UnitState.identity``).
 IDN_ENTRY = "common.idn"
+IDENTITY = "*IDN?"
 # How the audit log and a fault's report name a reading that nothing asked for.
 LISTENED = "listened, nothing sent"
 RESTARTING = "the service is restarting"
@@ -315,9 +316,9 @@ NEXT_STEPS: dict[Health, str] = {
 # The same for a quarantined instrument that only a stop opens again
 # (``InstrumentWorker._reopens``).
 A_STOP_OPENS_IT = (
-    "call bench_safe, which opens the connection again and turns every output off. Once"
-    " each reads off, it's back in use. No other call opens it, and power-cycling it"
-    " doesn't end the quarantine"
+    "call its own turn-off for every output, or bench_safe, which stops the other"
+    " instruments too. Either opens the connection again. Once each output reads off, it's"
+    " back in use. No other call opens it, and power-cycling it doesn't end the quarantine"
 )
 
 
@@ -602,6 +603,10 @@ def _check_read_deadline(deadline_s: object) -> None:
         raise ValueError(
             f"deadline_s is a positive number of seconds or None, not {deadline_s!r}"
         )
+
+
+# The replies that ``query_bytes`` reads.
+_BYTES = (ReplyKind.BLOCK, ReplyKind.BINARY, ReplyKind.COUNT, ReplyKind.QUIET)
 
 
 def _reply_bytes(form: Form, reply: bytes) -> bytes:
@@ -1297,6 +1302,29 @@ class SequenceContext:
         self._audit(LISTENED, heard, [])
         return heard
 
+    def prove_adapter(self) -> None:
+        """Before an instrument behind a network adapter is asked who it is: ask the adapter,
+        and go on only if it's the one in the bench file. Once on each connection. For any
+        other instrument, one that can't be asked included, this does nothing."""
+        from beamfind.instruments.base import check_adapter  # base imports this module
+
+        transport = self.transport
+        if not getattr(transport, "adapter_due", False):
+            return
+        contract = _reply(self._worker._catalog.entry(IDN_ENTRY).query)
+        deadline = self._io_deadline(IDENTITY)
+        self._sent, self._in_flight = True, IDENTITY
+        try:
+            reply = transport.ask_adapter(contract, deadline)
+        except BaseException as e:
+            self._note_fault(e)
+            self._audit(IDENTITY, None, [_describe(e)])
+            raise
+        self._in_flight = None
+        self._audit(IDENTITY, reply, [])
+        check_adapter(self._worker.unit, reply.decode("latin-1"))
+        transport.adapter_proved = True
+
     def query_bytes(
         self,
         entry_id: str,
@@ -1309,11 +1337,12 @@ class SequenceContext:
         message but one trailing LF (the scope's ``WAVFrm?``: a preamble, then a
         block). ``deadline_s`` is as for ``query``. A line is read with ``query``,
         and so is the identity entry, whatever its reply: the driver observes every
-        identity reply there."""
+        identity reply there. A reply by count or silence on a serial line can be read
+        either way: here a status byte, there a number in text."""
         _check_read_deadline(deadline_s)
         self._check_not_identity(entry_id)
         form = self._form(entry_id, "query")
-        if form.reply not in (ReplyKind.BLOCK, ReplyKind.BINARY):
+        if form.reply not in _BYTES:
             raise Refused(
                 f"{form.wire} answers with a {form.reply}: read it with query"
             )
@@ -2100,7 +2129,9 @@ class InstrumentWorker:
         # The last identity accepted on any connection (``unconfirmed``).
         self._last_identity: Identity | None = None
         self._identity_reply: str | None = None  # and its *IDN? reply
-        self._refused_reply = ""  # the last *IDN? reply that wasn't accepted
+        # Why the address behind an adapter isn't asked *IDN? again, if it isn't.
+        self._asked_in_vain: Callable[[], Exception] | None = None
+        self._refused_reply: str | None = None  # the last *IDN? reply not accepted
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -2169,6 +2200,8 @@ class InstrumentWorker:
         self._output_bearing = driver.output_bearing
         # Whether the driver has every transport to it barred from a clear.
         self._barred = getattr(driver, "no_class_requests", None) is not None
+        # Or says itself that a lost reply takes a new connection.
+        self._barred |= getattr(driver, "reopens_after_lost_reply", False) is True
         # Whether the running stop opened the link again after a fault, or gave up on it.
         # What it reads is shown, but ends no timer (``TimerBook.in_doubt``). Once one such
         # stop has read every output, the link has proved itself for the next.
@@ -2195,7 +2228,8 @@ class InstrumentWorker:
     def _reopens(self) -> bool:
         """Whether nothing is sent after a lost reply until the link is opened again, for
         a stop if it has outputs (``_identify_for_stop``): an instrument that nobody has
-        confirmed, one with outputs whose driver bars the clear, and any on a network,
+        confirmed, one with outputs whose driver bars the clear or says so itself
+        (``Driver.reopens_after_lost_reply``), and any on a network,
         whose transport has none, since then no recovery or stop of the driver's own could
         go on. The last two don't go by the firmware, so a model that gets confirmed
         keeps its way back."""
@@ -3496,9 +3530,58 @@ class InstrumentWorker:
         ctx._window = None
 
     def _identify(self, ctx: SequenceContext) -> None:
+        if self._asked_in_vain is not None:
+            raise self._asked_in_vain()
         with ctx._as_worker():
-            identity = self._driver.identify(ctx)
+            ctx.prove_adapter()
+            self._refused_reply = None
+            try:
+                identity = self._driver.identify(ctx)
+            except Exception as error:
+                self._keep_from_asking(error)
+                raise
         self._confirm_identity(identity)
+
+    def _keep_from_asking(self, error: Exception) -> None:
+        """On a bus the address alone leads to an instrument, so a wrong one may be there,
+        which each ``*IDN?`` could disturb. If it took the first one and said that it's
+        another, or nothing, it isn't asked again before a restart of the service or an
+        approved ``bench_identify_network`` that knows it (``ask_again``). One that has
+        said who it is since the last restart may just be busy, and is asked again until
+        four fields name another. So is one that didn't take the question, since it was
+        probably off."""
+        if not getattr(self._transport, "asks_behind", False):
+            return
+        reply = self._refused_reply
+        if self.state.ever_identified and (reply is None or reply.count(",") != 3):
+            return
+        lost = _find(error, AmbiguousIO)
+        if reply is None and (lost is None or lost.phase != "read"):
+            return
+        from beamfind.instruments.base import ToolError
+
+        said = "gave no answer that Beamfind could read"
+        if reply is not None:
+            said = f"answered {reply.strip()[:80]!r}"
+        self._asked_in_vain = partial(
+            ToolError,
+            f"{self.unit.link} was asked *IDN? once and {said}, so another instrument may be"
+            f" at that address. Beamfind doesn't ask it again by itself. Nothing was sent"
+            " now",
+            unit=self.unit.name,
+            next_step="have the user check the GPIB address set on the instrument, and link"
+            " in the bench file. Once it's right, or if it was only starting up, ask it"
+            " again with bench_identify_network, which the user approves",
+        )
+
+    @property
+    def given_up(self) -> bool:
+        """Whether the instrument isn't asked who it is any more (``_keep_from_asking``)."""
+        return self._asked_in_vain is not None
+
+    def ask_again(self) -> None:
+        """Setup has asked it, with the user's approval, and it's the right one."""
+        self._asked_in_vain = None
 
     def _note_standing_timers(
         self, ctx: SequenceContext, error: BaseException | None
@@ -3532,8 +3615,11 @@ class InstrumentWorker:
         Another instrument's whole answer (``_names_another``) isn't a link in trouble, so
         it gets no clear."""
         tried, said = "", "still didn't say who it is"
+        hurry = getattr(self._transport, "hurry", None)
+        if hurry is not None and ctx._opened:
+            hurry(asks=True)
         while True:
-            self._refused_reply = ""
+            self._refused_reply = None
             try:
                 return self._identify(ctx)
             except Exception as error:
@@ -3544,7 +3630,7 @@ class InstrumentWorker:
                 ):
                     raise
                 failed = error
-            if self._names_another(self._refused_reply):
+            if self._names_another(self._refused_reply or ""):
                 said = "says that it's another instrument"
                 break
             clear = getattr(self._transport, "clear_for_stop", None)
@@ -3572,7 +3658,7 @@ class InstrumentWorker:
         again = " again" if ctx._opened else ""
         raise ToolError(
             f"Beamfind {how} {name}'s connection{again}{tried}, and it {said} ({failed})."
-            " Its outputs are unknown.",
+            " Its outputs are unknown and may be on.",
             unit=name,
             next_step=self._by_hand(),
         ) from failed

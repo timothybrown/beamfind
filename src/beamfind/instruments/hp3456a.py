@@ -4,7 +4,7 @@ It was written from the meter's Operating and Service Manual (03456-90006). The 
 are those printed in it.
 
 It has no ``*IDN?``, so its adapter is asked who it is, and the bench file says that a
-3456A is at that address (``Driver.transport_kind``).
+3456A is at that address (``Driver.reached_by``).
 
 **``status`` and ``read`` send the meter nothing.** Whoever addresses the meter to talk gets
 a reading (p. 3-26). On this bus an instrument goes to remote when it's addressed to
@@ -66,12 +66,11 @@ from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
     FirstListen,
-    Identity,
     ToolError,
     ToolInput,
     tool,
 )
-from beamfind.meter.adapter import StatusResult, adapter_status, on_trust
+from beamfind.meter.adapter import StatusResult, adapter_status
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
@@ -90,6 +89,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
+from beamfind.transports.open import Vxi11
 from beamfind.workers import SequenceContext
 
 # Builder's number, for each reading: at 100 power line cycles one takes some 3.4 s. A
@@ -302,7 +302,7 @@ class HP3456A(MeterDriver):
         ),
     )
     vid = None
-    transport_kind = "vxi11"
+    reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp3456a.json"
     family_label = "HP 3456A"
     suggested_name = "dvm"
@@ -346,15 +346,6 @@ class HP3456A(MeterDriver):
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )
-
-    # What nobody can check
-
-    def limit_notices(self) -> list[str]:
-        """It has no limits, but bench_status shows these lines at all times."""
-        return [on_trust(self)]
-
-    def connection_notes(self, identity: Identity) -> list[str]:
-        return [on_trust(self)]
 
     # Readings
 

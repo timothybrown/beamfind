@@ -140,7 +140,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 |---|---|---|---|
 | HP 3456A | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Volts and ohms, from its manual | — |
 
-**Tried on one real 3456A so far, in DC volts** (2026-12-25): readings, ranges and speeds, through an adapter of our own. Nobody has checked ohms, AC, overload or what the panel shows meanwhile, so the driver isn't confirmed. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). The meter can't say who it is, so Beamfind checks the adapter and takes your word for the meter. [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm the rest.
+**Tried on one real 3456A so far, in DC volts** (2026-12-25): readings, ranges and speeds, through an adapter of our own. Nobody has checked ohms, AC, overload or what the panel shows meanwhile, so the driver isn't confirmed. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [The guide](guide/meter.md#the-hp-3456a-behind-a-network-adapter) has the two ways to take a reading, and the [bench sheet](bench-sheets/meter3456a.md) would confirm the rest.
 
 ## Counters
 
@@ -151,7 +151,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 | HP 5335A with Option 040 | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Frequency, period, totals over a gate time and trigger levels, from its manual | — |
 | HP 5335A without Option 040 | The same | Only `counter_read` | — |
 
-**Nobody has tried this driver on a real 5335A.** It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). The counter can't say who it is, so Beamfind checks the adapter and takes your word for the counter. [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) would confirm it.
+**Nobody has tried this driver on a real 5335A.** It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) would confirm it.
 
 ## Function generators
 

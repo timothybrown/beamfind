@@ -293,7 +293,7 @@ overrides of shared methods such as `make_safe` and requires `output_bearing=Tru
 `quarantine_exit="safe"` and `GENERATOR_LIMITS`.
 
 Follow `TekAFGFamily` in `src/beamfind/instruments/tek_afg.py`. Supply the catalog, identity
-fields, `parse_firmware`, `open_transport`, `simulator` and `instructions_paragraph`. Use
+fields, `parse_firmware`, `reached_by`, `simulator` and `instructions_paragraph`. Use
 `GeneratorModelRow` in `generator/levels.py` for each model. Give the channel names,
 source resistance, open-circuit peak, load range and voltage resolution.
 The configured channels select the first matching row even before identification.
@@ -304,8 +304,8 @@ every supported mode fit the class's [peak calculation](guide/generator.md#using
 
 Implement the synchronous `GeneratorHooks` in `generator/hooks.py`. Keep command spellings,
 reply formats and recovery procedures in the family and its transport. For example,
-`TekAFGTransport` resynchronizes the link on open and clear. Set `sim_transport` to exercise
-that transport in simulation too. The AFG panel stays local during USB control.
+`TekAFGTransport` resynchronizes the link on open and clear, and
+`reached_by = (Usbtmc(TekAFGTransport),)` uses it for the instrument, setup and simulation alike. The AFG panel stays local during USB control.
 `enter_write` and `leave_write` both record that state.
 
 | What the class needs | What the family supplies |
@@ -571,7 +571,7 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   Only the maker comparison ignores case.
 - Give each row its USB product ID `pid` where applicable, otherwise `None`. Declare the driver's
   USB vendor ID `vid`. It can be `None` only when no row has a PID. Both IDs use four hex digits.
-  The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
+  `Usbtmc()` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
   For a device that's probably one of the family but isn't served, put its IDs in `named_ids`, with what
@@ -653,9 +653,52 @@ on a query needs its bench record: a page in the manual doesn't count any more. 
 start with a query that's cited for a confirmed model's profile and has no record there. It says which.
 Nor does it start if a model that isn't from its manual has the same profile, or if a raw form is cited.
 
+### Say which links lead to it
+
+`reached_by` names them, from `src/beamfind/transports/open.py`, the usual one first. Every driver needs it, and
+`check_driver` refuses one without:
+
+| Link | For |
+|---|---|
+| `Usbtmc()` | USB, found by the driver's `vid`, the rows' `pid` and the entry's `usb_serial` |
+| `Serial(LineTransport)` | a serial line with plain replies, through a USB-serial cable or the instrument's own USB port |
+| `Serial()` | the same for the Fluke 45 family, which answers each line with a prompt |
+| `Vxi11(behind_adapter=True)` | an instrument on a GPIB bus, behind a network adapter |
+
+- **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
+  `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
+  simulator, so there's nothing else to write:
+
+  ```python
+  class SlowTransport(UsbtmcTransport):
+      """It drops what comes sooner than 50 ms after the message before."""
+
+      def send(self, command, deadline):
+          super().send(command, deadline)
+          self._sleep(0.05)
+
+
+  class Slow(MeterDriver):
+      reached_by = (Usbtmc(SlowTransport),)
+  ```
+  With `no_class_requests` only the plain `Usbtmc()` goes, since Beamfind can't keep such a request from a transport it
+  doesn't know.
+- **If it's found in another way,** derive a link from `Usbtmc` or `Serial`, with a `to_unit` of its own for the
+  entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an
+  `open_transport` or a `transport_to` of its own is refused.
+- **With USB and a serial line** the entry in the bench file picks one, by its fields: line settings mean a
+  cable, and otherwise it's USB. A network link can't stand beside another yet. The simulator then needs the
+  methods of both `SimDevice` and `SimLineDevice`, for whichever link an entry picks.
+- **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
+  `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
+  end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
+  shortens the wait, also behind stray bytes.
+  **The link can't tell a stray byte from a one-byte answer.** So never take an output for off on one such answer:
+  ask twice, and something else besides.
+
 ### Find a serial instrument
 
-For `transport_kind = "serial"` the Fluke family leaves the driver `vid` and row `pid` unset
+For a serial link the Fluke family leaves the driver `vid` and row `pid` unset
 (`None`). The cable has its own `usb_vid`, `usb_pid` and `usb_serial` in the bench file.
 On each open, `src/beamfind/transports/discovery.py` looks under `/sys/class/tty` for
 `ttyUSB*` and `ttyACM*`. It follows each `device` to the nearest USB parent with `idVendor`.
@@ -664,7 +707,7 @@ matches, even two ports on one adapter. Never remember the node number between o
 
 `bench_scan` lists cables under `serial_ports` without opening them. It reports the node group
 and read/write access when it can check them. Only the instrument can supply its identity.
-Use `line_settings_for(unit)` and the family's `line_framing` in `open_transport`. Provide a
+The link opens the cable at the entry's line settings, with the family's `line_framing`. Provide a
 `SimLineDevice` for the same serial path in simulation (section 6).
 
 **For a new serial family, set `clear_byte=None` in `line_framing`.** The default sends Ctrl-C on each open,
@@ -673,8 +716,7 @@ too, so check the line ending, prompts and longest line.
 
 **A cable with no USB serial number** can be found by the USB port it's plugged in to. Set
 `allow_usb_port = True`, and the bench file then takes `usb_port`, such as `1-2`, in place of
-`usb_serial`. Exactly one of the two is allowed. Pass it to `discovery.find_serial` as `usb_port=`.
-It looks at that port alone, and needs the configured USB IDs and exactly one serial node there.
+`usb_serial`. Exactly one of the two is allowed. The link looks at that port alone, and needs the configured USB IDs and exactly one serial node there.
 Anything else counts as not plugged in. The port says nothing about what is behind it, so set
 `clear_byte=None` in `line_framing` and send only `*IDN?` until the identity matches. If the
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
@@ -683,14 +725,22 @@ with those USB IDs.
 
 ### Reach an instrument behind a network adapter
 
-`transport_kind = "vxi11"` is for an old instrument that has no `*IDN?`, behind an adapter that speaks
-VXI-11. `src/beamfind/instruments/hp3456a.py` is the example, and `src/beamfind/transports/vxi11.py` says what
-the transport sends and what it never does.
+`reached_by = (Vxi11(behind_adapter=True),)` is for an instrument on a GPIB bus, behind an adapter that speaks
+VXI-11. `src/beamfind/transports/vxi11.py` says what the transport sends and what it never does.
+
+**If it answers `*IDN?`,** declare `identity_sequence = IdentitySequence()`, no `first_listen`, and a row for each model.
+On each connection Beamfind asks the adapter, whose serial number has to be the entry's `gateway_serial`, and then the
+instrument, whose make and model have to fit. Its serial number isn't checked, and the entry has none. The rest is as over USB,
+but its link is open only while a call runs, there's no clear, and after a lost reply the worker opens a new connection.
+**A power cycle between two calls goes unnoticed,** since the connection is the adapter's. So don't rely on what
+`on_connect` set: ask again before anything that depends on it.
+
+**If it doesn't,** `src/beamfind/instruments/hp3456a.py` is the example, and the rest of this section is for you.
 
 - **The adapter stands in for the instrument.** The entry gives `address`, `link` and `gateway_serial`. The
   base class opens the connection and accepts the adapter's `*IDN?` by its serial number. So the driver
-  has exactly one model row, no `vid`, no `identity_sequence` and no `no_class_requests`, and overrides neither
-  `open_transport` nor `check_identity`. The firmware reads `not reported`.
+  has exactly one model row, no `vid`, no `identity_sequence` and no `no_class_requests`, and doesn't override
+  `check_identity`. The firmware reads `not reported`.
 - **Check the form of every reply,** since nothing else tells you that another instrument is at that address.
 - **`ctx.listen(contract)`** takes a reading that the instrument sends unasked. It passes the same identity
   gate as a query, and the audit log says `listened, nothing sent`. `NothingHeard` means that none came in
@@ -742,20 +792,21 @@ without checking the entry against it, and says so.
   and lets the instrument be asked again.
 - `again_after` lists the errors after which `*IDN?` is sent once more. Each must mean that the spoiled
   reply was read to its end.
+- `again_if_silent=True` asks `*IDN?` once more if no whole reply came, after silence. Only over a serial line
+  without a clear byte, and a model from its manual may have it too. Such an instrument may just have woken up.
 - `error_list` and `read_errors` empty the error list afterwards. `read_errors` yields each error as it
   takes it out, and raises `ErrorsRemain` if it can't read the list to its end. Use them only if
   identifying leaves an error there that the next connection would report. A family whose connection empties an error list for
   that reason must declare it.
 
 **Setup and an ordinary connection must send the same.** An `identify` or `read_identity` of the family's
-own must ask through `ask_identity`. If the family overrides `open_transport`, override
-`transport_to(node, settings, check)` too, and build the transport in one function that both call. `check`
+own must ask through `ask_identity`. If the family overrides `check_identity`, override `found_identity` too,
+which reads the same reply with no bench file entry. A link of the family's own gets a `check` in `to_node`. It
 raises if the open port is another device's, so run it before anything is sent: wrap the function that opens
-the port in `checked_open`. If the family overrides `check_identity`, override `found_identity` too, which
-reads the same reply with no bench file entry.
+the port in `checked_open`.
 `check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
 inherits, so declare it again. If another driver lists the same USB IDs, setup asks only if both declare the
-same sequence and have the same `transport_to`. Setup leaves an instrument alone if its USB IDs and serial
+same sequence and have the same link by USB. Setup leaves an instrument alone if its USB IDs and serial
 are an entry's, so if yours finds its instrument another way, its first connection can wait up to about
 30 s while setup asks that same instrument. Add the family to `tests/test_first_contact.py`.
 
@@ -1035,9 +1086,8 @@ signature and passes `clock=` when accepted. The worker's `_sim_opener` keeps on
 meter and builds a fresh `SimSerialPort` and `SerialTransport` on each open. Both get the
 bench file's line settings. The transport uses the family's `stream_line` test to separate
 unsolicited readings from replies. Exercise the real framing, echoes and prompts this way.
-A family whose replies need different handling sets `sim_transport` to its own transport, as
-the load does with `OwonOELTransport`. A device can also define `port_opened(now)`, which each new
-port calls once as it opens. Use it for what an open changes, such as dropping bytes sent while
+A family with a transport of its own in `reached_by` gets that one instead, as the load does with
+`OwonOELTransport`. A device can also define `port_opened(now)`, which each new port calls once as it opens. Use it for what an open changes, such as dropping bytes sent while
 no port was open.
 
 Model what the bench showed. When a test needs an answer the bench has yet to settle, guess the

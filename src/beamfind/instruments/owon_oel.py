@@ -31,16 +31,14 @@ from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
 from beamfind.load.types import TRIPS, Measurements, Mode
 from beamfind.sim.owon_oel import SimOwonOEL
-from beamfind.transports import discovery
 from beamfind.transports.base import (
     ContractViolation,
     DeadlineExceeded,
     InstrumentRefused,
     Transport,
-    TransportError,
 )
+from beamfind.transports.open import Serial
 from beamfind.transports.owon_oel import LINE_FRAMING, OwonOELTransport, SpoiledReply
-from beamfind.transports.serial import LineSettings
 from beamfind.workers import IDN_ENTRY, Refused, SequenceContext
 
 COMPACT: Final = "compact"
@@ -215,11 +213,10 @@ class OwonOELFamily(LoadDriver):
     )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
-    transport_kind = "serial"
+    reached_by = (Serial(OwonOELTransport, called="USB serial port"),)
     allow_usb_port = True  # the load's USB port reports no serial number
     line_framing = LINE_FRAMING
     identity_sequence = IdentitySequence(again_after=(SpoiledReply,))
-    sim_transport = OwonOELTransport
     serial_preview_settings = _PORT | _LINE
 
     @staticmethod
@@ -232,31 +229,6 @@ class OwonOELFamily(LoadDriver):
         clock: Callable[[], float] = time.monotonic,
     ) -> SimOwonOEL:
         return SimOwonOEL(serial=unit.instrument_serial, clock=clock)
-
-    @classmethod
-    def open_transport(cls, unit: UnitConfig) -> Transport:
-        """The load's port, looked up on every open: a load plugged in again gets a
-        new node. Opening it sends nothing."""
-        assert unit.usb_vid is not None and unit.usb_pid is not None
-        node = discovery.find_serial(
-            unit.usb_vid, unit.usb_pid, unit.usb_serial, usb_port=unit.usb_port
-        )
-        if node is None:
-            raise TransportError(
-                f"no USB serial port {unit.usb_vid}:{unit.usb_pid} with serial"
-                f" {unit.usb_serial!r} is plugged in"
-            )
-        return OwonOELTransport.for_node(node, cls.line_settings_for(unit))
-
-    @classmethod
-    def transport_to(
-        cls,
-        node: discovery.DeviceNode,
-        settings: LineSettings | None,
-        check: Callable[[], None],
-    ) -> Transport:
-        assert settings is not None
-        return OwonOELTransport.for_node(node, settings, check)
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
         return self.line_problem({name: getattr(unit, name) for name in _PORT | _LINE})

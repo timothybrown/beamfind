@@ -37,6 +37,7 @@ from beamfind.instruments.base import (
     ToolError,
     ask_identity,
     declared_sequence,
+    shown_name,
 )
 from beamfind.transports.base import (
     AmbiguousIO,
@@ -49,6 +50,7 @@ from beamfind.transports.base import (
     Transport,
     TransportError,
 )
+from beamfind.transports.open import usb_link
 from beamfind.transports.serial import NO_ANSWER, LineSettings, SerialTransport
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode, _without_class_requests
@@ -82,13 +84,6 @@ class FirstContact:
 _READABLE = re.compile(rb"[ -~]{8,}")
 SHOWN_BYTES = 32  # the most that's shown of what came back
 SHOWN_REPLY = 120  # and of an adapter's answer
-SHOWN_NAME = 40  # and of a maker's, a model's or a firmware's name
-
-
-def _shown_name(field: str) -> str | None:
-    """A name that a device gives itself, cut to what is shown, or None for one that can't
-    be. Claude reads it, and whoever answers has chosen it."""
-    return field[:SHOWN_NAME] if field.isascii() and field.isprintable() else None
 
 
 @dataclass
@@ -126,7 +121,7 @@ class AnswerRefused(ToolError):
         self.error_left = error_left
         lines = [line.split(",") for line in reply.split("\n")]
         named = [[field.strip() for field in line] for line in lines if len(line) == 4]
-        fields = [_shown_name(field) for field in named[0]] if len(named) == 1 else []
+        fields = [shown_name(field) for field in named[0]] if len(named) == 1 else []
         self.maker, self.model, _, self.firmware = fields or [None] * 4
 
 
@@ -137,7 +132,7 @@ def asks_alike(drivers: Sequence[type[Driver]]) -> bool:
     ways = [
         (
             declared_sequence(cls),
-            cls.transport_to.__func__,
+            usb_link(cls),
             cls.no_class_requests is None,
         )
         for cls in drivers
@@ -216,7 +211,9 @@ def first_contact(
             _open(transport, sequence.opening, record)
         else:
             _open_at_each(transport, sequence.opening, record, speeds, before_next)
-        reply = ask_identity(sequence, lambda: ask(identify))
+        reply = ask_identity(
+            sequence, lambda: ask(identify), lambda: transport.clear(deadline)
+        )
         # Nothing but *IDN? goes to an instrument these drivers don't know.
         driver, identity = _known_to(drivers, reply)
         if errors is not None:
@@ -279,13 +276,17 @@ class AdapterContact:
     """What came of asking an adapter who it is, and listening once to the instrument
     behind it, however far that got. ``reply`` is the adapter's, for the entry's own
     ``check_identity``, and ``maker``, ``model`` and ``serial`` are its fields, a name
-    that can't be shown None. ``heard`` is the instrument's own reading, as text."""
+    that can't be shown None. ``heard`` is the reading of an instrument that can't say who
+    it is, as text. For one that can, ``said`` is its reply, and ``identity`` what its driver
+    reads in it."""
 
     reply: str = ""
     maker: str | None = None
     model: str | None = None
     serial: str | None = None
     heard: str | None = None
+    said: str | None = None
+    identity: Identity | None = None
 
 
 def adapter_contact(
@@ -298,15 +299,15 @@ def adapter_contact(
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """Ask the adapter that ``transport``, unopened, leads to who it is. Only if it gives
-    a serial number, listen once at the instrument's link, for a reply in the form that
-    ``cls`` knows (``FirstListen``). The instrument is sent no message. ``found`` keeps what
-    was learned. ``before_each`` runs before opening and before listening, and what it
-    raises ends it there.
+    a serial number, turn to the instrument: ask it ``*IDN?`` once if ``cls`` is for one
+    that answers, and otherwise listen once at its link, for a reply in the form that
+    ``cls`` knows (``FirstListen``), and send it no message. ``found`` keeps what was
+    learned. ``before_each`` runs before opening and before the instrument's turn, and what
+    it raises ends it there.
 
     NothingSent if ``*IDN?`` didn't go out, NoFullAnswer if the adapter didn't answer it or
     the instrument said nothing, AnswerRefused for an answer that Beamfind can't use."""
     listen = cls.first_listen
-    assert listen is not None  # check_driver
     link, asked = transport.link, False
 
     def record(text: str, reply: bytes | None, errors: list[str]) -> None:
@@ -321,9 +322,27 @@ def adapter_contact(
         before_each()
         transport.open()
         end = clock() + identify[1].deadline_s
-        found.reply = _ask(transport, identify, end, clock, record)
+        adapter = _TheAdapter(transport) if listen is None else transport
+        found.reply = _ask(adapter, identify, end, clock, record)
         _read_adapter(found)
         before_each()
+        if listen is None:
+            transport.adapter_proved = True
+            end = clock() + identify[1].deadline_s
+            found.said = _ask(transport, identify, end, clock, record)
+            step = "Check the driver, and the GPIB address set on the instrument."
+            said = f"{link} answered *IDN? with {found.said.strip()[:SHOWN_REPLY]!r}."
+            try:
+                identity = cls.found_identity(found.said)
+            except ToolError:
+                _refuse(
+                    found, f"{said} The {cls.family_label} driver can't use it.", step
+                )
+            # Whoever answers has chosen it, and Claude reads it.
+            if shown_name(identity.firmware) != identity.firmware:
+                _refuse(found, f"{said} Beamfind can't show its firmware.", step)
+            found.identity = identity
+            return
         try:
             heard = transport.listen(
                 ReplyContract(
@@ -353,7 +372,9 @@ def adapter_contact(
         what = what.rstrip(".")
         if found.serial is not None:
             raise NoFullAnswer(
-                f"The adapter answered, but Beamfind heard nothing from {link}: {what}."
+                f"The adapter answered, but Beamfind heard nothing from {link}: {what}.",
+                next_step="Have the user check the GPIB address set on the instrument, and"
+                " that it's on.",
             ) from error
         if asked or isinstance(error, AmbiguousIO):
             what = _no_full_answer(error, ["*IDN?"])
@@ -365,6 +386,20 @@ def adapter_contact(
             transport.close()
         except Exception as error:  # noqa: BLE001 - what was found matters more
             log.warning("closing a first contact: %s", _describe(error))
+
+
+class _TheAdapter:
+    """``_ask``'s transport for the adapter itself, where ``*IDN?`` goes to the instrument
+    otherwise."""
+
+    def __init__(self, transport: Vxi11Transport) -> None:
+        self._transport = transport
+
+    def send(self, text: str, deadline: float) -> None:
+        self._deadline = deadline  # asked and read in one, by receive
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        return self._transport.ask_adapter(contract, deadline)
 
 
 def _read_adapter(found: AdapterContact) -> None:
@@ -387,7 +422,7 @@ def _read_adapter(found: AdapterContact) -> None:
             " so setup can't offer an entry. The user can write it by hand: see \"An"
             ' instrument behind a network adapter" in guide/bench-file.md.',
         )
-    found.maker, found.model = map(_shown_name, fields[:2])
+    found.maker, found.model = map(shown_name, fields[:2])
     found.serial = fields[2]
 
 

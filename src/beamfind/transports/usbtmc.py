@@ -549,6 +549,8 @@ def _without_class_requests(
                 f"{refusals[0]}; nothing is opened until the service restarts"
             )
         transport = opener()
+        if type(transport) in _of_other_links():
+            return transport
         if type(transport) is not UsbtmcTransport:
             error = ForeignTransport(
                 f"{why}, but its transport ({type(transport).__qualname__}) isn't a"
@@ -561,6 +563,16 @@ def _without_class_requests(
         return transport
 
     return open_transport
+
+
+def _of_other_links() -> tuple[type[Transport], ...]:
+    """The transports that have no USBTMC class request to bar: this package's own over a
+    serial line or a network, and as before no subclass, which could be anything."""
+    from beamfind.transports.line import LineTransport  # they import this module
+    from beamfind.transports.serial import SerialTransport
+    from beamfind.transports.vxi11 import Vxi11Transport
+
+    return LineTransport, SerialTransport, Vxi11Transport
 
 
 def _bars_port(port: KernelPort) -> bool:

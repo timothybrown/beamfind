@@ -5,7 +5,7 @@ are those printed in it, and "add. p." is a page of its addendum for firmware 1.
 option lets a program set the inputs (p. 3-30), and the counter can't say whether it has it.
 
 It has no ``*IDN?``, so its adapter is asked who it is, and the bench file says that a 5335A
-is at that address (``Driver.transport_kind``).
+is at that address (``Driver.reached_by``).
 
 **A reading is one letter, a number and CR LF, with no end signal** (p. 3-32; bench
 2026-12-23). The letter gives the unit (p. 3-33), but not the input. So every reply is read
@@ -57,12 +57,11 @@ from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
     FirstListen,
-    Identity,
     ToolError,
     ToolInput,
     tool,
 )
-from beamfind.meter.adapter import StatusResult, adapter_status, on_trust
+from beamfind.meter.adapter import StatusResult, adapter_status
 from beamfind.meter.driver import MeterDriver
 from beamfind.meter.readings import ConfigurationChanged, take_readings
 from beamfind.meter.types import (
@@ -81,6 +80,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
+from beamfind.transports.open import Vxi11
 from beamfind.workers import SequenceContext
 
 # A letter or a space, 14 characters with the number at their end, and the exponent. The
@@ -305,7 +305,7 @@ class HP5335A(MeterDriver):
         ),
     )
     vid = None
-    transport_kind = "vxi11"
+    reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp5335a.json"
     family_label = "HP 5335A"
     instrument_label = "counter"
@@ -354,7 +354,7 @@ class HP5335A(MeterDriver):
 
     def limit_notices(self) -> list[str]:
         """It has no limits, but bench_status shows these lines at all times."""
-        return [on_trust(self), *self._warning()]
+        return self._warning()
 
     def _warning(self) -> list[str]:
         if self._left_at_50 is None:
@@ -366,9 +366,6 @@ class HP5335A(MeterDriver):
             f" {self.unit.name}_measure sets it back too, and ends this warning."
         )
         return [line]
-
-    def connection_notes(self, identity: Identity) -> list[str]:
-        return [on_trust(self)]
 
     # Readings
 

@@ -3,8 +3,9 @@ adapter.
 
 The user approves the adapter's address, the link and the driver in Claude Code's prompt,
 with Beamfind's own words on what is sent. ``adapter_contact`` then asks the adapter who
-it is and listens to the instrument once. Only a reply in the instrument's own form gives
-the values for an entry: the adapter's serial number says nothing of what is behind it.
+it is, and then asks the instrument the same or, if it can't answer that, listens to it
+once. Only a reply that the driver knows gives the values for an entry: the adapter's
+serial number says nothing of what is behind it.
 
 The answer is kept in memory (``App.network_answers``) until Beamfind restarts or the next
 try there. ``bench_file_edit`` adds no such instrument without it, and opens nothing itself
@@ -57,6 +58,10 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 TOOL = "bench_identify_network"
+TAKES_YOUR_WORD = (
+    "Beamfind checks only the adapter's serial number. It takes the user's word for which"
+    " instrument is set to that GPIB address: tell them so, once."
+)
 CLOCK = time.monotonic  # the transport's and the deadlines'
 
 
@@ -114,8 +119,10 @@ class AskedNetwork(ToolResult):
         " display. It may be from a while ago",
     )
     model: str | None = Field(
-        None, description="What the driver is for. The instrument itself can't say it"
+        None,
+        description="What the instrument says it is or, if it can't, what the driver is for",
     )
+    firmware: str | None = None
     suggested_name: str | None = None
     add: NewNetworkEntry | None = Field(None, description=COPY_INTO_AFTER)
     add_also_needs: list[str] = Field(
@@ -135,8 +142,19 @@ class AskedNetwork(ToolResult):
             return " ".join(
                 [f"{where}: {self.outcome.replace('_', ' ')}.", *parts, *self.notes]
             )
-        parts.append(f"From {self.link} came {self.heard}, as a {self.model} sends it.")
-        if self.add is not None:
+        if self.heard is None:
+            firmware = f", firmware {self.firmware}" if self.firmware else ""
+            parts.append(f"At {self.link} is a {self.model}{firmware}.")
+        else:
+            parts.append(
+                f"From {self.link} came {self.heard}, as a {self.model} sends it."
+            )
+        if self.add is not None and self.heard is None:
+            parts.append(
+                f"Ask the user for its {', '.join(self.add_also_needs)}, and put them in"
+                " after beside the values in add."
+            )
+        elif self.add is not None:
             parts.append(
                 "Beamfind can't tell it from another instrument that sends numbers the same"
                 " way, and the number may be old. First have the user compare it with the"
@@ -155,6 +173,8 @@ def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
     for config, held in ((app.file_config, False), (app.config, True)):
         for name, entry in config.units.items():
             if (entry.address, entry.link) != (args.address, args.link):
+                continue
+            if name == _given_up(app, args):
                 continue
             if held:
                 raise NothingSent(
@@ -177,6 +197,16 @@ def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
             f" {words['note']!r}."
         )
     return cls
+
+
+def _given_up(app: App, args: IdentifyNetworkArgs) -> str | None:
+    """The entry for this place and driver whose instrument the service doesn't ask any
+    more, since it answered wrongly or not at all."""
+    place = args.address, args.link, args.driver
+    for name, entry in app.config.units.items():
+        if (entry.address, entry.link, entry.driver) == place:
+            return name if app.workers[name].given_up else None
+    return None
 
 
 def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork:
@@ -225,13 +255,13 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             app.network_answers.pop(key, None)
             adapter_contact(
                 cls,
-                Vxi11Transport(*key, adapter=ADAPTER),
+                Vxi11Transport(*key, adapter=ADAPTER, answers=cls.first_listen is None),
                 found,
                 audit=audit,
                 before_each=still_wanted,
                 clock=CLOCK,
             )
-            app.network_answers[key] = (cls.model, found.reply)
+            app.network_answers[key] = (cls.model, found.reply, found.said)
     except (AnswerRefused, NoFullAnswer, NothingSent) as e:
         outcome = _OUTCOMES[type(e)]
         reason = " ".join(filter(None, (e.what, e.next_step)))
@@ -242,21 +272,28 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             reason += f" Beamfind itself has one for `{held}`."
         return answer(outcome, reason)
     assert found.serial is not None
-    row = cls.models[0]
-    identity = Identity(row, found.serial, NOT_REPORTED)
-    model = f"{row.idn_maker} {row.idn_model}"
-    if moved := _same_instrument(app, found.serial, args.link):
+    identity = found.identity or Identity(cls.models[0], found.serial, NOT_REPORTED)
+    model = f"{identity.row.idn_maker} {identity.row.idn_model}"
+    firmware = None if found.identity is None else identity.firmware
+    moved = _same_instrument(app, found.serial, args.link)
+    if moved is not None and moved == _given_up(app, args):
+        app.workers[moved].ask_again()
+        notes.append(f"It's `{moved}`, and it can be used again.")
+        return answer("identified", heard=found.heard, model=model, firmware=firmware)
+    notes.append(TAKES_YOUR_WORD)
+    if moved:
         notes.append(
             f"It's `{moved}`, whose adapter had another address before, so don't add it"
             f" again. Change {moved}'s address with bench_file_edit."
         )
-        return answer("identified", heard=found.heard, model=model)
+        return answer("identified", heard=found.heard, model=model, firmware=firmware)
     if identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
     return answer(
         "identified",
         heard=found.heard,
         model=model,
+        firmware=firmware,
         suggested_name=_suggested_name(
             cls, {*app.config.units, *app.file_config.units}
         ),
@@ -293,18 +330,20 @@ async def _bench_identify_network(
 def network_setup_spec() -> ToolSpec:
     return ToolSpec(
         name=TOOL,
-        title="Ask a network adapter who it is, and listen to what's behind it",
+        title="Ask a network adapter and what's behind it who they are",
         description=(
-            "Connect to one GPIB adapter on the network, ask it who it is, and listen once"
-            " to the instrument behind it. The user approves each call in Claude Code."
+            "Connect to one GPIB adapter on the network, ask it who it is, and then ask the"
+            " instrument behind it the same, or listen to it once if it can't answer that."
+            " The user approves each call in Claude Code."
             " Beamfind does what sends says, closes the connection, and sets and turns on"
             " nothing. It never searches the network or the bus: first ask the user for"
             " the adapter's IPv4 address, the GPIB address set on the instrument, and"
             " whether any other program is using that bus. Copy sends and note from the"
             " driver's row in supported in bench_scan, and give the arguments in the order"
-            " listed. An instrument that's in the bench file is refused, and so is a call"
+            " listed. An instrument that's in the bench file is refused, unless a call to it"
+            " said to ask it again with this tool. So is a call"
             " whose sends or note differ. The result gives the adapter's name and serial"
-            " number, the number that the instrument sent, and what to add it with and"
+            " number, what the instrument said or sent, and what to add it with and"
             " still ask the user for. bench_file_edit needs this answer before it adds"
             " such an instrument or changes its address or link. If there's no answer, do"
             " what reason says: another call needs another approval."

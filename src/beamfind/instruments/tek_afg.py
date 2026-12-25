@@ -36,10 +36,8 @@ from beamfind.instruments.base import (
     ToolError,
 )
 from beamfind.sim.tek_afg import SimTekAFG
-from beamfind.transports.discovery import DeviceNode, open_usbtmc
-from beamfind.transports.serial import LineSettings
+from beamfind.transports.open import Usbtmc
 from beamfind.transports.tek_afg import TekAFGTransport
-from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Refused, SequenceContext
 
 
@@ -432,17 +430,6 @@ def _pulse_fits(
     return low <= duty <= high
 
 
-def _resyncing(found: UsbtmcTransport) -> TekAFGTransport:
-    """The device found, on a link that resyncs as it opens, before any query."""
-    return TekAFGTransport(
-        found._open_port,
-        found.stb_mode,
-        usb_path=found.usb_path,
-        node=found.node,
-        device=found.device,
-    )
-
-
 def _taken_out(ask: Callable[[], str], interrupted: bool) -> Iterator[InstrumentError]:
     """Read the error list until it's empty, one entry for each ``ask``. ErrorsRemain if
     it can't be. ``interrupted`` allows for the one unread identity reply a resync
@@ -471,7 +458,7 @@ def _errors_after_resync(ask: Callable[[], str]) -> Iterator[str]:
 
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
     model = "tek_afg"
-    sim_transport = TekAFGTransport
+    reached_by = (Usbtmc(TekAFGTransport),)
     models = (AFG2021,)
     vid = "0699"
     idn_padding = _SPACE
@@ -504,21 +491,6 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         "and USB connected. Use _output_off. Verify off. _arb_load takes 2–131072 "
         "integers (0–16382). _arb_save replaces a user1–user4 slot."
     )
-
-    @classmethod
-    def open_transport(cls, unit: UnitConfig) -> TekAFGTransport:
-        return _resyncing(
-            open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
-        )
-
-    @classmethod
-    def transport_to(
-        cls,
-        node: DeviceNode,
-        settings: LineSettings | None,
-        check: Callable[[], None],
-    ) -> TekAFGTransport:
-        return _resyncing(super().transport_to(node, settings, check))
 
     @staticmethod
     def simulator(

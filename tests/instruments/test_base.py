@@ -21,7 +21,15 @@ from types import SimpleNamespace
 from typing import get_args
 
 import pytest
-from conftest import FakeClock, FakeDriver, FakeSysfs, FakeTransport, ScriptedDevice
+from conftest import (
+    FakeClock,
+    FakeDriver,
+    FakeSysfs,
+    FakeTransport,
+    NeverOpened,
+    ScriptedDevice,
+    opened_by,
+)
 from pydantic import BaseModel, RootModel, ValidationError
 
 from beamfind.catalog.model import load_catalog
@@ -53,8 +61,10 @@ from beamfind.limits import FieldKind, LimitField, LimitsModel
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports import discovery
+from beamfind.transports import open as opening
 from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.transports.discovery import find_usbtmc
+from beamfind.transports.open import Usbtmc
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import Authority, Health, InstrumentWorker, UnitState
@@ -84,6 +94,7 @@ class Psu(Driver):
     """A driver for these tests, with a tool of each effect but FORBIDDEN."""
 
     model = "testpsu"
+    reached_by = (Usbtmc(),)
     models = (PSU_ROW,)
     vid = "05e6"
     catalog_file = "keithley2230.json"
@@ -243,6 +254,7 @@ from beamfind.instruments.base import (
     ToolResult,
     tool,
 )
+from beamfind.transports.open import Usbtmc
 
 
 class NoArgs(ToolInput):
@@ -255,6 +267,7 @@ class Done(ToolResult):
 
 class CLASS(Driver):
     model = "MODEL"
+    reached_by = (Usbtmc(),)
     models = (ModelRow("Maker", "Model", "abcd", True, frozenset({"1.0"})),)
     vid = "1234"
     catalog_file = "keithley2230.json"
@@ -910,10 +923,9 @@ async def test_a_made_up_family_opens_through_its_own_open_transport(
         family_label = "Acme serial"
         checked_text = None
         untested_sentence = "Watch its first readings."
-
-        @classmethod
-        def open_transport(cls, unit):
-            return UsbtmcTransport(lambda: SimKernelPort(device), StbMode.NONE)
+        reached_by = opened_by(
+            lambda: UsbtmcTransport(lambda: SimKernelPort(device), StbMode.NONE)
+        )
 
     check_driver(OverSerial)
     worker = await identified(OverSerial(unit_config(driver="testserial")), tmp_path)
@@ -1180,7 +1192,7 @@ def test_simulator_is_stored_as_a_staticmethod(unit_config):
 def test_open_transport_finds_the_instrument(monkeypatch, unit_config):
     opened = []
     monkeypatch.setattr(
-        base, "open_usbtmc", lambda *args: opened.append(args) or "transport"
+        opening, "open_usbtmc", lambda *args: opened.append(args) or "transport"
     )
     unit = unit_config(driver="testpsu", usb_serial="X1")
     assert Psu.open_transport(unit) == "transport"
@@ -1563,7 +1575,7 @@ def test_missing_class_attribute_is_named():
     required = ("family_label", "untested_sentence", "checked_text")
     complete = {
         name: getattr(Psu, name)
-        for name in ("model", "models", "vid", "catalog_file", *required)
+        for name in ("model", "models", "vid", "catalog_file", "reached_by", *required)
     }
     check_driver(type("Complete", (Driver,), complete))
     for name in required:
@@ -2134,7 +2146,7 @@ class SerialMeter(Driver):
     family_label = "test meter"
     checked_text = None
     untested_sentence = "It is only for tests."
-    transport_kind = "serial"
+    reached_by = (NeverOpened(),)
     line_framing = LineFraming(stream_line=reading_line)
     wiring_keys = frozenset({"volts", "current", "connector"})
     simulator = _simulated_meter
@@ -2142,15 +2154,6 @@ class SerialMeter(Driver):
     @classmethod
     def catalog_path(cls) -> Path:
         return SERIAL_CATALOG
-
-    @classmethod
-    def open_transport(cls, unit):
-        # The tests only simulate it: a route that reaches the real cable here is a
-        # wrong turn, so it fails at once rather than searching sysfs.
-        raise AssertionError(
-            f"{unit.name}: the test meter is only ever simulated; nothing opens its"
-            " cable"
-        )
 
 
 # SerialMeter as a drop-in driver file, for a bench file's checks and an App, and
@@ -2224,7 +2227,6 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
     # The class: its own transport and framing, and no USB IDs or status byte.
     check_driver(SerialMeter)
     for attributes, wanted in (
-        ({"open_transport": vars(Driver)["open_transport"]}, "override open_transport"),
         ({"line_framing": None}, "set line_framing"),
         ({"vid": "0403"}, "have vid None"),
         (
@@ -2233,22 +2235,15 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         ),
         ({"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
         ({"no_class_requests": "why"}, "leave no_class_requests None"),
-        # An override the worker couldn't call to open a connection.
-        ({"open_transport": None}, "make open_transport a classmethod"),
-        (
-            {"open_transport": classmethod(lambda cls: None)},
-            r"make open_transport a classmethod taking \(cls, instrument\)",
-        ),
-        (
-            {"open_transport": staticmethod(lambda unit: None)},
-            "make open_transport a classmethod",
-        ),
     ):
         bad = type("Bad", (SerialMeter,), {"model": "bad", **attributes})
         with pytest.raises(TypeError, match=f"serial driver, so it must {wanted}"):
             check_driver(bad)
     for attribute, value in (
-        ("transport_kind", "rs232"),
+        ("reached_by", ()),
+        # Beamfind opens every instrument itself.
+        ("open_transport", classmethod(lambda cls, unit: None)),
+        ("transport_to", classmethod(lambda cls, node, settings, check: None)),
         ("line_framing", {"line_ending": b"\r\n"}),
         ("wiring_keys", {"volts"}),
         ("wiring_keys", frozenset({"Volts"})),
@@ -2256,9 +2251,7 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         bad = type("Bad", (SerialMeter,), {"model": "bad", attribute: value})
         with pytest.raises(TypeError, match=attribute):
             check_driver(bad)
-    # A sequence for setup says what the driver sends, and setup opens the link alike.
-    ctrl_c = IdentitySequence(opening="<clear byte 0x03>")
-    opener = classmethod(lambda cls, node, settings, check: None)
+    # A sequence for setup says what the driver sends.
     unclear = {
         "line_framing": LineFraming(clear_byte=None),
         "menu_speeds": {"bad": (9600, 4800)},
@@ -2272,8 +2265,6 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
     resets = {"quarantine_exit": "reenumeration", "reauthorize_on_quarantine": True}
     for cls, sequence, others, wanted in (
         (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
-        (SerialMeter, ctrl_c, {}, "override open_transport and transport_to together$"),
-        (Psu, IdentitySequence(), {"transport_to": opener}, "open_transport and trans"),
         (Psu, IdentitySequence(), {"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
         (SerialMeter, IdentitySequence(), unclear, "menu_speeds only with"),
         # One whose commands come from its manual.

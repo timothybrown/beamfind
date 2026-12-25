@@ -93,7 +93,7 @@ App is built once, before the first is accepted (Design 5.1).
   grants and service timers. A test can pass its one fake clock for both readings.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
-  every open, as a replug would: for a serial driver (``transport_kind``), a
+  every open, as a replug would: for a serial driver, a
   ``SerialTransport`` over a simulated serial port at the unit's line settings,
   with the instrument at the cable's far end. Simulators are refused without
   simulate mode: a test that forgot it must not open the real instruments. A
@@ -153,7 +153,7 @@ from contextlib import (
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import anyio
 import anyio.to_thread
@@ -206,13 +206,11 @@ from beamfind.sim.vxi11 import SimGateway
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb, UsbAccess
-from beamfind.transports.serial import SerialTransport
+from beamfind.transports.open import Serial, Vxi11, kinds_of, link_of
 from beamfind.transports.usbtmc import (
     ForeignTransport,
-    UsbtmcTransport,
     _without_class_requests,
 )
-from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
@@ -387,7 +385,7 @@ class App:
         self.setup_record = SetupRecord(config.state_dir)
         # What setup heard behind a network adapter since this start, by its address and
         # link: the driver's model, and the adapter's *IDN? reply (``network_setup``).
-        self.network_answers: dict[tuple[str, str], tuple[str, str]] = {}
+        self.network_answers: dict[tuple[str, str], tuple[str, str, str | None]] = {}
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -1378,8 +1376,8 @@ class App:
         outputs gets the notice alone, since nothing refuses a turn-off."""
         why = str(error).removeprefix(f"{name}: ")
         refusal = (
-            f"{name} takes no calls: {why}. Its driver's open_transport must return a"
-            " UsbtmcTransport over the real node's port; restart the service once it"
+            f"{name} takes no calls: {why}. The link in its driver's reached_by must open"
+            " a UsbtmcTransport over the real node's port; restart the service once it"
             " does"
         )
         log.error("%s", refusal)
@@ -1971,7 +1969,7 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
     prompts, has none to end it."""
     framing = cls.line_framing
     prompted = (
-        cls.transport_kind == "serial" and framing is not None and bool(framing.prompts)
+        kinds_of(cls) == ("serial",) and framing is not None and bool(framing.prompts)
     )
     misfits = []
     for entry in catalog.entries:
@@ -1987,6 +1985,10 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
                 )
             else:
                 allowed = set(ReplyKind) - {ReplyKind.PROMPT}
+                if kinds_of(cls) == ("serial",):  # it can't tell where one ends
+                    allowed -= {ReplyKind.BLOCK, ReplyKind.BINARY}
+                else:
+                    allowed -= {ReplyKind.COUNT, ReplyKind.QUIET}
             if form.reply not in allowed:
                 misfits.append(f"{entry.id}'s {kind} form {form.wire} ({form.reply})")
     if misfits:
@@ -1994,7 +1996,8 @@ def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
             "a serial line whose lines each get a prompt: a query is read through its"
             " prompt (reply prompt), and a set declares none or prompt"
             if prompted
-            else "a link with no prompts to read: no form's reply is prompt"
+            else "a link with no prompts to read, so no form's reply is prompt, nor block"
+            " or binary on a serial line, nor count or quiet on any other"
         )
         raise ConfigError(
             f"{cls.catalog_path()}: the {cls.model} driver reaches its instrument over"
@@ -2052,48 +2055,26 @@ def _sim_opener(
 ) -> Callable[[], Transport]:
     """Build a fresh transport and port around the same simulator on every open.
 
-    A family can choose its own ``sim_transport`` for either kind of port. Serial
-    drivers get the bench file's line settings and the family's stream test
-    where it has one. The simulated USB link supplies ``usb_path`` if present. One behind
-    a network adapter has a pretend adapter in memory, never a socket.
+    The transport is the one that the family's link makes (``transports.open``). The
+    simulated USB link supplies ``usb_path`` if present. One behind a network adapter has
+    a pretend adapter in memory, never a socket.
     """
+    how: dict[str, Any] = {"clock": clock}
     if isinstance(sim, SimGateway):
-        assert unit.address is not None and unit.link is not None
-        where = (unit.address, unit.link)
-        return partial(
-            Vxi11Transport, *where, adapter=ADAPTER, connect=sim.connect, clock=clock
-        )
-    if cls.transport_kind == "serial":
+        return partial(Vxi11().to_unit, cls, unit, connect=sim.connect, **how)
+    link = link_of(cls, unit)
+    how |= {"sleep": sleep, "usb_path": usb_path}
+    if isinstance(link, Serial):
         settings = cls.line_settings_for(unit)
-        serial_transport = getattr(cls, "sim_transport", SerialTransport)
-        options = {}
-        if settings.framing.stream_line is not None:
-            options["stream_line"] = settings.framing.stream_line
 
-        def open_serial() -> Transport:
-            return serial_transport(
-                lambda: SimSerialPort(sim, settings, clock=clock, sleep=sleep),
-                settings,
-                clock=clock,
-                sleep=sleep,
-                usb_path=usb_path,
-                **options,
-            )
+        def open_port() -> Any:
+            return SimSerialPort(sim, settings, clock=clock, sleep=sleep)
+    else:
 
-        return open_serial
-    stb_mode = cls.stb_mode
-    transport = getattr(cls, "sim_transport", UsbtmcTransport)
+        def open_port() -> Any:
+            return SimKernelPort(sim, clock=clock, sleep=sleep)
 
-    def open_transport() -> Transport:
-        return transport(
-            lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
-            stb_mode,
-            usb_path=usb_path,
-            clock=clock,
-            sleep=sleep,
-        )
-
-    return open_transport
+    return partial(link.over, cls, unit, open_port, **how)
 
 
 def _sim_usb(

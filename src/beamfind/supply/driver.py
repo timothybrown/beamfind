@@ -103,6 +103,7 @@ from beamfind.supply.types import (
 )
 from beamfind.supply.voltage import voltage_line, voltage_unread
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
+from beamfind.transports.open import kinds_of
 from beamfind.words import listed
 from beamfind.workers import (
     Refused,
@@ -160,6 +161,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     instrument_label = "supply"
     switches = "separate"
     limits_model = SUPPLY_LIMITS
+    reopens_after_lost_reply = True  # on any link, and for a confirmed model too
 
     timer: TimerBook | None = None
     # The model identified last. It outlives the connection: the limits go by it.
@@ -176,9 +178,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     @classmethod
     def check_class(cls) -> None:
-        if cls.local_key is None or cls.no_class_requests is None:
+        by_usb = "usbtmc" in kinds_of(cls)
+        if cls.local_key is None or (by_usb and cls.no_class_requests is None):
             raise TypeError(
-                "set local_key, and no_class_requests, since the class has no recovery"
+                "set local_key, and over USBTMC no_class_requests, since the class has no"
+                " recovery"
             )
         if not all(isinstance(row, SupplyModelRow) for row in cls.models):
             raise TypeError("models must contain SupplyModelRow entries")

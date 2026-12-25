@@ -59,6 +59,7 @@ from beamfind.meter.types import (
     _Record,
 )
 from beamfind.sim.keysight34461a import Sim34461A
+from beamfind.transports.open import Usbtmc
 from beamfind.words import listed
 from beamfind.workers import TAKEN_BACK, SequenceContext
 
@@ -311,6 +312,7 @@ def _reading_notes(readings: list[Reading], now: Settings) -> list[str]:
 
 class Keysight34461A(MeterDriver):
     model = "keysight34461a"
+    reached_by = (Usbtmc(),)
     models = ROWS
     vid = "2a8d"
     catalog_file = "keysight34461a.json"

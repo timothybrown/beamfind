@@ -204,6 +204,7 @@ from beamfind.supply.voltage import (
     voltage_unread,
 )
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
+from beamfind.transports.open import Usbtmc
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.words import described, listed
 from beamfind.workers import (
@@ -1264,6 +1265,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
     """The Keithley 2220 and 2230 supplies. See the module docstring."""
 
     model = "keithley2230"
+    reached_by = (Usbtmc(),)
     models = KEITHLEY_ROWS
     vid = "05e6"
     catalog_file = "keithley2230.json"
