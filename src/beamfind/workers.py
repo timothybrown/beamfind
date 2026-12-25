@@ -3567,7 +3567,10 @@ class InstrumentWorker:
         if not getattr(self._transport, "asks_behind", False):
             return
         reply = self._refused_reply
-        if self.state.ever_identified and (reply is None or reply.count(",") != 3):
+        driver = type(self._driver)
+        if self.state.ever_identified and (
+            reply is None or len(driver.identity_fields(reply)) != 4
+        ):
             return
         lost = _find(error, AmbiguousIO)
         if reply is None and (lost is None or lost.phase != "read"):
@@ -3579,9 +3582,9 @@ class InstrumentWorker:
             said = f"answered {reply.strip()[:80]!r}"
         self._asked_in_vain = partial(
             ToolError,
-            f"{self.unit.link} was asked *IDN? once and {said}, so another instrument may be"
-            f" at that address. Beamfind doesn't ask it again by itself. Nothing was sent"
-            " now",
+            f"{self.unit.link} was asked {driver.identity_question()} once and {said}, so"
+            " another instrument may be at that address. Beamfind doesn't ask it again by"
+            " itself. Nothing was sent now",
             unit=self.unit.name,
             next_step="have the user check the GPIB address set on the instrument, and link"
             " in the bench file. Once it's right, or if it was only starting up, ask it"
