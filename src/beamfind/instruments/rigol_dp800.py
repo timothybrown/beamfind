@@ -103,7 +103,6 @@ class RigolDP800(SeparateSwitchSupply):
     # What *OPT? named last, or None if that couldn't be read. A stop goes by it on a new
     # connection too, where nothing has asked yet.
     _options = None
-    _sent = None  # the last command's form and arguments (``check_wire``)
 
     @staticmethod
     def simulator(
@@ -134,7 +133,6 @@ class RigolDP800(SeparateSwitchSupply):
         """What a set or a query names that this supply lacks. The catalog's pages
         can't say so for a set, nor for an option. An OFF always passes, and nothing else
         that can energize does but for an approved turn-on."""
-        self._sent = form, args
         off = form.wire == ":OUTPut" and args.get("state") is False
         if form.effect is Effect.ENERGIZE and not (off or self.energizing):
             raise ToolError(f"Only {self.unit.name}_output_on sends {form.wire}.")
@@ -175,7 +173,7 @@ class RigolDP800(SeparateSwitchSupply):
             reply = str(error)
         found = re.fullmatch(form, reply)
         if found is None:
-            self.misread(render(*self._sent), reply)
+            self.misread(render(ctx._form(entry, "query"), args or {}), reply)
         return found
 
     def _switch(
