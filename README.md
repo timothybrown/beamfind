@@ -39,16 +39,16 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (most 
 | Supply | Keithley 2220-30-1 and 2230-30-1, and their G, J and GJ versions | 2230-30-1, firmware 1.15-1.03 |
 | Supply | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
 | Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
-| Meter | Tektronix DMM4020, Fluke 8808A, Fluke 45, and the Keysight 34461A from its manual, without current | DMM4020, firmware 2.5 D2.0 |
+| Meter | Tektronix DMM4020, Fluke 8808A and Fluke 45. From their manuals: Keysight 34461A, without current, and [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) behind a GPIB adapter that speaks VXI-11 | DMM4020, firmware 2.5 D2.0. HP 3456A: DC volts, through our own adapter. Nobody has tried the 34461A |
 | Generator | Tektronix AFG2021 and AFG3021B | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link. The AFG3021B's driver is from its manuals, and nobody has tried it |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning, and a model whose commands come from its manual only once you accept that), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.3.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning, and a model whose commands come from its manual only once you accept that), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.4.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
 > [!TIP]
-> **Not listed? Your own agent can add it,** if it has a serial port, or a USB port that speaks USBTMC. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. A close relative of an instrument we support can be a small job. A new family is a bigger one. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
+> **Not listed? Your own agent can add it,** if it has a serial port, or a USB port that speaks USBTMC. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
 
 ## Try the demo
 
@@ -64,13 +64,11 @@ cd demo && claude
 
 **1. Ask Claude:** "What's on the demo bench?" Claude Code asks its ordinary permission, as for any new tool. It worked if Claude lists the five instruments, with every switchable output off.
 
-**2. Then ask:** "On the demo bench, set CH1 to 3.3 V and 0.5 A and turn it on for ten minutes." This time Claude Code asks you to approve `demosupply_output_on`, in auto mode too. **That prompt is Beamfind's approval.** It is what stands between Claude and a real output, so read the channel, volts, amps and seconds in it, then approve. Claude should report about 3.3 V and 0.33 A, because a simulated 10 Ω resistor is on CH1.
+**2. Then ask:** "On the demo bench, set CH1 to 3.3 V and 0.5 A and turn it on for ten minutes." Claude says that CH2 and CH3 come on too, at 1 V: as with the Output key, every enabled channel lights. Let them. Claude Code then asks you to approve `demosupply_output_on`, in auto mode too. **That prompt is Beamfind's approval.** It stands between Claude and a real output, so read each channel's volts and amps and the seconds, then approve. Claude should report about 3.3 V and 0.33 A on CH1, which has a simulated 10 Ω resistor.
 
 **More to try:** "Put a 1 kHz sine from the demo generator on the demo scope and show me", or "Draw 0.3 A from the demo supply's CH2 with the demo load".
 
 **When you're done,** leave Claude Code with `/exit`. The demo stops and removes its temporary files, captures included, so copy any you want to keep first. If `/mcp` shows `beamfind-demo` as failed, run `uv sync` again in the `beamfind` folder, then choose **Reconnect** there.
-
-To run the simulator without the demo, see [guide/simulator.md](guide/simulator.md).
 
 ## Connect a real instrument
 
@@ -82,7 +80,7 @@ You need Linux with systemd, git and the `beamfind` folder. If you don't have th
 - **Turn Output Recall off** (Menu > User Settings). With it on, outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up. Check them after every power cycle.
 - **Plug in its USB cable.**
 
-**Connecting a meter instead?** Check its leads first. Never connect both current jacks, and never put a current input across a source. Resistance, continuity and diode tests pass current without your approval: isolate and discharge the circuit before them. Some changes into or out of current measurement need no approval either, and can close or open the circuit. The meter's USB-serial cable must report a serial number of its own, as FTDI cables do. The steps are in [guide/install.md](guide/install.md#5-set-up-the-bench-with-claude), and the rest is on [the meter's page](guide/meter.md).
+**Connecting a meter instead?** Check its leads first. Never connect both current jacks, and never put a current input across a source. Resistance, continuity and diode tests pass current without your approval: isolate and discharge the circuit before them. Some changes into or out of current measurement need no approval either, and can close or open the circuit. A serial meter's USB-serial cable must report a serial number of its own, as FTDI cables do. The steps are in [guide/install.md](guide/install.md#5-set-up-the-bench-with-claude), and the rest is on [the meter's page](guide/meter.md).
 
 **1. Install the service.** Switch the supply on, then run this in the `beamfind` folder:
 
@@ -146,7 +144,7 @@ Start `claude` in the folder you work in, not in `demo`: there, Claude is told t
 
 ## Contributing
 
-- **Tried your model, or want another supported?** [Tell us](https://github.com/timothybrown/beamfind/issues/new/choose), with serial numbers removed. The [bench sheets](bench-sheets/README.md) take you and Claude through a short test of a supported model, step by step. To test it with Claude in about 10 minutes, type `/mcp__beamfind__bench_test` and the instrument's name in Claude Code.
+- **Tried your model, or want another supported?** [Tell us](https://github.com/timothybrown/beamfind/issues/new/choose), with serial numbers removed. The [bench sheets](bench-sheets/README.md) are short tests that Claude runs with you, 10 to 15 minutes each: type `/mcp__beamfind__bench_test` and the instrument's name.
 - **Want to add one, or change something?** Open an issue first, then see [DRIVERS.md](DRIVERS.md) and [DEVELOPMENT.md](DEVELOPMENT.md).
 - **Found a safety problem?** Don't open a public issue for anything that could turn on an output without approval, pass a limit, leave an output on, report unknown as off or let one session change an instrument another holds. Use **Report a vulnerability** in the repository's **Security** tab ([SECURITY.md](SECURITY.md)).
 
