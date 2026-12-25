@@ -644,6 +644,36 @@ async def test_safe_epoch_refuses_an_older_item(make_bench):
     assert event["session_id"] == public_id(TOKEN_A)
 
 
+@pytest.mark.parametrize("stop", ["accepted", "waiting"])
+async def test_a_stop_in_the_links_pause_holds_a_write_back(make_bench, stop):
+    """A stop that ran, or a turn-off that waits, such as the service timer's. What didn't
+    go out isn't listed as sent, or a turn-on would be reported as one that may be on."""
+    clock, sent = FakeClock(), []
+    bench = make_bench(clock=clock)
+    worker, sleep = bench.worker, clock.sleep
+    pauses = [0.25, 0.0]  # the first write has none before it
+    bench.transport.pause_s = lambda: pauses.pop()
+
+    def pausing(seconds):
+        sleep(seconds)
+        if seconds == 0.25 and stop == "accepted":
+            worker.begin_safe()
+        elif seconds == 0.25:
+            worker._turn_off_waiting = lambda: "the timer"
+
+    worker._sleep = pausing
+
+    def fn(ctx):
+        with ctx.optional_io(sent):
+            ctx.send("source.voltage", {"volts": 1})
+            ctx.send("source.voltage", {"volts": 2})
+
+    with pytest.raises(Refused, match="so VOLTAGE 2 wasn't sent"):
+        await bench.run(fn)
+    assert bench.transport.sent == ["VOLTAGE 1"]
+    assert sent == [("source.voltage", {"volts": 1})]
+
+
 async def test_set_up_and_clean_up_never_give_way_to_a_stop(make_bench):
     bench = make_bench()
 
