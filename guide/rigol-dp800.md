@@ -175,7 +175,7 @@ The [bench file](bench-file.md#limits-for-a-rigol-dp800) has them for each outpu
 
 ## The panel
 
-While a computer has control (remote), Rigol says that only the On/Off keys, the power switch and **Back** work (PG p. 2-121). Its guide doesn't say whether every command brings that about. So **Beamfind gives the panel back after every call,** and you can use it between calls. If the supply is still in remote, press **Back**. That can happen after a refused call, after Beamfind has just started or after the cable was out.
+While a computer has control (remote), Rigol says that only the On/Off keys, the power switch and **Back** work (PG p. 2-121). Its guide doesn't say whether every command brings that about. So **Beamfind gives the panel back after every call,** and you can use it between calls. If the supply is still in remote, press **Back**. That can happen after Beamfind has just started, after the cable was out, or as long as the bench file has no `unconfirmed = true`.
 
 What you change at the panel, Beamfind finds at its next call.
 
