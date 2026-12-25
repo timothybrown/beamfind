@@ -470,7 +470,7 @@ _BACKGROUND_REOPEN = (
 _APP = "src/beamfind/app.py"
 _USBTMC = "src/beamfind/transports/usbtmc.py"
 _CAPTURE = "src/beamfind/scope/capture.py"
-_SCOPE_DRIVER = "src/beamfind/scope/driver.py"
+_COUNTING = "src/beamfind/scope/counting.py"
 _WATCH = "src/beamfind/scope/watch.py"
 _INCIDENT = "src/beamfind/scope/incident.py"
 _DISCOVERY = "src/beamfind/transports/discovery.py"
@@ -2615,7 +2615,7 @@ MUTANTS = (
         None,
         (
             (
-                _SCOPE_DRIVER,
+                _COUNTING,
                 "if arm.generation != ctx.unit.generation or ctx.unit.health is not Health.OK:",
                 "if ctx.unit.health is not Health.OK:",
             ),
@@ -2657,7 +2657,7 @@ MUTANTS = (
         "SCOPE_RUNNING_ELSEWHERE",
         "fetch ignores a call still running on another unit",
         None,
-        ((_SCOPE_DRIVER, "            if running:\n", "            if False:\n"),),
+        ((_COUNTING, "            if running:\n", "            if False:\n"),),
         tests=(
             "tests/test_scope_property.py::test_fetch_waits_for_the_parallel_configure",
         ),
@@ -2720,7 +2720,7 @@ MUTANTS = (
         "SCOPE_SAVE_FIRST",
         "skip saving the setup before the first change of a lease",
         None,
-        ((_SCOPE_DRIVER, "if session is None or kept == epoch:", "if True:"),),
+        ((_COUNTING, "if session is None or kept == epoch:", "if True:"),),
         (f"{_SCOPE_FAMILY}::test_conformance[writing_hooks_save_first]",),
         "assert at is not None and at + len(reading) <= writes[0], (",
     ),
@@ -2836,7 +2836,7 @@ MUTANTS = (
         None,
         (
             (
-                _SCOPE_DRIVER,
+                _COUNTING,
                 "if not turning_off and arm is not None and self._arm_permit is None:",
                 "if False:",
             ),

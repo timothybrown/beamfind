@@ -52,32 +52,6 @@ implements the hooks.
   frame them and change nothing of the user's setup. The call's ``arm_permit`` stands on the
   driver for the sequence's length (``arm_permit``), for ``begin_write`` to read
   (Task 22); ``command_set`` never passes through it, so it never has one.
-- **The save before the first change** (Design 8). The one rule: the setup is
-  kept once a lease, immediately before the first write actually sent. The
-  worker calls ``before_write`` for each write of the caller's, rendered and
-  about to go (a hook's, a direct set's, ``waveform_read``'s ``DATa`` settings
-  inside a read), so a call that sends no write keeps nothing: an empty change,
-  a value refused in its checks or in rendering, any refusal before a write, a
-  cancellation. What a framing sends and connection set-up (``HEADer OFF``,
-  ``panel_release``) never reach it: they change nothing of the user's setup.
-  ``before_write`` checks the call's cancellation first, before any shortcut,
-  and again after the save (``SET?`` takes seconds), so no write the caller
-  asked for goes once a cancellation is known; a clean-up's put-backs still go,
-  though never to a scope taken back. A save made before the cancel was known is kept: it
-  is still the setup before the lease's first change. The setups go to the
-  unit's ``SetupStore`` (``setups``).
-- **A restore** (``setup_restore``) refuses before any I/O a setup the family's
-  ``learn_check`` refuses, or one kept from another unit, model or firmware. In
-  its sequence it reads the setup once and keeps it as "asked for" (what the
-  restore replaces, for a possible replay), then, as the lease's first write, as its
-  automatic save from the same text, before ``setup_send``; it reports the
-  settings status's readers read before and after.
-- **A pending arm** (Task 22). ``<unit>_arm`` leaves a Sample Single waiting for its
-  trigger and records a ``PendingArm`` (``pending_arm``), one per unit;
-  ``<unit>_fetch`` takes its record. Until a fetch or the exact cancel
-  (``<unit>_configure`` with ``{"run": false}`` alone) ends it, ``begin_write``
-  refuses every write sequence without an arm permit. ``end_arm`` ends it, with no
-  I/O; ``<unit>_status`` shows it (``ArmView``), and why it is lost, if it is.
 - **The class's own methods** (``attach``, the polls,
   ``before_write``, the sequence wrapper, status, configure, capture, the arm and
   fetch, the screenshot and the setup tools) are the class's policy: a family
@@ -86,28 +60,24 @@ implements the hooks.
 
 import dataclasses
 import itertools
-import logging
 import math
-import threading
 import time
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
 from types import MappingProxyType
 from typing import ClassVar, Literal, Self, get_args
 
 import anyio
-from pydantic import BaseModel, Field, PrivateAttr, field_serializer
+from pydantic import Field, PrivateAttr, field_serializer
 
-from beamfind.catalog.model import Form
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
     DriverServices,
-    Identity,
     ModelRow,
     ToolError,
     ToolInput,
@@ -117,37 +87,16 @@ from beamfind.instruments.base import (
     equipment_class,
     tool,
 )
-from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
-from beamfind.scope.capture import (
-    COUNT_SETTLE_S,
-    LEASE_ENDED,
-    MAX_SECONDS,
-    MAY_BE_ARMED,
-    RECONNECTED,
-    ArmIn,
-    ArmOut,
-    CaptureIn,
-    CaptureOut,
-    FetchIn,
-    arm_new,
-    capture_new,
-    capture_on_screen,
-    fetch_new,
-)
+from beamfind.scope.capture import MAY_BE_ARMED, RECONNECTED
 from beamfind.scope.captures import CaptureStore
 from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
-    Setting,
     apply_changes,
     check_request,
 )
-from beamfind.scope.setups import (
-    SetupReason,
-    SetupRecord,
-    SetupStore,
-)
+from beamfind.scope.setups import SetupStore
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -155,14 +104,11 @@ from beamfind.scope.types import (
     Channel,
     ChannelChange,
     ChannelSettings,
-    DigitalSamples,
     DigitalSettings,
-    LearnCheck,
     Line,
     LineSettings,
     LogicChange,
     LogicSettings,
-    RawDigital,
     RawWaveform,
     ScreenImage,
     Source,
@@ -172,7 +118,7 @@ from beamfind.scope.types import (
     TriggerSettings,
     TriggerState,
 )
-from beamfind.scope.watch import ArmView, PendingArm, start_watch
+from beamfind.scope.watch import ArmView
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
 from beamfind.transports.base import ContractViolation
@@ -183,8 +129,6 @@ from beamfind.workers import (
     Health,
     SequenceContext,
 )
-
-log = logging.getLogger(__name__)
 
 PanelLock = Literal["locked", "unlocked", "unknown"]
 StopAfter = Literal["sequence", "runstop"]
@@ -198,15 +142,6 @@ ARM_PERMITS: tuple[str, ...] = get_args(ArmPermit)
 SETUP_SEQUENCE_S = 30.0
 # Allow for a full set of channel readings on a four-channel model.
 STATUS_SEQUENCE_S = 30.0
-# Allow for both sets of readings, SET? and the send with its identity wait.
-# The 48 additional line readings on each side get another status window.
-ANALOG_RESTORE_S = 60.0
-RESTORE_SEQUENCE_S = ANALOG_RESTORE_S + STATUS_SEQUENCE_S
-# A setting the read-back couldn't read, in a restore's report.
-NOT_READ = "not read"
-# A setting that has no value as read, such as an edge trigger's level on a
-# source without an adjustable level (LINE), in a restore's report.
-DOESNT_APPLY = "doesn't apply"
 
 
 class Unsupported(Exception):
@@ -418,37 +353,15 @@ _CLASS_LAYER = (
     "_poll_read",
     "poll_running",
     "poll_trigger_state",
-    "poll_acquisition_counter",
-    "begin_write",
-    "_armed",
-    "before_write",
-    "_observe_stop",
-    "_prepare_write",
     "arm_permit",
-    "pending_arm",
-    "end_arm",
-    "_set_arm",
-    "leave_arm_notice",
-    "_take_arm_notice",
-    "record_lease_stop",
-    "_arm_lost",
-    "_put_back",
-    "_start_watch",
-    "setups",
     "sequence_call",
     "in_sequence",
     "snapshot",
     "status",
     "configure",
-    "capture",
-    "arm",
-    "fetch",
     "screenshot",
     "_channels_check",
     "_prune",
-    "setup_snapshot",
-    "setup_list",
-    "setup_restore",
 )
 
 
@@ -458,46 +371,6 @@ def unchanged(ctx: SequenceContext) -> str:
     if ctx.wrote:
         return "no further setting was changed; this call's earlier settings were sent"
     return "no setting was changed"
-
-
-# What the record on screen may be. Two of Beamfind's own events can leave data there
-# that isn't one new, whole record, and each leaves its sentence: stopping an
-# unfinished Single, a warning (``stopped_single_wall``), and a restore, a refusal of
-# each input it may have touched (``_restored_channels``). One count is kept beside
-# them (``_kept_count``): what NUMACq reads while nothing has completed since the last
-# of these events, or None if that isn't known, and then the next on-screen read
-# keeps its own.
-#
-# An on-screen read judges its count, read settled (``COUNT_SETTLE_S``). A whole
-# record's count that isn't the kept one shows a later record, and ends the warning
-# and the refusals. So does a verified new capture or fetch. Nothing else does: not a
-# 0, which any stopped change leaves, nor the kept count once more, a status or a
-# reconnection. So a sentence can outlast its cause, such as when a new Single brings
-# the count back to the kept one, but never goes before that cause does.
-#
-# The count kept (bench facts from SIM_ASSUMPTIONS, settled):
-# - a running Single stopped: 0 if a capture in Sample had just read 0 after its reset,
-#   since only a whole record would count. Otherwise unknown: an Average's last count
-#   can still be on its way, and the panel can have started an Average, even in place
-#   of a pending arm's Single.
-# - the lease-end clean-up's STOP of an arm's Single, which reads nothing: 0.
-# - the trigger mode put back from Normal on a stopped scope, or a RUN, each
-#   confirmed: 0. Either zeroes the count within the settle time.
-# - a restore: the count read after it, once settled, else unknown. The restore keeps
-#   the count, and can cancel a zero still to come.
-# - a settled 0 on screen: 0.
-
-
-@dataclass
-class _StopObservation:
-    """Live state immediately before a STOP or a restore that includes one, and
-    whether it has been read (``read``)."""
-
-    running: bool | None = None
-    stop_after: StopAfter | None = None
-    read: bool = False
-    wall: float | None = None
-    at: float | None = None
 
 
 @dataclass(frozen=True)
@@ -528,23 +401,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         super().__init__(unit, sleep=sleep)
         self._services: DriverServices | None = None
         self._arm_permit: ArmPermit | None = None
-        self._setups: SetupStore | None = None
-        self._stopping: _StopObservation | None = None
-        # Whether the running fetch got as far as sending its STOP.
-        self._stop_sent = False
-        # What the record on screen may be (the comment above _StopObservation):
-        # when Beamfind stopped a Single, each restored channel's refusal, and
-        # the count kept beside them.
-        self.stopped_single_wall: float | None = None
-        self._restored_channels: dict[str, str] = {}
-        self._kept_count: int | None = None
-        # The unit's pending arm (Task 22), and the lock held only to swap it or to
-        # compare its lease's number, so ending it waits on nothing else.
-        self._pending_arm: PendingArm | None = None
-        self._arm_lock = threading.Lock()
-        # How an arm ended away from its owner's calls (Task 23's watch), for
-        # the next call on the unit to report, once.
-        self._arm_notice: str | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -653,19 +509,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return state
 
-    def poll_acquisition_counter(self, ctx: SequenceContext) -> int:
-        """``acquisition_counter`` for a wait loop: a reply in none of the known
-        forms is ambiguous I/O there, as in ``poll_running``."""
-        value = self._poll_read(
-            ctx, lambda: self.acquisition_counter(ctx), "acquisition count"
-        )
-        if not (_whole(value) and value >= 0):
-            ctx.poison(
-                f"{self.unit.name}'s acquisition count read as none of its known"
-                " forms while waiting"
-            )
-        return value
-
     # Sequences and setups
 
     @property
@@ -673,17 +516,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """The running sequence's arm permit (``sequence_call``), for
         ``begin_write``; None outside one, and in a sequence with none."""
         return self._arm_permit
-
-    @property
-    def setups(self) -> SetupStore:
-        """The unit's setup store, ``<state_dir>/scope/<unit>/setups/``, dated by
-        the App's wall clock: made as the services are attached, and refused
-        until then, as ``services`` is. It writes nothing until a setup is
-        saved."""
-        if self._setups is None:
-            self.services  # noqa: B018 - refuses, saying why
-        assert self._setups is not None
-        return self._setups
 
     async def sequence_call[T](
         self,
@@ -758,189 +590,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             with ctx.framing():
                 ctx.send("header", {"state": "OFF"})
 
-    def begin_write(
-        self, ctx: SequenceContext, *, turning_off: bool = False
-    ) -> list[str]:
-        """A write sequence's start (``write_sequence``): on a unit taken back (the
-        user's, or treated as such since the lease file was set aside at start-up)
-        a write is refused before any I/O, until the user approves
-        ``bench_reclaim``. A scope has no remote mode to enter and nothing to turn
-        off, so it finds nothing otherwise.
-
-        While an arm is pending (Task 22), a write sequence without an arm permit
-        (``arm_permit``) is refused before any I/O too: every scope tool's but the
-        fetch's, the screenshot's, the exact cancel's and the lease-end
-        clean-up's, and ``command_set``'s, which never has one. A turn-off is
-        never refused. An arm from an earlier connection (reconnected, or
-        quarantined and recovered) never blocks: the first write but a fetch or
-        a cancel, which clean it up as the owner asked, ends it unsent and goes
-        ahead, its result saying so. An arm whose lease ended still refuses."""
-        if not turning_off and ctx.remote_hold() == "taken_back":
-            raise self._taken_back(ctx)
-        arm = self._pending_arm
-        if (
-            not turning_off
-            and arm is not None
-            and arm.generation != ctx.unit.generation
-            and self._arm_permit not in ("fetch", "cancel")
-        ):
-            if self.end_arm("reconnected", expected=arm) is arm:
-                ctx.note(f"{RECONNECTED}. {MAY_BE_ARMED}.")
-            arm = None
-        if not turning_off and arm is not None and self._arm_permit is None:
-            raise self._armed(ctx, arm)
-        return []
-
-    def _armed(self, ctx: SequenceContext, arm: PendingArm) -> ToolError:
-        """A write's refusal while an arm is pending, sent nothing (the error queue
-        left unread)."""
-        ctx.skip_error_collection()
-        unit = self.unit.name
-        return ToolError(
-            f"{unit} has a pending arm (session {arm.session_public_id}'s), so"
-            f" {unchanged(ctx)}",
-            unit=unit,
-            next_step=(
-                f"take its record with {unit}_fetch, or cancel it with"
-                f' {unit}_configure and {{"run": false}} alone; {unit}_status and'
-                " reads still work"
-            ),
-        )
-
-    @property
-    def pending_arm(self) -> PendingArm | None:
-        """The unit's pending arm, or None (Task 22)."""
-        return self._pending_arm
-
-    def end_arm(
-        self, reason: str, *, expected: PendingArm | None = None
-    ) -> PendingArm | None:
-        """End the unit's pending arm, if any, and return it: a fetch's result or
-        refusal, a cancel, a lost arm's next write, and Task 23's watch poll,
-        ``on_drop`` and lease-end clean-up. With ``expected``, only that arm
-        ends (None returned otherwise). It only swaps the record, under a lock
-        never held for longer than a look at the leases: no I/O, no logging, no
-        wait on the worker or the event loop, so the worker's thread can call it
-        from ``on_drop``.
-        ``reason`` is the caller's, for its own report."""
-        del reason
-        with self._arm_lock:
-            arm = self._pending_arm
-            if expected is not None and arm is not expected:
-                return None
-            self._pending_arm = None
-        return arm
-
-    def _set_arm(self, arm: PendingArm) -> None:
-        with self._arm_lock:
-            self._pending_arm = arm
-
-    def leave_arm_notice(self, text: str) -> None:
-        """Leave ``text`` for the next call on the unit to report (Task 23's
-        watch, its ``on_drop`` and the lease-end clean-up): it replaces any
-        notice not yet reported. No I/O; any thread."""
-        with self._arm_lock:
-            self._arm_notice = text
-
-    def _take_arm_notice(self) -> str | None:
-        with self._arm_lock:
-            notice, self._arm_notice = self._arm_notice, None
-        return notice
-
-    def _arm_lost(self, ctx: SequenceContext, arm: PendingArm) -> str | None:
-        """Why the pending arm can no longer be fetched, or None: a new
-        connection generation since the arm, or the arm's lease ended."""
-        if arm.generation != ctx.unit.generation or ctx.unit.health is not Health.OK:
-            return RECONNECTED
-        unit = self.unit.name
-        if (
-            not self.services.holds_lease(unit, arm.session_key)
-            or self.services.lease_epoch(unit) != arm.lease_epoch
-        ):
-            return LEASE_ENDED
-        return None
-
-    def _put_back(self, ctx: SequenceContext, mode: str) -> None:
-        """A cancel's last write: put the arm's trigger mode back on a scope confirmed
-        stopped, as a clean-up's put-back, so it goes on a call cancelled
-        meanwhile."""
-        with ctx.cleanup():
-            accepted = self.trigger_set(ctx, TriggerChange(mode=mode))
-        if accepted.mode != mode:
-            raise ToolError(
-                "couldn't confirm the original trigger mode was restored",
-                unit=self.unit.name,
-            )
-        if mode != "normal":
-            self.count_restarted()
-
-    def _cancel(
-        self, ctx: SequenceContext, args: ConfigureIn, arm: PendingArm
-    ) -> ConfigureOut:
-        """The exact cancel of a pending arm. It ends the arm, and puts the arm's
-        trigger mode back, only once a run state read says stopped. An ignored or
-        unread stop is sent and checked once more. Still not confirmed, the arm
-        stays pending, its mode not put back: the scope may still be armed in
-        Normal, and the guard keeps other writes off it until a fetch (which
-        stops it and puts the mode back) or another cancel. After ambiguous I/O
-        nothing more is sent, and the arm is left to end as lost."""
-        unit = self.unit.name
-        mode = arm.trigger_mode_to_restore
-        result: ConfigureOut | None = None
-        running: bool | None = None
-        try:
-            result = apply_changes(self, ctx, args)
-            accepted = None if result.run is None else result.run.accepted
-            running = accepted if isinstance(accepted, bool) else None
-        finally:
-            if (
-                running is not False
-                and ctx.transport is not None
-                and not ctx.transport.poisoned
-            ):
-                with ctx.cleanup():
-                    _, running = self.stop_and_check(ctx)
-                if result is not None:
-                    result.run = Setting(
-                        requested=False,
-                        accepted="not read" if running is None else running,
-                    )
-            if running is False:
-                self.end_arm("cancelled")
-                self._put_back(ctx, mode)
-            elif result is None:
-                ctx.note(
-                    f"The arm is still pending: {unit} wasn't confirmed stopped, so"
-                    f" its trigger mode ({mode}) wasn't put back."
-                )
-        if running is not False:
-            read = "unreadable" if running is None else "still running"
-            raise ToolError(
-                f"couldn't confirm {unit} stopped: after a second STOP its run"
-                f" state read {read}. The arm is still pending and its trigger"
-                f" mode ({mode}) wasn't put back; the scope may still be armed"
-                " in Normal",
-                unit=unit,
-                next_step=(
-                    f'cancel again with {unit}_configure and {{"run": false}}'
-                    f" alone, or take the record with {unit}_fetch"
-                ),
-            )
-        assert result is not None
-        result.notes.append(
-            "The pending arm was cancelled: the scope was stopped and its"
-            f" trigger mode put back ({mode})."
-        )
-        return result
-
-    def _start_watch(self, call: CallContext, arm: PendingArm) -> None:
-        """Where the arm's watch starts (Task 23): as ``<unit>_arm``'s sequence
-        sets the arm. Its first poll, the worker's own item, comes only after
-        that sequence's item has ended, its claim given up and its automatic
-        lease set. Scheduling sends nothing."""
-        del call
-        start_watch(self, self.unit.name, arm)
-
     def _taken_back(self, ctx: SequenceContext) -> ToolError:
         """A write's refusal on a unit taken back: nothing further is changed
         (``unchanged`` says whether the call's earlier settings went; a read's
@@ -963,61 +612,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             ),
         )
 
-    def before_write(self, ctx: SequenceContext, form: Form) -> None:
-        """Just before each write of the caller's goes out: none once the call is
-        known cancelled (checked first, whatever else holds) but a clean-up's
-        put-backs (``ctx.cleaning``), none on a unit taken back, a clean-up's
-        included, and the save before the first change (Design 8; the module
-        docstring has the rule): when the
-        unit's lease epoch (``services.lease_epoch``) isn't the one its setup was
-        last kept for (``services.setup_kept``, 0 before any), read the setup
-        (``setup_text``) and keep it as "before the first change", mark the epoch
-        (``services.mark_setup_kept``, saved with the leases, so a lease that
-        lasts a restart is kept for once), then check the call's cancellation
-        again before the write. Decided as each write goes, so a lease a
-        ``bench_reserve`` began before any write gets its save too.
-
-        It saves nothing in the lease-end clean-up (``arm_permit`` "cleanup",
-        Task 22), which only stops the scope and puts its trigger mode back once
-        the lease has ended, and records nothing then, so the next lease's first
-        change still saves; nor for a write with no session
-        (``ctx.authority.session`` None), which neither saves nor marks the lease, so
-        the session's first write in it still saves. A save that fails refuses the
-        write: ToolError, nothing changed, and the next write saves again."""
-        saved = self._prepare_write(ctx)
-        if self._stopping is not None:
-            if saved or not self._stopping.read:
-                # SET? and keeping the setup can take seconds. Read the live
-                # state after them. A restore reads it before its busy marker
-                # (_send_stop), and again here only if a save came in between.
-                self._observe_stop(ctx, self._stopping)
-            else:
-                # No live reads now, but the lease lookups above can wait on
-                # the leases' lock: a takeover or cancel known meanwhile still
-                # stops the write.
-                self._check_held(ctx)
-            # Date the send, after any setup save and before a restore's
-            # long silence. Only a confirmed stop keeps this observation.
-            self._stopping.wall = self.services.wall()
-            self._stopping.at = ctx.clock()
-            self._stop_sent = True
-        # A direct command, a tool or a clean-up can change what bench_status
-        # shows. Drop the old readings before the send, even if it later times out.
-        ctx.unit.snapshot = None
-        ctx.unit.snapshot_at = None
-
-    def _observe_stop(
-        self, ctx: SequenceContext, observation: _StopObservation
-    ) -> None:
-        """Read the live state into ``observation`` just before a STOP, or a
-        restore that includes one, and refuse it on a unit taken back or a call
-        cancelled meanwhile but a clean-up's. A garbled reply reads None; a
-        timeout or ambiguous I/O raises before anything is sent."""
-        observation.stop_after = self.stop_after(ctx)
-        observation.running = self.running(ctx)
-        observation.read = True
-        self._check_held(ctx)
-
     def _check_held(self, ctx: SequenceContext) -> None:
         """Recheck takeover and cancellation after a pre-write read.
         A clean-up's put-backs still go on a cancelled call."""
@@ -1025,85 +619,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise self._taken_back(ctx)
         if not ctx.cleaning:
             ctx.check_cancelled()
-
-    def _prepare_write(self, ctx: SequenceContext, text: str | None = None) -> bool:
-        """Keep the pre-change setup once per lease; whether it kept one now."""
-        unit = self.unit.name
-        # No write the caller asked for once the call is known cancelled, ahead
-        # of every shortcut: in a lease already kept for, between two settings,
-        # or in a read's writes. A clean-up's put-backs still go (a capture puts
-        # its trigger mode back). A scope has no outputs, so this is never a
-        # turn-off's path.
-        if not ctx.cleaning:
-            ctx.check_cancelled()
-        # No write, and so no save, on a unit taken back: asked as each write
-        # goes, so a read's writes (waveform_read's DATa settings) are refused too.
-        if self.services.taken_back(unit):
-            raise self._taken_back(ctx)
-        # A write with no session behind it (the service's own: a clean-up, a
-        # poll) keeps no setup and marks no lease, whatever the epoch says: a
-        # bench_reserve, or a claim refused before it wrote, can leave the epoch
-        # new without any session's write.
-        session = ctx.authority.session
-        if session is not None:
-            epoch = self.services.lease_epoch(unit)
-            kept = self.services.setup_kept(unit)
-        # The lookups can wait on the leases' lock: a cancel known meanwhile
-        # stops the write too, in a lease already kept for.
-        if not ctx.cleaning:
-            ctx.check_cancelled()
-        if session is None or kept == epoch:
-            return False
-        if self._arm_permit == "cleanup":
-            return False
-        try:
-            if text is None:
-                text = self.setup_text(ctx)
-            record = self._save_setup(ctx, "before the first change", text)
-        except (StoreRefused, OSError) as e:
-            raise ToolError(
-                f"couldn't keep {unit}'s setup before the first change in this"
-                f" lease ({e}); {unchanged(ctx)}",
-                unit=unit,
-                command="SET?",
-                next_step="check the state directory's disk, then call again",
-            ) from e
-        self.services.mark_setup_kept(unit, epoch, record.id)
-        # SET? took seconds: a caller gone meanwhile gets no write.
-        if not ctx.cleaning:
-            ctx.check_cancelled()
-        return True
-
-    def _save_setup(
-        self, ctx: SequenceContext, reason: SetupReason, text: str | None = None
-    ) -> SetupRecord:
-        """Read the setup, unless ``text`` holds it already read, and store it with
-        ``reason``, the unit's identity and the call's session."""
-        identity = ctx.unit.identity
-        if identity is None:  # the worker identifies before any hook runs
-            raise ToolError(
-                f"{self.unit.name} hasn't been identified", unit=self.unit.name
-            )
-        if text is None:
-            text = self.setup_text(ctx)
-        if not isinstance(text, str) or not text.strip():
-            raise ToolError(
-                f"{self.unit.name}'s reply to SET? was empty, so its setup couldn't"
-                f" be kept; {unchanged(ctx)}",
-                unit=self.unit.name,
-                command="SET?",
-                next_step="call again; if the reply stays empty, the scope's"
-                " status and its error queue may say why",
-            )
-        session = ctx.authority.session
-        return self.setups.save(
-            text,
-            unit=self.unit.name,
-            model=identity.row.idn_model,
-            firmware=identity.firmware,
-            session_public_id=None if session is None else public_id(session),
-            reason=reason,
-        )
 
     # Session
 
@@ -1224,10 +739,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         ``"unknown"`` at once, sending nothing more: in a wait loop the class reads
         it with ``poll_trigger_state``, which treats that as ambiguous I/O."""
 
-    @abstractmethod
-    def force_trigger(self, ctx: SequenceContext) -> None:
-        """Force a trigger (the class waits for the trigger to be ready first)."""
-
     # Acquisition
 
     @abstractmethod
@@ -1257,10 +768,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Stop acquiring."""
 
     @abstractmethod
-    def arm_single(self, ctx: SequenceContext) -> None:
-        """Arm one acquisition, which stops the scope once done."""
-
-    @abstractmethod
     def running(self, ctx: SequenceContext) -> bool | None:
         """Whether the scope is acquiring. On a reply in none of the known forms,
         return None (not read) at once, sending nothing more: in a wait loop the
@@ -1272,12 +779,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Whether the scope stops after one acquisition (``"sequence"``) or runs
         until stopped (``"runstop"``), so a Run pressed at the panel shows; None:
         not read."""
-
-    @abstractmethod
-    def acquisition_counter(self, ctx: SequenceContext) -> int | None:
-        """The acquisition count. On a reply in none of the known forms, return None
-        (not read) at once, sending nothing more: in a wait loop the class reads it
-        with ``poll_acquisition_counter``, which treats that as ambiguous I/O."""
 
     # Waveform
 
@@ -1297,36 +798,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @abstractmethod
     def to_waveform(self, raw: RawWaveform) -> Waveform:
         """Turn a transferred record into the calibrated waveform. No I/O."""
-
-    def may_be_placeholder(self, waveform: Waveform) -> bool:
-        """Whether ``waveform``, read with an acquisition count of 0, has all the
-        marks of what the scope sends when it has no recording. No I/O."""
-        return False
-
-    def digital_read(self, ctx: SequenceContext, lines: Sequence[Line]) -> RawDigital:
-        """Transfer the whole digital record, checking the family's preconditions
-        first: each of ``lines`` must read as on just before every query about the
-        record. The samples of all the lines come together."""
-        raise Unsupported("This scope has no digital lines")
-
-    def to_digital(self, raw: RawDigital) -> DigitalSamples:
-        """Turn a transferred digital record into the words to store, or refuse
-        what the scope sends when it has no recording. No I/O."""
-        raise Unsupported("This scope has no digital lines")
-
-    # Setups
-
-    @abstractmethod
-    def setup_text(self, ctx: SequenceContext) -> str:
-        """The scope's setup as text, to store."""
-
-    @abstractmethod
-    def learn_check(self, text: str) -> LearnCheck:
-        """Check a stored setup before it is sent back. No I/O."""
-
-    @abstractmethod
-    def setup_send(self, ctx: SequenceContext, body: str) -> None:
-        """Send a setup ``learn_check`` passed."""
 
     # Screen
 
@@ -1482,23 +953,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise error
         return result
 
-    def _lease_setup(self, call: CallContext, notices: list[str]) -> str | None:
-        """Check the file outside the lease lock. A lease can end during the read."""
-        unit = self.unit.name
-        leases = call.app.leases
-        setup_id = leases.live_setup_id(unit)
-        if setup_id is None:
-            return None
-        try:
-            record, _ = self.setups.get(setup_id)
-        except (StoreRefused, OSError) as e:
-            notices.append(f"Couldn't read {unit}'s saved setup ({e})")
-            return None
-        if record.unit != unit or record.reason != "before the first change":
-            notices.append(f"Setup {setup_id} isn't an automatic save for {unit}")
-            return None
-        return setup_id if leases.live_setup_id(unit) == setup_id else None
-
     @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
     async def configure(self, call: CallContext, args: ConfigureIn) -> ConfigureOut:
         """Change the scope's settings, start recording or stop recording.
@@ -1585,373 +1039,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return result
 
-    def completed_acquisition(self) -> None:
-        """A later record: a new capture or fetch verified the Single it armed, or
-        an on-screen read's count showed one."""
-        self.stopped_single_wall = None
-        self._restored_channels.clear()
-
-    def judge_count(self, count: int, target: int) -> bool:
-        """Judge an on-screen read's settled count (the comment above
-        _StopObservation), with ``target`` acquisitions to a whole record. Whether
-        the record can still be the one the warning and refusals are about."""
-        if self._kept_count is None or count == 0:
-            self._kept_count = count
-        if count == self._kept_count:
-            return True
-        if count >= target:
-            self.completed_acquisition()
-        return False
-
-    def count_restarted(self) -> None:
-        """A confirmed change that zeroes the count within the settle time."""
-        self._kept_count = 0
-
-    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
-        """Show each reply to the pending arm's watch."""
-        arm = self._pending_arm
-        if arm is not None and arm.generation == ctx.unit.generation:
-            arm.watch.observe_reply(entry_id, reply)
-
-    def _send_stop(
-        self,
-        ctx: SequenceContext,
-        *,
-        setup: str | None = None,
-        observation: _StopObservation | None = None,
-    ) -> _StopObservation:
-        # One worker per unit. Scope the observation to the single write
-        # sent by the family hook, including when its preparation fails.
-        if observation is None:
-            observation = _StopObservation()
-        self._stopping = observation
-        try:
-            if setup is None:
-                self.stop(ctx)
-            else:
-                # Before setup_send's check of the time left and its busy marker,
-                # which must cover the identity read after the write whole.
-                self._observe_stop(ctx, observation)
-                self.setup_send(ctx, setup)
-        finally:
-            self._stopping = None
-        return observation
-
-    def _record_stop(
-        self, before: _StopObservation, running: bool | None, *, count: int | None
-    ) -> None:
-        """Warn from now on if this STOP, confirmed, cut a running Single short.
-        ``count`` is what it leaves the count at, if known."""
-        if (
-            before.running is True
-            and before.stop_after == "sequence"
-            and running is False
-        ):
-            self.stopped_single_wall = before.wall
-            self._kept_count = count
-
-    def record_lease_stop(self, wall: float) -> None:
-        """The lease-end clean-up's STOP of an arm's Single, sent at ``wall`` with
-        nothing read back. A scope that ignored it still reads running, so its screen
-        can't be read."""
-        self.stopped_single_wall = wall
-        self._kept_count = 0
-
-    def stop_and_check(
-        self, ctx: SequenceContext, *, count: int | None = None
-    ) -> tuple[bool | None, bool | None]:
-        """Return whether the scope was running immediately before and after
-        STOP. ``count``: see ``_record_stop``."""
-        before = self._send_stop(ctx)
-        running = self.running(ctx)
-        self._record_stop(before, running, count=count)
-        return before.running, running
-
-    @tool(
-        name="capture",
-        title="Save a scope recording",
-        effect=Effect.CONFIGURE,
-        always_load=True,
-    )
-    async def capture(self, call: CallContext, args: CaptureIn) -> CaptureOut:
-        """Save a new or on-screen recording and leave the scope stopped.
-        By default, take a new Single in Sample or Average and save the requested
-        channels, turning them on as needed. Name D0 to D15 for digital lines, or
-        "digital" for every line that is on. Wait up to timeout_s (default 10 s)
-        after the pre-trigger fill. With no trigger, fail unless if_no_trigger
-        is force. Use timeout_s=0 with force to sample now. Returns summaries.
-        For the shape of the signal, use capture_window, or capture_info with
-        preview=true. Digital lines are saved together in digital.bin, one
-        little-endian 16-bit word per sample with Dn as bit n, and their changes
-        in digital-changes.csv. The bits of lines not asked for mean nothing.
-        The result gives both paths on the machine running Beamfind. With
-        record="on_screen", read already enabled channels or lines on a stopped
-        scope."""
-        unit = self.unit.name
-        on_screen = args.record == "on_screen"
-        if on_screen and (args.timeout_s is not None or args.if_no_trigger is not None):
-            raise ToolError(
-                'omit timeout_s and if_no_trigger with record="on_screen"', unit=unit
-            )
-        store = call.app.capture_store
-        if store is None:
-            raise ToolError("the capture store is unavailable", unit=unit)
-        check_model = self._channels_check(args.channels)
-
-        def take(ctx: SequenceContext) -> CaptureOut:
-            try:
-                capture = capture_on_screen if on_screen else capture_new
-                return capture(self, ctx, args, store, call.session.public_id)
-            except (OSError, StoreRefused) as error:
-                raise ToolError(
-                    f"capture store failure ({error})", unit=unit
-                ) from error
-
-        await self._prune(call, store)
-        return await self.sequence_call(
-            call,
-            take,
-            label="capture",
-            deadline_s=MAX_SECONDS,
-            writes=True,
-            before_framing=check_model,
-        )
-
-    @tool(
-        name="arm", title="Set the scope to wait for a trigger", effect=Effect.CONFIGURE
-    )
-    async def arm(self, call: CallContext, args: ArmIn) -> ArmOut:
-        """Set the scope to wait for a trigger, enabling requested channels as needed.
-        Start a new Sample Single on those channels, which can include D0 to D15,
-        or "digital" for the lines on now. Cause the transient only after this
-        call returns with the scope waiting for its trigger. Refused if the
-        source is already triggering. READY must hold for half a second, so a
-        source triggering more than about twice a second is refused. Take the
-        record with <instrument>_fetch. You can turn the source of the
-        transient off again first. Until then, you can take screenshots with
-        <instrument>_screenshot or cancel the arm with <instrument>_configure
-        and {"run": false} alone. Other writes are refused. The arm lasts only as
-        long as the session's lease on the scope."""
-        unit = self.unit.name
-        store = call.app.capture_store
-        if store is None:
-            raise ToolError("the capture store is unavailable", unit=unit)
-        session = call.authority.session
-        if session is None:
-            raise ToolError("an arm needs a session to fetch it", unit=unit)
-        check_model = self._channels_check(args.channels)
-        made: list[PendingArm] = []
-
-        def take(ctx: SequenceContext) -> ArmOut:
-            try:
-                out, pending = arm_new(
-                    self,
-                    ctx,
-                    args,
-                    store,
-                    session_key=session,
-                    session_public_id=call.session.public_id,
-                )
-            except (OSError, StoreRefused) as error:
-                raise ToolError(
-                    f"capture store failure ({error})", unit=unit
-                ) from error
-            # Set and watched from here, whatever then becomes of the call (even
-            # cancelled before this returns). The first poll, this worker's own
-            # item, can only follow this item's end, which gives up the claim and
-            # sets its lease. If the lease is gone by then, the poll stops the
-            # scope, puts its trigger mode back and leaves a notice. That needs no
-            # lease and no saved setup, so it can't be refused as a call's could.
-            self._set_arm(pending)
-            made.append(pending)
-            self._start_watch(call, pending)
-            return out
-
-        await self._prune(call, store)
-        out = await self.sequence_call(
-            call,
-            take,
-            label="arm",
-            deadline_s=MAX_SECONDS,
-            writes=True,
-            before_framing=check_model,
-        )
-        pending = made[-1]
-        state = call.app.workers[unit].state
-        if (
-            not state.connected
-            or state.health is not Health.OK
-            or state.generation != pending.generation
-        ):
-            # Lost in the error read after the arm, which the worker recovered.
-            raise ToolError(f"{RECONNECTED}. {MAY_BE_ARMED}", unit=unit)
-        held = self.services.holds_lease(unit, session)
-        with self._arm_lock:
-            # In one step, as the watch compares the number and ends the arm.
-            ended = self._pending_arm is not pending
-            if held and not ended:
-                # A lease that ran out during the call gave way to the call's own.
-                pending.lease_epoch = self.services.lease_epoch(unit)
-        if ended:
-            over = "the arm ended before the call returned"
-            raise ToolError(self._take_arm_notice() or over, unit=unit)
-        if not held:
-            raise ToolError(
-                f"{LEASE_ENDED}. Beamfind is stopping the scope and putting its trigger"
-                " mode back. The next call on it says how that went",
-                unit=unit,
-            )
-        out.armed_wall = pending.armed_wall = self.services.wall()
-        return out
-
-    @tool(
-        name="fetch",
-        title="Get the pending scope recording",
-        effect=Effect.CONFIGURE,
-    )
-    async def fetch(self, call: CallContext, args: FetchIn) -> CaptureOut:
-        """Get the scope recording requested earlier, waiting for a trigger if needed.
-        Use this session's pending <instrument>_arm. Wait up to timeout_s
-        (default 10 s) from this call for its trigger. With no trigger,
-        fail unless if_no_trigger is force. If the stimulus call is still
-        running or the fetch needs over 120 s, Beamfind refuses the fetch
-        before any I/O and keeps the arm pending. If the lab machine's disk
-        has no room for the recording, the fetch leaves the scope waiting and
-        the arm pending too. Otherwise, it stops the scope, restores its
-        trigger mode and ends the arm even on failure, unless no STOP could be
-        sent. If this session sent other instruments anything since the arm,
-        turn-offs included, the trigger must have come after the first of it,
-        or the fetch is refused. The record is then still on the scope: use
-        <instrument>_capture with record="on_screen". A note names what was sent last before the trigger,
-        and anything too close to it to tell. Returns summaries, as
-        <instrument>_capture does. For the shape of the signal, use
-        capture_window, or capture_info with preview=true."""
-        unit = self.unit.name
-        # The timeout counts from here, before the prune and the queue.
-        arrived = call.app.monotonic()
-        store = call.app.capture_store
-        if store is None:
-            raise ToolError("the capture store is unavailable", unit=unit)
-        session = call.authority.session
-        # What the session sent elsewhere since the arm (Task 23).
-        stimuli: list[tuple[str, float, str]] = []
-
-        def check_arm(ctx: SequenceContext) -> None:
-            arm = self._pending_arm
-            if arm is None or arm.session_key != session:
-                raise ToolError(
-                    "no pending arm for this session",
-                    unit=unit,
-                    next_step=f"arm with {unit}_arm first",
-                )
-            # First, from one look: a call of the session's still running on
-            # another unit may have sent its stimulus, unstamped yet.
-            running, sent = self.services.stimulus_snapshot(
-                arm.session_key, unit, arm.armed_wall
-            )
-            if running:
-                raise ToolError(
-                    f"{running[0][1]} is still running; fetch again once it returns."
-                    " The arm is still pending",
-                    unit=unit,
-                )
-            stimuli.extend(sent)
-            plan = dataclasses.replace(arm.plan, timeout_s=args.timeout_s)
-            try:
-                seconds = plan.check_fetch(unit)
-            except ToolError as error:
-                raise ToolError(
-                    f"{error.what}; the arm is still pending: a fetch with a"
-                    f' shorter timeout, or {unit}_configure with {{"run": false}},'
-                    " ends it",
-                    unit=unit,
-                ) from error
-            # The worker admitted this call with the ceiling. Charge the fetch's
-            # own time, beginning before HEADer OFF.
-            ctx.deadline -= MAX_SECONDS - seconds
-
-        def take(ctx: SequenceContext) -> CaptureOut:
-            arm = self._pending_arm
-            assert arm is not None
-            # A lost arm's fetch only cleans up. Its lease ended, the clean-up's
-            # writes are this call's new lease's first, so the setup is kept
-            # before them as for any other (Design 8).
-            lost = self._arm_lost(ctx, arm)
-            stage = None
-            if lost is None:
-                # Before anything changes the scope: the trigger may come only once.
-                plan = arm.plan
-                lines = plan.line_points
-                try:
-                    plan.check_space(
-                        store, len(plan.asked.channels), digital_points=lines
-                    )
-                    stage = store.stage()
-                except (OSError, StoreRefused) as error:
-                    raise ToolError(
-                        f"the lab machine's disk can't take the recording ({error})."
-                        " The arm is still pending and the scope wasn't stopped: it"
-                        " still waits for its trigger, or holds the record",
-                        unit=unit,
-                        next_step=f"call bench_reserve for {unit} now, since the arm ends"
-                        f" with your lease. Free some space there and call {unit}_fetch"
-                        f" again, or end the arm with {unit}_configure and"
-                        ' {"run": false} alone',
-                    ) from error
-            self._stop_sent = False
-            try:
-                return fetch_new(
-                    self,
-                    ctx,
-                    arm,
-                    args,
-                    store,
-                    stage,
-                    refusal=lost,
-                    arrived=arrived,
-                    stimuli=stimuli,
-                )
-            except (OSError, StoreRefused) as error:
-                raise ToolError(
-                    f"capture store failure ({error}); the scope was stopped and the"
-                    " arm ended",
-                    unit=unit,
-                    next_step="the record may still be on the scope: free some space on"
-                    f" the lab machine, then use {unit}_capture with"
-                    ' record="on_screen"',
-                ) from error
-            finally:
-                poisoned = ctx.transport is not None and ctx.transport.poisoned
-                if self._stop_sent or poisoned:
-                    self.end_arm(lost or "fetched")
-                elif ctx._gone is None:  # the watch's on_drop ends an unplugged one
-                    # Such as when the setup couldn't be saved before the STOP.
-                    ctx.note(
-                        f"The arm is still pending: no STOP was sent to {unit}, so it"
-                        " may still be waiting for its trigger. Fetch again, or"
-                        f' cancel it with {unit}_configure and {{"run": false}} alone.'
-                    )
-                if poisoned:
-                    ctx.note(
-                        f"The pending arm ended ({unit} was quarantined): nothing"
-                        " more was sent to it, so the scope may still be armed in"
-                        " Normal trigger mode."
-                    )
-
-        try:
-            await self._prune(call, store)
-        except ToolError as error:
-            log.warning("%s: %s", unit, error)  # the check in take decides
-        return await self.sequence_call(
-            call,
-            take,
-            label="fetch",
-            deadline_s=MAX_SECONDS,
-            writes=True,
-            arm_permit="fetch",
-            before_framing=check_arm,
-        )
-
     def _channels_check(self, channels: list[str]) -> Callable[[SequenceContext], None]:
         """A ``before_framing`` check that the identified model has ``channels``."""
         unit = self.unit.name
@@ -2016,433 +1103,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             arm_permit="screenshot",
         )
 
-    # Setup tools
-
-    @tool(
-        name="setup_snapshot",
-        title="Save the scope's setup on the lab machine",
-        effect=Effect.PASSIVE,
-        read_only=False,
-    )
-    async def setup_snapshot(
-        self, call: CallContext, args: SetupSnapshotArgs
-    ) -> SetupSnapshotOut:
-        """Save a copy of the scope's full setup on the lab machine.
-        Read it with SET? (about 3 s), save it under a new ID with the reason
-        "asked for" and return its record. This writes only to Beamfind's store.
-        It changes nothing on the scope, takes no lease and never touches the
-        scope's own setup slots. Beamfind also saves the setup automatically
-        before the first change in each lease. <instrument>_setup_list lists
-        the saved setups."""
-        # The result is built in the sequence, so the worker's notes reach it.
-        return await self.sequence_call(
-            call,
-            self._snapshot,
-            label="setup_snapshot",
-            deadline_s=SETUP_SEQUENCE_S,
-            writes=False,
-        )
-
-    @tool(
-        name="setup_list",
-        title="List saved setups for this scope",
-        effect=Effect.PASSIVE,
-    )
-    async def setup_list(self, call: CallContext, args: SetupListArgs) -> SetupListOut:
-        """List the setups saved on the lab machine for this scope, newest first.
-        Each entry gives the ID, model, firmware, time read, session, size
-        and reason ("before the first change" for an automatic save before
-        the first change in a lease, or "asked for"). Reads only Beamfind's
-        store, not the scope."""
-        unit = self.unit.name
-        try:
-            # The disk reads' own threads (``App.disk_read_limiter``): a stalled
-            # disk never holds a default thread, which a turn-off needs.
-            records = await anyio.to_thread.run_sync(
-                self.setups.list, unit, limiter=call.app.disk_read_limiter
-            )
-        except StoreRefused as e:
-            raise ToolError(f"couldn't list {unit}'s setups: {e}", unit=unit) from e
-        return SetupListOut(unit=unit, setups=[SetupInfo.of(r) for r in records])
-
-    def _snapshot(self, ctx: SequenceContext) -> SetupSnapshotOut:
-        try:
-            return SetupSnapshotOut(
-                setup=SetupInfo.of(self._save_setup(ctx, "asked for"))
-            )
-        except (StoreRefused, OSError) as e:
-            raise ToolError(
-                f"read {self.unit.name}'s setup, but couldn't keep it ({e})",
-                unit=self.unit.name,
-                next_step="check the state directory's disk, then call again",
-            ) from e
-
-    @tool(
-        name="setup_restore",
-        title="Restore a saved scope setup",
-        effect=Effect.CONFIGURE,
-    )
-    async def setup_restore(
-        self, call: CallContext, args: SetupRestoreArgs
-    ) -> SetupRestoreOut:
-        """Save the current scope setup and restore a saved one, asking the scope to stop.
-        Use only a setup saved automatically or by <instrument>_setup_snapshot
-        on the same model and firmware. Beamfind saves the current setup
-        with the reason "asked for" and returns that record as replaced.
-        Restoring the setup puts back earlier settings as far as the
-        scope allows. The scope can clip a channel's offset as it loads the
-        setup. If it reads stopped and time allows, Beamfind then sends that
-        offset once more, and a note says so. Notes warn when saved values
-        still differ from the last readings. Every header is checked before
-        anything is sent. The setup requests a stop, an unlocked panel
-        and aliases off. Check running after the restore. The scope may still
-        be running or its state may be unknown. On the bench, a scope already
-        stopped kept the record on screen when the restore sent its run state
-        stopped. The scope is silent about 11 s afterwards. Reports each setting
-        that differs, or that wasn't read, as read before and after ("not read",
-        or "doesn't apply" for a setting with no value on that side, such as
-        an edge trigger's level on LINE)."""
-        unit = self.unit.name
-        setup_id = args.setup_id
-
-        def load() -> tuple[SetupRecord, LearnCheck]:
-            record, text = self.setups.get(setup_id)
-            return record, self.learn_check(text)
-
-        try:
-            # The disk reads' own threads (``App.disk_read_limiter``), as in
-            # setup_list; the header list is read here too, on the first check.
-            record, check = await anyio.to_thread.run_sync(
-                load, limiter=call.app.disk_read_limiter
-            )
-        except (StoreRefused, OSError, ValueError) as e:
-            raise ToolError(
-                f"couldn't read setup {setup_id} ({e}); nothing was sent",
-                unit=unit,
-                next_step=f"{unit}_setup_list lists the setups kept",
-            ) from e
-        if record.unit != unit:
-            raise ToolError(
-                f"setup {setup_id} was kept from {record.unit}, not {unit};"
-                " nothing was sent",
-                unit=unit,
-                next_step=f"{unit}_setup_list lists {unit}'s setups",
-            )
-        if not check.ok:
-            raise ToolError(
-                f"setup {setup_id} can't be restored: {check.problem}; nothing was"
-                " sent",
-                unit=unit,
-                next_step=(
-                    f"restore another of {unit}'s setups ({unit}_setup_list), or"
-                    f" set the scope with {unit}_configure"
-                ),
-            )
-        worker = call.app.workers[unit]
-        identity = worker.state.identity
-        if identity is not None:  # else checked once identified
-            self._check_origin(record, identity)
-
-        def check_origin(ctx: SequenceContext) -> None:
-            # Identification may have changed while the request waited.
-            self._check_origin(record, ctx.unit.identity)
-
-        def restore(ctx: SequenceContext) -> SetupRestoreOut:
-            return self._restore(ctx, record, check)
-
-        deadline = RESTORE_SEQUENCE_S
-        if identity is not None and not identity.row.digital_channels:
-            deadline = min(deadline, ANALOG_RESTORE_S)
-        result = await self.sequence_call(
-            call,
-            restore,
-            label="setup_restore",
-            deadline_s=deadline,
-            writes=True,
-            before_framing=check_origin,
-        )
-        if not worker.state.connected or worker.state.generation != result._generation:
-            result.notes.append(
-                "These settings were read before the connection changed. Check"
-                f" {unit}_status for the current settings."
-            )
-        return result
-
-    def _check_origin(self, record: SetupRecord, identity: Identity | None) -> None:
-        """Refuse a setup kept from another model or firmware than the scope
-        identified now: the learn string's headers and ranges are the
-        firmware's."""
-        unit = self.unit.name
-        if identity is None:
-            raise ToolError(f"{unit} hasn't been identified", unit=unit)
-        model, firmware = identity.row.idn_model, identity.firmware
-        if (record.model, record.firmware) != (model, firmware):
-            raise ToolError(
-                f"setup {record.id} was kept from a {record.model} with firmware"
-                f" {record.firmware}, and {unit} is now a {model} with firmware"
-                f" {firmware}; nothing was sent",
-                unit=unit,
-                next_step=(
-                    f"restore a setup kept from this scope as it is now"
-                    f" ({unit}_setup_list), or set it with {unit}_configure"
-                ),
-            )
-
-    def _resend_offsets(
-        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
-    ) -> list[str]:
-        """Send once more each saved offset that read back different, now that the
-        channel's gain and scale are in place, and name the channels sent. One not
-        read, or that a check refuses, is left as it is."""
-        return []
-
-    def _restore_warnings(
-        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
-    ) -> list[str]:
-        """Compare the family's readable setup targets with the restored settings."""
-        return []
-
-    def _restore(
-        self, ctx: SequenceContext, record: SetupRecord, check: LearnCheck
-    ) -> SetupRestoreOut:
-        body = check.body
-        assert body is not None
-        unit = self.unit.name
-        before = self._status(ctx, restoring=True)
-        # One SET? for both saves: what this restore replaces, for replay,
-        # then, on the lease's first write, its automatic save, last before the
-        # send as for every write (so a refused save keeps no automatic one).
-        text = self.setup_text(ctx)
-        try:
-            replaced = self._save_setup(ctx, "asked for", text)
-        except (StoreRefused, OSError) as e:
-            raise ToolError(
-                f"read {unit}'s setup, but couldn't keep it ({e}), so setup"
-                f" {record.id} wasn't sent; {unchanged(ctx)}",
-                unit=unit,
-                next_step="check the state directory's disk, then call again",
-            ) from e
-        self._prepare_write(ctx, text)
-        undo = (
-            f"Setup {record.id} may have been sent, and {unit}'s settings weren't"
-            " read back after it (not read), so a channel offset the scope clipped may"
-            f" still be wrong. Setup {replaced.id} holds what it replaced. Replaying"
-            " it puts the earlier settings back as far as the scope allows."
-        )
-        at_stop = _StopObservation()
-        try:
-            self._send_stop(ctx, setup=body, observation=at_stop)
-            assert at_stop.at is not None
-            # The count kept is evidence only if read settled after the write
-            # (the bench's restore silence is far longer than that).
-            settled = ctx.clock() >= at_stop.at + COUNT_SETTLE_S
-            after = self._status(ctx, restoring=True)
-            resent = []
-            # A run could start over at the write, so only on a stopped scope.
-            left = ctx.remaining_s()
-            if after.running is False and left >= COUNT_SETTLE_S + STATUS_SEQUENCE_S:
-                resent = self._resend_offsets(ctx, check, after)
-            if resent:
-                # The write may zero the count or leave it. Read it settled, to
-                # keep whichever it did.
-                self.sleep(COUNT_SETTLE_S)
-                settled = True
-                after = self._status(ctx, restoring=True)
-            warnings = self._restore_warnings(ctx, check, after)
-            if resent:
-                warnings.insert(
-                    0,
-                    f"The saved offset of {', '.join(resent)} was sent again after the"
-                    " setup, with the gain and scale in place. The record on screen"
-                    " stays, but the acquisition count may read 0 after it.",
-                )
-            count = after.acquisition.numacq if settled else None
-            self._record_stop(at_stop, after.running, count=count)
-        except BaseException as e:
-            if ctx.wrote:
-                self._remember_restored_channels(before, None, at_stop, None)
-                e.add_note(undo)
-            raise
-        self._remember_restored_channels(before, after, at_stop, count)
-        result = SetupRestoreOut(
-            restored=SetupInfo.of(record),
-            replaced=SetupInfo.of(replaced),
-            changed=_changes(before, after),
-            running=after.running,
-            trigger_state=after.trigger_state,
-            notes=[_record_note(unit, before, at_stop, after), *warnings],
-        )
-        result._generation = after._generation
-        return result
-
-    def _remember_restored_channels(
-        self,
-        before: ScopeStatus,
-        after: ScopeStatus | None,
-        at_stop: _StopObservation,
-        count: int | None,
-    ) -> None:
-        """A newly selected channel can return a waveform from an older
-        record (bench, 2026-12-13). Another restore needn't replace it. A newly
-        selected digital line can't: the record holds every line, on or off
-        (bench, 2026-12-22). A restore that stops a running acquisition can
-        leave any input's data from an earlier one, so it refuses every channel
-        and line; so does one whose run state before the write is unread.
-        ``count`` is the count it kept, if read settled."""
-        unseen = " and no later acquisition has been observed"
-        current = after.inputs() if after is not None else {}
-        for ch, channel in before.inputs().items():
-            enabled = current[ch].enabled if ch in current else None
-            if (
-                ch in before.channels
-                and channel.enabled is not True
-                and enabled is not False
-            ):
-                action = (
-                    "turned on"
-                    if channel.enabled is False and enabled is True
-                    else "may have turned on"
-                )
-                self._restored_channels[ch] = f"a setup restore {action} {ch}{unseen}"
-            elif at_stop.running is not False:
-                stopped = "stopped" if at_stop.running else "may have stopped"
-                self._restored_channels[ch] = (
-                    f"a setup restore {stopped} a running acquisition, so {ch} may"
-                    f" hold an earlier record's data,{unseen}"
-                )
-        self._kept_count = count
-
-    def check_restored_channel(self, ch: str) -> None:
-        if ch in self._restored_channels:
-            raise ToolError(
-                self._restored_channels[ch],
-                unit=self.unit.name,
-                next_step="take a new capture",
-            )
-
 
 # The hooks a family gives or may override, each declared in the class.
 _SCOPE_HOOKS = frozenset(
     {
         *ScopeDriver.__abstractmethods__,
         "level_channel",
-        "may_be_placeholder",
         "require_probe_ratio",
         "scale_for_offset",
     }
 )
-
-
-def _record_note(
-    unit: str, before: ScopeStatus, at_stop: _StopObservation, after: ScopeStatus
-) -> str:
-    """Whether the record on screen is the one from before the restore. The bench
-    showed it kept only for a scope stopped before a restore that sent its run
-    state stopped (2026-12-13), so it is said kept only when the scope read
-    stopped before, just before the setup was sent (``at_stop``) and after, and
-    then only if there is one: a scope that has acquired nothing since power-on
-    reads stopped too. A scope acquiring before it, a Single waiting for its
-    trigger included, may have had its acquisition cut short; one started at the
-    panel while the setup was read and kept, too."""
-    stopped = before.running is False and at_stop.running is False
-    if stopped and after.running is False:
-        return (
-            "If a record was on screen, it was kept: the scope read stopped before"
-            " the restore and after it, and the setup's run state was sent stopped"
-            " (bench, 2026-12-13)."
-        )
-    said = []
-    if before.running is None:
-        said.append(f"{unit}'s run state wasn't read before the restore")
-    elif before.running:
-        said.append(
-            f"{unit} read running before the restore (a Single waiting for its"
-            " trigger reads running too)"
-        )
-    elif at_stop.running is None:
-        said.append(
-            f"{unit} read stopped before the restore, but its run state wasn't read"
-            " just before the setup was sent"
-        )
-    elif at_stop.running:
-        said.append(
-            f"{unit} read stopped before the restore, but running just before the"
-            " setup was sent (a Single waiting for its trigger reads running too)"
-        )
-    its = "its" if said else f"{unit}'s"
-    if after.running is None:
-        said.append(
-            f"{its} run state wasn't read after the restore, which sends it stopped"
-        )
-    elif after.running:
-        said.append(
-            f"{its} run state read back as running after the restore, which sends"
-            " it stopped"
-        )
-    return (
-        f"{'; '.join(said)}, so whether the record on screen is the one from"
-        " before isn't known."
-    )
-
-
-def _settings(status: ScopeStatus) -> dict[str, object]:
-    """Flatten the settings, leaving out the moving acquisition counter.
-    A known non-edge type rules out all edge fields. A known non-channel
-    edge source rules out only the level. Unread values stay unknown."""
-    flat: dict[str, object] = {}
-    inputs = status.inputs()
-    for ch, settings in inputs.items():
-        for f in dataclasses.fields(settings):
-            flat[f"{ch}.{f.name}"] = getattr(settings, f.name)
-    for name, part in (
-        ("timebase", status.timebase),
-        ("trigger", status.trigger),
-        ("acquisition", status.acquisition),
-    ):
-        for f in dataclasses.fields(part):
-            flat[f"{name}.{f.name}"] = getattr(part, f.name)
-    del flat["acquisition.numacq"]
-    if status.trigger.type != "edge":
-        for f in ("source", "slope", "level_v"):
-            flat[f"trigger.{f}"] = None if status.trigger.type is None else DOESNT_APPLY
-    else:
-        source = status.trigger.source
-        if (
-            source is not None
-            and source not in inputs
-            and status.trigger.level_v is None
-        ):
-            flat["trigger.level_v"] = DOESNT_APPLY
-    if status.digital is not None:
-        kind = status.trigger.type
-        if kind not in ("pattern", "state"):
-            missing = None if kind in (None, "logic") else DOESNT_APPLY
-            for field in ("pattern", "when", "clock"):
-                flat[f"trigger.{field}"] = missing
-        elif kind == "pattern":
-            flat["trigger.clock"] = DOESNT_APPLY
-        else:
-            flat["trigger.when"] = DOESNT_APPLY
-    return flat
-
-
-def _changes(before: ScopeStatus, after: ScopeStatus) -> list[SettingChange]:
-    """Each setting that reads differently after than before, or wasn't read
-    after. Unknown is "not read". Settings inapplicable on both sides
-    drop out as unchanged."""
-    old, new = _settings(before), _settings(after)
-    changes = []
-    for name in sorted(old.keys() | new.keys()):
-        was, now = old.get(name), new.get(name)
-        if now is None or was != now:
-            changes.append(
-                SettingChange(
-                    setting=name,
-                    before=NOT_READ if was is None else was,
-                    after=NOT_READ if now is None else now,
-                )
-            )
-    return changes
 
 
 def _check_permit(arm_permit: object) -> None:
@@ -2509,66 +1179,3 @@ class ScreenshotOut(ToolResult):
     trigger_state: TriggerState
     bytes: int
     put_back: dict[str, tuple[str, str]]
-
-
-class SetupSnapshotArgs(ToolInput):
-    pass
-
-
-class SetupListArgs(ToolInput):
-    pass
-
-
-class SetupInfo(BaseModel):
-    """A kept setup's record (``SetupRecord``)."""
-
-    id: str
-    unit: str
-    model: str
-    firmware: str
-    taken_wall: float
-    session_public_id: str | None
-    reason: SetupReason
-    bytes: int
-
-    @classmethod
-    def of(cls, record: SetupRecord) -> SetupInfo:
-        return cls(**dataclasses.asdict(record))
-
-
-class SetupSnapshotOut(ToolResult):
-    """The setup just kept."""
-
-    setup: SetupInfo
-
-
-class SetupListOut(ToolResult):
-    """The scope's saved setups, newest first."""
-
-    unit: str
-    setups: list[SetupInfo]
-
-
-class SetupRestoreArgs(ToolInput):
-    setup_id: str
-
-
-class SettingChange(BaseModel):
-    """A setting as read before a restore and after it ("not read": unknown)."""
-
-    setting: str
-    before: bool | int | float | str
-    after: bool | int | float | str
-
-
-class SetupRestoreOut(ToolResult):
-    """The setup restored, the one kept of what it replaced, each setting that
-    reads differently afterwards or wasn't read, and the run and trigger state as
-    read back."""
-
-    _generation: int = PrivateAttr()
-    restored: SetupInfo
-    replaced: SetupInfo
-    changed: list[SettingChange]
-    running: bool | None
-    trigger_state: TriggerState

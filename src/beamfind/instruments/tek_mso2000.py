@@ -85,10 +85,10 @@ from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.numbers import Sentinel, parse_nr3
 from beamfind.scope.configure import check_averages, check_models, check_offset
+from beamfind.scope.counting import CountingScope
 from beamfind.scope.driver import (
     PanelLock,
     ScopeCapabilities,
-    ScopeDriver,
     ScopeModelRow,
     ScopeStatus,
     StopAfter,
@@ -666,7 +666,7 @@ def read_block(block: bytes) -> bytes:
     return data
 
 
-class TekMSO2000Family(ScopeDriver):
+class TekMSO2000Family(CountingScope):
     """The Tek MSO/DPO2000 and 2000B scopes. See the module docstring."""
 
     _state: UnitState | None = None
