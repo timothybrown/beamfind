@@ -279,10 +279,15 @@ def test_what_fails_before_anything_is_sent_says_so():
         behind.listen(LINE, clock.monotonic() + 2)
     behind.let_go(clock.monotonic() + 1)
     behind.send("T1", clock.monotonic() + 2)  # it opens the link again by itself
-    gateway.spoil = lambda answer: None
-    behind.let_go(clock.monotonic() + 1)
-    with pytest.raises(DeviceGone):
-        behind.send("T1", clock.monotonic() + 2)
+    for answer in (None, _results):  # silence, or an error
+        gateway.spoil = lambda a, how=answer: how and how(a, 17)
+        behind.let_go(clock.monotonic() + 1)
+        with pytest.raises(DeviceGone):
+            behind.send("T1", clock.monotonic() + 2)
+        behind.close()
+        behind.open()
+        with pytest.raises(NothingHeard):
+            behind.listen(LINE, clock.monotonic() + 2)
 
 
 def test_over_a_real_socket():

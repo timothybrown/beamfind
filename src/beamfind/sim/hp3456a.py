@@ -38,6 +38,7 @@ class Sim3456A:
         self.restarts = True
         self.refuses: set[bytes] = set()
         self.error = False
+        self.spoils = b"7"  # what a digit becomes in a reading that a message meets
         self.settings: dict[str, float] = {
             **dict.fromkeys(("S", "M", "FL", "RS", "SO", "P"), 0),
             **dict.fromkeys(("F", "R", "Z", "O", "T", "N"), 1),
@@ -101,7 +102,7 @@ class Sim3456A:
             message, self._message = self._message, b""
             self._measure()
             if self._waiting is not None:  # spoilt: one digit has become another
-                self._waiting = self._waiting[:4] + b"7" + self._waiting[5:]
+                self._waiting = self._waiting[:4] + self.spoils + self._waiting[5:]
             self._again = None
             self._carry_out(message)
             if self.settings["T"] == 4 and self._last and b"SW" not in message:

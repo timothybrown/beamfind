@@ -470,8 +470,13 @@ class Vxi11Transport(Transport):
         if link is None:
             return
         try:
-            self._core.call(_DESTROY_LINK, struct.pack(">I", link[0]), deadline)
+            answer = self._core.call(
+                _DESTROY_LINK, struct.pack(">I", link[0]), deadline
+            )
+            closed = _words(answer, 1) == (0,)
         except OSError, _Untrusted:
+            closed = False
+        if not closed:
             _cut(self._core.stream)
 
     def _read_message(

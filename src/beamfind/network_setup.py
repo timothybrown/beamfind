@@ -127,7 +127,7 @@ class AskedNetwork(ToolResult):
         where = f"{self.address} {self.link}"
         parts = []
         if self.adapter_serial is not None:
-            named = f'calls itself "{self.adapter}"' if self.adapter else None
+            named = f"calls itself {self.adapter!r}" if self.adapter else None
             named = named or "gives no name that Beamfind can show"
             parts.append(f"The adapter {named}, serial {self.adapter_serial}.")
         if self.outcome != "identified":

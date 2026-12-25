@@ -174,7 +174,8 @@ OHMS_NOT_CHECKED = (
 )
 NOT_CONFIRMED = (
     "The meter confirms no setting. Ask the user whether its display shows this function,"
-    " and no E with a number."
+    " and no E with a number. If there's an E, don't use this reading: it may be an old one,"
+    " or in other settings."
 )
 FILTER_OFF = (
     "The filter was off. Below 400 Hz, the mains included, an AC reading isn't accurate"
@@ -206,9 +207,14 @@ class _Damaged(ToolError):
 
 def _damaged(reply: bytes) -> bool:
     """Whether ``reply`` is a reading but for one or two characters."""
-    form = [b"+-", *[b"0123456789."] * 8, b"E", b"+-", b"0123456789", b"\r"]
-    wrong = sum(got not in right for got, right in zip(reply, form))
-    return len(reply) == len(form) and 1 <= wrong <= 2
+    digits = b"0123456789"
+    number = [b"+-", *[b".%b" % digits] * 8, b"E", b"+-", digits, b"\r"]
+    overload = [b"+-", *[bytes([each]) for each in b"1999999.E9\r"]]
+    for form in (number, overload):
+        wrong = sum(got not in right for got, right in zip(reply, form))
+        if len(reply) == len(form) and 1 <= wrong <= 2:
+            return True
+    return False
 
 
 def _not_one(reply: bytes, link: str) -> tuple[str, str]:
@@ -347,9 +353,10 @@ class HP3456A(MeterDriver):
 
     # The connection on which a reply in the 3456A's own form came last.
     _known_on: int | None = None
-    # Whether it was sent a message since a reading was last dropped: what waits may be
-    # spoilt then (the module docstring), also for "latest".
-    _told = False
+    # How many readings to drop before one is kept, also for "latest", since the meter was
+    # sent settings: one may be spoilt (the module docstring), and with Hold it comes once
+    # more, unless T1 went out after it.
+    _to_drop = 0
 
     @staticmethod
     def simulator(
@@ -418,7 +425,7 @@ class HP3456A(MeterDriver):
             self._hear(ctx, 1)
         except _Damaged:
             pass
-        self._told = False
+        self._to_drop = max(0, self._to_drop - 1)
 
     def read_sample(
         self,
@@ -428,7 +435,7 @@ class HP3456A(MeterDriver):
         index: int,
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
-        if index == 1 and (self._told or not latest):
+        for _ in range(max(self._to_drop, 0 if latest else 1) if index == 1 else 0):
             self._drop_one(ctx)  # it may have waited for any time
         value = self._hear(ctx, index)
         reading = Reading(
@@ -523,15 +530,16 @@ class HP3456A(MeterDriver):
                     f"{self.unit.name} gave no reading in these settings. {LOOK_AT_IT}"
                 ) from silent
         self._hold(ctx, settings)
+        began = ctx.clock()
         ctx.send_codes([*settings, "code.t3"])
         # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
         # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
-        began = ctx.clock()
         value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
-        # One measurement takes this long at least, at 60 Hz. Had the meter refused a code
-        # and with it the trigger, it might send its last reading once more, 96 ms after
-        # the message. That shows from 10 power line cycles up.
-        if ctx.clock() - began < args.speed / 60:
+        # Had the meter refused a code and with it the trigger, it might send its last
+        # reading once more, 96 ms after the message. No measurement of 10 power line
+        # cycles or more, begun after ``began``, can be done so soon. A faster one can, so
+        # there only NOT_CONFIRMED says it.
+        if args.speed >= 10 and ctx.clock() - began < 0.9 * args.speed / 60:
             raise NothingHeard(
                 f"{self.unit.name} sent a reading sooner than it can measure one, so it"
                 f" isn't the one that was ordered. {LOOK_AT_IT}"
@@ -558,7 +566,7 @@ class HP3456A(MeterDriver):
         try:
             with ctx.cleanup():
                 ctx.send_codes(["code.t1"])
-                again = True
+                again, self._to_drop = True, 1
         except TransportError:  # the worker reports the fault
             pass
         now = (
@@ -576,7 +584,7 @@ class HP3456A(MeterDriver):
         self, ctx: SequenceContext, args: MeasureArgs, wall: Callable[[], float]
     ) -> MeasureResult:
         self._check_it_is_one(ctx)
-        self._told = True
+        self._to_drop = 2
         try:
             taken = take_readings(
                 self,
@@ -666,8 +674,8 @@ class HP3456A(MeterDriver):
         locked = getattr(ctx.transport, "locked", None)
         if locked is False:
             ctx.note(
-                "The adapter gives no lock, so other programs can use the meter during a"
-                " call too."
+                "The last call got no lock from the adapter, so other programs could use"
+                " the meter meanwhile."
             )
         last = self.last_sample[0] if self.last_sample else None
         if last is not None and last.value is not None and last.unit is None:

@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** the HP 3456A behind a VXI-11 adapter. Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of its *Operating and Service Manual* (03456-90006). The steps call the meter `dvm`: use the name in the bench file.
+**For:** the HP 3456A behind a VXI-11 adapter. Its driver was written from the manual, so **most steps here are tried for the first time.** Readings and settings in DC volts have worked on one real meter (2026-12-25), but nobody looked at its panel. Pages are those of its *Operating and Service Manual* (03456-90006). The steps call the meter `dvm`: use the name in the bench file.
 
 **What it shows:** Beamfind finds the right adapter, its readings match the display, "fresh" really is fresh, and the panel stays free. Then, that a reading it orders has the right unit and is new. It takes about 30 minutes. No step has an approval prompt: in part 1 Beamfind sends this meter nothing, and in part 2 only settings.
 
