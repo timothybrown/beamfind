@@ -13,7 +13,7 @@ On this page, UG is Rigol's *DP800 User's Guide* (UGH04109-1110) and PG its *DP8
 
 **To stop a DP800 at the panel. Not sure what's on? Use the power switch.** Otherwise press the **On/Off** key of each output that's on, and only of those.
 
-- Rigol says that these keys work while a computer has control (PG p. 2-121). But somebody can have locked them (UG p. 2-70). If a key does nothing, use the power switch.
+- If a key does nothing, use the power switch. These keys work while a computer has control (PG p. 2-121), but somebody can have locked them (UG p. 2-70).
 - Don't use the key for all outputs. It can turn them all on (UG p. 1-5).
 - A dark screen doesn't mean that the outputs are off. The supply can blank its screen by itself (UG p. 2-58).
 
@@ -25,11 +25,11 @@ On this page, UG is Rigol's *DP800 User's Guide* (UGH04109-1110) and PG its *DP8
 
 ## Before the first turn-on
 
-Beamfind doesn't set these, and it can't switch them off for you. Switch them off at the panel:
+Beamfind can't switch these off for you. See at the panel that each is off:
 
-- **Timers and delayers.** The supply has its own for each output, under the **Timer** key (UG p. 2-15). They change or switch an output by themselves.
-- **Trigger inputs** D0 to D3 on the rear, if your supply has that option (UG p. 2-38). A signal there can switch an output.
-- **On a DP832, tracking and on/off sync** (UG pp. 2-11 and 2-12). Tracking copies CH1's voltage setting to CH2, or the other way round. On/off sync switches the two together.
+- **Timer and Delayer** of each output. Select the output and press the **Timer** key: that opens their page, and the menu there switches each (UG p. 2-15). They change or switch an output by themselves.
+- **Trigger inputs** D0 to D3, if your supply has that option: **Enable** has to be off for each line (UG pp. 2-38 and 2-39). A signal there can switch an output.
+- **On a DP832, Track** has to say Off for CH1 and for CH2, and Utility > System > Track Set > On/Off has to say Disable (UG pp. 2-11 and 2-12). They copy a voltage or a switch from one to the other.
 
 While Beamfind finds a timer, a delayer or a trigger input on, it sets nothing and turns nothing on. Tracking and sync block only CH1 and CH2. `supply_status` with `full` shows what is on.
 
@@ -89,7 +89,7 @@ Leave everything disconnected for a first try. These settings fit the [example l
    - **"Beamfind tries to turn CH1 off …"** is the [timer](#the-timer). With `"none"` the line says that CH1 can stay on for good.
    - **The two shutoff lines** say what your Yes does to the [supply's own shutoffs](#the-supplys-own-shutoffs), and how inexact they are.
    - **The last line** is what happens. It stands last because a long prompt opens at its end.
-4. The result says which outputs read on, what each gives, and when the timer ends. Read its `notes`: if something didn't go as you approved, it's there.
+4. The result says which outputs read on, what each gives, and when the timer ends. Read its `notes`: if something didn't go as you approved, it's there. Look at every output, not only the ones you named.
 5. When you've finished, have Claude call `supply_output_off()`, and check that every output reads off.
 
 **A prompt can have more lines:**
@@ -107,7 +107,7 @@ Leave everything disconnected for a first try. These settings fit the [example l
 
 ### Several outputs
 
-Name them in one call, such as `channels=["CH1", "CH2"]`. They come on in that order, one right after the other. If one doesn't come on, the others stay on, and the result says so first. To bring an output in later, turn it on with a call of its own: the ones that are on don't mind.
+Name them in one call, such as `channels=["CH1", "CH2"]`. They come on in that order, one right after the other. If one doesn't come on, the others stay on, and the result says so first. You can turn on another later, with a call of its own.
 
 ### From your Yes until power is on
 
@@ -118,7 +118,7 @@ Name them in one call, such as `channels=["CH1", "CH2"]`. They come on in that o
 
 ## Change an output that's on
 
-`supply_set_live` changes the volts, the amps or both, and starts a new timer. It asks you each time. For example, this takes CH1 from 5 V to 4.5 V:
+`supply_set_live` changes the volts, the amps or both, with a new timer or none. It asks you each time. For example, this takes CH1 from 5 V to 4.5 V:
 
 ```text
 supply_set_live(channel="CH1", expect_before={"volts": 5, "amps": 0.5}, timer_s=600, volts=4.5)
@@ -132,12 +132,12 @@ The panel calls them OVP, for over-voltage, and OCP, for over-current. With one 
 
 - **Beamfind sets them only as it turns an output on,** to your bench limits. It never loosens one that's on and tighter, and never switches one off.
 - **They aren't exact.** Rigol gives 0.5% and 0.5 V, or 0.5% and 0.5 A, either way (UG p. 5-3). For the DP822 it gives no figure.
-  - **An amps limit under about 0.5 A protects little.** A shutoff at 0.3 A may act only at 0.8 A, or with hardly any current at all.
-  - **Leave room above the voltage you use.** With 5 V and a shutoff at 5.5 V, the output can shut off at once. About 1 V is enough.
+  - **An over-current shutoff under about 0.5 A tells little.** One at 0.3 A may act only at 0.8 A, or with hardly any current. The current you set still limits the output, and far more exactly.
+  - **Leave room above the voltage you use.** With 5 V and a shutoff at 5.5 V, the output can shut off at once. We suggest 1 V.
 - **The most you can set is then a step below your limit.** With 6 V, that's 5.99 V, or 5.999 V on a supply with Rigol's high-resolution option.
 - **If one trips,** the output goes off. `supply_status` doesn't say why: the next preview does. Find the cause. Then the next `supply_output_on` clears it, and its prompt says so.
 - **After a trip the output may stay blocked.** Rigol's guide can be read that way (PG pp. 2-59 and 2-93), and nobody has tried. The result says so. Then switch the supply off and on at its power switch.
-- **Beamfind doesn't watch between calls.** It notices that an output went off only when it reads it again. Its timer goes on until Beamfind has turned the output off, so call `supply_output_off` too.
+- **Beamfind doesn't watch between calls.** After a trip its timer goes on, so call `supply_output_off` too.
 
 ## The timer
 
@@ -147,7 +147,7 @@ The panel calls them OVP, for over-voltage, and OCP, for over-current. With one 
 
 - **An output switched off and on again at the panel keeps its timer.** Only a turn-off by Beamfind that reads off ends it, or a new turn-on or live change that worked.
 - **If a turn-on or a change is uncertain,** the earliest deadline holds.
-- **When the service stops,** it first turns off every output that has a timer. One without a timer stays on.
+- **When the service stops,** it first tries to turn off every output that has a timer. One without a timer stays on.
 
 ## Limits
 
@@ -175,7 +175,7 @@ The [bench file](bench-file.md#limits-for-a-rigol-dp800) has them for each outpu
 
 While a computer has control (remote), Rigol says that only the On/Off keys, the power switch and **Back** work (PG p. 2-121). Its guide doesn't say whether every command brings that about. So **Beamfind gives the panel back after every call,** and you can use it between calls. If the supply is still in remote, press **Back**. That can happen after Beamfind has just started or the cable was out, until the next call that isn't a turn-off.
 
-There is nothing to take back and nothing to reclaim. What you change at the panel, Beamfind finds at its next call.
+What you change at the panel, Beamfind finds at its next call.
 
 ## If you also have a Keithley
 
@@ -184,7 +184,7 @@ There is nothing to take back and nothing to reclaim. What you change at the pan
 | **A turn-on lights** | every enabled channel, so the call has to name them all | the outputs it names, and no other |
 | **The timer** | runs in the supply, so it counts even if Beamfind stops | runs in Beamfind |
 | **Turning on a second output** | not while another is on | at any time |
-| **To stop at the panel** | **Menu** if it shows REM, then **Output** once: it switches all enabled channels | the **On/Off** key of each output that's on |
+| **To stop at the panel** | the power switch, or [its own steps](supply.md#read-this-first) | the power switch, or the **On/Off** key of each output that's on |
 | **After a call** | stays in remote while a session holds it | the panel is yours again |
 | **In series or parallel** | a mode of the supply, with limits of its own | your wiring only: Beamfind doesn't know |
 | **The supply's own protection** | a highest voltage that can be set | shutoffs for volts and amps |
@@ -192,11 +192,11 @@ There is nothing to take back and nothing to reclaim. What you change at the pan
 
 ## Limitations
 
-- **Outputs wired in series or parallel.** Beamfind treats each one by itself. In series the volts add up, and in parallel the amps, so choose limits whose sum is safe, and say so in `wiring`. Turn them all off together.
-- **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, saved settings and presets, the recorder, the analyzer and the monitor. Set them at the panel. A DP832's tracking has to be off before Beamfind changes CH1 or CH2.
+- **Outputs wired in series or parallel.** On a DP832 Rigol allows only CH1 with CH2 or with CH3, never CH2 with CH3 (UG p. 2-8). Beamfind doesn't know of the wiring, and switches the outputs one after the other. Choose limits whose sum is safe, and say so in `wiring`.
+- **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, saved settings and presets, the recorder, the analyzer and the monitor.
 - **USB only.** Not LAN, RS232 or GPIB.
 - **CH2 of a DP821 or DP822 has remote sense,** which Beamfind doesn't read. Check it at the panel.
 - **Trigger outputs stay live.** On a supply with the trigger option, D0 to D3 can go on giving up to 3.5 V after `bench_safe` (UG p. 2-40). Results list them under `cannot_switch`.
-- **With a stopped fan no output comes on** (UG p. 2-4), and the supply turns outputs off when it gets too hot (UG p. 2-57). Beamfind sees only that they're off. Look at the screen.
+- **With a stopped fan no output comes on** (UG p. 2-4), and with OTP on, the supply turns outputs off when it gets too hot (UG p. 2-57). Beamfind sees only that they're off. Look at the screen.
 - **After a power cycle,** Rigol says that the outputs stay off (PG p. 2-123). With its power-on setting at `LAST`, the supply comes back with its old settings, a running delayer or trigger input included, which may turn an output on. `supply_status` with `full` shows the setting.
 - **The DP831, DP813 and DP811 aren't supported.** Beamfind recognises them and says so.

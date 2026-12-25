@@ -102,7 +102,7 @@ Beamfind refuses to turn the input on beyond these, and never sets the load's sh
 
 ## Limits for a Rigol DP800
 
-Start from the [small example](../deploy/examples/supply-rigol.toml). It's for a DP832. For a DP822 or DP821, take CH3 out of both tables.
+Start from the [small example](../deploy/examples/supply-rigol.toml). It's for a DP832. For a DP822 or DP821, take CH3 out of both tables. A DP822's CH2 is rated for 5 V, so give it at most that.
 
 ```toml
 [units.supply]
@@ -124,13 +124,13 @@ CH2 = "nothing"
 CH3 = "nothing"
 ```
 
-- **`volts` and `amps`** are the most Claude can set and turn on. `"none"` allows the output's rating. There are no rows for combined outputs. If you've wired two together, choose limits whose sum is safe.
+- **`volts` and `amps`** are the most Claude can set and turn on. `"none"` allows the output's rating. There are no rows for combined outputs. If you've wired two together, choose limits whose sum is safe. On a DP832 Rigol allows only CH1 with CH2 or with CH3 (UGH04109-1110, p. 2-8).
 - **`supply_volts_cap` and `supply_amps_cap`** ask for the supply's own shutoffs, which the panel calls OVP and OCP. Each needs a number as its limit. Beamfind sets them to your limits as it turns an output on, and never loosens a tighter one.
-  - **They can act early or late:** by 0.5% and 0.5 V, or 0.5% and 0.5 A (Rigol *DP800 User's Guide*, UGH04109-1110, p. 5-3). For the DP822 Rigol gives no figure. So an amps limit under about 0.5 A protects little, and with a volts limit close to the voltage you use, the output can shut off at once. Leave about 1 V.
+  - **They can act early or late:** by 0.5% and 0.5 V, or 0.5% and 0.5 A (Rigol *DP800 User's Guide*, UGH04109-1110, p. 5-3). For the DP822 Rigol gives no figure. So an over-current shutoff under about 0.5 A tells little, though the current you set still limits the output. And with a volts limit close to the voltage you use, the output can shut off at once. We suggest 1 V of room.
   - **They aren't the Keithley's cap,** which bounds the voltage that can be set. These turn the output off.
 - **`high_voltage_v`** is the voltage above which a prompt says so in a line of its own. It's 30 V unless you give another.
 
-Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#changing-limits-through-beamfind). Neither writes anything to the supply. [The Rigol page](rigol-dp800.md#limits) has the rest.
+Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#changing-limits-through-beamfind). Neither changes anything on the supply. [The Rigol page](rigol-dp800.md#limits) has the rest.
 
 ## Optional limits and voltage caps
 

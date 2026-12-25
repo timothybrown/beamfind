@@ -1,12 +1,13 @@
-# One Rigol DP832 supply with nothing connected.
+# One Rigol DP832 supply with nothing connected. For a DP821 or DP822, take CH3 out of
+# both tables. A DP822's CH2 is rated for 5 V, so give it at most that.
 #
 # An EXAMPLE to adapt, not a configuration to use as it is. Copy it into
 # ~/.config/beamfind/bench.toml and put in your own serial numbers, wiring and limits.
 # For more instruments, copy in the file for each. Then check the result with
 #   beamfindd --check --config ~/.config/beamfind/bench.toml
 
-[units.supply]
-driver = "rigol_dp800"          # for a DP821 or DP822 too: take CH3 out of both tables
+[units.supply]                  # with another supply in the file, give it another name
+driver = "rigol_dp800"
 usb_serial = "2345678"          # the USB device's serial number, from bench_scan
 instrument_serial = "2345678"   # the supply's own, from its label or menus
 timer_default_s = 600           # the timer the preview proposes, in seconds
@@ -18,7 +19,7 @@ unconfirmed = true
 
 # The most Claude may set on each output. "none" allows the output's full rating.
 # supply_volts_cap and supply_amps_cap ask for the supply's own shutoffs at the limit.
-# They can act half a volt or half an amp early or late.
+# They can act half a volt or half an amp early or late, and a little more.
 [units.supply.limits]
 CH1 = { volts = 6, amps = 1, supply_volts_cap = true, supply_amps_cap = true }
 CH2 = { volts = 6, amps = 1, supply_volts_cap = true, supply_amps_cap = true }

@@ -44,7 +44,7 @@ The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't fi
 | `DP822`, `DP822A` | 20 V, 5 A | 5 V, 16 A | — | From its manual | — |
 | `DP821`, `DP821A` | 60 V, 1 A | 8 V, 10 A | — | From its manual | — |
 
-The ratings come from Rigol's *DP800 User's Guide* (UGH04109-1110, p. 5-1), and for the DP822 from its *DP800 Programming Guide* (PGH03109-1110, p. 2-8). The user's guide doesn't name the models with an A. We take them to have the same ratings.
+The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
 
 - **It needs your word first.** Until somebody has confirmed a model and its firmware, Beamfind takes no call but a turn-off without [`unconfirmed = true`](guide/bench-file.md) in the bench file. [Stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it, too. Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/rigol-dp800.md) with Claude. The short version takes about 15 minutes.
