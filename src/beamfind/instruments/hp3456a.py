@@ -49,7 +49,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
@@ -129,13 +129,15 @@ _SPEEDS = {
     10: ("W10STI", "W6STG"),
     100: ("W100STI", "W6STG"),
 }
-# Hold; autozero on, filter, math, reading storage and system output off, text with its
-# end signal; one reading for each trigger, the meter's own delay; no shifted function, and
-# autorange, which every function has, so that no step on the way is invalid (p. 3-4).
-_FIXED = "T4 FL0 Z1 M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
-# For AC below 400 Hz, the mains too, the filter has to be on (p. 3-9). It adds 0.8 s
-# (Table 3-3).
-_FILTERED = ("VAC", "VACDC")
+# Hold; filter off; autozero, whose code goes in the braces; math, reading storage and
+# system output off, text with its end signal; one reading for each trigger, the meter's
+# own delay; no shifted function, and autorange, which every function has, so that no step
+# on the way is invalid (p. 3-4).
+_FIXED = "T4 FL0 {} M0 RS0 SO0 P0 O1 W1STN W-1STD S0 R1"
+# For AC below 400 Hz, the mains too, the filter has to be on (p. 3-9), so there it is
+# unless the call says otherwise. It adds 0.8 s, and 0.65 s in DC (Table 3-3). Ohms can't
+# use it (p. 1-5).
+_AC = ("VAC", "VACDC")
 
 NO_UNIT = "No unit: ask the user what the meter's panel shows."
 SHOULD_BE_NEW = (
@@ -161,6 +163,14 @@ OHMS_NOT_CHECKED = (
 NOT_CONFIRMED = (
     "The meter confirms no setting. Ask the user whether its display shows this function,"
     " and no E with a number."
+)
+FILTER_OFF = (
+    "The filter was off. Below 400 Hz, the mains included, an AC reading isn't accurate"
+    " without it."
+)
+ZERO_OFF = (
+    "Auto zero was off, which adds a little error, and more if the meter's temperature"
+    " has changed."
 )
 MAYBE_REMOTE = "If its REMOTE light is on, LOCAL gives the panel back."
 OVERWRITTEN = (
@@ -206,6 +216,20 @@ class MeasureArgs(ToolInput):
         " is slower and more precise",
     )
     count: int = Field(default=1, strict=True, ge=1, description="Readings to take")
+    filter: StrictBool | None = Field(
+        default=None,
+        description="The analog filter. Left out, it's on in VAC and VACDC and off"
+        " otherwise. Ohms can't use it",
+    )
+    autozero: StrictBool = Field(
+        default=True,
+        description="False measures the meter's own zero only when a setting changes,"
+        " not for each reading",
+    )
+
+    @property
+    def filtered(self) -> bool:
+        return self.function in _AC if self.filter is None else self.filter
 
 
 class MeasureResult(ReadResult):
@@ -214,6 +238,8 @@ class MeasureResult(ReadResult):
     function: str
     range: str
     speed: float = Field(description="Power line cycles for each reading")
+    filter: bool
+    autozero: bool
     unit: Literal["V", "ohm"]
 
     def summary(self) -> str:
@@ -406,10 +432,11 @@ class HP3456A(MeterDriver):
         chosen = "R1" if args.range == "auto" else ranges[args.range]
 
         def codes(*texts: str) -> list[str]:
-            whole = [*_FIXED.split(), function, *texts]
+            fixed = _FIXED.format("Z1" if args.autozero else "Z0")
+            whole = [*fixed.split(), function, *texts]
             return [f"code.{text.lower()}" for text in whole]
 
-        filtered = ["FL1"] if args.function in _FILTERED else []
+        filtered = ["FL1"] if args.filtered else []
         settings = codes(*filtered, chosen, *_SPEEDS[args.speed])
         if index == 1:
             self._hold(ctx, settings)
@@ -423,7 +450,7 @@ class HP3456A(MeterDriver):
         self._hold(ctx, settings)
         ctx.send_codes([*settings, "code.t3"])
         # Autoranging down can take three measurements more (p. 3-8), each 4.2 s at 100
-        # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s in AC.
+        # power line cycles and 50 Hz (p. 1-6), and the filter's 0.8 s each time.
         value = self._hear(ctx, index, 5 + 0.17 * args.speed, LOOK_AT_IT)
         reading = Reading(
             display="primary",
@@ -478,11 +505,17 @@ class HP3456A(MeterDriver):
         unit = _FUNCTIONS[args.function][1]
         if unit == "ohm":
             taken.notes.append(OHMS_NOT_CHECKED)
+        if args.function in _AC and not args.filtered:
+            taken.notes.append(FILTER_OFF)
+        elif args.function not in _AC and not args.autozero:  # AC keeps its accuracy
+            taken.notes.append(ZERO_OFF)
         return MeasureResult(
             **dict(taken),
             function=args.function,
             range=args.range,
             speed=args.speed,
+            filter=args.filtered,
+            autozero=args.autozero,
             unit=unit,
         )
 
@@ -501,8 +534,11 @@ class HP3456A(MeterDriver):
         This overwrites what the user set at the panel, and can't notice what that was. The
         meter then keeps this function, range and speed and measures by itself, with its
         panel locked but for LOCAL. Nobody should use the panel during the call.
-        A reading takes about 1 s at 10 power line cycles and 5 s at 100, and in AC 1 s
-        more. A call takes 1 s more for its start. No new reading begins after 60 s. The
+        The filter takes noise off a DC reading. In AC below 400 Hz, the mains included, a
+        reading isn't accurate without it. autozero off keeps the meter from switching its
+        input for each reading, for circuits of high impedance. It adds a little error.
+        A reading takes about 1 s at 10 power line cycles and 5 s at 100, and with the
+        filter 1 s more. A call takes 1 s more for its start. No new reading begins after 60 s. The
         meter confirms no setting: ask the user what its display shows. Check validity,
         partial, reason and notes before using a value."""
         name, ranges = self.unit.name, _FUNCTIONS[args.function][2]
@@ -517,6 +553,12 @@ class HP3456A(MeterDriver):
                 f"There's no speed of {args.speed:g} power line cycles. Nothing was sent.",
                 unit=name,
                 next_step=f"use {', '.join(f'{speed:g}' for speed in _SPEEDS)}",
+            )
+        if args.filter and args.function not in ("VDC", *_AC):
+            raise ToolError(
+                "The meter can't use its filter in ohms. Nothing was sent.",
+                unit=name,
+                next_step="leave filter out",
             )
         return await self._submit(
             call, "measure", lambda ctx: self._measure(ctx, args, call.app.wall)

@@ -298,6 +298,10 @@ VOLTS = "F1R1W10STIW6STG"
             "F5R9W100STIW6STG",
             "ohm",
         ),
+        ({"function": "VDC", "filter": True}, VOLTS.replace("F1", "F1FL1"), "V"),
+        ({"function": "VAC", "filter": False}, VOLTS.replace("F1", "F2"), "V"),
+        ({"function": "VDC", "autozero": False}, VOLTS, "V"),
+        ({"function": "OHMS_4WIRE", "filter": True}, None, "can't use its filter"),
         ({"function": "VAC", "range": "100mV"}, None, "VAC has no range"),
         ({"function": "VDC", "range": "1kohm"}, None, "VDC has no range"),
         ({"function": "OHMS_2WIRE", "range": "R2"}, None, "has no range"),
@@ -316,7 +320,13 @@ async def test_an_order_has_every_setting_and_a_wrong_one_sends_nothing(
             return
         assert value(result) == 1.234567
         ordered = [message(settings), message(settings, "T3"), b"T1\n"]
-        assert b.meter.written == [message(settings), quick(settings), *ordered]
+        went_out = [message(settings), quick(settings), *ordered]
+        if asked.get("autozero") is False:
+            went_out = [codes.replace(b"Z1", b"Z0") for codes in went_out]
+            assert "Auto zero was off" in text(result)
+        assert b.meter.written == went_out
+        off_in_ac = asked["function"] == "VAC" and asked.get("filter") is False
+        assert ("Below 400 Hz" in text(result)) is off_in_ac
         said = result.structured_content
         assert said["readings"][0]["unit"] == said["unit"] == unit
         assert {k: said[k] for k in asked} == asked

@@ -368,6 +368,24 @@
       }
     },
     {
+      "id": "code.z0",
+      "header": "Z0",
+      "page": "3-24",
+      "group": "Program codes",
+      "description": "Autozero off: the meter takes its zero when a setting changes, not for each reading (p. 3-8).",
+      "pattern": "Z0",
+      "set": {
+        "wire": "Z0",
+        "effect": "CONFIGURE",
+        "internal": "only <unit>_measure sends it, with every other setting",
+        "manual_by_profile": {
+          "hp3456a": {
+            "Z0": "HP 3456A OSM p. 3-24"
+          }
+        }
+      }
+    },
+    {
       "id": "code.z1",
       "header": "Z1",
       "page": "3-24",
@@ -408,7 +426,7 @@
       "header": "FL1",
       "page": "3-24",
       "group": "Program codes",
-      "description": "Analog filter on, for AC below 400 Hz (p. 3-9).",
+      "description": "Analog filter on: for AC below 400 Hz (p. 3-9), or against noise in DC (p. 3-12). Not for ohms (p. 1-5).",
       "pattern": "FL1",
       "set": {
         "wire": "FL1",
