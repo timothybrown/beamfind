@@ -137,7 +137,7 @@ class Zeroing(TekMSO2000Family):
                 "this would take many acquisitions here", unit=self.unit.name
             )
 
-    def record_place(self, ctx, base):
+    def record_place(self, ctx, base, asked):
         return self.place
 
 

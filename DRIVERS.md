@@ -255,14 +255,16 @@ doesn't need:
 
 - `zero_count` if a record can be over before the first look at the count, which is then the same as before. It sets
   the count to 0 with a write that changes nothing, such as a channel's position as it was just read. The class
-  calls it with the scope stopped and every other setting made, waits until the count reads 0, and then starts.
+  calls it with the scope stopped and every other setting made, waits until the count reads 0, and then starts. It
+  also takes from it that other settings leave the count as it is. So it compares the settings before and after a
+  recording, and warns when it reads one from the screen.
 - `check_single` to refuse a recording before anything is written, if the scope wouldn't make it in one
   acquisition, or in the average's count of them. Go by the channels that will be on, and say how to get around it.
 - `record_place` if a record is longer than the screen, or the scope says where in it the trigger is.
 
 **A scope behind a network adapter** has `quarantine_exit = "safe"` and `no_class_requests = None`, since there's
 no USB link to protect or to reset. Its bus is others' too, so Beamfind asks nothing between the arm and the fetch.
-The result then only says that the trigger came between the two.
+The result then only says that the trigger came between the two, and that nobody watched the panel meanwhile.
 
 A driver written before there were two types subclasses `CountingScope` now, and needs `record_divisions` in
 its `ScopeCapabilities` and `sample_meaning`.

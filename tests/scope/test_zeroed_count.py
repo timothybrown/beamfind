@@ -1,6 +1,7 @@
 """A scope whose count is set to 0 before RUN, since a fast record can be over before the
 first look at it, and one behind a network adapter, whose bus others use too. Both are the
-simulated Tektronix, without the lags of its count."""
+simulated Tektronix with a count like a TDS 784C's (bench 2026-12-25): no lag in Sample,
+and with the scope stopped only a channel's position zeroes it."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -38,6 +39,31 @@ PROMPT = {
     "linger_s": 0,
 }
 ADDRESS, LINK, SERIAL = "192.0.2.10", "gpib0,3", "0123456789ABCDEF"
+
+
+class Sim(SimMSO2000):
+    moving = False
+    behind_s = 0.17  # an Average's count
+
+    def _setting_changed(self):
+        if self.moving or self._acquiring is not None:
+            super()._setting_changed()
+
+    def _set_position(self, call):
+        self.moving = True
+        try:
+            super()._set_position(call)
+        finally:
+            self.moving = False
+
+    def _count_at(self, t, value, **how):
+        late = self.behind_s if value and self.acq_mode == "AVE" else 0
+        super()._count_at(t + late, value, **how)
+
+
+@pytest.fixture(autouse=True)
+def _its_count(monkeypatch):
+    monkeypatch.setattr("scope.bench.SimMSO2000", Sim)
 
 
 async def call(client, name, **arguments):
@@ -80,8 +106,6 @@ async def test_a_record_over_before_the_first_look_counts_if_the_count_was_zeroe
 @pytest.mark.parametrize("tool", ["capture", "arm"])
 async def test_nothing_starts_unless_the_count_went_to_0(bench, monkeypatch, tool):
     monkeypatch.setattr(Zeroing, "writes_position", False)
-    # So that the mode set to Normal doesn't zero it either, as on the real one.
-    monkeypatch.setattr(SimMSO2000, "_setting_changed", lambda self: None)
     async with bench(family=Zeroing, **PROMPT) as (client, sim, tap, app, _):
         sim.acquire()
         old = sim.record.id
@@ -109,16 +133,72 @@ async def test_the_family_refuses_before_anything_is_written(bench, tool):
 @pytest.mark.parametrize("tool", ["capture", "arm"])
 async def test_the_family_says_how_the_record_lies(bench, monkeypatch, tool):
     """Eleven times as long as the screen, with little of it before the trigger."""
-    monkeypatch.setattr(Zeroing, "place", RecordPlace(110.0, 10.0))
+    monkeypatch.setattr(Zeroing, "place", RecordPlace(110.0, 0.1))
     async with bench(family=Zeroing, **PROMPT) as (client, sim, _, _, _):
         sim.time_scale = 1.0
         refused = await call(client, tool, channels=["CH1"])
         assert refused.bad and "over the 120 s limit" in refused.said
         how = {
-            "capture": "11.5 s pre-trigger + 100 s fill",
-            "arm": "100 s after the trigger",
+            "capture": "12.5 s pre-trigger + 99 s fill",
+            "arm": "99 s after the trigger",
         }
         assert how[tool] in refused.said
+
+
+async def test_a_record_read_from_the_screen_says_what_its_count_does_not_show(bench):
+    async with bench(family=Zeroing, **PROMPT) as (client, sim, tap, _, _):
+        sim.trigger_source, sim.signals["CH1"] = "CH1", Signal("sine", 1.0, 5.0)
+        assert not (await call(client, "capture", channels=["CH1"])).bad
+        await call(client, "configure", channels={"CH2": {"enabled": True}})
+        both = {"channels": ["CH1", "CH2"], "record": "on_screen"}
+        shown = await call(client, "capture", **both)
+        assert "turned on since then can hold an older record" in str(
+            shown.out["warnings"]
+        )
+        # An Average cut short, whose count then passes for a whole one of fewer.
+        sim.acq_mode, sim.num_avg, sim.time_scale = "AVE", 64, 1e-3
+
+        def dies(text):
+            if text == COUNT and sim.numacq >= 6:
+                sim.signals["CH1"] = Signal()
+
+        tap.after = dies
+        cut = await call(client, "capture", channels=["CH1"], timeout_s=0)
+        assert cut.bad and 4 < sim.numacq < 64, (cut.said, sim.numacq)
+        sim.num_avg = 4
+        shown = await call(client, "capture", channels=["CH1"], record="on_screen")
+        assert "Beamfind stopped an unfinished Single" in str(shown.out["warnings"])
+
+
+@pytest.mark.parametrize("tool", ["capture", "fetch"])
+async def test_a_setting_changed_at_the_panel_during_the_transfer_refuses_the_record(
+    bench, tool
+):
+    """The count shows it only on the MSO2000. The settings would be another record's."""
+    async with bench(family=Zeroing, **PROMPT) as (client, sim, tap, _, clock):
+        sim.trigger_source = "CH1"
+        if tool == "fetch":
+            assert not (await call(client, "arm", channels=["CH1"])).bad
+        sim.signals["CH1"] = LINE
+        clock.sleep(1)
+
+        def turned(text):
+            if text == "WAVFrm?":
+                sim.turn("CH1:SCAle", "2.0")
+
+        tap.after = turned
+        asked = {"channels": ["CH1"]} if tool == "capture" else {}
+        took = await call(client, tool, **asked)
+        assert took.bad and "CH1's volts_per_div changed since the" in took.said
+
+
+async def test_an_average_whose_count_is_behind_is_no_restart(bench):
+    async with bench(family=Zeroing, **PROMPT) as (client, sim, _, _, _):
+        sim.trigger_source, sim.signals["CH1"] = "CH1", LINE
+        sim.acq_mode, sim.num_avg, sim.time_scale = "AVE", 4, 0.2
+        took = await call(client, "capture", channels=["CH1"])
+        assert not took.bad, took.said
+        assert took.out["settings"]["acquisition"]["numacq"] == 4
 
 
 @pytest.mark.parametrize(
@@ -138,7 +218,7 @@ def test_only_a_scope_on_usb_has_a_link_to_reset(changes, says):
 @asynccontextmanager
 async def on_a_bus(tmp_path, monkeypatch):
     clock = FakeClock()
-    sim = SimMSO2000(clock=clock.monotonic, **PROMPT)
+    sim = Sim(clock=clock.monotonic, **PROMPT)
     scope = OnTheBus(sim, clock)
     adapter = SimAnswerer({b"*IDN?\n": f"ACME,GPIB adapter,{SERIAL},1.0\n".encode()})
     server = SimGateway(
@@ -192,23 +272,27 @@ async def on_a_bus(tmp_path, monkeypatch):
         )
 
 
-@pytest.mark.parametrize("ends", ["fetch", "lease"])
+@pytest.mark.parametrize("ends", ["fetch", "fetch while it fills", "lease"])
 async def test_nothing_is_asked_on_a_shared_bus_while_an_arm_waits(
     tmp_path, monkeypatch, ends
 ):
     async with on_a_bus(tmp_path, monkeypatch) as b:
         b.sim.trigger_source, b.sim.trigger_mode = "CH1", "AUTO"
+        b.sim.time_scale = 1.0 if ends == "fetch while it fills" else 0.04
         armed = await call(b.client, "arm", channels=["CH1"])
         assert not armed.bad, armed.said
         b.scope.heard.clear()
         await b.passes(4)
         assert b.scope.heard == []
-        if ends == "fetch":
+        if ends != "lease":
             b.sim.signals["CH1"] = LINE
             b.clock.sleep(1)
             fetched = await call(b.client, "fetch")
             assert not fetched.bad, fetched.said
             assert fetched.out["trigger"] == "triggered"
+            # It was there at the first look, so nobody knows when it came.
+            assert fetched.out["trigger_wall"] is None and fetched.out["bracket"]
+            assert "asked the scope nothing between the arm" in fetched.said
         else:
             await b.client.call_tool("bench_release", {"instruments": ["scope"]})
             await b.passes(1)

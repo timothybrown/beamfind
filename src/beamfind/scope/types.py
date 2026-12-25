@@ -322,15 +322,23 @@ class Timebase:
 
 @dataclass(frozen=True)
 class RecordPlace:
-    """How long a whole record takes, in seconds, and how much of it comes before the
-    trigger, for a scope that gives both."""
+    """How long a whole record takes, in seconds, and which share of it, from 0 to 1,
+    comes before the trigger, for a scope that gives both."""
 
     seconds: float
-    before_s: float
+    before: float
 
     def __post_init__(self) -> None:
-        if not (0 <= self.before_s <= self.seconds < math.inf and self.seconds > 0):
+        if not (0 < self.seconds < math.inf and 0 <= self.before <= 1):
             raise ValueError(f"a record can't lie like this: {self}")
+
+    @property
+    def before_s(self) -> float:
+        return self.seconds * self.before
+
+    @property
+    def after_s(self) -> float:
+        return self.seconds - self.before_s
 
 
 @dataclass(frozen=True)

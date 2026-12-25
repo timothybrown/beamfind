@@ -367,7 +367,7 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
                 "couldn't confirm the original trigger mode was restored",
                 unit=self.unit.name,
             )
-        if mode != "normal":
+        if mode != "normal" and not self.zeroes_count:
             self.count_restarted()
 
     def _cancel(
@@ -588,8 +588,10 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         """Set the stopped scope's acquisition count to 0 with a write that changes
         nothing else, such as a channel's position as it was just read. The class then
         reads the count until it's 0, and only then starts the acquisition. It's for a
-        scope whose count restarts with RUN, but where a fast record can be over before
-        the first look at it. Left out, the class waits to see the 0 after RUN."""
+        scope where a fast record can be over before the first look at it, and where most
+        settings leave the count as it is. So the class also compares the settings before
+        and after a record itself, and warns when it reads one from the screen. Left out,
+        the class waits to see the 0 after RUN, and takes any change for a 0."""
         raise Unsupported("This scope's count restarts only as it starts")
 
     def check_single(
@@ -601,10 +603,13 @@ class CountingScope(DigitalScope, metaclass=ABCMeta):
         that the call turns on if they're off, beside those that are on. The base refuses
         nothing."""
 
-    def record_place(self, ctx: SequenceContext, base: Timebase) -> RecordPlace | None:
+    def record_place(
+        self, ctx: SequenceContext, base: Timebase, asked: Sequence[str]
+    ) -> RecordPlace | None:
         """How long the record at these settings takes, and how much of it comes before
-        the trigger. None, the default: a record covers ``record_divisions``, and only
-        the delay in ``base`` says where the trigger is."""
+        the trigger, with ``asked`` on too (``check_single``). None, the default: a record
+        covers ``record_divisions``, and only the delay in ``base`` says where the trigger
+        is."""
         return None
 
     def may_be_placeholder(self, waveform: Waveform) -> bool:
