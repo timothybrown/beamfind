@@ -92,7 +92,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   visits it: a quarantine incident, which resets its USB link and probes it once
   (``HangRecovery`` in ``beamfind.scope.incident``). For such a unit a wedge is a
   quarantine, no call passes the quarantine, and the texts give the driver's
-  ``quarantine_next_step``.
+  ``quarantine_next_step``. One that nobody has confirmed is absent after a lost reply
+  instead, and its next call opens it again (``_set_aside``).
 - **Transport faults** (Design 13) are reported in the error's notes and as its
   ``fault``: the unit, device node, USB path, command in flight, what recovery tried,
   the kernel's lines about the device and its hub, and the next step.
@@ -3462,7 +3463,7 @@ class InstrumentWorker:
             # Only now is its firmware known, which may be new since a power cycle.
             ctx._stage = "start"
             self._check_accepted(item)
-            connect = connect and self._accepted_by_user and not self._unattended(item)
+            connect = connect and self._may_set_up(item)
             if connect and not self._on_connect_done:
                 self._connect(item, ctx)
         if not ctx._escalated:
@@ -3583,6 +3584,12 @@ class InstrumentWorker:
         authority = item.authority
         alone = authority.session is None and authority.route != "safe"
         return alone and self.unconfirmed
+
+    def _may_set_up(self, item: _Item) -> bool:
+        """Whether a new connection's set-up may go out for this item. On an instrument
+        that nobody has confirmed, it waits for somebody's call, and for the user to
+        accept the instrument's commands."""
+        return self._accepted_by_user and not self._unattended(item)
 
     def _way_to_accept(self) -> str:
         """What that means until the user accepts it, and how they do."""
@@ -4182,8 +4189,7 @@ class InstrumentWorker:
         state.snapshot_at = None
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
-        stops = self._output_bearing or self._recovery is not None
-        health = Health.QUARANTINED if stops else Health.ABSENT
+        health = Health.QUARANTINED if self._output_bearing else Health.ABSENT
         self._set_health(health, f"{_describe(error)} during {item.label}")
         return (
             "closed the transport with nothing more sent, since its link isn't cleared but"

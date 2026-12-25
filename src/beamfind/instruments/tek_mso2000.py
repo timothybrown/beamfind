@@ -85,10 +85,10 @@ from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.numbers import Sentinel, parse_nr3
 from beamfind.scope.configure import check_averages, check_models, check_offset
+from beamfind.scope.counting import CountingScope
 from beamfind.scope.driver import (
     PanelLock,
     ScopeCapabilities,
-    ScopeDriver,
     ScopeModelRow,
     ScopeStatus,
     StopAfter,
@@ -113,6 +113,7 @@ from beamfind.scope.types import (
     OffsetBasis,
     RawDigital,
     RawWaveform,
+    SampleMeaning,
     Timebase,
     TimebaseChange,
     TriggerChange,
@@ -362,22 +363,6 @@ PANEL_STILL_LOCKED = (
     " {after}, so its controls may still be locked. Beamfind tries again at the"
     " next call"
 )
-
-# The family's paragraph of the server's instructions: at most 600 characters
-# (server.INSTRUCTIONS_PARAGRAPH_LIMIT). What holds for each tool is in its
-# description.
-INSTRUCTIONS_PARAGRAPH = """\
-Tek MSO/DPO2000 scopes:
-- Use <instrument>_configure, then <instrument>_capture for a new record. \
-Read it with capture_info and capture_window.
-- For a transient Beamfind causes, use <instrument>_arm, then the stimulus, \
-then <instrument>_fetch.
-- For a panel record, use <instrument>_capture with record="on_screen".
-- <instrument>_screenshot shows the screen even while armed.
-- Beamfind never clears a scope (a clear hung one until a power-cycle). One that \
-stops answering is quarantined; if re-authorizing its USB device doesn't bring it \
-back, ask the user to power-cycle it.
-"""
 
 
 # The worker decodes bytes as Latin-1. Python's bare strip also removes
@@ -666,7 +651,7 @@ def read_block(block: bytes) -> bytes:
     return data
 
 
-class TekMSO2000Family(ScopeDriver):
+class TekMSO2000Family(CountingScope):
     """The Tek MSO/DPO2000 and 2000B scopes. See the module docstring."""
 
     _state: UnitState | None = None
@@ -681,7 +666,6 @@ class TekMSO2000Family(ScopeDriver):
     simulator = _simulator
     family_label = "Tek MSO/DPO2000"
     bench_sheet = "scope"
-    instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     quarantine_exit = "reenumeration"
     reauthorize_on_quarantine = True
     quarantine_next_step = QUARANTINE_NEXT_STEP
@@ -699,6 +683,7 @@ class TekMSO2000Family(ScopeDriver):
         # Prog 2-61.
         average_counts=(2, 4, 8, 16, 32, 64, 128, 256, 512),
         bw_limits=("20mhz", "full"),
+        record_divisions=10,
     )
 
     # Identity
@@ -1855,7 +1840,7 @@ class TekMSO2000Family(ScopeDriver):
         if composition not in _NATIVE_BITS:
             raise refuse("COMPOSITION", "isn't COMPOSITE_YT or SINGULAR_YT")
         codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
-        rails = _CLIP_RAILS[composition, width]
+        rails = self.sample_meaning(raw).clipped
         valid = validity(codes, rails=rails)
         bits = min(8 * width, _NATIVE_BITS[composition])
         return Waveform(
@@ -1878,6 +1863,12 @@ class TekMSO2000Family(ScopeDriver):
                 "preamble": dict(p),
             },
         )
+
+    def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
+        """``to_waveform`` takes volts alone. Whether the channel is inverted isn't
+        read."""
+        composition = _upper(raw.preamble["COMPOSITION"])
+        return SampleMeaning(_CLIP_RAILS[composition, raw.width], "V", None)
 
     def may_be_placeholder(self, waveform: Waveform) -> bool:
         return (

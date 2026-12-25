@@ -1,0 +1,2163 @@
+{
+  "model": "rigol_ds1000z",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "notes": "Direct commands only read. To change something, use <unit>_configure, and for a record <unit>_capture. Always name the channel's number, as in :CHANnel1:SCALe?. The commands are from Rigol's guide, and none has been tried on a real scope.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-80",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Reads four fields: the maker, the model, the serial and the software version.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {"*IDN?": "DS1000Z PG p. 2-80"}}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": ":SYSTem:ERRor[:NEXT]?",
+      "page": "2-150",
+      "group": ":SYSTem Commands",
+      "description": "Reads an error, a number and a text, and takes it off the queue. The guide calls it the last one.",
+      "pattern": "SYSTem:ERRor[:NEXT]",
+      "query": {
+        "wire": ":SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading an error removes it, so only Beamfind reads them: use <unit>_status",
+        "manual_by_profile": {"ds1000z": {":SYSTem:ERRor?": "DS1000Z PG p. 2-150"}}
+      }
+    },
+    {
+      "id": "system.lock",
+      "header": ":SYSTem:LOCKed",
+      "page": "2-151",
+      "group": ":SYSTem Commands",
+      "description": "Whether the panel's keys are locked, 1 or 0. The guide doesn't say which keys, or whether anything at the panel ends the lock.",
+      "pattern": "SYSTem:LOCKed",
+      "set": {
+        "wire": ":SYSTem:LOCKed",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["OFF"]}],
+        "internal": "only the driver sends this, and only to release the lock. Nothing here locks the panel",
+        "manual_by_profile": {"ds1000z": {":SYSTem:LOCKed": "DS1000Z PG p. 2-151"}}
+      },
+      "query": {
+        "wire": ":SYSTem:LOCKed?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":SYSTem:LOCKed?": "DS1000Z PG p. 2-151"}}
+      }
+    },
+    {
+      "id": "acquire.run",
+      "header": ":RUN",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Lets the scope run, as its RUN/STOP key does. It is invalid while waveform recording is on or plays back.",
+      "pattern": "RUN",
+      "set": {
+        "wire": ":RUN",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to let the scope run, or <unit>_capture for a new record",
+        "manual_by_profile": {"ds1000z": {":RUN": "DS1000Z PG p. 2-2"}}
+      }
+    },
+    {
+      "id": "acquire.stop",
+      "header": ":STOP",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Stops the scope, as its RUN/STOP key does. It is invalid while waveform recording is on or plays back. The guide doesn't say what is left of a record that isn't finished.",
+      "pattern": "STOP",
+      "set": {
+        "wire": ":STOP",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_configure to stop the scope",
+        "manual_by_profile": {"ds1000z": {":STOP": "DS1000Z PG p. 2-2"}}
+      }
+    },
+    {
+      "id": "acquire.single",
+      "header": ":SINGle",
+      "page": "2-3",
+      "group": "(no group)",
+      "description": "Waits for one trigger, then stops, as the SINGLE key does. It also changes the sweep to SINGle (p. 2-164). It is invalid while waveform recording is on or plays back.",
+      "pattern": "SINGle",
+      "set": {
+        "wire": ":SINGle",
+        "effect": "CONFIGURE",
+        "internal": "use <unit>_capture or <unit>_arm. A Single on its own could replace a record that somebody is reading",
+        "manual_by_profile": {"ds1000z": {":SINGle": "DS1000Z PG p. 2-3"}}
+      }
+    },
+    {
+      "id": "trigger.force",
+      "header": ":TFORce",
+      "page": "2-3",
+      "group": "(no group)",
+      "description": "Triggers at once, as the FORCE key does. Only in the normal and single sweeps.",
+      "pattern": "TFORce",
+      "set": {
+        "wire": ":TFORce",
+        "effect": "CONFIGURE",
+        "internal": "to force a trigger, use <unit>_capture",
+        "manual_by_profile": {"ds1000z": {":TFORce": "DS1000Z PG p. 2-3"}}
+      }
+    },
+    {
+      "id": "screen.clear",
+      "header": ":CLEar",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Wipes the waveforms off the screen, as the CLEAR key does. While the scope runs, new ones still appear. The guide doesn't say whether the record in memory goes too.",
+      "pattern": "CLEar",
+      "set": {
+        "wire": ":CLEar",
+        "effect": "CONFIGURE",
+        "internal": "it wipes what somebody may be looking at. For a new record, use <unit>_capture",
+        "manual_by_profile": {"ds1000z": {":CLEar": "DS1000Z PG p. 2-2"}}
+      }
+    },
+    {
+      "id": "screen.image",
+      "header": ":DISPlay:DATA?",
+      "page": "2-63",
+      "group": ":DISPlay Commands",
+      "description": "The screen as an image, in a block. Beamfind asks for a PNG in colour, not inverted. The guide gives no size for a PNG. A BMP24 takes 1152054 bytes, so there is room for more than that.",
+      "pattern": "DISPlay:DATA",
+      "query": {
+        "wire": ":DISPlay:DATA?",
+        "effect": "PASSIVE",
+        "args": [
+          {"name": "colour", "type": "bool"},
+          {"name": "inverted", "type": "bool"},
+          {"name": "format", "type": "enum", "values": ["PNG"]}
+        ],
+        "reply": "block",
+        "max_bytes": 2000000,
+        "deadline_s": 30.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {"ds1000z": {":DISPlay:DATA? ON,OFF,PNG": "DS1000Z PG p. 2-63"}}
+      }
+    },
+    {
+      "id": "acquire.depth",
+      "header": ":ACQuire:MDEPth",
+      "page": "2-5",
+      "group": ":ACQuire Commands",
+      "description": "How many points a record has, or AUTO. The lengths depend on how many channels are on: 12000 to 24000000 points with one, half of each with two, a quarter with three or four.",
+      "pattern": "ACQuire:MDEPth",
+      "set": {
+        "wire": ":ACQuire:MDEPth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "points",
+            "type": "enum",
+            "values": [
+              "AUTO", "3000", "6000", "12000", "30000", "60000", "120000", "300000",
+              "600000", "1200000", "3000000", "6000000", "12000000", "24000000"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":ACQuire:MDEPth": "DS1000Z PG p. 2-5"}}
+      },
+      "query": {
+        "wire": ":ACQuire:MDEPth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":ACQuire:MDEPth?": "DS1000Z PG p. 2-5"}}
+      }
+    },
+    {
+      "id": "acquire.type",
+      "header": ":ACQuire:TYPE",
+      "page": "2-6",
+      "group": ":ACQuire Commands",
+      "description": "How samples become points: NORMal, PEAK, HRESolution or AVERages. Beamfind doesn't set AVERages, since no command tells how many are done.",
+      "pattern": "ACQuire:TYPE",
+      "set": {
+        "wire": ":ACQuire:TYPE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["NORMal", "PEAK", "HRESolution"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":ACQuire:TYPE": "DS1000Z PG p. 2-6"}}
+      },
+      "query": {
+        "wire": ":ACQuire:TYPE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":ACQuire:TYPE?": "DS1000Z PG p. 2-6"}}
+      }
+    },
+    {
+      "id": "acquire.averages",
+      "header": ":ACQuire:AVERages",
+      "page": "2-4",
+      "group": ":ACQuire Commands",
+      "description": "How many acquisitions an average takes, a power of two from 2 to 1024.",
+      "pattern": "ACQuire:AVERages",
+      "set": {
+        "wire": ":ACQuire:AVERages",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":ACQuire:AVERages?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":ACQuire:AVERages?": "DS1000Z PG p. 2-4"}}
+      }
+    },
+    {
+      "id": "acquire.rate",
+      "header": ":ACQuire:SRATe?",
+      "page": "2-7",
+      "group": ":ACQuire Commands",
+      "description": "The sample rate now, in samples per second.",
+      "pattern": "ACQuire:SRATe",
+      "query": {
+        "wire": ":ACQuire:SRATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":ACQuire:SRATe?": "DS1000Z PG p. 2-7"}}
+      }
+    },
+    {
+      "id": "channel.display",
+      "header": ":CHANnel<n>:DISPlay",
+      "page": "2-10",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n> is on, 1 or 0.",
+      "pattern": "CHANnel<n>:DISPlay",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:DISPlay",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:DISPlay": "DS1000Z PG p. 2-10",
+            ":CHANnel2:DISPlay": "DS1000Z PG p. 2-10",
+            ":CHANnel3:DISPlay": "DS1000Z PG p. 2-10",
+            ":CHANnel4:DISPlay": "DS1000Z PG p. 2-10"
+          }
+        }
+      },
+      "query": {
+        "wire": ":CHANnel{n}:DISPlay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:DISPlay?": "DS1000Z PG p. 2-10",
+            ":CHANnel2:DISPlay?": "DS1000Z PG p. 2-10",
+            ":CHANnel3:DISPlay?": "DS1000Z PG p. 2-10",
+            ":CHANnel4:DISPlay?": "DS1000Z PG p. 2-10"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": ":CHANnel<n>:SCALe",
+      "page": "2-14",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s volts per division, or its own unit's. With a 1X probe it goes from 1 mV to 10 V, and with a 10X probe from 10 mV to 100 V. The limits here are worked out from that for the other ratios, which the guide doesn't give. Without the fine adjustment the scope takes only steps of 1, 2 and 5. The driver has to keep to the ratio's own range and to the steps.",
+      "pattern": "CHANnel<n>:SCALe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:SCALe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts_per_div",
+            "type": "number",
+            "unit": "V",
+            "min": 1e-05,
+            "max": 10000
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:SCALe": "DS1000Z PG p. 2-14",
+            ":CHANnel2:SCALe": "DS1000Z PG p. 2-14",
+            ":CHANnel3:SCALe": "DS1000Z PG p. 2-14",
+            ":CHANnel4:SCALe": "DS1000Z PG p. 2-14"
+          }
+        }
+      },
+      "query": {
+        "wire": ":CHANnel{n}:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:SCALe?": "DS1000Z PG p. 2-14",
+            ":CHANnel2:SCALe?": "DS1000Z PG p. 2-14",
+            ":CHANnel3:SCALe?": "DS1000Z PG p. 2-14",
+            ":CHANnel4:SCALe?": "DS1000Z PG p. 2-14"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.offset",
+      "header": ":CHANnel<n>:OFFSet",
+      "page": "2-11",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s offset in volts. The range depends on the scale and the probe ratio. With a 1X probe it is 2 V either way below 500 mV per division and 100 V from there on. With a 10X probe all three are ten times that. The limits here are worked out from that for a 1000X probe, which the guide doesn't give. The driver has to keep to the range that goes with the scale and the ratio.",
+      "pattern": "CHANnel<n>:OFFSet",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -100000, "max": 100000}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:OFFSet": "DS1000Z PG p. 2-11",
+            ":CHANnel2:OFFSet": "DS1000Z PG p. 2-11",
+            ":CHANnel3:OFFSet": "DS1000Z PG p. 2-11",
+            ":CHANnel4:OFFSet": "DS1000Z PG p. 2-11"
+          }
+        }
+      },
+      "query": {
+        "wire": ":CHANnel{n}:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:OFFSet?": "DS1000Z PG p. 2-11",
+            ":CHANnel2:OFFSet?": "DS1000Z PG p. 2-11",
+            ":CHANnel3:OFFSet?": "DS1000Z PG p. 2-11",
+            ":CHANnel4:OFFSet?": "DS1000Z PG p. 2-11"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": ":CHANnel<n>:COUPling",
+      "page": "2-10",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s input coupling: AC, DC or GND, which blocks the signal.",
+      "pattern": "CHANnel<n>:COUPling",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:COUPling",
+        "effect": "CONFIGURE",
+        "args": [{"name": "coupling", "type": "enum", "values": ["AC", "DC", "GND"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:COUPling": "DS1000Z PG p. 2-10",
+            ":CHANnel2:COUPling": "DS1000Z PG p. 2-10",
+            ":CHANnel3:COUPling": "DS1000Z PG p. 2-10",
+            ":CHANnel4:COUPling": "DS1000Z PG p. 2-10"
+          }
+        }
+      },
+      "query": {
+        "wire": ":CHANnel{n}:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:COUPling?": "DS1000Z PG p. 2-10",
+            ":CHANnel2:COUPling?": "DS1000Z PG p. 2-10",
+            ":CHANnel3:COUPling?": "DS1000Z PG p. 2-10",
+            ":CHANnel4:COUPling?": "DS1000Z PG p. 2-10"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.probe",
+      "header": ":CHANnel<n>:PROBe",
+      "page": "2-14",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s probe ratio, 10 for a 10X probe. The scope takes only 16 ratios, 1, 2 and 5 times a power of ten from 0.01 to 1000, and the driver has to keep to them. A change moves the limits of the scale.",
+      "pattern": "CHANnel<n>:PROBe",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:PROBe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "ratio", "type": "number", "min": 0.01, "max": 1000}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:PROBe": "DS1000Z PG p. 2-14",
+            ":CHANnel2:PROBe": "DS1000Z PG p. 2-14",
+            ":CHANnel3:PROBe": "DS1000Z PG p. 2-14",
+            ":CHANnel4:PROBe": "DS1000Z PG p. 2-14"
+          }
+        }
+      },
+      "query": {
+        "wire": ":CHANnel{n}:PROBe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:PROBe?": "DS1000Z PG p. 2-14",
+            ":CHANnel2:PROBe?": "DS1000Z PG p. 2-14",
+            ":CHANnel3:PROBe?": "DS1000Z PG p. 2-14",
+            ":CHANnel4:PROBe?": "DS1000Z PG p. 2-14"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": ":CHANnel<n>:BWLimit",
+      "page": "2-9",
+      "group": ":CHANnel<n> Commands",
+      "description": "Channel <n>'s bandwidth limit, 20M or OFF.",
+      "pattern": "CHANnel<n>:BWLimit",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:BWLimit",
+        "effect": "CONFIGURE",
+        "args": [{"name": "limit", "type": "enum", "values": ["20M", "OFF"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:BWLimit": "DS1000Z PG p. 2-9",
+            ":CHANnel2:BWLimit": "DS1000Z PG p. 2-9",
+            ":CHANnel3:BWLimit": "DS1000Z PG p. 2-9",
+            ":CHANnel4:BWLimit": "DS1000Z PG p. 2-9"
+          }
+        }
+      },
+      "query": {
+        "wire": ":CHANnel{n}:BWLimit?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:BWLimit?": "DS1000Z PG p. 2-9",
+            ":CHANnel2:BWLimit?": "DS1000Z PG p. 2-9",
+            ":CHANnel3:BWLimit?": "DS1000Z PG p. 2-9",
+            ":CHANnel4:BWLimit?": "DS1000Z PG p. 2-9"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.unit",
+      "header": ":CHANnel<n>:UNITs",
+      "page": "2-15",
+      "group": ":CHANnel<n> Commands",
+      "description": "The unit that channel <n>'s values are in: VOLT, WATT, AMP or UNKN.",
+      "pattern": "CHANnel<n>:UNITs",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:UNITs",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":CHANnel{n}:UNITs?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:UNITs?": "DS1000Z PG p. 2-15",
+            ":CHANnel2:UNITs?": "DS1000Z PG p. 2-15",
+            ":CHANnel3:UNITs?": "DS1000Z PG p. 2-15",
+            ":CHANnel4:UNITs?": "DS1000Z PG p. 2-15"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.invert",
+      "header": ":CHANnel<n>:INVert",
+      "page": "2-11",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n>'s waveform is turned upside down, 1 or 0. Its values change sign with it.",
+      "pattern": "CHANnel<n>:INVert",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:INVert",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":CHANnel{n}:INVert?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:INVert?": "DS1000Z PG p. 2-11",
+            ":CHANnel2:INVert?": "DS1000Z PG p. 2-11",
+            ":CHANnel3:INVert?": "DS1000Z PG p. 2-11",
+            ":CHANnel4:INVert?": "DS1000Z PG p. 2-11"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.fine_scale",
+      "header": ":CHANnel<n>:VERNier",
+      "page": "2-15",
+      "group": ":CHANnel<n> Commands",
+      "description": "Whether channel <n>'s scale can be set between the steps of 1, 2 and 5, 1 or 0.",
+      "pattern": "CHANnel<n>:VERNier",
+      "infixes": {"n": [1, 4]},
+      "set": {
+        "wire": ":CHANnel{n}:VERNier",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:VERNier": "DS1000Z PG p. 2-15",
+            ":CHANnel2:VERNier": "DS1000Z PG p. 2-15",
+            ":CHANnel3:VERNier": "DS1000Z PG p. 2-15",
+            ":CHANnel4:VERNier": "DS1000Z PG p. 2-15"
+          }
+        }
+      },
+      "query": {
+        "wire": ":CHANnel{n}:VERNier?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {
+          "ds1000z": {
+            ":CHANnel1:VERNier?": "DS1000Z PG p. 2-15",
+            ":CHANnel2:VERNier?": "DS1000Z PG p. 2-15",
+            ":CHANnel3:VERNier?": "DS1000Z PG p. 2-15",
+            ":CHANnel4:VERNier?": "DS1000Z PG p. 2-15"
+          }
+        }
+      }
+    },
+    {
+      "id": "timebase.scale",
+      "header": ":TIMebase[:MAIN]:SCALe",
+      "page": "2-162",
+      "group": ":TIMebase Commands",
+      "description": "Seconds per division, only in steps of 1, 2 and 5, which the driver has to keep to. Roll mode starts at 0.2 s. In MAIN mode a change is invalid from 0.2 s on while the scope is coming to a stop.",
+      "pattern": "TIMebase[:MAIN]:SCALe",
+      "set": {
+        "wire": ":TIMebase:SCALe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds_per_div",
+            "type": "number",
+            "unit": "s",
+            "min": 5e-09,
+            "max": 50,
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TIMebase:SCALe": "DS1000Z PG p. 2-162"}}
+      },
+      "query": {
+        "wire": ":TIMebase:SCALe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TIMebase:SCALe?": "DS1000Z PG p. 2-162"}}
+      }
+    },
+    {
+      "id": "timebase.offset",
+      "header": ":TIMebase[:MAIN]:OFFSet",
+      "page": "2-161",
+      "group": ":TIMebase Commands",
+      "description": "How far the waveform is shifted in time, in seconds. The range depends on the time per division, the depth, the rate, the mode and whether the scope runs. The limits here are the widest, at 50 s per division. A change is invalid in roll mode while the scope runs, and in MAIN mode from 0.2 s per division on while it is coming to a stop.",
+      "pattern": "TIMebase[:MAIN]:OFFSet",
+      "set": {
+        "wire": ":TIMebase:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "min": -600,
+            "max": 500,
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TIMebase:OFFSet": "DS1000Z PG p. 2-161"}}
+      },
+      "query": {
+        "wire": ":TIMebase:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TIMebase:OFFSet?": "DS1000Z PG p. 2-161"}}
+      }
+    },
+    {
+      "id": "timebase.mode",
+      "header": ":TIMebase:MODE",
+      "page": "2-162",
+      "group": ":TIMebase Commands",
+      "description": "MAIN for voltage over time, XY for one channel over another, or ROLL. Beamfind sets only MAIN.",
+      "pattern": "TIMebase:MODE",
+      "set": {
+        "wire": ":TIMebase:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["MAIN"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TIMebase:MODE": "DS1000Z PG p. 2-162"}}
+      },
+      "query": {
+        "wire": ":TIMebase:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TIMebase:MODE?": "DS1000Z PG p. 2-162"}}
+      }
+    },
+    {
+      "id": "timebase.zoom",
+      "header": ":TIMebase:DELay:ENABle",
+      "page": "2-158",
+      "group": ":TIMebase Commands",
+      "description": "Whether the delayed sweep is on, which stretches a part of the waveform, 1 or 0.",
+      "pattern": "TIMebase:DELay:ENABle",
+      "set": {
+        "wire": ":TIMebase:DELay:ENABle",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TIMebase:DELay:ENABle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TIMebase:DELay:ENABle?": "DS1000Z PG p. 2-158"}}
+      }
+    },
+    {
+      "id": "trigger.type",
+      "header": ":TRIGger:MODE",
+      "page": "2-163",
+      "group": ":TRIGger Commands",
+      "description": "The trigger's type, such as EDGE or PULS. Beamfind sets only EDGE.",
+      "pattern": "TRIGger:MODE",
+      "set": {
+        "wire": ":TRIGger:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "type", "type": "enum", "values": ["EDGE"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TRIGger:MODE": "DS1000Z PG p. 2-163"}}
+      },
+      "query": {
+        "wire": ":TRIGger:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:MODE?": "DS1000Z PG p. 2-163"}}
+      }
+    },
+    {
+      "id": "trigger.sweep",
+      "header": ":TRIGger:SWEep",
+      "page": "2-164",
+      "group": ":TRIGger Commands",
+      "description": "What the scope does without a trigger: AUTO shows a waveform all the same, NORMal keeps the last one, and SINGle waits for one trigger and stops. Beamfind doesn't set SINGle here, since that starts a Single (p. 2-3).",
+      "pattern": "TRIGger:SWEep",
+      "set": {
+        "wire": ":TRIGger:SWEep",
+        "effect": "CONFIGURE",
+        "args": [{"name": "sweep", "type": "enum", "values": ["AUTO", "NORMal"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TRIGger:SWEep": "DS1000Z PG p. 2-164"}}
+      },
+      "query": {
+        "wire": ":TRIGger:SWEep?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:SWEep?": "DS1000Z PG p. 2-164"}}
+      }
+    },
+    {
+      "id": "trigger.holdoff",
+      "header": ":TRIGger:HOLDoff",
+      "page": "2-165",
+      "group": ":TRIGger Commands",
+      "description": "How long the scope waits before it can trigger again, in seconds. Not for the types video, timeout, setup/hold, Nth edge, RS232, I2C and SPI.",
+      "pattern": "TRIGger:HOLDoff",
+      "set": {
+        "wire": ":TRIGger:HOLDoff",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "min": 1.6e-08,
+            "max": 10,
+            "nr3": true
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TRIGger:HOLDoff": "DS1000Z PG p. 2-165"}}
+      },
+      "query": {
+        "wire": ":TRIGger:HOLDoff?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:HOLDoff?": "DS1000Z PG p. 2-165"}}
+      }
+    },
+    {
+      "id": "trigger.coupling",
+      "header": ":TRIGger:COUPling",
+      "page": "2-164",
+      "group": ":TRIGger Commands",
+      "description": "How an analog channel's signal reaches the edge trigger: AC, DC, LFR without low frequencies or HFR without high ones. Only for the edge trigger, with an analog channel as its source.",
+      "pattern": "TRIGger:COUPling",
+      "set": {
+        "wire": ":TRIGger:COUPling",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:COUPling?": "DS1000Z PG p. 2-164"}}
+      }
+    },
+    {
+      "id": "trigger.noise_reject",
+      "header": ":TRIGger:NREJect",
+      "page": "2-165",
+      "group": ":TRIGger Commands",
+      "description": "Whether noise rejection is on for the trigger, 1 or 0. Not for a digital source.",
+      "pattern": "TRIGger:NREJect",
+      "set": {
+        "wire": ":TRIGger:NREJect",
+        "effect": "CONFIGURE",
+        "refused": "never sent because Beamfind only reads this setting. Change it at the scope's panel"
+      },
+      "query": {
+        "wire": ":TRIGger:NREJect?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:NREJect?": "DS1000Z PG p. 2-165"}}
+      }
+    },
+    {
+      "id": "trigger.status",
+      "header": ":TRIGger:STATus?",
+      "page": "2-164",
+      "group": ":TRIGger Commands",
+      "description": "The trigger's state: TD, WAIT, RUN, AUTO or STOP. The guide explains none of these words.",
+      "pattern": "TRIGger:STATus",
+      "query": {
+        "wire": ":TRIGger:STATus?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:STATus?": "DS1000Z PG p. 2-164"}}
+      }
+    },
+    {
+      "id": "trigger.position",
+      "header": ":TRIGger:POSition?",
+      "page": "2-166",
+      "group": ":TRIGger Commands",
+      "description": "Which point of the memory the trigger is at. -2 means that the scope hasn't triggered, and -1 that the trigger lies outside the memory. The guide doesn't say what 0 means, or whether the answer is about the record in memory or the present wait.",
+      "pattern": "TRIGger:POSition",
+      "query": {
+        "wire": ":TRIGger:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:POSition?": "DS1000Z PG p. 2-166"}}
+      }
+    },
+    {
+      "id": "trigger.edge.source",
+      "header": ":TRIGger:EDGe:SOURce",
+      "page": "2-167",
+      "group": ":TRIGger Commands",
+      "description": "The edge trigger's source: CHAN1 to CHAN4, or AC. The query can also read D0 to D15, which only models with digital channels have. There, CHAN4 can't be the source while one of D0 to D7 is on, nor CHAN3 while one of D8 to D15 is.",
+      "pattern": "TRIGger:EDGe:SOURce",
+      "set": {
+        "wire": ":TRIGger:EDGe:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4", "AC"]
+          }
+        ],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TRIGger:EDGe:SOURce": "DS1000Z PG p. 2-167"}}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGe:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:EDGe:SOURce?": "DS1000Z PG p. 2-167"}}
+      }
+    },
+    {
+      "id": "trigger.edge.slope",
+      "header": ":TRIGger:EDGe:SLOPe",
+      "page": "2-167",
+      "group": ":TRIGger Commands",
+      "description": "The edge that triggers: POSitive rises, NEGative falls, RFALl is either.",
+      "pattern": "TRIGger:EDGe:SLOPe",
+      "set": {
+        "wire": ":TRIGger:EDGe:SLOPe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "slope", "type": "enum", "values": ["POSitive", "NEGative", "RFALl"]}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TRIGger:EDGe:SLOPe": "DS1000Z PG p. 2-167"}}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGe:SLOPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:EDGe:SLOPe?": "DS1000Z PG p. 2-167"}}
+      }
+    },
+    {
+      "id": "trigger.edge.level",
+      "header": ":TRIGger:EDGe:LEVel",
+      "page": "2-168",
+      "group": ":TRIGger Commands",
+      "description": "The edge trigger's level, in its source channel's unit, which can be amps or watts. It can be 5 divisions either way of zero, less the channel's offset. The limits here are worked out from the widest scale and offset, not the guide's. The driver has to keep to the range that goes with the present ones. Only for an analog channel as the source, so not for AC.",
+      "pattern": "TRIGger:EDGe:LEVel",
+      "set": {
+        "wire": ":TRIGger:EDGe:LEVel",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -150000, "max": 150000}],
+        "internal": "use <unit>_configure",
+        "manual_by_profile": {"ds1000z": {":TRIGger:EDGe:LEVel": "DS1000Z PG p. 2-168"}}
+      },
+      "query": {
+        "wire": ":TRIGger:EDGe:LEVel?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"ds1000z": {":TRIGger:EDGe:LEVel?": "DS1000Z PG p. 2-168"}}
+      }
+    },
+    {
+      "id": "waveform.source",
+      "header": ":WAVeform:SOURce",
+      "page": "2-222",
+      "group": ":WAVeform Commands",
+      "description": "The channel that the waveform commands read. Digital channels and math can be a source too, but Beamfind doesn't set them.",
+      "pattern": "WAVeform:SOURce",
+      "set": {
+        "wire": ":WAVeform:SOURce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": ["CHANnel1", "CHANnel2", "CHANnel3", "CHANnel4"]
+          }
+        ],
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:SOURce": "DS1000Z PG p. 2-222"}}
+      },
+      "query": {
+        "wire": ":WAVeform:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:SOURce?": "DS1000Z PG p. 2-222"}}
+      }
+    },
+    {
+      "id": "waveform.mode",
+      "header": ":WAVeform:MODE",
+      "page": "2-223",
+      "group": ":WAVeform Commands",
+      "description": "What the waveform commands read: NORMal the screen, RAW the memory, which works only while the scope is stopped. MAXimum is one or the other, depending on whether the scope runs, so Beamfind doesn't set it.",
+      "pattern": "WAVeform:MODE",
+      "set": {
+        "wire": ":WAVeform:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["NORMal", "RAW"]}],
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:MODE": "DS1000Z PG p. 2-223"}}
+      },
+      "query": {
+        "wire": ":WAVeform:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:MODE?": "DS1000Z PG p. 2-223"}}
+      }
+    },
+    {
+      "id": "waveform.format",
+      "header": ":WAVeform:FORMat",
+      "page": "2-223",
+      "group": ":WAVeform Commands",
+      "description": "How the points are sent. Beamfind sets only BYTE, one byte a point. WORD only adds an empty byte to each point, and ASCii comes without the block that shows its length (p. 2-226).",
+      "pattern": "WAVeform:FORMat",
+      "set": {
+        "wire": ":WAVeform:FORMat",
+        "effect": "CONFIGURE",
+        "args": [{"name": "format", "type": "enum", "values": ["BYTE"]}],
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:FORMat": "DS1000Z PG p. 2-223"}}
+      },
+      "query": {
+        "wire": ":WAVeform:FORMat?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:FORMat?": "DS1000Z PG p. 2-223"}}
+      }
+    },
+    {
+      "id": "waveform.data",
+      "header": ":WAVeform:DATA?",
+      "page": "2-224",
+      "group": ":WAVeform Commands",
+      "description": "Reads the points from the start to the stop point, in a block. In BYTE one read gives at most 250000 points. The scope takes no other operation while its memory is read (p. 2-223).",
+      "pattern": "WAVeform:DATA",
+      "query": {
+        "wire": ":WAVeform:DATA?",
+        "effect": "PASSIVE",
+        "reply": "block",
+        "max_bytes": 250012,
+        "deadline_s": 30.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:DATA?": "DS1000Z PG p. 2-224"}}
+      }
+    },
+    {
+      "id": "waveform.x_increment",
+      "header": ":WAVeform:XINCrement?",
+      "page": "2-227",
+      "group": ":WAVeform Commands",
+      "description": "The time from one point to the next, in seconds for a channel. For an FFT it is hertz.",
+      "pattern": "WAVeform:XINCrement",
+      "query": {
+        "wire": ":WAVeform:XINCrement?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:XINCrement?": "DS1000Z PG p. 2-227"}}
+      }
+    },
+    {
+      "id": "waveform.x_origin",
+      "header": ":WAVeform:XORigin?",
+      "page": "2-227",
+      "group": ":WAVeform Commands",
+      "description": "When the screen's waveform or the record in memory starts, in seconds for a channel. For an FFT it is hertz.",
+      "pattern": "WAVeform:XORigin",
+      "query": {
+        "wire": ":WAVeform:XORigin?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:XORigin?": "DS1000Z PG p. 2-227"}}
+      }
+    },
+    {
+      "id": "waveform.x_reference",
+      "header": ":WAVeform:XREFerence?",
+      "page": "2-228",
+      "group": ":WAVeform Commands",
+      "description": "The point that the times count from. It reads 0, the first one.",
+      "pattern": "WAVeform:XREFerence",
+      "query": {
+        "wire": ":WAVeform:XREFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:XREFerence?": "DS1000Z PG p. 2-228"}}
+      }
+    },
+    {
+      "id": "waveform.y_increment",
+      "header": ":WAVeform:YINCrement?",
+      "page": "2-228",
+      "group": ":WAVeform Commands",
+      "description": "What one step of a point's code is worth, in the channel's unit. In RAW it depends on the record's scale and on the present one.",
+      "pattern": "WAVeform:YINCrement",
+      "query": {
+        "wire": ":WAVeform:YINCrement?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:YINCrement?": "DS1000Z PG p. 2-228"}}
+      }
+    },
+    {
+      "id": "waveform.y_origin",
+      "header": ":WAVeform:YORigin?",
+      "page": "2-228",
+      "group": ":WAVeform Commands",
+      "description": "The offset in steps of a point's code. In RAW it depends on the record's scale and on the present one.",
+      "pattern": "WAVeform:YORigin",
+      "query": {
+        "wire": ":WAVeform:YORigin?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:YORigin?": "DS1000Z PG p. 2-228"}}
+      }
+    },
+    {
+      "id": "waveform.y_reference",
+      "header": ":WAVeform:YREFerence?",
+      "page": "2-229",
+      "group": ":WAVeform Commands",
+      "description": "The code that the levels count from. This page says that it is always 127, but the example for the preamble shows 122 (p. 2-230), so it has to be read each time.",
+      "pattern": "WAVeform:YREFerence",
+      "query": {
+        "wire": ":WAVeform:YREFerence?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:YREFerence?": "DS1000Z PG p. 2-229"}}
+      }
+    },
+    {
+      "id": "waveform.start",
+      "header": ":WAVeform:STARt",
+      "page": "2-229",
+      "group": ":WAVeform Commands",
+      "description": "The first point to read. Points count from 1, up to 1200 for the screen and to the record's length for the memory.",
+      "pattern": "WAVeform:STARt",
+      "set": {
+        "wire": ":WAVeform:STARt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:STARt": "DS1000Z PG p. 2-229"}}
+      },
+      "query": {
+        "wire": ":WAVeform:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:STARt?": "DS1000Z PG p. 2-229"}}
+      }
+    },
+    {
+      "id": "waveform.stop",
+      "header": ":WAVeform:STOP",
+      "page": "2-229",
+      "group": ":WAVeform Commands",
+      "description": "The last point to read, which is read too. Points count from 1, up to 1200 for the screen and to the record's length for the memory. It is 1200 by default, so a read of the memory has to set it.",
+      "pattern": "WAVeform:STOP",
+      "set": {
+        "wire": ":WAVeform:STOP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "point", "type": "int", "min": 1, "max": 24000000}],
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:STOP": "DS1000Z PG p. 2-229"}}
+      },
+      "query": {
+        "wire": ":WAVeform:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:STOP?": "DS1000Z PG p. 2-229"}}
+      }
+    },
+    {
+      "id": "waveform.preamble",
+      "header": ":WAVeform:PREamble?",
+      "page": "2-230",
+      "group": ":WAVeform Commands",
+      "description": "Ten numbers about the waveform: format, mode, points, averages, then increment, origin and reference for time and for level. The averages read 1 in every other acquisition type. The guide doesn't say whether they are those set or those done.",
+      "pattern": "WAVeform:PREamble",
+      "query": {
+        "wire": ":WAVeform:PREamble?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "to read a record, use <unit>_capture or <unit>_fetch. A direct read could hold the link for long",
+        "manual_by_profile": {"ds1000z": {":WAVeform:PREamble?": "DS1000Z PG p. 2-230"}}
+      }
+    },
+    {
+      "id": "setup",
+      "header": ":SYSTem:SETup",
+      "page": "2-152",
+      "group": ":SYSTem Commands",
+      "description": "The scope's settings as one binary block, 2077 bytes in the guide's example. The guide doesn't list what is in it. As a set, it puts them back.",
+      "pattern": "SYSTem:SETup",
+      "set": {
+        "wire": ":SYSTem:SETup",
+        "effect": "CONFIGURE",
+        "refused": "never sent because it replaces many settings at once, and Beamfind can't check what is in the block. To change settings, use <unit>_configure"
+      },
+      "query": {
+        "wire": ":SYSTem:SETup?",
+        "effect": "PASSIVE",
+        "reply": "block",
+        "max_bytes": 65536,
+        "deadline_s": 10.0,
+        "internal": "it is a block that only the scope understands. To read the settings, use <unit>_status",
+        "manual_by_profile": {"ds1000z": {":SYSTem:SETup?": "DS1000Z PG p. 2-152"}}
+      }
+    },
+    {
+      "id": "generator.frequency",
+      "header": "[:SOURce[<n>]]:FREQuency[:FIXed]",
+      "page": "2-137",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's frequency.",
+      "pattern": "SOURce<n>:FREQuency[:FIXed]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.frequency.first",
+      "header": "[:SOURce[<n>]]:FREQuency[:FIXed]",
+      "page": "2-137",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's frequency. Without a number it means the first generator.",
+      "pattern": "[SOURce:]FREQuency[:FIXed]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.phase",
+      "header": "[:SOURce[<n>]]:PHASe[:ADJust]",
+      "page": "2-137",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The phase that the generator starts at.",
+      "pattern": "SOURce<n>:PHASe[:ADJust]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.phase.first",
+      "header": "[:SOURce[<n>]]:PHASe[:ADJust]",
+      "page": "2-137",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The phase that the generator starts at. Without a number it means the first generator.",
+      "pattern": "[SOURce:]PHASe[:ADJust]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.phase.align",
+      "header": "[:SOURce[<n>]]:PHASe:INITiate",
+      "page": "2-138",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Lines the generator's two outputs up again, at the phases that are set for them.",
+      "pattern": "SOURce<n>:PHASe:INITiate",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.phase.align.first",
+      "header": "[:SOURce[<n>]]:PHASe:INITiate",
+      "page": "2-138",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Lines the generator's two outputs up again, at the phases that are set for them. Without a number it means the first generator.",
+      "pattern": "[SOURce:]PHASe:INITiate",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.function",
+      "header": "[:SOURce[<n>]]:FUNCtion[:SHAPe]",
+      "page": "2-138",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's waveform.",
+      "pattern": "SOURce<n>:FUNCtion[:SHAPe]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.function.first",
+      "header": "[:SOURce[<n>]]:FUNCtion[:SHAPe]",
+      "page": "2-138",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's waveform. Without a number it means the first generator.",
+      "pattern": "[SOURce:]FUNCtion[:SHAPe]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.function.ramp",
+      "header": "[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry",
+      "page": "2-139",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How symmetrical the generator's ramp is.",
+      "pattern": "SOURce<n>:FUNCtion:RAMP:SYMMetry",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.function.ramp.first",
+      "header": "[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry",
+      "page": "2-139",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How symmetrical the generator's ramp is. Without a number it means the first generator.",
+      "pattern": "[SOURce:]FUNCtion:RAMP:SYMMetry",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.voltage",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-139",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's amplitude.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.voltage.first",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-139",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's amplitude. Without a number it means the first generator.",
+      "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.voltage.offset",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "page": "2-140",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's DC offset.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.voltage.offset.first",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "page": "2-140",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's DC offset. Without a number it means the first generator.",
+      "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.pulse",
+      "header": "[:SOURce[<n>]]:PULSe:DCYCle",
+      "page": "2-140",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The duty cycle of the generator's pulse.",
+      "pattern": "SOURce<n>:PULSe:DCYCle",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.pulse.first",
+      "header": "[:SOURce[<n>]]:PULSe:DCYCle",
+      "page": "2-140",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The duty cycle of the generator's pulse. Without a number it means the first generator.",
+      "pattern": "[SOURce:]PULSe:DCYCle",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod",
+      "header": "[:SOURce[<n>]]:MOD[:STATe]",
+      "page": "2-141",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Whether the generator modulates.",
+      "pattern": "SOURce<n>:MOD[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.first",
+      "header": "[:SOURce[<n>]]:MOD[:STATe]",
+      "page": "2-141",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Whether the generator modulates. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD[:STATe]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.type",
+      "header": "[:SOURce[<n>]]:MOD:TYPe",
+      "page": "2-141",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How the generator modulates, AM or FM.",
+      "pattern": "SOURce<n>:MOD:TYPe",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.type.first",
+      "header": "[:SOURce[<n>]]:MOD:TYPe",
+      "page": "2-141",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How the generator modulates, AM or FM. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD:TYPe",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.am",
+      "header": "[:SOURce[<n>]]:MOD:AM[:DEPTh]",
+      "page": "2-142",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How deep the generator's AM goes.",
+      "pattern": "SOURce<n>:MOD:AM[:DEPTh]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.am.first",
+      "header": "[:SOURce[<n>]]:MOD:AM[:DEPTh]",
+      "page": "2-142",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How deep the generator's AM goes. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD:AM[:DEPTh]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.am.frequency",
+      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FREQuency",
+      "page": "2-142",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The frequency of the generator's AM.",
+      "pattern": "SOURce<n>:MOD:AM:INTernal:FREQuency",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.am.frequency.first",
+      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FREQuency",
+      "page": "2-142",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The frequency of the generator's AM. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD:AM:INTernal:FREQuency",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.fm.frequency",
+      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FREQuency",
+      "page": "2-142",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The frequency of the generator's FM.",
+      "pattern": "SOURce<n>:MOD:FM:INTernal:FREQuency",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.fm.frequency.first",
+      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FREQuency",
+      "page": "2-142",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The frequency of the generator's FM. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD:FM:INTernal:FREQuency",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.am.function",
+      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FUNCtion",
+      "page": "2-143",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The waveform of the generator's AM.",
+      "pattern": "SOURce<n>:MOD:AM:INTernal:FUNCtion",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.am.function.first",
+      "header": "[:SOURce[<n>]]:MOD:AM:INTernal:FUNCtion",
+      "page": "2-143",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The waveform of the generator's AM. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD:AM:INTernal:FUNCtion",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.fm.function",
+      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FUNCtion",
+      "page": "2-143",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The waveform of the generator's FM.",
+      "pattern": "SOURce<n>:MOD:FM:INTernal:FUNCtion",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.fm.function.first",
+      "header": "[:SOURce[<n>]]:MOD:FM:INTernal:FUNCtion",
+      "page": "2-143",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The waveform of the generator's FM. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD:FM:INTernal:FUNCtion",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.fm",
+      "header": "[:SOURce[<n>]]:MOD:FM[:DEVIation]",
+      "page": "2-144",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How far the generator's FM goes.",
+      "pattern": "SOURce<n>:MOD:FM[:DEVIation]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.mod.fm.first",
+      "header": "[:SOURce[<n>]]:MOD:FM[:DEVIation]",
+      "page": "2-144",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "How far the generator's FM goes. Without a number it means the first generator.",
+      "pattern": "[SOURce:]MOD:FM[:DEVIation]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply",
+      "header": "[:SOURce[<n>]]:APPLy?",
+      "page": "2-144",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Reads the generator's waveform, frequency, amplitude, offset and phase.",
+      "pattern": "SOURce<n>:APPLy",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.first",
+      "header": "[:SOURce[<n>]]:APPLy?",
+      "page": "2-144",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Reads the generator's waveform, frequency, amplitude, offset and phase. Without a number it means the first generator.",
+      "pattern": "[SOURce:]APPLy",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.noise",
+      "header": "[:SOURce[<n>]]:APPLy:NOISe",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to noise.",
+      "pattern": "SOURce<n>:APPLy:NOISe",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.noise.first",
+      "header": "[:SOURce[<n>]]:APPLy:NOISe",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to noise. Without a number it means the first generator.",
+      "pattern": "[SOURce:]APPLy:NOISe",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.pulse",
+      "header": "[:SOURce[<n>]]:APPLy:PULSe",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a pulse.",
+      "pattern": "SOURce<n>:APPLy:PULSe",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.pulse.first",
+      "header": "[:SOURce[<n>]]:APPLy:PULSe",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a pulse. Without a number it means the first generator.",
+      "pattern": "[SOURce:]APPLy:PULSe",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.ramp",
+      "header": "[:SOURce[<n>]]:APPLy:RAMP",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a ramp.",
+      "pattern": "SOURce<n>:APPLy:RAMP",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.ramp.first",
+      "header": "[:SOURce[<n>]]:APPLy:RAMP",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a ramp. Without a number it means the first generator.",
+      "pattern": "[SOURce:]APPLy:RAMP",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.sine",
+      "header": "[:SOURce[<n>]]:APPLy:SINusoid",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a sine.",
+      "pattern": "SOURce<n>:APPLy:SINusoid",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.sine.first",
+      "header": "[:SOURce[<n>]]:APPLy:SINusoid",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a sine. Without a number it means the first generator.",
+      "pattern": "[SOURce:]APPLy:SINusoid",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.square",
+      "header": "[:SOURce[<n>]]:APPLy:SQUare",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a square wave.",
+      "pattern": "SOURce<n>:APPLy:SQUare",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.square.first",
+      "header": "[:SOURce[<n>]]:APPLy:SQUare",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to a square wave. Without a number it means the first generator.",
+      "pattern": "[SOURce:]APPLy:SQUare",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.user",
+      "header": "[:SOURce[<n>]]:APPLy:USER",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to an arbitrary waveform.",
+      "pattern": "SOURce<n>:APPLy:USER",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.apply.user.first",
+      "header": "[:SOURce[<n>]]:APPLy:USER",
+      "page": "2-145",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Sets the generator to an arbitrary waveform. Without a number it means the first generator.",
+      "pattern": "[SOURce:]APPLy:USER",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Turns the generator's output on or off.",
+      "pattern": "SOURce<n>:OUTPut<m>[:STATe]",
+      "infixes": {"n": [1, 2], "m": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output.source",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Turns the generator's output on or off.",
+      "pattern": "SOURce<n>:OUTPut[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output.output",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Turns the generator's output on or off.",
+      "pattern": "[SOURce:]OUTPut<n>[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output.first",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>][:STATe]",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "Turns the generator's output on or off. Without a number it means the first generator.",
+      "pattern": "[SOURce:]OUTPut[:STATe]",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output.impedance",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's output impedance, high or 50 ohms.",
+      "pattern": "SOURce<n>:OUTPut<m>:IMPedance",
+      "infixes": {"n": [1, 2], "m": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output.impedance.source",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's output impedance, high or 50 ohms.",
+      "pattern": "SOURce<n>:OUTPut:IMPedance",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output.impedance.output",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's output impedance, high or 50 ohms.",
+      "pattern": "[SOURce:]OUTPut<n>:IMPedance",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.output.impedance.first",
+      "header": "[:SOURce[<n>]]:OUTPut[<n>]:IMPedance",
+      "page": "2-136",
+      "group": "[:SOURce[<n>]] Commands",
+      "description": "The generator's output impedance, high or 50 ohms. Without a number it means the first generator.",
+      "pattern": "[SOURce:]OUTPut:IMPedance",
+      "refused": "never sent because it works the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data",
+      "header": "[:TRACe[<n>]]:DATA",
+      "page": "2-153",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Loads the generator's waveform as numbers and switches to it.",
+      "pattern": "TRACe<n>:DATA",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.first",
+      "header": "[:TRACe[<n>]]:DATA",
+      "page": "2-153",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Loads the generator's waveform as numbers and switches to it. Without a number it means the first generator.",
+      "pattern": "[TRACe:]DATA",
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.dac16",
+      "header": "[:TRACe[<n>]]:DATA:DAC16",
+      "page": "2-154",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Loads the generator's waveform as a binary block and switches to it. In the pattern 16 is the only number that fits after DAC.",
+      "pattern": "TRACe<n>:DATA:DAC<b>",
+      "infixes": {"n": [1, 2], "b": [16, 16]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.dac16.first",
+      "header": "[:TRACe[<n>]]:DATA:DAC16",
+      "page": "2-154",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Loads the generator's waveform as a binary block and switches to it. Without a number it means the first generator. In the pattern 16 is the only number that fits after DAC.",
+      "pattern": "[TRACe:]DATA:DAC<b>",
+      "infixes": {"b": [16, 16]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.dac",
+      "header": "[:TRACe[<n>]]:DATA:DAC",
+      "page": "2-155",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Loads the generator's waveform as whole numbers or a binary block and switches to it.",
+      "pattern": "TRACe<n>:DATA:DAC",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.dac.first",
+      "header": "[:TRACe[<n>]]:DATA:DAC",
+      "page": "2-155",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Loads the generator's waveform as whole numbers or a binary block and switches to it. Without a number it means the first generator.",
+      "pattern": "[TRACe:]DATA:DAC",
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.points",
+      "header": "[:TRACe[<n>]]:DATA:POINts",
+      "page": "2-156",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "How many points the generator's waveform has. Setting it puts every point to 0 V.",
+      "pattern": "TRACe<n>:DATA:POINts",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.points.first",
+      "header": "[:TRACe[<n>]]:DATA:POINts",
+      "page": "2-156",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "How many points the generator's waveform has. Setting it puts every point to 0 V. Without a number it means the first generator.",
+      "pattern": "[TRACe:]DATA:POINts",
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.interpolate",
+      "header": "[:TRACe[<n>]]:DATA:POINts:INTerpolate",
+      "page": "2-156",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Whether the generator joins its waveform's points with straight lines.",
+      "pattern": "TRACe<n>:DATA:POINts:INTerpolate",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.interpolate.first",
+      "header": "[:TRACe[<n>]]:DATA:POINts:INTerpolate",
+      "page": "2-156",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Whether the generator joins its waveform's points with straight lines. Without a number it means the first generator.",
+      "pattern": "[TRACe:]DATA:POINts:INTerpolate",
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.value",
+      "header": "[:TRACe[<n>]]:DATA:VALue",
+      "page": "2-157",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "The level of one point of the generator's waveform.",
+      "pattern": "TRACe<n>:DATA:VALue",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.value.first",
+      "header": "[:TRACe[<n>]]:DATA:VALue",
+      "page": "2-157",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "The level of one point of the generator's waveform. Without a number it means the first generator.",
+      "pattern": "[TRACe:]DATA:VALue",
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.load",
+      "header": "[:TRACe[<n>]]:DATA:LOAD?",
+      "page": "2-157",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Reads the generator's waveform back.",
+      "pattern": "TRACe<n>:DATA:LOAD",
+      "infixes": {"n": [1, 2]},
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "generator.data.load.first",
+      "header": "[:TRACe[<n>]]:DATA:LOAD?",
+      "page": "2-157",
+      "group": "[:TRACe[<n>]] Commands",
+      "description": "Reads the generator's waveform back. Without a number it means the first generator.",
+      "pattern": "[TRACe:]DATA:LOAD",
+      "refused": "never sent because it works on the waveforms of the scope's built-in generator, which lets power out on a model that has one"
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-80",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Puts the scope back to its default state. The language stays as it is (p. 2-150).",
+      "pattern": "*RST",
+      "refused": "never sent because it puts the settings back to their defaults. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "autoscale",
+      "header": ":AUToscale",
+      "page": "2-2",
+      "group": "(no group)",
+      "description": "Picks scales, time and trigger by the signal, as the AUTO key does. It also ends the pass/fail test.",
+      "pattern": "AUToscale",
+      "refused": "never sent because it changes scales, time and trigger all at once. To change settings, use <unit>_configure"
+    },
+    {
+      "id": "screen.clear.display",
+      "header": ":DISPlay:CLEar",
+      "page": "2-62",
+      "group": ":DISPlay Commands",
+      "description": "Does the same as :CLEar.",
+      "pattern": "DISPlay:CLEar",
+      "refused": "never sent because it wipes what somebody may be looking at. For a new record, use <unit>_capture"
+    },
+    {
+      "id": "system.lock.auto",
+      "header": ":SYSTem:AUToscale",
+      "page": "2-149",
+      "group": ":SYSTem Commands",
+      "description": "Whether the panel's AUTO key works. Only this command can bring the key back.",
+      "pattern": "SYSTem:AUToscale",
+      "refused": "never sent because it can take the AUTO key away from the person at the scope"
+    },
+    {
+      "id": "calibrate.start",
+      "header": ":CALibrate:STARt",
+      "page": "2-8",
+      "group": ":CALibrate Commands",
+      "description": "Starts the self-calibration.",
+      "pattern": "CALibrate:STARt",
+      "refused": "never sent because a calibration needs every input disconnected and blocks most keys. Do it at the scope"
+    },
+    {
+      "id": "calibrate.quit",
+      "header": ":CALibrate:QUIT",
+      "page": "2-8",
+      "group": ":CALibrate Commands",
+      "description": "Breaks off a self-calibration.",
+      "pattern": "CALibrate:QUIT",
+      "refused": "never sent because a calibration needs every input disconnected and blocks most keys. Do it at the scope"
+    },
+    {
+      "id": "option.install",
+      "header": ":SYSTem:OPTion:INSTall",
+      "page": "2-151",
+      "group": ":SYSTem Commands",
+      "description": "Installs an option from its licence.",
+      "pattern": "SYSTem:OPTion:INSTall",
+      "refused": "never sent because Beamfind doesn't install or remove a scope's options"
+    },
+    {
+      "id": "option.uninstall",
+      "header": ":SYSTem:OPTion:UNINSTall",
+      "page": "2-152",
+      "group": ":SYSTem Commands",
+      "description": "Removes the installed options.",
+      "pattern": "SYSTem:OPTion:UNINSTall",
+      "refused": "never sent because Beamfind doesn't install or remove a scope's options"
+    },
+    {
+      "id": "record.end",
+      "header": ":FUNCtion:WRECord:FEND",
+      "page": "2-71",
+      "group": ":FUNCtion Commands",
+      "description": "The last frame to record.",
+      "pattern": "FUNCtion:WRECord:FEND",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "record.max",
+      "header": ":FUNCtion:WRECord:FMAX?",
+      "page": "2-72",
+      "group": ":FUNCtion Commands",
+      "description": "How many frames fit at the present depth.",
+      "pattern": "FUNCtion:WRECord:FMAX",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "record.interval",
+      "header": ":FUNCtion:WRECord:FINTerval",
+      "page": "2-72",
+      "group": ":FUNCtion Commands",
+      "description": "The time between recorded frames.",
+      "pattern": "FUNCtion:WRECord:FINTerval",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "record.prompt",
+      "header": ":FUNCtion:WRECord:PROMpt",
+      "page": "2-72",
+      "group": ":FUNCtion Commands",
+      "description": "Whether the scope beeps when a recording is done.",
+      "pattern": "FUNCtion:WRECord:PROMpt",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "record.operate",
+      "header": ":FUNCtion:WRECord:OPERate",
+      "page": "2-73",
+      "group": ":FUNCtion Commands",
+      "description": "Starts or stops a recording.",
+      "pattern": "FUNCtion:WRECord:OPERate",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "record.enable",
+      "header": ":FUNCtion:WRECord:ENABle",
+      "page": "2-73",
+      "group": ":FUNCtion Commands",
+      "description": "Whether waveform recording is on.",
+      "pattern": "FUNCtion:WRECord:ENABle",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.start",
+      "header": ":FUNCtion:WREPlay:FSTart",
+      "page": "2-74",
+      "group": ":FUNCtion Commands",
+      "description": "The first frame to play back.",
+      "pattern": "FUNCtion:WREPlay:FSTart",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.end",
+      "header": ":FUNCtion:WREPlay:FEND",
+      "page": "2-75",
+      "group": ":FUNCtion Commands",
+      "description": "The last frame to play back.",
+      "pattern": "FUNCtion:WREPlay:FEND",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.max",
+      "header": ":FUNCtion:WREPlay:FMAX?",
+      "page": "2-75",
+      "group": ":FUNCtion Commands",
+      "description": "How many frames can be played back.",
+      "pattern": "FUNCtion:WREPlay:FMAX",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.interval",
+      "header": ":FUNCtion:WREPlay:FINTerval",
+      "page": "2-76",
+      "group": ":FUNCtion Commands",
+      "description": "The time between frames in playback.",
+      "pattern": "FUNCtion:WREPlay:FINTerval",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.mode",
+      "header": ":FUNCtion:WREPlay:MODE",
+      "page": "2-76",
+      "group": ":FUNCtion Commands",
+      "description": "Whether playback runs once or over and over.",
+      "pattern": "FUNCtion:WREPlay:MODE",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.direction",
+      "header": ":FUNCtion:WREPlay:DIRection",
+      "page": "2-77",
+      "group": ":FUNCtion Commands",
+      "description": "Whether playback runs forwards or backwards.",
+      "pattern": "FUNCtion:WREPlay:DIRection",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.operate",
+      "header": ":FUNCtion:WREPlay:OPERate",
+      "page": "2-77",
+      "group": ":FUNCtion Commands",
+      "description": "Starts, pauses or stops playback.",
+      "pattern": "FUNCtion:WREPlay:OPERate",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "replay.current",
+      "header": ":FUNCtion:WREPlay:FCURrent",
+      "page": "2-78",
+      "group": ":FUNCtion Commands",
+      "description": "The frame that playback is at.",
+      "pattern": "FUNCtion:WREPlay:FCURrent",
+      "refused": "never sent because Run, Stop and Single are invalid while waveform recording is on or plays back (pp. 2-2, 2-3). Record at the scope's panel"
+    },
+    {
+      "id": "mask.enable",
+      "header": ":MASK:ENABle",
+      "page": "2-112",
+      "group": ":MASK Commands",
+      "description": "Whether the pass/fail test is on.",
+      "pattern": "MASK:ENABle",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.source",
+      "header": ":MASK:SOURce",
+      "page": "2-113",
+      "group": ":MASK Commands",
+      "description": "The channel that the pass/fail test looks at.",
+      "pattern": "MASK:SOURce",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.operate",
+      "header": ":MASK:OPERate",
+      "page": "2-113",
+      "group": ":MASK Commands",
+      "description": "Starts or stops the pass/fail test.",
+      "pattern": "MASK:OPERate",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.statistics",
+      "header": ":MASK:MDISplay",
+      "page": "2-114",
+      "group": ":MASK Commands",
+      "description": "Whether the pass/fail test's counts are on the screen.",
+      "pattern": "MASK:MDISplay",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.stop_on_fail",
+      "header": ":MASK:SOOutput",
+      "page": "2-114",
+      "group": ":MASK Commands",
+      "description": "Whether the scope stops at the first failure.",
+      "pattern": "MASK:SOOutput",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.beep",
+      "header": ":MASK:OUTPut",
+      "page": "2-115",
+      "group": ":MASK Commands",
+      "description": "Whether the scope beeps at a failure.",
+      "pattern": "MASK:OUTPut",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.x",
+      "header": ":MASK:X",
+      "page": "2-115",
+      "group": ":MASK Commands",
+      "description": "How wide the mask is around the waveform, in divisions.",
+      "pattern": "MASK:X",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.y",
+      "header": ":MASK:Y",
+      "page": "2-115",
+      "group": ":MASK Commands",
+      "description": "How high the mask is around the waveform, in divisions.",
+      "pattern": "MASK:Y",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.create",
+      "header": ":MASK:CREate",
+      "page": "2-116",
+      "group": ":MASK Commands",
+      "description": "Makes the mask with the two margins, X and Y. Only while the pass/fail test is on and isn't running.",
+      "pattern": "MASK:CREate",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.passed",
+      "header": ":MASK:PASSed?",
+      "page": "2-116",
+      "group": ":MASK Commands",
+      "description": "How many frames passed.",
+      "pattern": "MASK:PASSed",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.failed",
+      "header": ":MASK:FAILed?",
+      "page": "2-116",
+      "group": ":MASK Commands",
+      "description": "How many frames failed.",
+      "pattern": "MASK:FAILed",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.total",
+      "header": ":MASK:TOTal?",
+      "page": "2-116",
+      "group": ":MASK Commands",
+      "description": "How many frames the test has looked at.",
+      "pattern": "MASK:TOTal",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    },
+    {
+      "id": "mask.reset",
+      "header": ":MASK:RESet",
+      "page": "2-116",
+      "group": ":MASK Commands",
+      "description": "Sets the pass/fail test's counts to 0.",
+      "pattern": "MASK:RESet",
+      "refused": "never sent because the pass/fail test can send pulses out of the Trigger Out connector at the back (p. 2-114). Run it at the scope's panel"
+    }
+  ]
+}

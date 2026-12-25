@@ -176,7 +176,7 @@ from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
 from beamfind.report import report_tool_specs
 from beamfind.scope.captures import CaptureRefused, CaptureStore
-from beamfind.scope.driver import ScopeDriver
+from beamfind.scope.counting import CountingScope
 from beamfind.service_timer import (
     BOOTTIME_REQUIRED,
     TIMER_AUTHORITY,
@@ -1734,7 +1734,7 @@ class App:
         if unit not in units or at >= units[unit][0]:
             units[unit] = (at, self._recorded, label)
         for armed, driver in self.drivers.items():
-            if armed == unit or not isinstance(driver, ScopeDriver):
+            if armed == unit or not isinstance(driver, CountingScope):
                 continue
             arm = driver.pending_arm
             if arm and key in (_session_hash(arm.session_key), EVERY_SESSION):
@@ -1782,7 +1782,7 @@ class App:
         its own. The ``recorded`` counter is shared, so a tie goes to the stamp
         recorded later."""
         driver = self.drivers.get(unit)
-        arm = driver.pending_arm if isinstance(driver, ScopeDriver) else None
+        arm = driver.pending_arm if isinstance(driver, CountingScope) else None
         if arm is not None and _session_hash(arm.session_key) == key:
             found = arm.stimuli
         else:

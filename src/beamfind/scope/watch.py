@@ -23,8 +23,8 @@ from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from beamfind.scope.capture import ReadyResult, _Plan
-    from beamfind.scope.driver import ScopeDriver
-    from beamfind.workers import SequenceContext
+    from beamfind.scope.counting import CountingScope
+    from beamfind.workers import SequenceContext, UnitState
 
 # The watch's schedule (Task 23): a poll every quarter second, each pair of state
 # queries well inside its deadline (28 ms median per pair on the bench).
@@ -166,7 +166,7 @@ class ArmView(BaseModel):
         )
 
 
-def start_watch(driver: ScopeDriver, unit: str, arm: PendingArm) -> None:
+def start_watch(driver: CountingScope, unit: str, arm: PendingArm) -> None:
     """Watch ``arm`` from the worker's queue (``schedule_background``, key
     ``arm-watch:<unit>``): every ``WATCH_INTERVAL_S`` the lease check, with no
     I/O, then the state queries (``_poll``). A schedule the worker drops
@@ -190,7 +190,14 @@ def start_watch(driver: ScopeDriver, unit: str, arm: PendingArm) -> None:
     )
 
 
-def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
+def by_itself(unit: UnitState) -> bool:
+    """Whether Beamfind may send this scope anything with no call behind it. Nothing goes
+    by itself to a model and firmware that nobody has confirmed: the arm is then watched
+    only for its lease, and its end sends nothing."""
+    return unit.identity is not None and not unit.identity.unconfirmed
+
+
+def _poll(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> bool:
     """One watch poll; False ends the schedule. An arm already ended sends
     nothing. Then the lease check: an arm whose session no longer holds the
     lease, or whose lease epoch changed, ends here and is cleaned up. Otherwise
@@ -211,6 +218,8 @@ def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
     if over:
         _lease_end(driver, ctx, arm)
         return False
+    if not by_itself(ctx.unit):
+        return True
     watch = arm.watch
     if watch.done_wall is not None:
         # The trigger state means nothing once stopped.
@@ -262,7 +271,7 @@ def _running(reply: str) -> bool | None:
     return {"0": False, "1": True}.get(text)
 
 
-def _acquiring(driver: ScopeDriver, ctx: SequenceContext) -> bool:
+def _acquiring(driver: CountingScope, ctx: SequenceContext) -> bool:
     """One ``ACQuire:STATE?``, its header tolerated: a reply in neither form is
     ambiguous I/O (``ctx.poison``), so nothing more is sent before recovery."""
     reply = driver._poll_read(ctx, lambda: ctx.query("acquire.state"), "run state")
@@ -275,17 +284,20 @@ def _acquiring(driver: ScopeDriver, ctx: SequenceContext) -> bool:
     return running
 
 
-def _lease_end(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> None:
+def _lease_end(driver: CountingScope, ctx: SequenceContext, arm: PendingArm) -> None:
     """The lease-end clean-up, under the ``cleanup`` permit: STOP unless the
     watch saw the Single done and not started again, then the arm's trigger
     mode put back, each sent once with nothing read (Design 5.4's exact
     clean-up). A STOP leaves the warning that the record on screen may be partial
     (``record_lease_stop``). The notice says what was sent."""
-    from beamfind.scope.capture import LEASE_ENDED
+    from beamfind.scope.capture import LEASE_ENDED, MAY_BE_ARMED
 
     unit = driver.unit.name
     mode = arm.trigger_mode_to_restore
     ended = f"The pending arm on {unit} ended: {LEASE_ENDED}."
+    if not by_itself(ctx.unit):
+        driver.leave_arm_notice(f"{ended} {MAY_BE_ARMED}.")
+        return
     driver.leave_arm_notice(
         f"{ended} Its clean-up didn't finish, so the scope may still be armed in"
         " Normal trigger mode."

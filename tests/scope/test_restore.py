@@ -22,7 +22,7 @@ from beamfind.config import BenchConfig
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.journal import AUDIT as AUDIT_FILE
 from beamfind.journal import JournalError
-from beamfind.scope import driver as driver_module
+from beamfind.scope import counting as driver_module
 from beamfind.sim import tek_mso2000 as sim_module
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.stores import StoreRefused
