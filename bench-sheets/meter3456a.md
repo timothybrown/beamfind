@@ -24,7 +24,7 @@ Ask the person to check that no other program is using the adapter, and to press
 
 1. `dvm_status()`. **Expect:** the adapter's serial number as in the bench file, and `lock` unknown.
 2. Put a steady voltage on the input. `dvm_read()`. **Expect:** the number on the display, and "No unit". **Ask:** "What does the display show? **Is the REMOTE light off?**"
-3. `dvm_status()`. **Expect:** `lock` is `held` or `none`. Write down which.
+3. `dvm_status()`. **Expect:** `lock` is `taken` or `none`. Write down which.
 4. Wait a minute. Change to the other voltage, wait until the display shows it, and at once `dvm_read()`. **Expect:** the new value, not the old one. Do this three times: Beamfind marks every reading as one that may be old until this step has shown otherwise.
 5. Wait a minute. Change it again, wait for the display, and at once `dvm_read(mode="latest")`. **Write down** whether that's the old value or the new one. Either is right.
 6. `dvm_read(mode="burst", count=10)`. **Expect:** ten readings. **Write down** `elapsed_s` and how many of the ten differ. **Ask:** "Do the keys on the panel still work while it reads?"

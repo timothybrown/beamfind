@@ -245,7 +245,9 @@ class StatusResult(MeterResult):
     adapter_serial: str | None
     address: str
     link: str
-    lock: Literal["held", "none", "unknown"]
+    lock: Literal["taken", "none", "unknown"] = Field(
+        description="Whether the last call could keep other programs off the meter"
+    )
     notice: str | None
     on_trust: str = Field(description="What Beamfind can't check")
     last_reading: Reading | None
@@ -653,8 +655,8 @@ class HP3456A(MeterDriver):
         """Check that the meter's adapter is the one in the bench file, and show the last
         reading that Beamfind took. This asks the meter nothing: it can't say who it is,
         its function, its range or its unit. Ask the user what its panel shows.
-        lock says whether other programs on the network are kept off the meter while
-        Beamfind is connected. It's unknown until the first reading."""
+        lock says whether other programs on the network were kept off the meter during the
+        last call. Between calls they can use it. It's unknown until the first reading."""
         return await self._passive(call, "status", self._status)
 
     def _status(self, ctx: SequenceContext) -> StatusResult:
@@ -664,8 +666,8 @@ class HP3456A(MeterDriver):
         locked = getattr(ctx.transport, "locked", None)
         if locked is False:
             ctx.note(
-                "The adapter gave no lock, so other programs can use the meter at the same"
-                " time."
+                "The adapter gives no lock, so other programs can use the meter during a"
+                " call too."
             )
         last = self.last_sample[0] if self.last_sample else None
         if last is not None and last.value is not None and last.unit is None:
@@ -675,7 +677,7 @@ class HP3456A(MeterDriver):
             adapter_serial=identity.serial if identity else None,
             address=unit.address,
             link=unit.link,
-            lock="unknown" if locked is None else "held" if locked else "none",
+            lock="unknown" if locked is None else "taken" if locked else "none",
             notice=self.untested(identity) if identity else None,
             on_trust=self._standing(),
             last_reading=last,

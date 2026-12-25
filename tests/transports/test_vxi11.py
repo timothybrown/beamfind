@@ -12,6 +12,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     DeadlineExceeded,
     DeviceGone,
+    NothingHeard,
     NotSent,
     ReplyContract,
     ReplyKind,
@@ -272,6 +273,16 @@ def test_what_fails_before_anything_is_sent_says_so():
         behind.send("T1", clock.monotonic() + 2)
     assert {c.link for c in gateway.calls} == {"inst0"}
     assert {c.procedure for c in gateway.calls} == {"create_link", "device_read"}
+    # One that ends its connection as the instrument's link is closed.
+    gateway.devices["gpib0,1"] = SimAnswerer(IDN)
+    with pytest.raises(NothingHeard):
+        behind.listen(LINE, clock.monotonic() + 2)
+    behind.let_go(clock.monotonic() + 1)
+    behind.send("T1", clock.monotonic() + 2)  # it opens the link again by itself
+    gateway.spoil = lambda answer: None
+    behind.let_go(clock.monotonic() + 1)
+    with pytest.raises(DeviceGone):
+        behind.send("T1", clock.monotonic() + 2)
 
 
 def test_over_a_real_socket():

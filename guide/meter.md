@@ -88,7 +88,7 @@ Beamfind reads this voltmeter from 1982 through a GPIB adapter that speaks VXI-1
 |---|---|---|
 | `dvm_measure` | CONFIGURE | Sets the function, range and speed that Claude asks for, and takes readings with their unit. **It overwrites what you set at the panel.** |
 | `dvm_read` | PASSIVE | Takes a reading in whatever the meter is set to. It sends the meter nothing, and the reading has no unit. |
-| `dvm_status` | PASSIVE | Checks the adapter, and shows Beamfind's last reading and whether other programs are locked out. It asks the meter nothing. |
+| `dvm_status` | PASSIVE | Checks the adapter, and shows Beamfind's last reading and whether other programs were locked out during the last call. It asks the meter nothing. |
 
 ### Measure with a unit
 

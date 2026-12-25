@@ -260,6 +260,8 @@ CLEANUP_S = 5.0
 # RECOVER_S from when it starts; the worker's own items' sequences (the start-up
 # snapshot, ensure_identified) get OWN_ITEM_S.
 PREPARE_S = 30.0
+# How long the end of a call waits for a network adapter to close a link (``let_go``).
+LET_GO_S = 1.0
 RECOVER_S = 30.0
 OWN_ITEM_S = 30.0
 # How long an approved call may wait to begin once the server has it (the user's
@@ -3072,6 +3074,9 @@ class InstrumentWorker:
                     message = f"couldn't release the claim on {self.unit.name}: {_describe(e)}"
                     log.exception("%s: %s", self.unit.name, message)
                     ctx._notes.append(message)
+            let_go = getattr(self._transport, "let_go", None)
+            if let_go is not None:  # behind a network adapter, whose bus others share
+                let_go(self._clock() + LET_GO_S)
             with item.lock:
                 if item.state in (_ItemState.RUNNING, _ItemState.COMMITTED):
                     item.state = _ItemState.FINISHED

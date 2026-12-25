@@ -96,6 +96,8 @@ async def test_only_what_was_agreed_ever_reaches_the_adapter(tmp_path):
             b.server.hang_up,
             lambda: b.server.locked_by_another.add(LINK),
             b.server.locked_by_another.clear,
+            lambda: b.server.taken.add(LINK),
+            b.server.taken.clear,
             lambda: b.meter.panel(shows=b"?"),
             lambda: b.meter.panel(running=False),
         )
@@ -106,7 +108,13 @@ async def test_only_what_was_agreed_ever_reaches_the_adapter(tmp_path):
         for fault in faults:
             fault()
             for mode in ("latest", "fresh", "burst", "settled"):
-                await b.read(mode)
+                result = await b.read(mode)
+                # Nobody else is kept off the bus between calls.
+                there = [s for s in b.server.connections if not (s.ended or s.closed)]
+                opened = [name for stream in there for name in stream.links.values()]
+                assert LINK not in opened
+                if LINK in b.server.taken and mode != "settled":
+                    assert "Close the other program or wait" in text(result)
             await b.call("dvm_status")
         for name in ("bench_status", "bench_safe", "bench_scan"):
             assert not (said := await b.call(name)).is_error, text(said)
@@ -128,6 +136,7 @@ async def test_only_what_was_agreed_ever_reaches_the_adapter(tmp_path):
             ("device_read", "inst0"),
             ("create_link", LINK),
             ("device_read", LINK),
+            ("destroy_link", LINK),
         }
         wrote = {c.arguments for c in b.server.calls if c.procedure == "device_write"}
         assert wrote == {(b"*IDN?\n", True)} and b.meter.written == []

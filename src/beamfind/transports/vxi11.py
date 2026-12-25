@@ -6,7 +6,8 @@ VXI-11 Revision 1.0; the calls' framing is RFC 5531's.
 
 - The server's portmapper says which port the core channel is on (B.1.4).
 - ``create_link`` opens a link to a device by name: ``inst0``, or ``gpib0,5`` behind an
-  adapter. It changes nothing on the device (B.6.8). The link ends with the connection.
+  adapter. It changes nothing on the device (B.6.8), and neither does ``destroy_link``
+  (B.6.11). A link also ends with its connection.
 - ``device_write`` sends a message, in pieces if it's longer than the server takes at
   once. Only the last piece has END (B.6.14).
 - ``device_read`` brings bytes until END, or as many as were asked for (B.6.23).
@@ -42,6 +43,11 @@ there and nowhere else, and nothing else does. The instrument's own link opens o
 connection with the first ``listen``, which the worker allows only once the adapter's
 ``*IDN?`` has been accepted. Until then no message for the instrument goes out.
 
+**That link lasts for one call** (``let_go``, which the worker calls at its end), and the next
+``listen`` or message opens it again. An adapter may keep its bus for whoever has a link to
+an instrument on it, so one left open would shut every other program out (bench 2026-12-25).
+Between calls nothing is locked either.
+
 ``receive`` is for a reply that something sent before is owed, so there every failure is
 ambiguous.
 
@@ -71,7 +77,7 @@ from beamfind.transports.usbtmc import _unwrap
 
 _PORTMAPPER, _PORTMAPPER_PORT, _GETPORT, _TCP = 100000, 111, 3, 6
 _CORE = 395183
-_CREATE_LINK, _DEVICE_WRITE, _DEVICE_READ = 10, 11, 12
+_CREATE_LINK, _DEVICE_WRITE, _DEVICE_READ, _DESTROY_LINK = 10, 11, 12, 23
 _END_FLAG = 8  # of a write's flags: its last byte ends the message
 _END = 4  # of a read's reasons: the message has ended
 _LOCKED, _NOT_SUPPORTED, _TIMED_OUT = 11, 8, 15
@@ -276,7 +282,8 @@ class Vxi11Transport(Transport):
     """A Transport to the device ``link`` names, on the server at ``address``.
 
     After any AmbiguousIO it is poisoned until it's opened again. ``locked`` says
-    whether this connection has the device's lock, None before its link is open.
+    whether the device's link got its lock when it was last opened on this connection, None
+    before that.
     ``adapter`` is the link that is asked in the device's place (module docstring)."""
 
     networked = True
@@ -304,6 +311,8 @@ class Vxi11Transport(Transport):
         self._links: dict[str, tuple[int, int]] = {}
         self._command = ""  # the last command sent, named in errors
         self._why = ""  # why it is poisoned
+        # Whether a listen has opened the instrument's link on this connection.
+        self._listened = False
 
     def open(self) -> None:
         if self._core is not None:
@@ -359,6 +368,8 @@ class Vxi11Transport(Transport):
                 break
         if error:
             why = _ERRORS.get(error, f"error {error}")
+            if error == _LOCKED:
+                why += ". Close the other program or wait, then call again"
             return f"{self.address} didn't open {name}: {why}"
         self._links[name] = link_id, piece_max or _ANSWER_MAX  # B.6.3: at least 1024
         if name == self.link:
@@ -374,6 +385,7 @@ class Vxi11Transport(Transport):
         core, self._core = self._core, None
         self._links = {}
         self.locked = None
+        self._listened = False
         if core is not None and not self.poisoned:  # poisoned, it's closed already
             core.stream.close(reset=False)
 
@@ -385,6 +397,8 @@ class Vxi11Transport(Transport):
             raise ValueError(f"command is not ASCII: {command!r}") from None
         self._command = command
         link = self._asked if command == _IDENTITY else self.link
+        if link not in self._links and self._listened:
+            self._open_behind(core, "write", deadline)
         if link not in self._links:
             raise NotSent(
                 f"{command!r} wasn't sent: {link}'s link isn't open on this connection"
@@ -427,17 +441,38 @@ class Vxi11Transport(Transport):
         core = self._ready(end)
         self._command = "a reading"
         if self.link not in self._links:
-            try:
-                refused = self._create_link(core, self.link, end)
-            except (OSError, _Untrusted) as e:
-                detail = f"opening {self.link}: {_described(e)}"
-                raise self._ambiguous("read", detail) from e
-            if refused:
-                raise NotSent(
-                    f"{refused}. Nothing was read. Check that the instrument is on, and"
-                    " that this link is the right one"
-                )
+            self._open_behind(core, "read", end)
+            self._listened = True
         return self._read_message(core, self.link, contract, end, unasked=True)
+
+    def _open_behind(
+        self, core: _Program, phase: Literal["write", "read"], end: float
+    ) -> None:
+        """Open the link of the instrument behind the adapter. NotSent if it's refused."""
+        try:
+            refused = self._create_link(core, self.link, end)
+        except (OSError, _Untrusted) as e:
+            detail = f"opening {self.link}: {_described(e)}"
+            raise self._ambiguous(phase, detail) from e
+        if refused:
+            raise NotSent(
+                f"{refused}. Nothing reached the instrument. Check that it's on, and that"
+                " this link is the right one"
+            )
+
+    def let_go(self, deadline: float) -> None:
+        """At the end of a call: close the link of an instrument behind an adapter, so that
+        other programs can use the bus. If that fails, end the connection, which closes it
+        too, and the next call opens a new one. Never raises for the other end's sake."""
+        if self._asked == self.link or self._core is None or self.poisoned:
+            return
+        link = self._links.pop(self.link, None)
+        if link is None:
+            return
+        try:
+            self._core.call(_DESTROY_LINK, struct.pack(">I", link[0]), deadline)
+        except OSError, _Untrusted:
+            _cut(self._core.stream)
 
     def _read_message(
         self,
