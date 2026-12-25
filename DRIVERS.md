@@ -1012,6 +1012,9 @@ flag to false. All shipped catalogs turn it on.
    `wire`, effect and arguments. For a safety argument set `safety` to true and supply both `min`
    and `max`. Specify `reply`, `max_bytes` and `deadline_s` for replies. A read that clears
    state can be CONFIGURE, like Tek's internal `*ESR?` (programmer manual 077-0738-00, p. 2-147).
+   For a number right behind its command, as in `VSET1:5.00`, end the set's `wire` in `:` and give its
+   one argument `decimals`. It's always sent with that many, and one with more is refused, not rounded.
+   A direct command has to be spelled the same way.
 2. Verify the exact text on the bench before allowing a query. Record the date and firmware in the
    form's `verified_on_bench`. Omit that field for an unverified query so the worker refuses it.
    A set form that returns data must be internal and never ENERGIZE or DESTRUCTIVE; with
