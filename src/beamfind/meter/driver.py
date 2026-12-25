@@ -45,9 +45,12 @@ class MeterDriver(Driver, metaclass=ABCMeta):
     """The base of every meter. See the module docstring.
 
     A family sets, beside ``Driver``'s attributes, ``models``: ``MeterModelRow`` rows. It
-    has the tools in ``TOOLS`` at least, from its type or its own."""
+    has the tools in ``TOOLS`` at least, from its type or its own. If the bench file has
+    to say where the current lead is, ``current_jacks`` has the words that its
+    ``current_jack`` may take."""
 
     models: ClassVar[tuple[MeterModelRow, ...]]
+    current_jacks: ClassVar[frozenset[str] | None] = None
 
     instrument_label = "meter"
     output_bearing = False
@@ -157,12 +160,25 @@ class MeterDriver(Driver, metaclass=ABCMeta):
 
     def validate_unit(self, unit: UnitConfig) -> None:
         """A meter has no outputs: refuse ``limits``, which would have nothing to
-        bound. A family that checks more calls this first."""
+        bound. ``current_jack`` must be one of the family's words, if it has any. A
+        family that checks more calls this first."""
         where = f"meter {unit.name}"
         if unit.limits:
             raise ConfigError(
                 f"{where}: a meter has no outputs, so its bench file entry has no"
                 f" limits; remove {', '.join(sorted(unit.limits))}"
+            )
+        if self.current_jacks is None:
+            return
+        words = ", ".join(sorted(self.current_jacks))
+        if unit.current_jack is None:
+            raise ConfigError(
+                f"{where}: say where the meter's current lead is plugged in with"
+                f" current_jack, one of {words}"
+            )
+        if unit.current_jack not in self.current_jacks:
+            raise ConfigError(
+                f"{where}: current_jack is {unit.current_jack!r}; use one of {words}"
             )
 
     # How a meter's tools run: each is one sequence on the worker.

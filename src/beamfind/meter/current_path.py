@@ -32,7 +32,7 @@ from typing import Annotated, ClassVar, Literal, Self
 from pydantic import Field, model_validator
 
 from beamfind.catalog.scpi import ParsedCommand
-from beamfind.config import ConfigError, UnitConfig
+from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
@@ -307,20 +307,10 @@ class CurrentPathMeter(MeterDriver, metaclass=ABCMeta):
     # The bench file
 
     def validate_unit(self, unit: UnitConfig) -> None:
-        """The bench file's ``current_jack`` must be one of the family's words, since
-        which jack the current lead is in decides what a current function does."""
+        """``MeterDriver``'s, which checks ``current_jack`` against the family's words.
+        Which jack the current lead is in decides what a current function does, so a
+        family of this type keeps it as it is."""
         super().validate_unit(unit)
-        where = f"meter {unit.name}"
-        words = ", ".join(sorted(self.current_jacks))
-        if unit.current_jack is None:
-            raise ConfigError(
-                f"{where}: say where the meter's current lead is plugged in with"
-                f" current_jack, one of {words}"
-            )
-        if unit.current_jack not in self.current_jacks:
-            raise ConfigError(
-                f"{where}: current_jack is {unit.current_jack!r}; use one of {words}"
-            )
 
     # The tools
 

@@ -48,8 +48,8 @@ async def test_instrument_wording(tmp_path):
         for name in tools
         if (spec := app.registry.get(name)).unit is not None
     }
-    # The AFG3021B isn't on the example bench. Its tools are the AFG2021's.
-    assert {*families.values(), "tek_afg3000"} == {
+    # These aren't on the example bench. The AFG3021B's tools are the AFG2021's.
+    assert {*families.values(), "tek_afg3000", "keysight34461a"} == {
         driver.model for driver in load_drivers(None).values()
     }
 

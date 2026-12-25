@@ -775,7 +775,9 @@ class Driver:
       ``line_framing``, has no ``vid`` and no row with a ``pid`` (the IDs are the
       cable's), and uses ``StbMode.NONE``. A serial instrument needs every cable
       and line field in ``config.SERIAL_FIELDS``. A USBTMC instrument takes none
-      of them and no ``current_jack``.
+      of them, and a ``current_jack`` only if it's a meter with ``current_jacks``.
+    - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
+      what bench_scan says about such a device. Nothing is sent to it.
     - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
       instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
       only the identity query goes out on open.
@@ -827,6 +829,7 @@ class Driver:
     aliases: ClassVar[tuple[str, ...]] = ()
     # Which of those names is for each model ``*IDN?`` gives, for bench_scan's note.
     aliases_by_model: ClassVar[Mapping[str, str]] = {}
+    named_ids: ClassVar[Mapping[str, str]] = {}
     models: ClassVar[tuple[ModelRow, ...]]
     # None keeps str.strip()'s original whitespace rules for existing families.
     idn_padding: ClassVar[str | None] = None
@@ -1973,7 +1976,11 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
             )
         if problem := flow_problem(cls, unit.flow_control):
             raise ConfigError(f"{where}: {problem}")
-    elif given:
+    elif given := [
+        name
+        for name in given
+        if name != "current_jack" or not getattr(cls, "current_jacks", None)
+    ]:
         raise ConfigError(
             f"{where}: the {cls.model} driver reaches its instrument by USBTMC, so"
             f" the bench file can't give {', '.join(given)}"

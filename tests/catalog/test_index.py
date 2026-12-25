@@ -40,6 +40,7 @@ INDEXED = [
     K2230,
     TEK,
     METER,
+    "keysight34461a",
     "tek_afg",
     "tek_afg3000",
     "owon_oel",

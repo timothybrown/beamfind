@@ -263,6 +263,10 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
 - **`MeterDriver`** itself if it never does, with the family's own tools. It still needs `read_sample`, which
   `take_readings` (`src/beamfind/meter/readings.py`) calls for you. Run the tools through `_passive` and
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
+  If the bench file has to say where the current lead is, declare `current_jacks` here too. The base has no
+  approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
+  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example: its `_guard` asks for
+  the function right before each setting and each measurement.
 
 A driver written before there were two types, with `current_jacks` and the five hooks, subclasses
 `CurrentPathMeter` now. `ConfigureArgs` and the other argument classes moved with it.
@@ -548,6 +552,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
+  For a device that's probably one of the family but isn't served, put its IDs in `named_ids`, with what
+  `bench_scan` should say about it. It's never sent anything.
   If the maker doesn't publish the IDs of the family's other models, say so in `unlisted_ids`: setup adds it
   about a device with your `vid` that no driver lists.
 - Set `name_seen` only for a name reported by a real instrument. Start `bench_checked` at `frozenset()`
@@ -975,7 +981,8 @@ Use `tests/conftest.py`'s `unit_config` fixture, put `state_dir` under `tmp_path
 fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must never open real
 hardware or use real bench state.
 
-- Run the equipment class's conformance suite first. For a `CurrentPathMeter`, follow
+- Run the equipment class's conformance suite first. A meter on USBTMC runs its `USBTMC_CHECKS`, as
+  `tests/instruments/test_keysight34461a.py` does. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`
