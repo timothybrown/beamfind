@@ -12,7 +12,7 @@ import logging
 import math
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -37,6 +37,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
     DeadlineExceeded,
+    DeviceGone,
     InstrumentRefused,
     Transport,
     TransportError,
@@ -2606,7 +2607,7 @@ async def test_after_a_failed_request_read_nothing_more_is_sent(make_bench, tran
     assert device.received == [b"HARDCOPY START\n"]
 
 
-@pytest.mark.parametrize("failure", ["refused", "late", "ambiguous"])
+@pytest.mark.parametrize("failure", ["refused", "late", "ambiguous", "gone"])
 async def test_report_only_the_settings_sent_before_failure(make_bench, failure):
     clock = FakeClock()
     bench = make_bench(clock=clock)
@@ -2614,6 +2615,11 @@ async def test_report_only_the_settings_sent_before_failure(make_bench, failure)
         bench.transport.fail_next(
             "VOLTAGE 5", AmbiguousIO("write", "VOLTAGE 5", "EPIPE")
         )
+    if failure == "gone":  # it may have arrived first
+        bench.transport.fail_next("VOLTAGE 5", DeviceGone("ENODEV"))
+        never_left = DeviceGone("ENODEV")
+        never_left.write_not_started = True
+        bench.transport.fail_next("VOLTAGE 6", never_left)
 
     def fn(ctx):
         with ctx.report_writes_on_error():
@@ -2625,15 +2631,25 @@ async def test_report_only_the_settings_sent_before_failure(make_bench, failure)
                 clock.now += 31
             if failure == "refused":
                 raise ToolError("refused")
-            ctx.send("source.voltage", {"volts": 5})
+            try:
+                ctx.send("source.voltage", {"volts": 5})
+            except DeviceGone:
+                with suppress(DeviceGone), ctx.cleanup():
+                    ctx.send("source.voltage", {"volts": 6})
+                raise
 
     error = {"refused": ToolError, "late": DeadlineExceeded, "ambiguous": AmbiguousIO}
-    with pytest.raises(error[failure]) as caught:
+    with pytest.raises(error.get(failure, DeviceGone)) as caught:
         await bench.run(fn, deadline_s=30)
     assert "nothing was sent" not in str(caught.value)
     notes = caught.value.__notes__
     assert "Settings sent before the failure: VOLTAGE 2, VOLTAGE 3" in notes
-    assert ("Delivery uncertain: VOLTAGE 5" in notes) == (failure == "ambiguous")
+    uncertain = failure in ("ambiguous", "gone")
+    assert ("Delivery uncertain: VOLTAGE 5" in notes) == uncertain
+    audited = [command["command"] for command in bench.commands()]
+    assert ("VOLTAGE 5" in audited) == uncertain
+    if failure == "gone":  # the report names the one that was lost
+        assert caught.value.fault.command == "VOLTAGE 5" and "VOLTAGE 6" not in audited
 
 
 # A serial meter's link: every line answered with a prompt (the serial transport,

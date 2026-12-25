@@ -820,7 +820,7 @@ async def test_device_gone_during_a_sequence_is_reported(make_rig):
     assert (fault.unit, fault.node, fault.usb_path) == ("supply", NODE, USB_PATH)
     assert fault.command == "VOLTAGE?"
     assert "next call opens it again" in fault.tried
-    assert "USB cable" in fault.next_step
+    assert "switched on and connected" in fault.next_step
     notes = "\n".join(raised.value.__notes__)
     for part in ("supply", NODE, USB_PATH, "VOLTAGE?", fault.next_step):
         assert part in notes
