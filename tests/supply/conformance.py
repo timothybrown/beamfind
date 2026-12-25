@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from functools import partial
+from functools import cache, partial
 from types import SimpleNamespace
 
 import pytest
@@ -368,6 +368,9 @@ async def supply_rig(adapter, tmp_path, monkeypatch, make=None, after=None, **ho
         log = SupplyLog(sim, "psu", serial=sim.serial, wall=clock.wall)
         for table, its_own in supply_check.TABLES.get(sim.model, {}).items():
             monkeypatch.setattr(supply_check, table, its_own)
+        # What a text means goes by those tables, so nothing is kept from another test.
+        parsed = cache(supply_check._parsed.__wrapped__)
+        monkeypatch.setattr(supply_check, "_parsed", parsed)
     else:
         clock, sim, tap, log = after.clock, after.sim, after.tap, after.log
     app = daemon.build_app(
@@ -415,6 +418,10 @@ def check(function=None, **how):
 
 
 async def run_conformance(adapter, *, tmp_path, monkeypatch, only):
+    # Nor may the adapter spare its family a check.
+    lacks = {A_CLEAR} if adapter.family.no_clear is not None else set()
+    assert adapter.lacks == lacks
+    assert all((adapter.asked, adapter.prompts, adapter.at_shutoff, adapter.too_much))
     function, how = CHECKS[only]
     if (needs := how.get("needs")) in adapter.lacks:
         pytest.skip(f"{adapter.family.model} lacks {needs}")
