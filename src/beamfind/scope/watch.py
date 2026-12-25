@@ -372,8 +372,9 @@ def verdict(
         return Verdict(
             "triggered",
             None,
-            "There was no Beamfind stimulus to compare the trigger with: this session"
-            f" wrote to no other instrument from the arm until this fetch began.{later}",
+            "There was nothing to compare the trigger with: neither this session nor a"
+            " Beamfind timer wrote to another instrument between the arm and this"
+            f" fetch.{later}",
         )
     _, at, label = stimuli[0]
     if bracket is None:

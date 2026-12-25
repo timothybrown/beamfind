@@ -30,7 +30,10 @@ pytestmark = pytest.mark.anyio
 bench = test_capture.bench
 KEY = "arm-watch:scope"
 ERROR_READS = ("*ESR?", "EVMsg?", "ALLEv?", "*STB?", "EVENT?")
-NO_STIMULUS = "no Beamfind stimulus to compare"
+NO_STIMULUS = (
+    "There was nothing to compare the trigger with: neither this session nor a Beamfind"
+    " timer wrote to another instrument between the arm and this fetch."
+)
 # What a fetch's note can't know: it looked for a stimulus before it waited.
 LATER = (
     "A timer's turn-off, or another call of this session's, while this fetch waited could"
@@ -477,7 +480,7 @@ async def test_no_stimulus_triggered_with_note(bench, waiting, stimulus):
         if stimulus:
             assert ", after psu_output_on at" in notes and "the last" not in notes
             return
-        assert NO_STIMULUS in notes and "from the arm until this fetch began" in notes
+        assert NO_STIMULUS in notes
 
 
 ON, OFF = "psu_output_on", "psu_output_off"
