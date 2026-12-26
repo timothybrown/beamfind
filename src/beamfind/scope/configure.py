@@ -21,6 +21,7 @@ from pydantic import (
 
 from beamfind.catalog.scpi import quantize_nr3, render_nr3
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
+from beamfind.scope.base import ImpedanceIn
 from beamfind.scope.types import (
     AcquisitionChange,
     AcquisitionMode,
@@ -47,7 +48,7 @@ def _points(length: str | int | None) -> int | None:
     return LENGTHS[length] if isinstance(length, str) else length
 
 
-class ChannelIn(ToolInput):
+class ChannelIn(ImpedanceIn):
     enabled: StrictBool | None = None
     volts_per_div: Number | None = Field(None, gt=0)
     offset_v: Number | None = None
@@ -498,6 +499,10 @@ def check_request(
                 f"{ch}'s bandwidth limit must be one of {', '.join(caps.bw_limits)}",
                 unit=unit,
             )
+        if change.impedance is not None and not caps.has_50_ohms:
+            raise ToolError(
+                f"{ch}'s input always has 1 megohm on this scope", unit=unit
+            )
         if change.offset_v is not None and not caps.offset_ranges:
             raise ToolError(
                 f"this scope has no offset for {ch}. position_div moves its trace",
@@ -548,13 +553,13 @@ def apply_changes(
         ch
         for ch, c in args.channels.items()
         if c.position_div is not None
-        or (scales and (c.volts_per_div is not None or c.probe_ratio is not None))
+        or (scales and (c.volts_per_div or c.probe_ratio or c.impedance))
     }
     before = None
     if moved and args.trigger.level_v is None:
         before = driver.trigger_get(ctx)
     for ch, channel in args.channels.items():
-        asked = channel.model_dump(exclude_none=True)
+        asked = channel.model_dump(exclude_none=True, exclude={"max_v"})
         if not asked:
             continue
         change = ChannelChange(**asked)
@@ -564,10 +569,14 @@ def apply_changes(
             # Rounding alone can put the offset in a different band. Check the
             # accepted basis before sending the offset (Prog 2-102, 2-109).
             basis = ChannelChange(
-                volts_per_div=change.volts_per_div, probe_ratio=change.probe_ratio
+                volts_per_div=change.volts_per_div,
+                probe_ratio=change.probe_ratio,
+                impedance=change.impedance,
             )
             read = driver.channel_set(ctx, ch, basis)
-            change = dataclasses.replace(change, volts_per_div=None, probe_ratio=None)
+            change = dataclasses.replace(
+                change, volts_per_div=None, probe_ratio=None, impedance=None
+            )
             check_offset(driver, ch, change, read)
         result.channels[ch] = _channel_settings(
             asked, driver.channel_set(ctx, ch, change)

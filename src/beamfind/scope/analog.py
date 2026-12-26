@@ -9,8 +9,9 @@ reading, its counter's, and the results of measurements that it makes itself.
   A number that stands for a failure is never a value.
 - **A measurement changes the scope's settings.** ``measure`` puts them back and reads the
   whole setup again to see that it's as before. What isn't, it names.
-- **The 50-ohm input** is shown and never switched, by no tool and no restore: it takes far
-  less voltage, and it loads the circuit.
+- **The 50-ohm input** takes far less voltage, and loads the circuit. So only ``impedance`` in
+  ``configure`` switches it on, with the highest voltage there. A coupling alone never
+  switches it, and a restore only off.
 - **Setups** are kept on the lab machine as the scope's own text (``SetupScope``). A family
   puts one back setting by setting, and sends only what differs.
 
@@ -36,7 +37,7 @@ from beamfind.instruments.base import (
     equipment_class,
     tool,
 )
-from beamfind.scope.base import unchanged
+from beamfind.scope.base import ImpedanceIn, unchanged
 from beamfind.scope.kept import SetupInfo, SetupScope
 from beamfind.stores import StoreRefused
 from beamfind.workers import SequenceContext
@@ -73,7 +74,8 @@ class AnalogChannel(BaseModel):
         description="false: its VAR knob is turned, so volts_per_div isn't right"
     )
     position_div: float | None
-    coupling: Literal["ac", "dc", "gnd", "50ohm"] | None
+    coupling: Literal["ac", "dc", "gnd"] | None
+    impedance: Literal["1Mohm", "50ohm"] | None
 
 
 class AnalogSweeps(BaseModel):
@@ -127,9 +129,11 @@ class AnalogStatus(ToolResult):
     triggered: bool | None
     single_ready: bool | None
     cursors: Cursors
-    counter: str | None = Field(description="Which of its functions is on, or off")
+    counter: str | None = Field(
+        description="off, frequency, period or total, or the scope's own word for another"
+    )
     readout: str | None = Field(
-        description="The screen's top row. It leaves out the cursors' digits"
+        description="What's text in the screen's top row, without the cursors' digits"
     )
     saved_setup_id: str | None = None
     outputs: list[str]
@@ -203,7 +207,7 @@ class CursorsArgs(ToolInput):
         return self
 
 
-class AnalogChannelIn(ToolInput):
+class AnalogChannelIn(ImpedanceIn):
     shown: StrictBool | None = None
     volts_per_div: float | None = Field(
         default=None, gt=0, allow_inf_nan=False, description="The probe included"
@@ -247,6 +251,11 @@ class AnalogConfigureArgs(ToolInput):
     bandwidth_limited: StrictBool | None = None
     sweeps: AnalogSweepsIn = AnalogSweepsIn()
     a_trigger: AnalogTriggerIn = AnalogTriggerIn()
+    counter: Literal["off", "frequency", "period", "total"] | None = Field(
+        default=None,
+        description="The scope's own counter, if it has one. It counts the A trigger, and"
+        " the read tool gives its number",
+    )
 
 
 class Accepted(BaseModel):
@@ -279,9 +288,6 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
 
     instrument_label = "scope"
     suggested_name = "scope"
-
-    # The input whose coupling the next write sets (``before_write``).
-    _coupling_of: int | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -343,38 +349,11 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
     def check_change(self, args: AnalogConfigureArgs) -> None:
         """Refuse what the scope can't have, before anything is sent. No I/O."""
 
-    @abstractmethod
-    def at_50_ohms(self, ctx: SequenceContext, channel: int) -> bool:
-        """Whether that input is at 50 ohms now."""
-
     # What the class holds to
 
-    def before_direct(self, ctx: SequenceContext, parsed) -> None:
-        self._coupling_of = self.coupling_set(parsed.form, parsed.args)
-
-    @abstractmethod
-    def coupling_set(self, form: Form, args) -> int | None:
-        """The channel whose coupling this form sets, or None for any other."""
-
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
-        """Also never on an input at 50 ohms: another coupling would switch that off, and
-        only the user does."""
-        channel, self._coupling_of = self._coupling_of, None
         self._prepare_write(ctx)
-        if channel is not None and self.at_50_ohms(ctx, channel):
-            raise self.keeps_50_ohms(ctx, channel)
-        if channel is not None:  # that look took seconds
-            self._check_held(ctx)
         self._forget_readings(ctx)
-
-    def keeps_50_ohms(self, ctx: SequenceContext, channel: int) -> ToolError:
-        return ToolError(
-            f"CH{channel}'s input is at 50 ohms, which only the user switches;"
-            f" {unchanged(ctx)}",
-            unit=self.unit.name,
-            next_step="ask the user to press the scope's input coupling button, after"
-            " checking what's connected",
-        )
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         status = self.status_of(ctx, self.setup_text(ctx))
@@ -385,7 +364,7 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
             "observed_at": self.services.wall(),
             "enabled_channels": {ch: c.shown for ch, c in status.channels.items()},
             "at_50_ohms": [
-                ch for ch, c in status.channels.items() if c.coupling == "50ohm"
+                ch for ch, c in status.channels.items() if c.impedance == "50ohm"
             ],
             "triggered": status.triggered,
         }
@@ -469,7 +448,8 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
         all, or up to two minutes with slow. Meanwhile the scope answers nothing else, its
         screen changes, and everything else on its GPIB bus waits, a supply's turn-off too,
         or with slow may give up, so tell the user before.
-        Nobody should touch the panel meanwhile: a knob turned then may be put back too.
+        Nobody should touch the panel meanwhile: the scope then refuses to be put back, and a
+        note says how to do it afterwards.
         Judge each value by itself: one without a signal or out of range has a problem and no
         value, also beside others that look right."""
 
@@ -497,10 +477,13 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
                 ctx.note(
                     f"These settings aren't as they were before the call: {still}."
                 )
+                ctx.note(self._way_back(ctx, before))
             raise
         self._forget_readings(ctx)
         if args.put_back:
             left = self._back(ctx, before)
+            if left:
+                ctx.note(self._way_back(ctx, before))
         return MeasureOut(
             channel=channel,
             values=values,
@@ -518,19 +501,24 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
                 left = self.put_back(ctx, before, brightness=True)
         finally:
             if left is None:
-                try:
-                    kept = self._save_setup(ctx, "asked for", before)
-                    where = (
-                        f"They're in setup {kept.id}: {self.unit.name}_setup_restore puts"
-                        " them back, but for the brightness"
-                    )
-                except (StoreRefused, OSError) as error:
-                    where = f"They couldn't be kept either ({error})"
                 ctx.note(
                     "The scope's settings weren't put back after the measurement, or it isn't"
-                    f" known. {where}."
+                    f" known. {self._way_back(ctx, before)}"
                 )
         return left
+
+    def _way_back(self, ctx: SequenceContext, before: str) -> str:
+        """Keep the settings from before a measurement, and say how they come back."""
+        try:
+            kept = self._save_setup(ctx, "asked for", before)
+        except (StoreRefused, OSError) as error:
+            return f"The settings from before it couldn't be kept either ({error})."
+        return (
+            f"The settings from before it are in setup {kept.id}. A knob that's turned"
+            " meanwhile keeps the scope from taking them, so once nobody touches the panel,"
+            f" {self.unit.name}_setup_restore with that id puts them back, but for the"
+            " brightness."
+        )
 
     @tool(name="cursors", title="Place the scope's cursors", effect=Effect.CONFIGURE)
     async def cursors(self, call: CallContext, args: CursorsArgs) -> ReadingOut:
@@ -554,9 +542,11 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
     ) -> AnalogConfigureOut:
         """Change the scope's settings, and read back what it made of them. Compare requested
         with accepted: volts and seconds per division go up to the next step, and the A
-        sweep takes the B sweep with it. The 50 ohm input is the user's to switch, and an
-        input that's at 50 ohms keeps its coupling. Nobody should press that button during a
-        call that sets the same input's coupling.
+        sweep takes the B sweep with it. Only impedance switches an input's 50 ohms, on or
+        off, and at 50 ohms the coupling is dc. Too much voltage there makes the scope ground
+        the input (event 753): have the source turned off first, then set the input again.
+        The counter ends any other function of its option, such as a delay by events, and has
+        the B sweep run after the delay. Nobody should turn a knob during the call.
         The first change in a lease saves the setup."""
         self.check_change(args)
 
@@ -576,8 +566,9 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
         """Put back a setup that was saved automatically or with the snapshot tool. The one it
         replaces is saved first. Only settings that differ are sent, each by its own
         command, and then all are read again. left names what still differs: settings that
-        Beamfind has no command for, the 50 ohm input, which only the user switches, and
-        what the scope didn't take. The brightness stays as the user has it."""
+        Beamfind has no command for, an input that was saved at 50 ohms, which it never
+        switches on, and what the scope didn't take. An input at 50 ohms that was saved at 1
+        megohm goes back to that. The brightness stays as the user has it."""
         unit = self.unit.name
         try:
             record, text = await anyio.to_thread.run_sync(
@@ -630,8 +621,6 @@ _ANALOG_LAYER = (
     "configure",
     "setup_restore",
     "before_write",
-    "before_direct",
-    "keeps_50_ohms",
     "setups",
     "_prepare_write",
     "_save_setup",

@@ -185,6 +185,7 @@ async def test_channel_beyond_model_refused_before_io(bench, args):
         {"timebase": {"trigger_percent": 50}},
         {"timebase": {"record_length": 500}},
         {"channels": {"CH2": {"bandwidth_limit": "250mhz"}}},
+        {"channels": {"CH2": {"impedance": "50ohm", "max_v": 1}}},
         {"trigger": {"source": "line", "level_v": 0.1}},
         {"channels": {"CH2": {"probe_ratio": 1e-320}}},
         {"channels": {"CH2": {"probe_ratio": 10, "offset_v": 251}}},

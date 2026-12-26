@@ -210,8 +210,9 @@ class TekTDSScope(TekScope):
 
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
         """Each setting that differs, by its own command, until none does or three rounds are
-        over (bench). What the catalog has no command for stays as it is, and
-        ``_restore_warnings`` names it."""
+        over (bench). What the catalog has no command for stays as it is, and so does an input
+        that was saved at 50 ohms, which only ``configure`` switches on.
+        ``_restore_warnings`` names both."""
         self.stop(ctx)
         saved = split_setup(body)
         catalog = load_catalog(self.catalog_path())
@@ -220,7 +221,8 @@ class TekTDSScope(TekScope):
             forms = [
                 (parsed.entry.id, parsed.args)
                 for path in sorted(_different(saved, now), key=_restore_order)
-                if (parsed := _as_command(catalog, path, saved[path])) is not None
+                if saved[path].upper() not in ("FIF", "FIFTY")
+                and (parsed := _as_command(catalog, path, saved[path])) is not None
             ]
             if not forms:
                 return
@@ -242,7 +244,7 @@ class TekTDSScope(TekScope):
         note = (
             f"These settings still differ from the saved ones: {', '.join(left[:LEFT_SHOWN])}"
             f"{more}. Beamfind has no command for them, or the scope didn't take it. Set"
-            " them at the scope."
+            f" them at the scope, and an input's 50 ohms with {self.unit.name}_configure."
         )
         return [note]
 

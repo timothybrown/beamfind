@@ -16,7 +16,12 @@ These Tektronix scopes are reached over GPIB, through an adapter that speaks VXI
 
 > **At 50 Ω an input takes 5 V rms and no more,** with peaks up to 30 V (*Performance Verification and Specifications*, 070-9874-02, p. 2-19). At 1 MΩ it takes 300 V, less above 1 MHz.
 
-`scope_status` shows each channel's `input_ohms`. **Beamfind never switches it,** not even to put a saved setup back. An active probe may need 50 Ω. Set it at the scope.
+`scope_status` shows each channel's `impedance`.
+
+- **Claude can switch 50 Ω on without an approval prompt,** since only the scope's own input is at risk. It has to give the highest voltage that your source can put there as `max_v`, DC plus AC peak, and Beamfind refuses more than 5 V: `{"channels": {"CH1": {"impedance": "50ohm", "max_v": 1}}}`. **Beamfind can't check that number.** It stays on until somebody sets `"1Mohm"`.
+- **An active probe needs 50 Ω, and the scope switches it on by itself** when you connect one. It doesn't switch it off when you take the probe away (user manual 070-9869-00, p. 3-8). Then set `"1Mohm"` before you connect anything else.
+- **At 50 Ω the largest scale is 1 V a division** at the input, and a larger one goes down to that (the same, p. 3-7). With AC coupling, signals under 200 kHz don't read right.
+- **A restored setup switches 50 Ω off, and never on.** The result says so in both cases. If an active probe is on that input, have Claude switch it on again.
 
 The scope reads the probe's ratio from the probe, so `probe_ratio` can't be set.
 
@@ -64,7 +69,7 @@ The 784C's were measured, and the others follow from their sample rates (070-987
 ## Screenshots and setups
 
 - **The scope has no PNG,** so Beamfind takes its bitmap and makes one. While that's read, the scope shows a message that a hard copy is in progress. It isn't in the picture, and nothing is printed. The TDS 540C is black and white, and nobody has seen its picture come through yet.
-- **`scope_setup_restore` sends only the settings that differ,** each by its own command, and leaves the scope stopped. If a setting still differs, it says so. Beamfind has no command for some, such as the inputs' resistance, cursors, math and colors.
+- **`scope_setup_restore` sends only the settings that differ,** each by its own command, and leaves the scope stopped. If a setting still differs, it says so. Beamfind has no command for some, such as cursors, math and colors.
 
 ## Not supported
 

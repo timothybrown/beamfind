@@ -25,8 +25,9 @@ numbers beside it.
 **A setting that the scope can't have it changes without a word:** a record length, 10 ns a
 division, a position between its steps. So each is read back.
 
-**The 50-ohm input** is shown and never switched. It takes 5 V rms and no more, and an active
-probe may need it.
+**The 50-ohm input** takes 5 V rms and no more. Only ``configure`` switches it on, and asks for
+the highest voltage there. With an active probe the scope does so by itself, and doesn't go
+back when the probe has gone (user manual 070-9869-00, p. 3-8).
 """
 
 import math
@@ -137,7 +138,7 @@ _BANDWIDTHS = {
     "FUL": "full",
     "FULL": "full",
 }
-_OHMS = {"FIF": 50.0, "FIFTY": 50.0, "MEG": 1e6}
+_OHMS = {"FIF": "50ohm", "FIFTY": "50ohm", "MEG": "1Mohm"}
 _TYPES = {
     "EDGE": "edge",
     "LOGI": "logic",
@@ -216,6 +217,7 @@ class TekTDS(TekTDSScope):
         turn_on_s=5.3,
         run_s=2.0,  # 1.28 s, of 31 times
         scale_moves_level=True,  # bench
+        has_50_ohms=True,
     )
 
     @staticmethod
@@ -237,7 +239,7 @@ class TekTDS(TekTDSScope):
     def _channel_rest(self, ctx: SequenceContext, n: int) -> dict[str, Any]:
         return {
             "bandwidth_limit": _word(self._q(ctx, "channel.bandwidth", n), _BANDWIDTHS),
-            "input_ohms": _word(self._q(ctx, "channel.impedance", n), _OHMS),
+            "impedance": _word(self._q(ctx, "channel.impedance", n), _OHMS),
         }
 
     def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:

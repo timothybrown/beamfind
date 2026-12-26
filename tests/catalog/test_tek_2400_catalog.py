@@ -40,7 +40,6 @@ SENT = {
     "DVO DELT:-8": "DVOlts DELTa:-8",
 }
 REFUSED = {
-    "CH1 COUpling:FIFty": "AC, DC, GND",
     "CH3 COUpling:DC": "use 1 to 2",
     "CH3? COUpling": "no manual page",
     "CH1 VOLts:0": "below the minimum",

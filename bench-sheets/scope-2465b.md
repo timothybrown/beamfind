@@ -4,7 +4,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 **For:** a 2445B, 2455B, 2465B or 2467B with Option 10, behind a VXI-11 adapter. **Every step here is tried for the first time.** The steps call it `scope`: use the name in the bench file.
 
-**What it shows:** Beamfind reads the scope rightly, never calls a ratio volts or seconds, puts everything back after a measurement, and never switches the 50 Ω input.
+**What it shows:** Beamfind reads the scope rightly, never calls a ratio volts or seconds, puts everything back after a measurement, and switches the 50 Ω input only as it should.
 
 It takes about 40 minutes. **Parts 1 and 2 need nobody at the scope,** once the signal is connected, and take about 20. **Everything that needs hands comes in one block, part 3.** No step has an approval prompt of the scope's. A generator that Beamfind turns on has its own.
 
@@ -28,7 +28,7 @@ It takes about 40 minutes. **Parts 1 and 2 need nobody at the scope,** once the 
 
 ## Part 1: read and measure
 
-1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
+1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice if nobody has confirmed the driver on that model and firmware.
 2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="2465B sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
 3. `scope_status()`. **Write it down:** step 12 compares it with the screen. **Expect:** CH1 shown and `calibrated`, the sweeps `calibrated` too, `triggered` true.
 4. `scope_measure(what="frequency")`. **Expect:** the signal's frequency and period, and `settings_back` true.
@@ -50,15 +50,15 @@ It takes about 40 minutes. **Parts 1 and 2 need nobody at the scope,** once the 
 All of these need a hand on the panel, one after the other. Claude says what to do, waits, and makes the call.
 
 12. The person reads aloud CH1's volts per division, the time per division, the A trigger's mode and source, and the screen's top row. **Expect:** what step 3 said.
-13. `scope_cursors(mode="volts")`. The person puts the two lines on the signal's lowest and highest point. `scope_read(what="cursors")`. **Expect:** the number on the screen, about the signal's peak to peak, in V.
+13. `scope_cursors(mode="volts")`. The person puts the two lines on the signal's lowest and highest point. Each has its own knob: the reference knob moves the dotted line, and the delta knob the dashed one. `scope_read(what="cursors")`. **Expect:** the number on the screen, about the signal's peak to peak, in V.
 14. The person turns CH1's VAR knob to its middle. `scope_read(what="cursors")`. **Expect: a unit of `%`, never V.** `scope_status()`. **Expect:** CH1 `calibrated` false. **This is the step that matters most.** Then the knob back into its click.
 15. `scope_cursors(mode="time")`. The person puts the lines one period apart. `scope_read(what="cursors")`. **Expect:** the period, in s, as on the screen. Then the person turns the SEC/DIV VAR knob, and the same call. **Expect:** `%`, never s. `scope_status()`. **Expect:** the sweep's `calibrated` false. Then the knob back, and `scope_cursors(mode="off")`.
-16. **Only the B sweep.** `scope_configure(sweeps={"b_seconds_per_div": 0.0002, "shown": "b"})`, then `scope_cursors(mode="time", reference_div=2, delta_div=4)`. **Write down** the number and its unit, and what the screen says. Then the person turns the SEC/DIV VAR knob, and `scope_read(what="cursors")`. **Expect:** never s. `scope_status()`. **Write down** both times per division and `calibrated`. Then the knob back.
+16. **Only the B sweep,** which has to be faster than A. `scope_configure(sweeps={"a_seconds_per_div": 0.0005, "b_seconds_per_div": 0.0002, "shown": "b"})`, then `scope_cursors(mode="time", reference_div=2, delta_div=4)`. **Expect:** 0.0008 s, as on the screen. Then the person turns the SEC/DIV VAR knob, and `scope_read(what="cursors")`. **Expect:** never s. `scope_status()`. **Write down** both times per division and `calibrated`. Then the knob back.
 17. **Both sweeps.** `scope_configure(sweeps={"shown": "a_and_b"})`, then `scope_cursors(mode="time", reference_div=2, delta_div=4)`. **Expect: refused.** Then `scope_cursors(mode="off")` and `scope_setup_restore(setup_id="<from step 2>")`.
 18. `scope_measure(what="frequency")`, and the person watches. **Expect:** the picture jumps, and afterwards everything is as before, the brightness too.
-19. The same call, and meanwhile the person turns CH2's POSITION knob a little. **Write down** what the result says.
-20. **The 50 Ω input.** The generator's output off first. The person switches CH1's input to 50 Ω, or leaves it there if it is. `scope_configure(channels={"CH1": {"coupling": "dc"}})`. **Expect: refused.** `scope_status()`. **Expect:** `50ohm`. Then the person puts the coupling back as it was, and the output goes on again.
-21. If the scope has the counter: the person turns on COUNT, FREQ. `scope_read(what="counter")`. **Expect:** the signal's frequency, in Hz. Then the counter off, and the same call. **Expect: refused.**
+19. The same call, and meanwhile the person keeps turning CH2's POSITION knob until it's over. **Expect:** `settings_back` false, event 201, and a note with a setup's `id`. Then hands off, and `scope_setup_restore` with that `id`. **Expect:** `left` empty.
+20. **The 50 Ω input.** The generator at 1 V peak to peak or less, with no offset. `scope_configure(channels={"CH1": {"impedance": "50ohm"}})`. **Expect: refused,** since `max_v` is missing. The same with `"max_v": 6`. **Expect: refused.** The same with `"max_v": 1`. **Expect:** accepted. **Ask:** "Does the scope show 50 Ω for CH1?" Then `scope_configure(channels={"CH1": {"coupling": "gnd"}})`. **Expect: refused.** `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** a note that CH1 went back to 1 megohm. **Ask** whether the scope shows that. If it was at 50 Ω in step 2, set `"impedance": "1Mohm"` in place of the restore.
+21. If the scope has the counter: `scope_configure(counter="frequency")`, then `scope_read(what="counter")`. **Expect:** the signal's frequency, in Hz, as on the screen. The same with `period`. Then `scope_configure(counter="off")` and `scope_read(what="counter")`. **Expect: refused.** **Ask:** "Is the counter gone from the screen?"
 
 ## Put it back
 

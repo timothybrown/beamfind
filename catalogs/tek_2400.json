@@ -162,7 +162,7 @@
       "header": "CH1 COUpling:",
       "page": "6-1",
       "group": "Vertical",
-      "description": "A channel's input coupling. The 50 ohm input takes far less voltage than the others, so only the user switches it, at the scope.",
+      "description": "A channel's input coupling. The 50 ohm input, FIFty, takes 5 V rms and no more, so only <unit>_configure sends it, which asks for the highest voltage there.",
       "pattern": "CH<x> COUpling",
       "infixes": {
         "x": [
@@ -180,7 +180,8 @@
             "values": [
               "AC",
               "DC",
-              "GND"
+              "GND",
+              "FIFty"
             ]
           }
         ],
@@ -1879,8 +1880,29 @@
       "header": "CTT",
       "page": "6-34",
       "group": "Counter/Timer/Trigger",
-      "description": "Reads which function of the counter is on.",
+      "description": "Which function of the counter is on. Turning one on ends any other, and has the B sweep run after the delay.",
       "pattern": "CTT",
+      "set": {
+        "wire": "CTT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "function",
+            "type": "enum",
+            "values": [
+              "COUNt",
+              "DBEvents",
+              "LTRigger",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "CTT"
+          ]
+        }
+      },
       "query": {
         "wire": "CTT?",
         "effect": "PASSIVE",
@@ -1923,6 +1945,61 @@
             "COUNt?",
             "COUNt? EVENT",
             "COUNt? MODE"
+          ]
+        }
+      }
+    },
+    {
+      "id": "counter.mode",
+      "header": "COUNt MODe:",
+      "page": "6-34",
+      "group": "Counter/Timer/Trigger",
+      "description": "What the counter gives: a frequency, a period or a total.",
+      "pattern": "COUNt MODe",
+      "set": {
+        "wire": "COUNt MODe:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "FREquency",
+              "PERiod",
+              "TOTal"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "COUNt MODe:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "counter.event",
+      "header": "COUNt EVEnt:",
+      "page": "6-34",
+      "group": "Counter/Timer/Trigger",
+      "description": "What the counter counts: the A trigger, or the word recognizer's match.",
+      "pattern": "COUNt EVEnt",
+      "set": {
+        "wire": "COUNt EVEnt:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "event",
+            "type": "enum",
+            "values": [
+              "ATRigger",
+              "WREcognizer"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "COUNt EVEnt:"
           ]
         }
       }

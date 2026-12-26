@@ -10,6 +10,8 @@ from abc import ABCMeta
 from collections.abc import Callable
 from typing import Literal, get_args
 
+from pydantic import Field, model_validator
+
 from beamfind.catalog.model import Form
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import (
@@ -17,6 +19,7 @@ from beamfind.instruments.base import (
     Driver,
     DriverServices,
     ToolError,
+    ToolInput,
     check_kept,
     equipment_class,
     equipment_type,
@@ -50,6 +53,51 @@ def unchanged(ctx: SequenceContext) -> str:
     if ctx.wrote:
         return "no further setting was changed; this call's earlier settings were sent"
     return "no setting was changed"
+
+
+MAX_50_OHM_V = 5  # it takes 5 V rms, on each scope that has it
+
+
+class ImpedanceIn(ToolInput):
+    """What switches a channel's 50 ohms on and off, on a scope that has them. They take far
+    less voltage than 1 megohm, which only somebody who knows the source can judge."""
+
+    impedance: Literal["1Mohm", "50ohm"] | None = Field(
+        default=None,
+        description="50ohm is for a source that expects it, and loads the circuit. It needs"
+        " max_v. Only some scopes have it",
+    )
+    max_v: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="With 50ohm: the highest voltage that the source can put on this input,"
+        " DC plus AC peak. Ask the user if you aren't sure. Over 5 is refused",
+    )
+
+    @model_validator(mode="after")
+    def _safe_at_50_ohms(self) -> ImpedanceIn:
+        if self.impedance == "50ohm" and self.max_v is None:
+            raise ValueError(
+                "50ohm needs max_v, the highest voltage that the source can put on this"
+                " input. Ask the user if you aren't sure"
+            )
+        if self.impedance == "50ohm" and self.max_v > MAX_50_OHM_V:
+            raise ValueError(
+                f"at 50 ohms the input takes {MAX_50_OHM_V} V rms and no more, and max_v is"
+                f" {self.max_v:g} V. Leave it at 1Mohm"
+            )
+        if self.impedance is None and self.max_v is not None:
+            raise ValueError("max_v goes with impedance")
+        return self
+
+
+def lost_50_ohms(ch: str) -> str:
+    """What a restore says when it switched them off."""
+    return (
+        f"{ch} went from 50 ohms back to 1 megohm, as it was saved, so the circuit has lost"
+        " that termination. An active probe there needs its 50 ohms back"
+    )
 
 
 def _check_permit(arm_permit: object) -> None:

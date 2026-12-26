@@ -102,8 +102,8 @@ async def test_status_says_what_the_scope_has_and_what_it_couldnt_read(bench):
     async with bench(panel) as (call, sim, _, _):
         out = await call("status")
         ch1 = fields(out, "channels", "CH1")
-        shown = [ch1[k] for k in ("input_ohms", "bandwidth_limit", "probe_ratio")]
-        assert shown == [50, "250mhz", 10] and "probe_type" not in ch1
+        shown = [ch1[k] for k in ("impedance", "bandwidth_limit", "probe_ratio")]
+        assert shown == ["50ohm", "250mhz", 10] and "probe_type" not in ch1
         assert fields(out, "timebase") == {
             "seconds_per_div": 1e-3,
             "record_length_nominal": 500,
@@ -118,7 +118,7 @@ async def test_status_says_what_the_scope_has_and_what_it_couldnt_read(bench):
         # What isn't in any known form is unread, and not left out.
         sim.settings |= {"CH1:IMPedance": "?", "TRIGger:MAIn:HOLDOff:BY": "?"}
         out = await call("status")
-        assert fields(out, "channels", "CH1")["input_ohms"] is None
+        assert fields(out, "channels", "CH1")["impedance"] is None
         assert fields(out, "trigger")["holdoff_by"] is None
 
 
@@ -206,7 +206,26 @@ async def test_a_direct_command_is_checked_and_shows_the_setting_around_it(bench
             {"ACQuire:REPEt?": "0"},
         )
         assert "±10.0 V" in await send("CH1:OFFSet 11", fails=True)
-        assert "a 50-ohm input takes" in await send("CH1:IMPedance FIFty", fails=True)
+        said = await send("CH1:IMPedance FIFty", fails=True)
+        assert "scope_configure, which asks for the highest voltage" in said
+
+
+async def test_the_50_ohms_go_on_for_a_voltage_that_they_take(bench):
+    """And a scale that only 1 megohm has goes out after it. The coupling is its own."""
+    async with bench() as (call, sim, _, _):
+        on = {"impedance": "50ohm", "coupling": "ac"}
+        for volts in ({}, {"max_v": 5.1}):
+            bad = {"CH1": on | volts}
+            assert "max_v" in await call("configure", fails=True, channels=bad)
+        assert sim.settings["CH1:IMPedance"] == "MEG"
+        out = await call("configure", channels={"CH1": on | {"max_v": 5}})
+        assert fields(out, "channels", "CH1")["impedance"]["accepted"] == "50ohm"
+        assert "max_v" not in fields(out, "channels", "CH1")
+        await call("configure", channels={"CH1": {"coupling": "dc"}})
+        assert sim.settings["CH1:IMPedance"] == "FIFTY"
+        off = {"impedance": "1Mohm", "volts_per_div": 5, "offset_v": 60}
+        out = fields(await call("configure", channels={"CH1": off}), "channels", "CH1")
+        assert {k: v["accepted"] for k, v in out.items()} == off
 
 
 def pixels(png):
@@ -590,12 +609,13 @@ async def test_a_transfer_that_isnt_the_record_asked_for_isnt_kept(
 
 
 async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench):
-    """Never an input's 50 ohms. A scale moves the trigger's level, so that goes last."""
+    """An input's 50 ohms go off, and never on. A scale moves the trigger's level, so that goes last."""
 
     def panel(sim):  # the level reads as TTL
         sim.turn("TRIGger:MAIn:LEVel", "1.4")
         sim.turn("TRIGger:MAIn:TYPe", "PULse")
         sim.turn("VERBose", "OFF")
+        sim.turn("CH4:IMPedance", "FIFty")
 
     async with bench(panel) as r:
         call, sim, _, _ = r
@@ -609,21 +629,22 @@ async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench)
             ("HORizontal:RECORDLength", "50000"),
             ("DISplay:MODe", "INStavu"),
             ("CH2:IMPedance", "FIFty"),
+            ("CH4:IMPedance", "MEG"),
             ("TRIGger:MAIn:TYPe", "EDGE"),
         ):
             sim.turn(*turn)
         sim.received.clear()
         out = await call("setup_restore", setup_id=saved)
         after = dict(sim.settings)
-        assert (
-            after.pop("CH2:IMPedance") == "FIFTY" and kept.pop("CH2:IMPedance") == "MEG"
-        )
+        inputs = [each.pop("CH4:IMPedance") for each in (after, kept)]
+        assert inputs == ["MEG", "FIFTY"]
         its_own = {"VERBose": 0}
         assert after | its_own == kept | its_own
         assert fields(out, "running") is False
-        assert "CH2:IMPEDANCE (FIFTY, saved as MEG)" in str(fields(out, "notes"))
+        notes = str(fields(out, "notes"))
+        assert "CH4:IMPEDANCE (MEG, saved as FIFTY)" in notes
+        assert "CH2 went from 50 ohms" in notes and "CH4 went" not in notes
         assert not [c for c in fields(out, "changed") if "not read" in c.values()]
         sent = [text for text in sim.received if "?" not in text]
-        assert len(set(sent)) < 14 and not [
-            text for text in sent if "IMP" in text.upper()
-        ]
+        assert len(set(sent)) < 15
+        assert [m for m in sent if "IMP" in m.upper()] == ["CH2:IMPedance MEG"]
