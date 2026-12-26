@@ -381,7 +381,7 @@ async def test_over_rs232_no_reply_is_the_one_before_and_no_line_is_lost(
         assert done.stopped is None and not sim.errors
         for header, late in (("READ", 25.0), ("SYST:ERR", 12.0), ("TRIG:DEL", 30.0)):
             sim.late[header] = late
-            with pytest.raises(AmbiguousIO):
+            with pytest.raises(AmbiguousIO, match="pressed LOCAL during the call"):
                 await rig.read()
             sim.signal["VOLT:DC"] += 1
             values = []

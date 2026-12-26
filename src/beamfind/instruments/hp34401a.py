@@ -91,7 +91,9 @@ KEPT_IN_REMOTE = (
     " take it."
 )
 CHECK_THE_LINE = (
-    "check that the meter is on, and that the cable is a null modem that crosses DTR and DSR"
+    "if somebody pressed LOCAL during the call, call again. If the panel doesn't react, its"
+    " LOCAL key frees it. Otherwise"
+    " check that the meter is on, and that the cable is a null modem that crosses DTR and DSR"
     " too: with three wires the meter hears and never answers. Its I/O MENU needs RS-232, SCPI"
     " and the baud rate and parity in the bench file. A measurement that waits for a trigger"
     " answers nothing until that comes or the meter is switched off, which resets its settings"
