@@ -715,7 +715,8 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   adapter, `address` alone the instrument's own network port, and otherwise it's USB. The driver keeps the rules of each. So beside a network link it declares
   `identity_sequence = IdentitySequence()`, and `again_if_silent` in it counts on the serial line only. A driver with
   USB can't have that. With USB and a serial line the simulator needs the methods of both `SimDevice` and
-  `SimLineDevice`, for whichever link an entry picks.
+  `SimLineDevice`, for whichever link an entry picks. `hp34401a.py` has a network link and a serial line: ask
+  `kind_of(unit, type(self))` in `__init__` for what differs between them, such as whether the panel can be given back.
 - **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
   `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
@@ -749,6 +750,11 @@ Anything else counts as not plugged in. The port says nothing about what is behi
 family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
 accepts, so setup can show proposed limits. `bench_scan` names the family as a hint for a cable
 with those USB IDs.
+
+**An instrument that gives nothing but zeros as its serial number** isn't told from another of its kind by that,
+so Beamfind goes by the cable. You need do nothing for it, and the entry has the zeros as `instrument_serial`.
+**That's only for one without outputs or limits.** Timers, limits and the journal go by the serial number, so a
+second supply, generator or load that gives zeros too is refused.
 
 ### Reach an instrument behind a network adapter
 
@@ -1186,7 +1192,8 @@ hardware or use real bench state.
 
 - Run the equipment class's conformance suite first. A meter on USBTMC runs its `USBTMC_CHECKS`, as
   `tests/instruments/test_keysight34461a.py` does, and one behind a network adapter that answers `*IDN?` its
-  `NETWORK_CHECKS`, as `test_hp34401a.py` beside it does. For a `CurrentPathMeter`, follow
+  `NETWORK_CHECKS`, as `test_hp34401a.py` beside it does. That one runs them on its serial line too: with
+  several links, `make_sim.entry` has the fields by which the entry picks one. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`

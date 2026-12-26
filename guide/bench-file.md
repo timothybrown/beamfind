@@ -28,7 +28,7 @@ CH3 = "nothing"
 ```
 
 - **Names.** Each instrument takes its name from its table key. Use 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<instrument>_<tool>`, so the supply's are `supply_status`, `supply_output_on` and so on.
-- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. Two entries can't have the same `driver` and `instrument_serial`. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230|1ab1:0e11) cat "$d/serial" ;; esac; done`.
+- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. Two entries can't have the same `driver` and `instrument_serial`. If it's nothing but zeros, as on every HP 34401A, two instruments without outputs have to differ in the cable instead. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230|1ab1:0e11) cat "$d/serial" ;; esac; done`.
 - **Meter.** The [five-instrument example](../deploy/bench.example.toml)'s `[units.meter]` uses `driver = "fluke45"`. Take `usb_vid`, `usb_pid` and `usb_serial` from the cable and `instrument_serial` from the meter. Match `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` to the meter. Set `flow_control = "none"`. A meter takes no output limits or timer. **A Keysight 34461A** connects by USB, so it takes none of the cable and line fields: `driver = "keysight34461a"`, `usb_serial`, `instrument_serial`, `current_jack` as `"3A"`, `"10A"` or `"none"`, `unconfirmed = true`, and a wiring table with `volts`, `current` and `vm_comp`, the rear connector that [pulses after each measurement](meter.md#the-keysight-34461a).
 - **Scope.** The same example adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
 - **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits).
@@ -161,7 +161,7 @@ vm_comp = "nothing"
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a-behind-a-network-adapter) and [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a) and [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
 
 ```toml
 [units.dvm]
@@ -189,6 +189,35 @@ An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`,
 - **Beamfind stays connected to the adapter** while it runs, but opens the instrument only for as long as a call takes, with the adapter's lock if it has one. In between, other programs can use the bus. If one of them has it when you call, the call says that it's in use and sends nothing: close the other program or wait, then call again. Only a turn-off goes on trying.
 
 **You can also write it by hand,** for instance if the instrument can't be heard during setup, or the adapter gives no serial number but 0. Then check the file and restart, as in [Editing the file by hand](#editing-the-file-by-hand). If you don't know the adapter's serial number, write any word there: the refusal shows the whole reply.
+
+## An HP 34401A on a serial cable
+
+An HP 34401A can also be on [its RS-232 port](meter.md#its-rs-232-port), through a USB-serial cable. Its entry then names the cable in place of the adapter:
+
+```toml
+[units.meter]
+driver = "hp34401a"
+usb_port = "1-2"                # the USB port the cable is plugged in to
+usb_vid = "0403"
+usb_pid = "6001"
+instrument_serial = "0"         # every 34401A gives 0
+baud = 9600                     # these as in the meter's I/O MENU
+data_bits = 7                   # 8 if its parity is none
+parity = "even"
+stop_bits = 2                   # always
+flow_control = "none"
+unconfirmed = true              # you accept that nobody has confirmed this driver
+wiring_date = 2026-12-26
+
+[units.meter.wiring]
+volts = "supply CH1"
+current = "nothing"
+vm_comp = "nothing"
+```
+
+- **Which fields it gives says how Beamfind reaches it.** Never mix them with `address`, `link` or `gateway_serial`.
+- **The cable is all that tells two of these meters apart.** If it has a USB serial number of its own, give that as `usb_serial` and leave `usb_port` out. The cable can then move to another USB port. With `usb_port` it has to stay in that one.
+- **`stop_bits` is always 2.** The factory's setting is 9600 baud, even parity and 7 data bits (*34401A User's Guide*, 34401-90004, pp. 148, 163 and 164).
 
 ## Optional limits and voltage caps
 

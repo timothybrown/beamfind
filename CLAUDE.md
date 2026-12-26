@@ -13,7 +13,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230, Rigol 
 - `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). `instruments/owon_oel.py` is its family, `transports/owon_oel.py` its serial link and `sim/owon_oel.py` its simulator.
 - `src/beamfind/service_timer.py`, `cover.py` and `limit_changes.py`: what the generator and load classes share, which is the timer Beamfind runs, a session's approval to make live changes, and the steps of a limits change.
 - `src/beamfind/transports/`: which links lead to an instrument (`open.py`), USBTMC through the kernel driver, a serial line through a USB cable (`line.py`, and `serial.py` for the Fluke 45 family), VXI-11 over a network (`vxi11.py`), and finding devices and cables in sysfs.
-- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021, AFG3021B, 34461A, TDS2000B, Fluke 45 family meter over a simulated serial port, and HP 66xx, HP 34401A, HP 3456A, HP 5335A, TDS 784C and 2465B behind a pretend VXI-11 adapter). What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
+- `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021, AFG3021B, 34461A, TDS2000B, Fluke 45 family meter and HP 34401A over a simulated serial port, and HP 66xx, HP 34401A, HP 3456A, HP 5335A, TDS 784C and 2465B behind a pretend VXI-11 adapter). What each one assumes, its `SIM_ASSUMPTIONS`, is in `tests/sim/assumptions/`.
 - `src/beamfind/demo.py` and `demo/`: `beamfind demo`, a simulated bench that Claude Code starts from the `demo` folder.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
@@ -71,6 +71,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
   - AFG2021: the link's bounded resync, `*IDN?` once, then the error-list read every connection makes.
   - Fluke 45 family: on one opening of the port, one Ctrl-C at each approved speed in the order shown, with a wait for `=>` after each. `*IDN?` goes only at the first speed that gave `=>`, and nothing at any other speed after it. No `=>` at any speed means close.
   - OWON OEL: `*IDN?`, once more only if a fault message spoiled the reply.
+  - HP 34401A on a serial cable: `*IDN?`, once more only if no whole reply came back. No Ctrl-C, and no `SYSTem:REMote` before it.
   - Rigol DP800, AFG3021B, Keysight 34461A, and any other model from its manual: `*IDN?` once, with no clear and no status request. A new family is added here by name when it's built.
   - HP 3456A, behind a network adapter: `*IDN?` once, to the adapter. Only if that gives a serial number, Beamfind then listens once at the meter's link. The meter is sent no message.
   - HP 5335A, behind a network adapter: the same, and the counter is sent no message either. It's heard only while it measures, so the user connects a signal first.

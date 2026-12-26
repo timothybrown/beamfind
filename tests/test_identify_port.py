@@ -22,6 +22,7 @@ from beamfind.config import LINE_FIELDS, UnitConfig
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import IdentifyPortArgs
 from beamfind.sim.fluke45 import SimDMM4020
+from beamfind.sim.hp34401a import SimLine34401A
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import serial
@@ -74,6 +75,27 @@ flow_control = "none"
 wiring_date = 2026-12-21
 limits = { INPUT = { volts = 30, amps = 2, watts = "none" } }
 wiring = { INPUT = "supply CH1" }
+"""
+
+
+# A 34401A, which gives 0 for its serial number, as they all do.
+HP_LINE = {"data_bits": 7, "parity": "even", "stop_bits": 2}
+HP_WIRES = ("volts", "current", "vm_comp")
+HP_TABLE = """
+[units.dmm]
+driver = "hp34401a"
+usb_port = "1-2"
+usb_vid = "1a86"
+usb_pid = "7523"
+instrument_serial = "0"
+baud = 9600
+data_bits = 7
+parity = "even"
+stop_bits = 2
+flow_control = "none"
+wiring_date = 2026-12-26
+unconfirmed = true
+wiring = { volts = "nothing", current = "nothing", vm_comp = "nothing" }
 """
 
 
@@ -170,8 +192,16 @@ async def approved(client, usb_path, driver, **changes) -> dict:
     """The call as Claude makes it from a scan, for the cable at ``usb_path``."""
     scan = edited(await client.call_tool("bench_scan"))
     [port] = [p for p in scan["serial_ports"] if p["usb_path"] == usb_path]
-    model = {"dmm4020": "TEKTRONIX DMM4020", "owon_oel": "OWON OEL1520"}.get(driver)
-    rows = [row for row in scan["supported"] if model in row["models"]]
+    model = {
+        "dmm4020": "TEKTRONIX DMM4020",
+        "owon_oel": "OWON OEL1520",
+        "hp34401a": "HEWLETT-PACKARD 34401A",
+    }.get(driver)
+    rows = [
+        row
+        for row in scan["supported"]
+        if model in row["models"] and row["connects_by"] == "serial cable"
+    ]
     words = {name: rows[0][name] or "" if rows else "" for name in ("sends", "note")}
     if rows and "other_speeds" in changes:
         words["sends"] = rows[0]["sends_with_other_speeds"] or ""
@@ -241,6 +271,7 @@ REFUSED = {
     "flow control": ("1-3", "dmm4020", {"flow_control": "rtscts"}, "not 'rtscts'"),
     # Its real reason, though the words are wrong too.
     "baud": ("1-4", "owon_oel", {"baud": 9600, "note": "x"}, "Correct baud"),
+    "stop bits": ("1-4", "hp34401a", {}, "always 2 stop bits"),
     "another cable": ("1-3", "owon_oel", {}, "the load's own USB port"),
     "sends": ("1-3", "dmm4020", {"sends": "*IDN? once. Nothing else."}, "own words"),
     "note": ("1-3", "dmm4020", {"note": LOWERS}, "own words"),
@@ -300,6 +331,7 @@ async def test_a_port_that_isnt_as_approved_is_never_opened(tmp_path, cables):
 ONCE_MORE = (
     "*IDN? once, and once more only if another message garbles the reply. Nothing else."
 )
+IF_SILENT = "*IDN? once, and once more only if no whole reply comes. Nothing else."
 
 
 UNUSUAL = {"baud": 4800, "data_bits": 7, "parity": "even", "stop_bits": 2}
@@ -309,6 +341,55 @@ def unusual(sim):
     """A meter at other line settings, that adds a digit to its serial."""
     sim.turn("line_settings", LineSettings(*UNUSUAL.values(), "none", LineFraming()))
     sim.set_extra_serial_digit(4)
+
+
+# What the prompt says, what setup needs beside what it found, and the wiring to write.
+METER_WIRES = ("volts", "current", "connector")
+FAMILIES = {
+    "dmm4020": (SimDMM4020, CTRL_C, RAISES, "current_jack", METER_WIRES),
+    "owon_oel": (SimOwonOEL, ONCE_MORE, LOWERS, "limits", ()),
+    "hp34401a": (SimLine34401A, IF_SILENT, RAISES, "unconfirmed", HP_WIRES),
+}
+
+
+def no_number(sim):
+    sim.serial = "0"
+
+
+def old_reading(sim):
+    sim.identity = "+5.00000000E+00"
+
+
+GPIB_TABLE = """
+[units.gpib]
+driver = "hp34401a"
+address = "192.0.2.10"
+link = "gpib0,22"
+gateway_serial = "1234567"
+wiring_date = 2026-12-26
+wiring = { volts = "nothing", current = "nothing", vm_comp = "nothing" }
+"""
+PORT = 'usb_port = "1-2"'
+# Three more 34401As in the bench file, on other cables, and what setup says of each.
+OTHERS = {
+    "dmma": HP_TABLE.replace(PORT, 'usb_serial = "A1"'),
+    "dmmb": HP_TABLE.replace(PORT, 'usb_serial = "A2"'),
+    "far": HP_TABLE.replace(PORT, 'usb_port = "1-9"').replace("1a86", "0403"),
+}
+FILED = [
+    f"The bench file has `{name}` {where}. If this is that meter, {step}."
+    for name, where, step in (
+        ("dmm", "at USB port 1-2", "change its usb_port instead"),
+        *(
+            (name, where, f"remove `{name}` before you add this one")
+            for name, where in (
+                ("dmma", "with the cable whose USB serial is A1"),
+                ("dmmb", "with the cable whose USB serial is A2"),
+                ("far", "at USB port 1-9"),
+            )
+        ),
+    )
+]
 
 
 @pytest.mark.parametrize(
@@ -326,41 +407,56 @@ def unusual(sim):
         ),
         # Beamfind only recognises this one.
         ("owon_oel", "OEL8511", "identified", [b"*IDN?\n"]),
+        # Another says 0 too. Only a meter's port tells them apart: a load's timers go by
+        # its serial number.
+        ("hp34401a", no_number, "identified", [b"*IDN?\n"]),
+        ("hp34401a", old_reading, "not_usable", [b"*IDN?\n"]),
+        ("owon_oel", no_number, "identified", [b"*IDN?\n"]),
     ],
 )
 async def test_a_port_gets_what_the_prompt_says_and_is_closed(
     driver, change, outcome, sent, tmp_path, cables
 ):
     meter = driver == "dmm4020"
-    sim = SimDMM4020() if meter else SimOwonOEL()
+    make_sim, sends, note, lacks, wires = FAMILIES[driver]
+    sim = make_sim()
     if callable(change):
         change(sim)
     elif change is not None:
         sim.model = change
+    other = [LOAD_TABLE.replace("1234567", "0")]
+    if driver == "hp34401a":
+        more = [t.replace("units.dmm", f"units.{name}") for name, t in OTHERS.items()]
+        other = [HP_TABLE, *more, GPIB_TABLE]
+    other = other if change is no_number else []
     cables.plug("ttyUSB0", "1-3", sim, **(FTDI if meter else CH340))
-    async with served(write_bench(tmp_path)) as (app, client):
+    async with served(bench(tmp_path, *other)) as (app, client):
         app.scan_root = cables.root
         line = UNUSUAL if change is unusual else {}
+        line = HP_LINE if driver == "hp34401a" else line
         call = await approved(client, "1-3", driver, **line)
-        assert (call["sends"], call["note"]) == (
-            (CTRL_C, RAISES) if meter else (ONCE_MORE, LOWERS)
-        )
+        assert (call["sends"], call["note"]) == (sends, note)
         # A long prompt opens at its end, so these are what the user sees first.
         assert [*call["cable"]][-1] == "name"
         assert [*IdentifyPortArgs.model_fields][-3:] == ["baud", "driver", "port"]
         asked = await ask(client, "1-3", driver, **line)
         assert asked["outcome"] == outcome
-        opened = "open, raised" if meter else "open, low"
+        opened = "open, raised" if note == RAISES else "open, low"
         assert cables.log == [opened, *sent, "close"]
         if outcome == "no_answer":
             advice = "again with the menu's" if meter else "set the instrument to match"
             assert advice in asked["reason"] and asked["add"] is None
             assert "close its menu" in asked["reason"]
         elif outcome == "not_usable":
-            assert "off and on" in asked["reason"] and "type" not in asked["reason"]
+            helps = "off and on" if meter else "HP-IB ADDR may be 31"
+            assert helps in asked["reason"] and "type" not in asked["reason"]
+            assert ("ask for support" in asked["reason"]) is meter
         elif change == "OEL8511":
             [unsupported] = asked["notes"]
             assert asked["add"] is None and "OEL8511 yet" in unsupported
+        elif sim.serial == "0" and driver == "owon_oel":
+            [already] = asked["notes"]
+            assert asked["add"] is None and "It's `load`, which the" in already
         else:
             by = {"usb_serial": "A1B2C3D4"} if meter else {"usb_port": "1-3"}
             ids = FTDI if meter else CH340
@@ -369,16 +465,17 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
                 **by,
                 "usb_vid": ids["vid"],
                 "usb_pid": ids["pid"],
-                "instrument_serial": "1234567",
+                "instrument_serial": sim.serial,
             }
-            needs = ["wiring", "wiring_date", "current_jack" if meter else "limits"]
-            assert asked["add_also_needs"] == needs
+            assert asked["add_also_needs"] == ["wiring", "wiring_date", lacks]
+            filed = [note for note in asked["notes"] if "The bench file has" in note]
+            assert filed == (FILED if driver == "hp34401a" else [])
             # Asked afresh each time, unlike a USB instrument.
             await ask(client, "1-3", driver, **line)
             assert cables.log == [opened, *sent, "close"] * 2
-            if meter:  # a load's is saved in test_load_setup.py
-                rest = {"wiring_date": "2026-12-20", "current_jack": "none"}
-                wired = dict.fromkeys(("volts", "current", "connector"), "nothing")
+            if wires:  # a load's is saved in test_load_setup.py
+                rest = {"wiring_date": "2026-12-20", lacks: "none" if meter else True}
+                wired = dict.fromkeys(wires, "nothing")
                 after = {**asked["add"], **rest, "wiring": wired}
                 edited(await edit(client, "meter", after=after))
                 assert (await table(client, "meter")).items() >= asked["add"].items()

@@ -1,18 +1,23 @@
-"""HP's 34401A multimeter behind a network adapter, from its manual.
+"""HP's 34401A multimeter behind a network adapter or on a serial cable, from its manual.
 
 The pages are those of the User's Guide (34401-90004, Edition 10). ``NoCurrentMeter`` keeps
 it out of current: another range can change the shunt that a circuit in its one amps jack
 runs through (p. 217), and another function probably does.
 
-**A reply that nobody read may come out in front of the next one** (pp. 115 and 157), and a
-trigger delay looks like a reading. Beamfind sends no clear over VXI-11, and another program
-on the bus can leave a reply between two calls. So at the start of each call ``_find_place``
-asks for the SCPI version, which nothing else looks like, and listens on until it comes. If
-``*IDN?`` got an old reply, its own is still to come, and the worker ends a connection where
-that answers another question. So then Beamfind listens first.
+**Over GPIB a reply that nobody read may come out in front of the next one** (pp. 115 and
+157), and a trigger delay looks like a reading. Beamfind sends no clear over VXI-11, and
+another program on the bus can leave a reply between two calls. So at the start of each call
+``_find_place`` asks for the SCPI version, which nothing else looks like, and listens on
+until it comes. If ``*IDN?`` got an old reply, its own is still to come, and the worker ends
+a connection where that answers another question. So then Beamfind listens first. No command
+gives the panel back (p. 178), so each result says that the LOCAL key does.
 
-Over GPIB no command gives the panel back (p. 178), so each result says that the LOCAL key
-does. The meter can't say what its last reading was either.
+**Over RS-232 the meter wants ``SYSTem:REMote`` before any other command** (p. 153), so each
+call begins with it, and ends with ``SYSTem:LOCal``, which gives the panel back. What came in
+unasked is set aside by the link. Owners lost lines that came right after a setting, so
+there's a pause.
+
+The meter can't say what its last reading was.
 """
 
 import re
@@ -25,7 +30,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
-from beamfind.config import UnitConfig
+from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._no_current import (
     _UNREAD,
@@ -43,14 +48,17 @@ from beamfind.instruments.base import (
     CallContext,
     Identity,
     IdentitySequence,
+    NotAName,
     ToolError,
     tool,
 )
 from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
-from beamfind.sim.hp34401a import sim_adapter
+from beamfind.sim.hp34401a import SimLine34401A, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.transports.base import NothingHeard, ReplyContract, ReplyKind
-from beamfind.transports.open import Vxi11
+from beamfind.transports.line import LineTransport
+from beamfind.transports.open import Serial, Vxi11, kind_of
+from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.workers import SequenceContext
 
 MAKER, MODEL = "HEWLETT-PACKARD", "34401A"
@@ -62,9 +70,35 @@ _READING = re.compile(r"[+-]\d\.\d{8}E[+-]\d\d")  # p. 159, an overload too
 OLD_MAX = 5
 _OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 
+# The serial line (p. 148), always with 2 stop bits.
+_BAUDS = (1200, 2400, 4800, 9600)
+_SLOW = (300, 600)  # the meter has these too, but a call would run out of time
+_FRAMES = ((8, "none"), (7, "even"), (7, "odd"))
+# Owners lost lines that came 15 to 50 ms after a setting, or 275 ms after a beep. The
+# manual gives no time.
+_PAUSE_S = 0.3
+# What opening the port can leave in the error list: a byte that made no sense (p. 173), or
+# one that came in badly (p. 178).
+_NOISE = re.compile(r"(?:-101|\+?51[123]),.*")
+
 _TOP_AC = 750.0  # pp. 17 and 18. A real one may read back as 1000.
 _AC_VOLTS = (0.1, 1.0, 10.0, 100.0, _TOP_AC)
 _MATH = {"NULL": "null", "DB": "dB", "DBM": "dBm", "AVER": "min-max", "LIM": "limits"}
+
+
+KEPT_IN_REMOTE = (
+    "Beamfind doesn't give the meter's panel back now, since the meter would start measuring"
+    " by itself. Its display may show an old value. Press its LOCAL key when the circuit can"
+    " take it."
+)
+CHECK_THE_LINE = (
+    "if somebody pressed LOCAL during the call, call again. If the panel doesn't react, its"
+    " LOCAL key frees it. Otherwise"
+    " check that the meter is on, and that the cable is a null modem that crosses DTR and DSR"
+    " too: with three wires the meter hears and never answers. Its I/O MENU needs RS-232, SCPI"
+    " and the baud rate and parity in the bench file. A measurement that waits for a trigger"
+    " answers nothing until that comes or the meter is switched off, which resets its settings"
+)
 
 
 class HPConfigureArgs(ConfigureArgs):
@@ -91,7 +125,11 @@ class HP34401A(NoCurrentMeter):
         ),
     )
     vid = None
-    reached_by = (Vxi11(behind_adapter=True),)
+    reached_by = (Vxi11(behind_adapter=True), Serial(LineTransport))
+    allow_usb_port = True  # many cables have no serial number
+    line_framing = LineFraming(
+        line_ending=b"\n", prompts=(), clear_byte=None, after_set_s=_PAUSE_S
+    )
     catalog_file = "hp34401a.json"
     bench_sheet = "meter34401a"
     family_label = "HP 34401A"
@@ -107,7 +145,7 @@ class HP34401A(NoCurrentMeter):
         " settings"
     )
     local_key = "LOCAL"
-    identity_sequence = IdentitySequence()
+    identity_sequence = IdentitySequence(again_if_silent=True)
     wiring_keys = frozenset({"volts", "current", "vm_comp"})
 
     functions: ClassVar[Mapping[str, Function]] = {
@@ -138,6 +176,13 @@ class HP34401A(NoCurrentMeter):
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
         super().__init__(unit, sleep=sleep)
+        self._by_line = kind_of(unit, type(self)) == "serial"
+        if self._by_line:
+            self.gives_back, self.not_given_back = True, KEPT_IN_REMOTE
+            self.absent_next_step = CHECK_THE_LINE
+        # The function by its last name since SYSTem:REMote went out. None is unknown.
+        self._named: str | None = None
+        self._opened = False  # whether the port has been opened since the last call
         self._behind = False  # whether *IDN? got an old reply
         self._math: str | None = None  # what's on: "" for nothing, None for unknown
         self._against: float | None = None  # dB's stored value in dBm, or dBm's ohms
@@ -150,11 +195,46 @@ class HP34401A(NoCurrentMeter):
         stall_after: str | None,
         *,
         clock: Callable[[], float] = time.monotonic,
-    ) -> SimGateway:
+    ) -> SimGateway | SimLine34401A:
+        if kind_of(unit, HP34401A) == "serial":
+            return SimLine34401A(clock, HP34401A.line_settings_for(unit))
         assert unit.link is not None and unit.gateway_serial is not None
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )
+
+    # Its serial line
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        super().validate_unit(unit)
+        by_line = kind_of(unit, type(self)) == "serial"
+        if by_line and (problem := self.line_problem(unit.model_dump())):
+            raise ConfigError(f"meter {unit.name}: {problem}")
+
+    @classmethod
+    def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
+        frame = fields["data_bits"], fields["parity"]
+        if fields["baud"] in _BAUDS and frame in _FRAMES and fields["stop_bits"] == 2:
+            return None
+        if fields["baud"] in _SLOW:
+            return (
+                f"{fields['baud']} baud is too slow for Beamfind's calls. Have the user set"
+                " 9600 in the meter's I/O MENU, and give baud 9600"
+            )
+        return (
+            "this meter takes 1200, 2400, 4800 or 9600 baud, 8 data bits with no"
+            " parity or 7 with even or odd, and always 2 stop bits. Its I/O MENU shows the"
+            " baud rate and the parity"
+        )
+
+    @classmethod
+    def line_settings_for(cls, unit: UnitConfig) -> LineSettings:
+        """The pause runs from when a line is handed to the port. So it's longer by the
+        time that the longest one takes to go out, which is 0.46 s at 1200 baud."""
+        settings = super().line_settings_for(unit)
+        own = settings.framing
+        pause = own.after_set_s + 11 * own.max_line_bytes / settings.baud
+        return replace(settings, framing=replace(own, after_set_s=pause))
 
     # Who it is
 
@@ -164,8 +244,19 @@ class HP34401A(NoCurrentMeter):
         return super().identity_fields(reply[max(reply.find(MAKER), 0) :])
 
     @classmethod
-    def _check_form(cls, reply: str) -> None:
+    def _check_form(cls, reply: str, unit: str | None = None) -> None:
         """The serial field is always 0, and three numbers follow (p. 89)."""
+        if _READING.fullmatch(reply.strip()):
+            raise NotAName(
+                f"its answer to *IDN? was a reading, {reply.strip()}, so it's an old one",
+                unit=unit,
+                command="*IDN?",
+                next_step=(
+                    "call this again. If that goes on over RS-232, its HP-IB ADDR may be 31,"
+                    " with which it sends readings by itself (p. 91 of its User's Guide):"
+                    " set another one in its I/O MENU"
+                ),
+            )
         maker, model, serial, firmware, *_ = [*cls.identity_fields(reply), *[""] * 4]
         if (maker, model) != (MAKER, MODEL):
             return
@@ -183,7 +274,7 @@ class HP34401A(NoCurrentMeter):
 
     def check_identity(self, reply: str) -> Identity:
         self._behind = self._behind or len(self.identity_fields(reply)) != 4
-        self._check_form(reply)
+        self._check_form(reply, self.unit.name)
         return super().check_identity(reply)
 
     @classmethod
@@ -191,16 +282,53 @@ class HP34401A(NoCurrentMeter):
         cls._check_form(reply)
         return super().found_identity(reply)
 
-    # Its place in the replies
+    # As a call begins and ends
+
+    def on_connect(self, ctx: SequenceContext) -> None:
+        super().on_connect(ctx)
+        self._opened = True
 
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
     ) -> list[str]:
         if turning_off or ctx.remote_hold() != "taken_back":  # else nothing is sent
-            self._find_place(ctx)
+            if self._by_line:
+                self._take(ctx)
+            else:
+                self._find_place(ctx)
         found = super().begin_write(ctx, turning_off=turning_off)
+        if self._by_line:
+            opened, self._opened = self._opened, False
+            return [e for e in found if not (opened and _NOISE.fullmatch(e))]
         # An old reply leaves -410, and listening in vain -420 (p. 177). Neither is news.
         return [e for e in found if not e.startswith(("-410,", "-420,"))]
+
+    def _take(self, ctx: SequenceContext) -> None:
+        self._named = None
+        with ctx.framing():
+            ctx.send("remote")
+
+    def _function(self, ctx: SequenceContext) -> str | None:
+        self._named = None  # also if no answer comes
+        self._named = super()._function(ctx)
+        return self._named
+
+    def hand_back(self, ctx: SequenceContext) -> None:
+        """Over RS-232 it asks nothing. In local the meter may not answer, and would then
+        count as absent, only because somebody pressed LOCAL. The port is Beamfind's alone,
+        and in remote no other key works (p. 153). So either the meter is still in the
+        function that it named last, or the panel is the user's already, where SYSTem:LOCal
+        should change nothing. In current, or if the function isn't known, nothing goes
+        out."""
+        if not self._by_line:
+            super().hand_back(ctx)
+        elif not self._kept_remote:
+            self._kept_remote = self._named not in self.functions
+            ctx.record_remote("unknown")
+            if not self._kept_remote:
+                with ctx.framing():
+                    ctx.send("local")
+                ctx.record_remote("local")
 
     def _find_place(self, ctx: SequenceContext) -> None:
         """Ask for the version, and listen on until it comes. Where only the old reply was
@@ -227,6 +355,8 @@ class HP34401A(NoCurrentMeter):
         """A reading in the meter's whole form. One that lost its sign on the way would
         be another number."""
         reply = super()._measure(ctx, now, index)
+        if self._by_line:  # it may have beeped, for a closed circuit, say
+            self.sleep(_PAUSE_S)
         if not _READING.fullmatch(reply.strip()):
             ctx.poison(f"{reply!r} isn't one reading")
         return reply
@@ -267,8 +397,9 @@ class HP34401A(NoCurrentMeter):
             if self._math == "dB"
             else "If the 0 is a real one, it takes nothing off, so that loses nothing"
         )
+        local = "" if self._by_line else " press LOCAL and"
         return (
-            "call bench_release, then have the user press LOCAL and wait for a reading at"
+            f"call bench_release, then have the user{local} wait for a reading at"
             f" the panel, which becomes the stored value. It's 0 now. Or send {off}. {loses}"
         )
 
@@ -315,10 +446,13 @@ class HP34401A(NoCurrentMeter):
             f" jack {self.jack_conducts}. Check the wiring."
         )
         interface = int((result.firmware or "0-0-0").split("-")[1])
-        if interface in (2, 3, 4):
+        note, link, first = "08", "a GPIB", 2
+        if self._by_line:
+            note, link, first = "07", "an RS-232", 3
+        if first <= interface <= 4:
             ctx.note(
-                f"Its interface firmware is {interface}. HP's service note 34401A-08 is"
-                " said to name a GPIB fault in 2 to 4, so replies may go missing."
+                f"Its interface firmware is {interface}. HP's service note 34401A-{note} is"
+                f" said to name {link} fault in {first} to 4, so replies may go missing."
             )
         return result.model_copy(update={"serial": None})  # it's always 0
 
@@ -330,7 +464,9 @@ class HP34401A(NoCurrentMeter):
         Beamfind's last reading. It works in a current function too and starts no
         measurement.
         Like every call, it puts the meter in remote, where the display stands still and
-        may show an old value. Only the LOCAL key at its panel gives the panel back.
+        may show an old value. Over GPIB only the LOCAL key at its panel gives the panel
+        back. Over RS-232 Beamfind does as each call ends, but not in current or while a
+        session holds the meter.
         The meter can't say where the leads are. Check the wiring with the user. Null means
         unknown or not applicable."""
         return await self._passive(call, "status", self._status)
@@ -350,7 +486,9 @@ class HP34401A(NoCurrentMeter):
         A reading isn't given if the settings changed while it was taken.
         Each measurement gives a 5 V pulse at the rear VM Comp connector, as the panel's
         own ones do.
-        The meter stays in remote until the user presses its LOCAL key.
+        Over GPIB the meter then stays in remote until the user presses its LOCAL key.
+        Over RS-232 Beamfind gives the panel back, but not in current or while a session
+        holds the meter.
         Check validity, partial, reason and notes before using a value."""
         if args.mode == "latest":
             unit = self.unit.name

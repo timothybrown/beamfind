@@ -167,7 +167,12 @@ from beamfind.catalog.model import Catalog, is_request, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver, DriverServices, ToolError
+from beamfind.instruments.base import (
+    Driver,
+    DriverServices,
+    ToolError,
+    known_by_cable,
+)
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import SETUP_AUDIT, Journal, JournalError, public_id
 from beamfind.kernlog import kernel_lines
@@ -414,7 +419,7 @@ class App:
 
         self.driver_classes: dict[str, type[Driver]] = load_drivers(self.drivers_dir)
         catalogs: dict[type[Driver], Catalog] = {}
-        entries: dict[tuple[type[Driver], str], str] = {}
+        entries: dict[tuple[object, ...], str] = {}
         for name, unit in config.units.items():
             cls = self.driver_classes.get(unit.driver)
             if cls is None:
@@ -425,7 +430,11 @@ class App:
             driver = cls(unit, sleep=sleep)
             # Else each could undo what the other set, and the looser limits would hold.
             if serial := unit.instrument_serial:
-                first = entries.setdefault((cls, serial), name)
+                own: tuple[object, ...] = (cls, serial)
+                if known_by_cable(cls, serial):
+                    cable = unit.usb_serial.strip(), unit.usb_port, unit.address
+                    own += (unit.usb_vid, unit.usb_pid, *cable)
+                first = entries.setdefault(own, name)
                 if first != name:
                     raise ConfigError(
                         f"{first} and {name} are the same instrument: both have a"
