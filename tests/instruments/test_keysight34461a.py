@@ -366,6 +366,8 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
     "function,values,signal,validity,value,unit,said",
     [
         ("VOLT", {}, 5.0, "ok", 5.0, "V DC", ""),
+        ("RES", {}, 5e6, "ok", 5e6, "ohm", ""),  # its range moves, and the delay too
+        ("FRES", {}, 5e6, "ok", 5e6, "ohm", ""),
         ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
         ("DIOD", {}, 6.0, "overload", None, "V DC", "open"),
         ("CONT", {}, 9.9e37, "overload", None, "ohm", "an open circuit"),

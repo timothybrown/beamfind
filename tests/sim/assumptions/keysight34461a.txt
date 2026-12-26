@@ -56,6 +56,11 @@ Time: a measurement takes twice its integration time at 50 Hz (p. 450), the seco
 for autozero (p. 353), and a trigger delay of one's own on top (p. 426). Guess: automatic
 delays and range changes take none. That's the easier guess. Not yet settled on the bench.
 
+Trigger delay: guess: while it's automatic, TRIG:DEL? gives the one in use, which follows the
+function, the range, the speed and the filter (pp. 454 to 456). The guide doesn't say what
+the query answers then. Guess: 0 for temperature, continuity and diode tests, whose delay
+this doesn't model. Not yet settled on the bench.
+
 Overload: 9.9E37 above 120% of a fixed range (pp. 374 and 375), and in a diode test above
 5.05 V (p. 244). Page 78 says 5 V. Continuity gives the resistance as it is (p. 242). Not
 yet settled on the bench.

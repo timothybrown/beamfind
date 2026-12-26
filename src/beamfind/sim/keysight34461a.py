@@ -95,6 +95,26 @@ _KEEPS = {
     "CURR": ("CURR", "CURR"),
     "CURR:AC": ("CURR:AC", "CURR:AC"),
 }
+# The automatic trigger delay in seconds at 0.02, at 0.2, and from 1 power line cycle on, by
+# the highest range that it's for (pp. 454 and 455).
+_DELAYS: dict[str, dict[float, tuple[float, float, float]]] = {
+    "VOLT": {1e3: (100e-6, 130e-6, 160e-6)},
+    "CURR": {3.0: (1e-3, 1e-3, 1.5e-3)},
+    "RES": {
+        1e2: (80e-6, 100e-6, 130e-6),
+        1e3: (110e-6, 130e-6, 160e-6),
+        1e4: (130e-6, 160e-6, 190e-6),
+        1e5: (540e-6, 670e-6, 800e-6),
+        1e6: (5e-3, 6e-3, 7.5e-3),
+        1e8: (60e-3, 70e-3, 84e-3),
+    },
+    "FRES": {
+        1e5: (1e-3, 1e-3, 1.5e-3),
+        1e6: (10e-3, 10e-3, 15e-3),
+        1e8: (100e-3, 100e-3, 100e-3),
+    },
+}
+_AC_DELAYS = {3.0: 2.5, 20.0: 0.625, 200.0: 0.025}  # by the filter (p. 455)
 UNITS = {
     "VOLT": "VDC",
     "VOLT:AC": "VAC",
@@ -366,7 +386,21 @@ class Sim34461A:
             return f"{_shown(float(value))} {unit}".strip(), 0
         if header not in SETTINGS:
             raise self._refuse(-113, "Undefined header")
+        if header == "TRIG:DEL" and self.values["TRIG:DEL:AUTO"]:
+            return _shown(self._delay()), 0
         return _shown(self.values[header]), 0
+
+    def _delay(self) -> float:
+        """The automatic trigger delay (pp. 454 to 456)."""
+        if self.function == "VOLT:AC":
+            return _AC_DELAYS[self.values["VOLT:AC:BAND"]]
+        name = "VOLT" if self.function == "VOLT:RAT" else self.function
+        if name not in _DELAYS:  # AC current has a filter of its own, 20 Hz here
+            return {"FREQ": 1.0, "PER": 1.0, "CURR:AC": 0.25}.get(name, 0.0)
+        group = _KEEPS[name][0]
+        limit, cycles = self.values[f"{group}:RANG"], self.values[f"{group}:NPLC"]
+        column = 2 if cycles >= 1 else 1 if cycles >= 0.2 else 0
+        return next(d[column] for top, d in _DELAYS[name].items() if limit <= top)
 
     # Measuring
 
