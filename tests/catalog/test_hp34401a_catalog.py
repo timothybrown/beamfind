@@ -4,12 +4,15 @@ its commands, so each one that can be sent names its page there."""
 from pathlib import Path
 
 import pytest
+from conftest import INTERNAL, FakeClock, sim_assumptions
 
 from beamfind.catalog.index import load_index
 from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import parse, render
 from beamfind.command_tools import _prepared
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
+from beamfind.sim.hp34401a import Sim34401A
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 # Each setting that can be sent: by the driver alone, or by command_set too.
@@ -28,19 +31,36 @@ CALC:STAT ON|CALC:FUNC DB|CALC:NULL:OFFS 1|SYST:LOC|SYST:REM|SYST:RWL|L1|L2|L3""
 
 
 def test_what_can_be_sent_is_the_manuals_and_never_reaches_current():
+    """The simulated meter knows the manual's spellings and not the catalog's, so one that
+    isn't the manual's gives an error there."""
     catalog = load_catalog(CATALOGS / "hp34401a.json")
     pages = {e.header: e.page for e in load_index(CATALOGS / "hp34401a.index.json")}
-    sent: dict[tuple[str, bool], set[str]] = {}
+    clock, sent = FakeClock(), {}
+    sim = Sim34401A(clock.monotonic)
+
+    def goes(form, text):
+        parsed = parse(catalog, f"{form.wire} {text}".strip())
+        sim.hear(render(parsed.form, parsed.args).encode() + b"\n", True)
+        clock.sleep(30)
+        assert parsed.kind == "set" or sim.say(512, 0) is not None, form.wire
+        assert not sim.errors and not sim.touched, form.wire
+
     for entry in catalog.entries:
         assert entry.page == pages[entry.header]
-        for kind in ("set", "query"):
+        for kind in ("query", "set"):
             form = getattr(entry, kind)
-            if form and not (entry.refused or form.refused):
-                assert form.effect is (
-                    Effect.CONFIGURE if kind == "set" else Effect.PASSIVE
-                )
-                assert list(form.manual_by_profile["hp34401a"]) == [form.wire]
-                sent.setdefault((kind, bool(form.internal)), set()).add(form.wire)
+            if not form or entry.refused or form.refused:
+                continue
+            effect = {"set": Effect.CONFIGURE, "query": Effect.PASSIVE}[kind]
+            assert form.effect is effect
+            assert list(form.manual_by_profile["hp34401a"]) == [form.wire]
+            sent.setdefault((kind, bool(form.internal)), set()).add(form.wire)
+            for arg in form.args:
+                values = arg.values or [f"{v:.10g}" for v in (arg.min, arg.max) if v]
+                for value in values or ['"VOLT:DC"', '"CONT"']:
+                    goes(form, value)
+            if not form.args:
+                goes(form, "")
     assert sent["set", True] == set(OURS.split())
     assert sent["set", False] == set(DIRECT.split())
     assert sent["query", True] == {"READ?", "SYSTem:ERRor?"}
@@ -48,3 +68,6 @@ def test_what_can_be_sent_is_the_manuals_and_never_reaches_current():
         tool = "command_query" if command.endswith("?") else "command_set"
         with pytest.raises(ToolError, match="wasn't sent"):
             _prepared(tool, catalog, "meter", command, None, "hp34401a", True)
+    for assumed in sim_assumptions("hp34401a"):
+        assert "Not yet settled" in assumed and not INTERNAL.search(assumed), assumed
+        assert "(p. " in assumed or "(pp. " in assumed or "uess" in assumed, assumed
