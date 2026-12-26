@@ -147,6 +147,11 @@ PAIRS |= {"MADE-UP": ("CH1", "CH2")}
 KORADS = {"KA3003P": (30, 3), "KA3005P": (30, 5), "KA6003P": (60, 3)}
 KORADS |= {"320-KA3005P": (30, 5), "72-2535": (30, 3), "72-2540": (30, 5)}
 RATED |= {model: {"CH1": rated} for model, rated in KORADS.items()}
+# Agilent's 5962-8196 and 5962-8194, both p. 49. Their log uses the DP800's words (``hp66xx_log``).
+HPS = {"6631B": (8, 10), "6632B": (20, 5), "6633B": (50, 2), "6634B": (100, 1)}
+HPS |= {"66332": (20, 5), "6611C": (8, 5), "6612C": (20, 2), "6613C": (50, 1)}
+HPS |= {"6614C": (100, 0.5)}
+RATED |= {model: {"CH1": rated} for model, rated in HPS.items()}
 _CH, _N, _VALUE = "(?P<ch>CH[123])", "(?P<n>[123])", r"(?P<value>\d+(\.\d+)?)"
 # Every command that may go out, by what it asks for or sets.
 QUERIES = {
@@ -200,6 +205,9 @@ TABLES = {"MADE-UP": {"LOOK": [query for query in LOOK if query not in UNASKED]}
 _KORAD = {"LOOK": ["output?", "other?", "other?", "output?", "volts?", "amps?"]}
 _KORAD |= {"LOST": LOST | {"other?"}}
 TABLES |= dict.fromkeys(KORADS, _KORAD)
+# An HP says both trips in one answer, and its over-voltage shutoff has no switch.
+_HP = {"LOOK": ["output?", "volts?", "amps?", "ovp?", "ocp_on?", "other?"]}
+TABLES |= dict.fromkeys(HPS, _HP)
 # Each shutoff with its setting, the cap that asks for it, and its name in the notes.
 SHUTOFFS = {"ovp": ("volts", "supply_volts_cap", "over-voltage shutoff")}
 SHUTOFFS |= {"ocp": ("amps", "supply_amps_cap", "over-current shutoff")}

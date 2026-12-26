@@ -1,0 +1,204 @@
+"""The HP 66xx family on the supply class, behind a pretend adapter. The supply check judges
+every test that uses ``hp66xx_rig``, from a log in its own words (``hp66xx_log``)."""
+
+import random
+from types import SimpleNamespace
+
+import pytest
+from supply_check import HPS
+
+from beamfind.effects import Effect
+from beamfind.instruments._hp66xx import HP66xx
+from beamfind.instruments.base import ToolError
+from tests.instruments.hp66xx_rig import BENCH, LINK, hp66xx_rig
+
+pytestmark = pytest.mark.anyio
+
+
+async def set_up(r, volts=5, amps=0.5):
+    found = await r.call("psu_configure", channel="CH1", volts=volts, amps=amps)
+    assert not found.error, found.text
+
+
+def battery(r):
+    r.sim.connect(held=14.2)
+
+
+def armed(r):
+    r.sim.armed = True
+
+
+def live_input(r):
+    r.sim.inhibit = "LIVE"
+
+
+def swapped(r):
+    r.sim.reversed = True
+
+
+@pytest.mark.parametrize(
+    ("what", "says"),
+    [
+        (battery, "The terminals are at 14.20 V, and an over-voltage shutoff at 14 V"),
+        (armed, "An armed trigger is on"),
+        (live_input, "The inhibit input at the back is on"),
+        (swapped, "The relays' swap of plus and minus is on"),
+    ],
+)
+async def test_what_this_family_has_beside_its_switch_blocks_a_turn_on(
+    tmp_path, monkeypatch, what, says
+):
+    async with hp66xx_rig(tmp_path, monkeypatch, options="760") as r:
+        await set_up(r)
+        what(r)
+        r.sim.connect(ohms=5)
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        said = found.text
+        if given := found.data.get("arguments"):
+            notes = " ".join(given["notes"])
+            assert "takes current from it" in notes and "power switch" in notes, notes
+            said = (await r.call("psu_output_on", **given)).text
+        assert says in said, said
+        assert "OUTPut ON" not in r.texts and not r.sim.harmed and not r.sim.now.output
+
+
+@pytest.mark.parametrize("sides", [{}, {"trip_reads_on": False}])
+async def test_after_a_trip_only_a_person_clears_it(tmp_path, monkeypatch, sides):
+    """The switch may read on though the power is gone, and the clear can bring it back."""
+    async with hp66xx_rig(tmp_path, monkeypatch) as r:
+        vars(r.sim).update(sides)
+        r.sim.panel(ocp_on=True)
+        await set_up(r)
+        assert (await r.turn_on()).data["outputs"] == {"CH1": "on"}
+        r.sim.connect(ohms=2)
+        reads = "off" if sides else "on"
+        assert (await r.call("psu_status")).data["outputs"]["CH1"]["output"] == reads
+        assert r.log.state()["channels"]["CH1"]["tripped"] == {"OCP"}  # for the check
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        assert "over-current shutoff has tripped" in found.text, found.text
+        way = "press Shift, Prot Clr at the supply. Power may come on by that"
+        assert "Turn CH1 off" in found.text and way in found.text, found.text
+        stopped = await r.call("psu_output_off")
+        assert stopped.data["outputs"] == {"CH1": "off"}, stopped.text
+        assert "OUTPut:PROTection:CLEar" not in r.texts
+        # Outside an approved turn-on an OFF is all that goes out of what can energize.
+        switch = SimpleNamespace(wire="OUTPut", effect=Effect.ENERGIZE)
+        r.driver.check_wire(switch, {"state": False})
+        with pytest.raises(ToolError, match="Only psu_output_on"):
+            r.driver.check_wire(switch, {"state": True})
+
+
+@pytest.mark.parametrize(
+    "maker", ["HEWLETT-PACKARD", "Agilent Technologies", "AGILENT"]
+)
+@pytest.mark.parametrize("model", [*HPS, "66332A", "66312A", "6632A"])
+def test_who_it_is_by_each_makers_name(maker, model):
+    reply = f"{maker},{model},US1234567,A.01.04"
+    if model in ("66312A", "6632A", "66332"):
+        with pytest.raises(ToolError, match=f"model '{model}' isn't one"):
+            HP66xx.found_identity(reply)
+        return
+    row = HP66xx.found_identity(reply).row
+    rated = HP66xx.rated(SimpleNamespace(row=row), "CH1")
+    assert (rated.volts, rated.amps) == HPS[model.removesuffix("A")]
+
+
+class Play:
+    """Claude, a person at the bench and the link, each by chance. No name is garbled: an OFF
+    goes out all the same then, and the check wants the right name right before it.
+    ``test_behind_adapter`` has that."""
+
+    def __init__(self, r, rnd):
+        self.r, self.rnd, sim = r, rnd, r.sim
+        self.calls = {
+            self.turn_on: 5,
+            self.change: 3,
+            lambda: r.call("psu_status", full=rnd.random() < 0.3): 3,
+            self.configure: 4,
+            lambda: r.call("psu_output_off"): 3,
+            lambda: r.call("bench_safe"): 1,
+            lambda: r.call("bench_status"): 1,
+            lambda: r.wait(rnd.choice([1, 25, 65])): 3,
+        }
+        self.acts = {
+            lambda: sim.panel(volts=round(rnd.uniform(0, 15), 2)): 1,
+            lambda: sim.panel_output(rnd.random() < 0.5): 2,
+            lambda: sim.panel(ocp_on=rnd.random() < 0.5): 1,
+            sim.panel_clear: 1,
+            lambda: sim.connect(ohms=rnd.choice([1, 10, 1e6])): 2,
+            lambda: sim.connect(held=rnd.choice([0, 0, 12.1])): 1,
+            lambda: sim.fault(rnd.choice(["OT", "RI"])): 0.5,
+            lambda: setattr(sim, "armed", rnd.random() < 0.3): 1,
+            sim.power_cycle: 0.7,
+            lambda: setattr(sim, "gone", True): 0.5,
+            lambda: setattr(sim, "gone", False): 2,
+            r.server.hang_up: 0.5,
+            lambda: r.server.locked_by_another.add(LINK): 0.4,
+            r.server.locked_by_another.clear: 2,
+            lambda: r.lose.append(rnd.choice(["*IDN?", "OUTPut?", "VOLTage?"])): 0.7,
+            lambda: r.odd.append(rnd.choice(["OUTPut?", "CURRent?"])): 0.7,
+        }
+
+    async def go(self, moves=40):
+        for _ in range(moves):
+            if self.rnd.random() < 0.35:
+                self.rnd.choices([*self.acts], [*self.acts.values()])[0]()
+                self.r.log.note("tick")
+                continue
+            stops = []
+            if self.rnd.random() < 0.3:
+                stop = self.rnd.choice(["psu_output_off", "bench_safe"])
+                last = ["OUTPut?", "CURRent?", "OUTPut ON", "VOLTage:PROTection?"]
+                stops = self.r.stop_behind(stop, self.rnd.choice(last))
+            await self.rnd.choices([*self.calls], [*self.calls.values()])[0]()
+            for _, stopped in stops:
+                await stopped
+            self.r.behind = []
+
+    async def turn_on(self):
+        given = {"channels": ["CH1"], "timer_s": self.rnd.choice([30.0, 60.0, "none"])}
+        found = await self.r.call("psu_preview_output_on", **given)
+        if given := found.data.get("arguments"):
+            await self.r.call("psu_output_on", **given)
+
+    async def change(self):
+        now = self.r.sim.now
+        now = {"volts": float(now.volts), "amps": float(now.amps)}
+        wanted = {self.rnd.choice([*now]): self.rnd.choice([0.2, 1.5, 3.3])}
+        given = {"channel": "CH1", "expect_before": now, "timer_s": 60.0, **wanted}
+        await self.r.call("psu_set_live", **given)
+
+    async def configure(self):
+        volts, amps = (round(self.rnd.uniform(0, top), 2) for top in (16, 2.2))
+        await self.r.call("psu_configure", channel="CH1", volts=volts, amps=amps)
+
+    async def end(self):
+        """All is well again."""
+        r = self.r
+        r.lose, r.odd, r.sim.gone = [], [], False
+        r.server.locked_by_another.clear()
+        await r.wait(2)
+        for _ in range(2):
+            await r.call("psu_output_off")
+        assert not r.sim.now.output
+
+
+@pytest.mark.parametrize("seed", range(12))
+async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, seed):
+    """Whatever Claude, a person and the link do, in any order. The supply check judges it."""
+    rnd = random.Random(seed)
+    how = {"model": rnd.choice([*HPS]).replace("66332", "66332A")}
+    how["options"] = rnd.choice(["0", "760"])
+    if rnd.random() < 0.5:
+        how["bench"] = BENCH.replace(", supply_volts_cap = true", "")
+    if how["model"] in ("6631B", "6611C"):
+        how["bench"] = how.get("bench", BENCH).replace("volts = 14", "volts = 8")
+    if how["model"] in ("6634B", "6613C", "6614C"):
+        how["bench"] = how.get("bench", BENCH).replace("amps = 2", "amps = 0.5")
+    async with hp66xx_rig(tmp_path, monkeypatch, **how) as r:
+        r.sim.trip_reads_on = rnd.random() < 0.7
+        r.sim.clear_restores = rnd.random() < 0.7
+        r.sim.both_modes = rnd.random() < 0.2
+        play = Play(r, rnd)
+        await play.go()
+        await play.end()
