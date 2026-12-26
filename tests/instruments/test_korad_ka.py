@@ -137,8 +137,9 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
         # From 12 V and 1 A. If the volts got lost, new amps would go with the old volts.
         r.lose = ["VSET1:5.00"]
         found = await r.call("psu_configure", channel="CH1", volts=5, amps=2)
-        assert found.error and "12.00 V, 1.000 A" in found.text, found.text
-        assert "ISET1:2.000" not in [text for _, text in r.sent]
+        assert found.error and "It's 12 now" in found.text, found.text
+        sent = [text for _, text in r.sent]
+        assert sent[-2:] == ["VSET1:5.00", "VSET1?"] and "ISET1:2.000" not in sent
         found = await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
         assert not found.error, found.text
         for lost in ("OUT1", None):
@@ -148,11 +149,11 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
             assert [text for _, text in r.sent].count("OUT1") == 1
             assert found.data["outputs"] == {"CH1": "off" if lost else "on"}
             assert ("It may have given power" in found.text) is bool(lost), found.text
+            assert (CLEARED in found.text) is bool(lost), found.text
         # A stop in the link's pause between the last look and the ON still holds it back.
         await r.call("psu_output_off")
         given = await r.call("psu_preview_output_on", channels=["CH1"], timer_s="none")
         r.sent.clear()
-            assert (CLEARED in found.text) is bool(lost), found.text
         asked = r.stop_behind("psu_output_off", "ISET1?", "ISET1?", in_pause=True)
         assert (await r.call("psu_output_on", **given.data["arguments"])).error
         assert not (await asked[0][1]).error
@@ -161,7 +162,7 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
         r.sent.clear()
         r.lose = ["ISET1:0.200"]  # down goes first
         found = await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=6.0, amps=0.2)
-        assert found.error and "5.00 V, 0.500 A" in found.text, found.text
+        assert found.error and "It's 0.5 now" in found.text, found.text
         assert "VSET1:6.00" not in [text for _, text in r.sent] and r.sim.on
 
 
@@ -200,9 +201,9 @@ def test_who_it_is_and_who_is_refused_by_name(name, serial):
         def audit(text, reply, errors, sim=sim, again=again):
             if again == "another":
                 sim.name = "KORADKA3005PV9.9"
-
             elif again == "a stray byte":
                 sim.name = name + "\x02"
+
         ask = partial(
             first_contact, [KoradKA], lambda link=link: link, audit=audit,
             clock=clock.monotonic,

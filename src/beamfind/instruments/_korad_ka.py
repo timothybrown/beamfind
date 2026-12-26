@@ -393,14 +393,12 @@ class KoradKA(SeparateSwitchSupply):
         """Read back before anything else goes out. Else a change of both could end with
         the old volts and the new amps, if the first one got lost."""
         ctx.send(_SETTINGS[quantity], {"x": 1, quantity: value})
-        volts, amps = self.read_setpoints(ctx, output)
-        if {"volts": volts, "amps": amps}[quantity] != value:
-            now = "can't be read"
-            if None not in (volts, amps):
-                now = f"are {volts:.2f} V, {amps:.3f} A"
+        now = self._number(ctx, _SETTINGS[quantity])
+        if now != value:
+            now = "It can't be read" if now is None else f"It's {now:g} now"
             raise ToolError(
-                f"{output}'s {quantity} didn't take {value:g}, so nothing more was sent. Its"
-                f" settings {now}.",
+                f"{output}'s {quantity} setting didn't take {value:g}, so nothing more was"
+                f" sent. {now}.",
                 unit=self.unit.name,
                 next_step=f"Check {self.unit.name}_status, then try again.",
             )
