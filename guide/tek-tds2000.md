@@ -1,4 +1,4 @@
-# Using a TDS1000B, TDS2000B, TDS2000C or TBS1000
+# Using a TDS1000B, TDS2000B, TDS2000C, TBS1000 or TBS1000B
 
 These small Tektronix scopes are reached over the USB port on their back. Claude finds one with `bench_scan` and [adds it with you](bench-file.md). The tools are those on [the scope page](scope.md), but for the digital lines.
 

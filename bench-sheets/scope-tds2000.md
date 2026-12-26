@@ -1,4 +1,4 @@
-# Scope sheet for the TDS1000B, TDS2000B, TDS2000C and TBS1000
+# Scope sheet for the TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
