@@ -141,6 +141,8 @@ class SimGateway:
         self.taken: set[str] = set()  # links that nobody else can open now
         self.reachable = True
         self.silent_ports: set[int] = set()  # they accept, and never answer
+        # How many connections its portmapper takes at a time. It resets any other.
+        self.portmapper_takes = 99
         self.fragment: int | None = None
         self.trickle_s = 0.0
         self.late_s: dict[str, float] = {}
@@ -158,6 +160,10 @@ class SimGateway:
         if port not in (PORTMAPPER_PORT, self.core_port):
             raise ConnectionRefusedError(111, "Connection refused")
         stream = SimStream(self, port)
+        there = [s for s in self.connections if s.port == port and s.closed is None]
+        if port == PORTMAPPER_PORT:
+            taken = sum(not s.cut for s in there)
+            stream.cut = taken >= self.portmapper_takes
         self.connections.append(stream)
         return stream
 
@@ -299,7 +305,7 @@ class SimStream:
         self.port = port
         self.links: dict[int, str] = {}
         self.locks: set[str] = set()
-        self.ended = False  # by the server
+        self.ended = self.cut = False  # by the server, with a reset if it's cut
         self.closed: Literal["closed", "reset"] | None = None  # by the transport
         self._server = server
         self._out = b""
@@ -308,6 +314,8 @@ class SimStream:
 
     def send(self, data: bytes, timeout_s: float) -> None:
         assert self.closed is None
+        if self.cut:
+            raise ConnectionResetError(104, "Connection reset by peer")
         if self.ended:
             raise BrokenPipeError(32, "Broken pipe")
         self._out += data

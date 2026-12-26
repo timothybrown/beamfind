@@ -116,6 +116,7 @@ OPEN_S = 5.0
 BUS_POLL_S = 0.2  # between a stop's tries at a bus that's in use
 BUS_WAIT_S = 20.0  # how long one tries at an adapter's own link as it connects
 CONNECT_S = 3.0
+RESET_PAUSE_S = 0.2  # before the portmapper is asked again after a reset
 SERVER_MARGIN_S = 0.5
 KEEPALIVE_S = 10
 # What is taken from a server at most: in an answer beside its data, in how many parts,
@@ -352,7 +353,13 @@ class Vxi11Transport(Transport):
             raise TransportError("already open")
         end = self._clock() + OPEN_S
         try:
-            port = self._core_port(end)
+            try:
+                port = self._core_port(end)
+            except ConnectionResetError, BrokenPipeError:
+                # An adapter takes only so many connections there at a time, and cuts off
+                # another one (bench). No link exists yet, and no instrument was asked.
+                self._sleep(RESET_PAUSE_S)
+                port = self._core_port(end)
             stream = self._connected(port, end)
         except (OSError, _Untrusted) as error:
             raise self._unreachable(error) from error

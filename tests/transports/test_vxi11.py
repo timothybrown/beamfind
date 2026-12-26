@@ -3,6 +3,8 @@
 import socket
 import struct
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from conftest import FakeClock
@@ -281,6 +283,34 @@ def test_what_fails_before_anything_is_sent_says_so():
         transport.open()
     assert clock.monotonic() - start <= 5
     gateway.reachable = True
+    # A portmapper that takes two at a time cuts off a third. Four at once all come up.
+    gateway.portmapper_takes, together, came = 2, threading.Barrier(4), []
+
+    def meet(*to):
+        stream = gateway.connect(*to)
+        if to[1] == 111 and len(came) < 4:
+            came.append(stream)
+            together.wait(5)
+        return stream
+
+    def pause(_):
+        for _ in range(5000):  # until the first two have let go
+            if all(s.closed for s in came):
+                break
+            time.sleep(0.001)
+
+    made = {"clock": clock.monotonic, "sleep": pause}
+    four = [Vxi11Transport(ADDRESS, "inst0", connect=meet, **made) for _ in range(4)]
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(Vxi11Transport.open, four))
+        list(pool.map(Vxi11Transport.close, four))
+    gateway.calls.clear()
+    # It's tried once more, and no more.
+    gateway.portmapper_takes, tried = 0, len(gateway.connections)
+    with pytest.raises(TransportError, match="reset"):
+        Vxi11Transport(ADDRESS, "inst0", connect=gateway.connect, **made).open()
+    assert len(gateway.connections) == tried + 2
+    gateway.portmapper_takes = 2
     device = gateway.devices.pop("inst0")
     with pytest.raises(TransportError, match="inst0"):
         transport.open()
