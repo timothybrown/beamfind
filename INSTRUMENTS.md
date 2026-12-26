@@ -112,6 +112,48 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 - **An input at 50 Ω is shown and never switched.** It takes 5 V rms and no more.
 - **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model.
 
+### Tektronix TDS1000B to TBS1000B (`tek_tds2000` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `TDS 1001B` | 2 | 40 MHz | `0699:0362` | — |
+| `TDS 1002B` | 2 | 60 MHz | `0699:0363` | — |
+| `TDS 1012B` | 2 | 100 MHz | Not known | — |
+| `TDS 2002B` | 2 | 60 MHz | Not known | — |
+| `TDS 2004B` | 4 | 60 MHz | `0699:0365` | — |
+| `TDS 2012B` | 2 | 100 MHz | Not known | — |
+| `TDS 2014B` | 4 | 100 MHz | `0699:0368` | — |
+| `TDS 2022B` | 2 | 200 MHz | `0699:0369` | — |
+| `TDS 2024B` | 4 | 200 MHz | `0699:036a` | — |
+| `TDS 1001C-EDU` | 2 | 40 MHz | `0699:03aa` | — |
+| `TDS 1002C-EDU` | 2 | 60 MHz | Not known | — |
+| `TDS 1012C-EDU` | 2 | 100 MHz | Not known | — |
+| `TDS 2001C` | 2 | 50 MHz | Not known | — |
+| `TDS 2002C` | 2 | 70 MHz | Not known | — |
+| `TDS 2004C` | 4 | 70 MHz | Not known | — |
+| `TDS 2012C` | 2 | 100 MHz | Not known | — |
+| `TDS 2014C` | 4 | 100 MHz | Not known | — |
+| `TDS 2022C` | 2 | 200 MHz | Not known | — |
+| `TDS 2024C` | 4 | 200 MHz | `0699:03a6` | — |
+| `TBS 1022` | 2 | 25 MHz | Not known | — |
+| `TBS 1042` | 2 | 40 MHz | Not known | — |
+| `TBS 1062` | 2 | 60 MHz | Not known | — |
+| `TBS 1064` | 4 | 60 MHz | Not known | — |
+| `TBS 1102` | 2 | 100 MHz | Not known | — |
+| `TBS 1104` | 4 | 100 MHz | Not known | — |
+| `TBS 1152` | 2 | 150 MHz | Not known | — |
+| `TBS 1154` | 4 | 150 MHz | Not known | — |
+| `TBS 1052B` and `TBS 1052B-EDU` | 2 | 50 MHz | `0699:0368` | — |
+| `TBS 1072B` and `TBS 1072B-EDU` | 2 | 70 MHz | `0699:0368` | — |
+| `TBS 1102B` and `TBS 1102B-EDU` | 2 | 100 MHz | `0699:0368` | — |
+| `TBS 1152B` and `TBS 1152B-EDU` | 2 | 150 MHz | `0699:0368` | — |
+| `TBS 1202B` and `TBS 1202B-EDU` | 2 | 200 MHz | `0699:0368` | — |
+
+**Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's manual. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds2000.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds2000.md) would confirm it.
+
+- **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes).
+- **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
+
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 
 | Model | Analog channels | Bandwidth | Connects by | Bench-checked firmware |

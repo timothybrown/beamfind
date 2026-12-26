@@ -498,9 +498,17 @@ def check_request(
                 f"{ch}'s bandwidth limit must be one of {', '.join(caps.bw_limits)}",
                 unit=unit,
             )
+        if change.offset_v is not None and not caps.offset_ranges:
+            raise ToolError(
+                f"this scope has no offset for {ch}. position_div moves its trace",
+                unit=unit,
+            )
         ratio = change.probe_ratio
         if ratio is None:
             continue
+        if caps.probe_ratios and ratio not in caps.probe_ratios:
+            choices = ", ".join(map(str, caps.probe_ratios))
+            raise ToolError(f"{ch}'s probe ratio must be one of {choices}", unit=unit)
         if caps.probe_convention == "gain" and not math.isfinite(
             quantize_nr3(1 / ratio)
         ):

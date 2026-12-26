@@ -49,6 +49,7 @@ INDEXED = [
     "hp5335a",
     "rigol_ds1000z",
     "tek_tds",
+    "tek_tds2000",
     "korad_ka",
     "tek_2400",
 ]

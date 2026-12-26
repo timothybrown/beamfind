@@ -191,8 +191,11 @@ For other names the bench file can use, declare a tuple of unique driver names i
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
-  `tek_mso2000`, and `tek_tds.py` beside it `TekTDS(TekScope)`, model `tek_tds`, for a scope behind a
-  network adapter. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what both speak alike.
+  `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
+  speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
+  behind a network adapter, and `tek_tds2000.py` defines `TekTDS2000(TekTDSScope)`, model
+  `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
+  what they are, bitmaps as pictures and setups that go back setting by setting.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).

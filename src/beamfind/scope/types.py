@@ -48,9 +48,17 @@ AcquisitionMode = Literal["sample", "average"]
 # What the class makes of a trigger state reply: on the Tek, ARMED (filling
 # pre-trigger data), READY, TRIGGER, AUTO and SAVE (not acquiring) (Prog 2-347);
 # "unknown" for a reply in none of the family's known forms. In InstaVu and FastFrame a
-# TDS says that in place of its trigger's state (TDS PM p. 2-342).
+# TDS says that in place of its trigger's state (TDS PM p. 2-342), and a TDS2000 in scan mode.
 TriggerState = Literal[
-    "armed", "ready", "triggered", "auto", "saved", "instavu", "fastframe", "unknown"
+    "armed",
+    "ready",
+    "triggered",
+    "auto",
+    "saved",
+    "instavu",
+    "fastframe",
+    "scan",
+    "unknown",
 ]
 TRIGGER_STATES: tuple[str, ...] = get_args(TriggerState)
 
@@ -130,6 +138,8 @@ _CHANNEL = {
     "probe_type": "word",
     "bandwidth_limit": "word_or_frequency",
     "input_ohms": "positive",
+    "inverted": "flag",
+    "unit": "word",
 }
 
 
@@ -260,6 +270,18 @@ class TerminatedChannel(ChannelSettings):
 
     left_out: ClassVar = ("probe_type",)
     input_ohms: float | None = None
+    probe_type: Annotated[str | None, Field(exclude=True)] = None
+
+
+@dataclass(frozen=True)
+class PlainChannel(ChannelSettings):
+    """A channel with no offset, whose probe is what somebody set. ``unit`` is "V" or "A",
+    as set too."""
+
+    left_out: ClassVar = ("offset_v", "probe_type")
+    inverted: bool | None = None
+    unit: str | None = None
+    offset_v: Annotated[float | None, Field(exclude=True)] = None
     probe_type: Annotated[str | None, Field(exclude=True)] = None
 
 

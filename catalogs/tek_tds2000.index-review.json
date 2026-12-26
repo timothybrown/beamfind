@@ -1,0 +1,27 @@
+{
+  "alphabetical": 338,
+  "group_tables": 328,
+  "corrections": {},
+  "only_in_alphabetical": [
+    "WFMPre:<wfm>:YZEro",
+    "WFMPre:<wfm>:PT_Fmt",
+    "WFMPre:<wfm>:PT_Off",
+    "WFMPre:<wfm>:WFId?",
+    "WFMPre:<wfm>:XINcr",
+    "WFMPre:<wfm>:XUNit",
+    "WFMPre:<wfm>:XZEro",
+    "WFMPre:<wfm>:YMUlt",
+    "WFMPre:<wfm>:YOFf",
+    "WFMPre:<wfm>:YUNit"
+  ],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-25",
+  "notes": {
+    "method": "Tektronix's programmer manual for the TBS1000B/EDU, TBS1000, TDS2000C, TDS1000C-EDU, TDS2000B, TDS1000B, TDS2000, TDS1000, TDS200, TPS2000B and TPS2000, 077-0444-03. The headings of its Command Descriptions (pp. 2-39 to 2-222), read from the text of the PDF as tools/build_index.py reads the AFG2021's, and compared by a program with the command group tables (pp. 2-13 to 2-38).",
+    "groups": "As the Group fields print them. Nine WFMPre:<wfm> commands have no Group field, since each is only said to be like the one before it: they're under Waveform, as that one is.",
+    "only_in_alphabetical": "The tables have none of the ten WFMPre:<wfm> commands but WFMPre:<wfm>:NR_Pt? and WFMPre:<wfm>?.",
+    "models": "The manual is for many models. A command's description says for which it is, which the index doesn't."
+  }
+}
