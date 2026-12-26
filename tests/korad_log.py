@@ -39,6 +39,8 @@ _FIXED = {
     "OUT1": ":OUTPut CH1,ON",
     "OUT0": ":OUTPut CH1,OFF",
 }
+# What the worker does after a question that nobody answered.
+_NEXT = "write", "end", "opening"
 _SETTING = re.compile(r"([VI])SET1:(\d{1,2}\.\d{2,3})")
 _NAME = re.compile(
     r"(KORAD|RND|TENMA) ?((?:320-)?K[AD]\d+P|72-\d{4}) ?(V\d\.\d)(?: SN:(\w+))?[^ -~]*"
@@ -118,7 +120,7 @@ class KoradLog(SupplyLog):
     def note(self, kind: str, **detail: Any) -> None:
         """First what the supply has taken by now, which it does once somebody looks."""
         sim, _ = self.sim, self.sim.on
-        if self._silent and kind not in ("took", "panel"):
+        if self._silent and kind in _NEXT:
             self._silent = False
             self.note("broke", what="AmbiguousIO")
         there = not sim._unplugged and sim._powered
