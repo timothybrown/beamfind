@@ -3,7 +3,8 @@
 They speak much as the MSO2000 does (``TekScope``). The commands come from the TDS Family
 Oscilloscopes Programmer Manual (070-9876-00, "TDS PM"), and the limits also from the
 Performance Verification and Specifications (070-9874-02, "TDS PV"). What the bench showed
-was on one TDS 784C with firmware v5.0e (2026-12-25).
+was on one TDS 784C with firmware v5.0e (2026-12-25), which this driver was then confirmed
+on. The 540C and 754C rest on the manual.
 
 **A fast record can be over before the first look at the count.** So the count is set to 0
 before RUN, by writing CH1's position as it was just read (``zero_count``). No scale,
@@ -115,9 +116,11 @@ def _row(model: str, megahertz: int, fastest: float) -> ScopeModelRow:
         idn_model=model,
         pid=None,
         name_seen=model == "TDS 784C",
-        bench_checked=frozenset(),
+        # Each step of the bench sheet but Force Trig (2026-12-25)
+        bench_checked=frozenset({"v5.0e"} if model == "TDS 784C" else ()),
         from_manual=True,
-        profile="tds700c",
+        # A profile of its own, so that its bench records don't count for the others
+        profile="tds784c" if model == "TDS 784C" else "tds700c",
         analog_channels=4,
         bandwidth_hz=megahertz * 1e6,
         record_lengths=RECORD_LENGTHS,
@@ -202,7 +205,7 @@ class TekTDS(TekScope):
     catalog_file = "tek_tds.json"
     family_label = "Tek TDS 500C/700C"
     bench_sheet = "scope-tds"
-    checked_text = None
+    checked_text = "a TDS 784C on firmware v5.0e"
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
