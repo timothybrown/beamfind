@@ -211,9 +211,9 @@ def first_contact(
             _open(transport, sequence.opening, record)
         else:
             _open_at_each(transport, sequence.opening, record, speeds, before_next)
-        networked = getattr(transport, "networked", False)  # asked again on a line only
-        quiet = None if networked else lambda: transport.clear(deadline)
-        reply = ask_identity(sequence, lambda: ask(identify), quiet)
+        reply = ask_identity(
+            sequence, lambda: ask(identify), lambda: transport.clear(deadline)
+        )
         if sequence.twice:
             _same_again(drivers, reply, lambda: ask(identify))
         # Nothing but *IDN? goes to an instrument these drivers don't know.

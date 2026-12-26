@@ -41,6 +41,7 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    shown_name,
 )
 from beamfind.journal import JournalError
 from beamfind.setup_tools import (
@@ -284,6 +285,10 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
                 still_wanted()
                 asked = first_contact((cls,), port, audit=audit, clock=CLOCK)
                 found = AdapterContact(asked.reply, identity=asked.identity)
+                firmware = asked.identity.firmware
+                if shown_name(firmware) != firmware:  # Claude reads it, as anybody's
+                    said = f"Beamfind can't show its firmware: {firmware[:40]!r}."
+                    raise AnswerRefused(ToolError(said), asked.reply, error_left=False)
             else:
                 how = {"answers": cls.first_listen is None}
                 how |= {"late_s": link_by(cls, "adapter").late_s}
