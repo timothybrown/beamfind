@@ -1,4 +1,4 @@
-"""HP's 34401A multimeter behind a network adapter, from its manual. It isn't offered yet.
+"""HP's 34401A multimeter behind a network adapter, from its manual.
 
 The pages are those of the User's Guide (34401-90004, Edition 10). ``NoCurrentMeter`` keeps
 it out of current: another range can change the shunt that a circuit in its one amps jack
@@ -92,6 +92,7 @@ class HP34401A(NoCurrentMeter):
     vid = None
     reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp34401a.json"
+    bench_sheet = "meter34401a"
     family_label = "HP 34401A"
     checked_text = None
     untested_sentence = (

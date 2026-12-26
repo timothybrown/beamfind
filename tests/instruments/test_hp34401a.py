@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 from meter.conformance import NETWORK_CHECKS, meter_rig, meter_unit, run_conformance
 
-from beamfind.instruments._hp34401a import HP34401A, HPConfigureArgs
 from beamfind.instruments.base import ToolError, check_driver
+from beamfind.instruments.hp34401a import HP34401A, HPConfigureArgs
 from beamfind.sim.hp34401a import IDENTITY, Sim34401A
 from beamfind.transports.base import AmbiguousIO
 
