@@ -417,12 +417,15 @@ async def test_a_running_call_gives_way_to_the_timers_turn_off(
 
     def sending(message, deadline):
         sent.append(message)
+        if message in sent_first:
+            send(message, deadline)
         if message in sent_first or (not sent_first and len(sent) == 1):
             bench.clock.sleep(6)
             until = time.monotonic() + WAIT_S
             while worker.state.queued < 2 and time.monotonic() < until:
                 time.sleep(0.001)
-        return send(message, deadline)
+        if message not in sent_first:
+            send(message, deadline)
 
     transport.send = sending
     bench.clock.now = due - 6

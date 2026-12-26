@@ -120,6 +120,7 @@ class OwonOELTransport(Transport):
         self._port: SerialPort | None = None
         self._clock = clock
         self._sleep = sleep
+        self.last_look: Callable[[], None] | None = None  # see ``Transport``
         self._next_send = 0.0
         self._command = ""
         self.poisoned = False
@@ -190,11 +191,8 @@ class OwonOELTransport(Transport):
     def read_stb(self, deadline: float) -> int:
         raise TransportError("the load has no serial status byte")
 
-    def pause_s(self) -> float:
-        """What's left of the pause before the next message (``Transport``)."""
-        return max(0.0, self._next_send - self._clock())
-
     def send(self, command: str, deadline: float) -> None:
+        look, self.last_look = self.last_look, None
         port = self._usable()
         line = _encode_line(command, LINE_FRAMING)
         if self._next_send >= deadline:
@@ -202,6 +200,8 @@ class OwonOELTransport(Transport):
         gap = self._next_send - self._clock()
         if gap > 0:
             self._sleep(gap)
+            if look is not None:  # so that a stop needn't wait for silence too
+                look()
         self._command = command
         self.poison(f"sending {command!r} broke off")
         when = _BEFORE_SEND
@@ -221,6 +221,10 @@ class OwonOELTransport(Transport):
                     continue
                 if self._clock() >= deadline:
                     break
+                if look is not None:
+                    self.poisoned = False  # if it raises, nothing was sent
+                    look()
+                    self.poisoned = True
                 when = ""
                 self._written = True
                 try:

@@ -702,16 +702,21 @@ async def test_only_a_read_of_off_after_a_turn_off_ends_the_timer(bench, clock, 
         assert r.pending is None and r.ended == [op_id] and not r.sim.input_on
 
 
-async def test_a_stop_in_the_links_pause_holds_the_turn_on_back(
-    clock, monkeypatch, bench
+@pytest.mark.parametrize("stray", [False, True])
+async def test_a_stop_while_the_link_waits_holds_the_turn_on_back(
+    clock, monkeypatch, bench, stray
 ):
-    """The load needs a pause after each message, and INP 1 comes behind the last one. A
-    stop accepted in it is in time."""
-    sleep, stops = type(clock).sleep, []
+    """The load needs a pause after each message, and silence after half a line that it
+    said unasked. A stop accepted in either is in time."""
+    sleep, stops, said = type(clock).sleep, [], []
 
     def pausing(self, seconds):
         sleep(self, seconds)
-        if not stops and r.driver.energizing == "input":
+        if stops or r.driver.energizing != "input":
+            return
+        if stray and not said:
+            said.append(r.tap.say(b"CH1 Output_Fault_Code 8"))
+        else:
             stops.append(seconds)
             r.app.begin_safe()
 
@@ -721,3 +726,4 @@ async def test_a_stop_in_the_links_pause_holds_the_turn_on_back(
         result = await r.tool("load_input_on", **await r.arguments(timer_s=600))
         assert stops and result.is_error and "A stop ran" in text(result), text(result)
         assert ON not in r.tap.received and not r.sim.input_on
+        assert not r.worker._transport.poisoned  # and the way for the stop is free
