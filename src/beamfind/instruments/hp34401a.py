@@ -1,4 +1,4 @@
-"""HP's 34401A multimeter behind a network adapter, from its manual. It isn't offered yet.
+"""HP's 34401A multimeter behind a network adapter, from its manual.
 
 The pages are those of the User's Guide (34401-90004, Edition 10). ``NoCurrentMeter`` keeps
 it out of current: another range can change the shunt that a circuit in its one amps jack
@@ -56,6 +56,7 @@ from beamfind.workers import SequenceContext
 MAKER, MODEL = "HEWLETT-PACKARD", "34401A"
 _FIRMWARE = re.compile(r"\d+-\d+-\d+")  # p. 89
 _VERSION = re.compile(r".*(?:19|20)\d\d\.\d", re.DOTALL)  # p. 90, and what's in front
+_READING = re.compile(r"[+-]\d\.\d{8}E[+-]\d\d")  # p. 159, an overload too
 # Chosen here, the manual gives none: how many old replies there may be, and how long to
 # listen for one.
 OLD_MAX = 5
@@ -92,6 +93,7 @@ class HP34401A(NoCurrentMeter):
     vid = None
     reached_by = (Vxi11(behind_adapter=True),)
     catalog_file = "hp34401a.json"
+    bench_sheet = "meter34401a"
     family_label = "HP 34401A"
     checked_text = None
     untested_sentence = (
@@ -121,7 +123,10 @@ class HP34401A(NoCurrentMeter):
         "CURR": "CURR:DC",
     }
     gives_back = False
-    not_given_back = "The meter's panel stays in remote until its LOCAL key is pressed."
+    not_given_back = (
+        "The meter's panel stays in remote, and its display may show an old value, until"
+        " its LOCAL key is pressed."
+    )
     last_reading_step = "status has Beamfind's last reading"
     # Its range is 1 V (p. 61), and 120% of that shows.
     diode_open = "1.2 V across the diode test, as with many LEDs"
@@ -218,6 +223,14 @@ class HP34401A(NoCurrentMeter):
 
     # What its base asks for
 
+    def _measure(self, ctx: SequenceContext, now: Settings, index: int) -> str:
+        """A reading in the meter's whole form. One that lost its sign on the way would
+        be another number."""
+        reply = super()._measure(ctx, now, index)
+        if not _READING.fullmatch(reply.strip()):
+            ctx.poison(f"{reply!r} isn't one reading")
+        return reply
+
     def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
         """One math operation is on at a time (p. 63)."""
         state = _switch(ctx.query("math"))
@@ -255,8 +268,8 @@ class HP34401A(NoCurrentMeter):
             else "If the 0 is a real one, it takes nothing off, so that loses nothing"
         )
         return (
-            "have the user press LOCAL and wait for a reading at the panel, which becomes"
-            f" the stored value. It's 0 now. Or send {off}. {loses}"
+            "call bench_release, then have the user press LOCAL and wait for a reading at"
+            f" the panel, which becomes the stored value. It's 0 now. Or send {off}. {loses}"
         )
 
     def _settings(self, ctx: SequenceContext) -> Settings:
@@ -316,8 +329,8 @@ class HP34401A(NoCurrentMeter):
         """Read the meter's function, terminals, range, trigger, null and dB, and show
         Beamfind's last reading. It works in a current function too and starts no
         measurement.
-        Like every call, it puts the meter in remote, where the display stands still. Only
-        the LOCAL key at its panel gives the panel back.
+        Like every call, it puts the meter in remote, where the display stands still and
+        may show an old value. Only the LOCAL key at its panel gives the panel back.
         The meter can't say where the leads are. Check the wiring with the user. Null means
         unknown or not applicable."""
         return await self._passive(call, "status", self._status)
