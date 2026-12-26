@@ -22,8 +22,8 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
   and do what it says. Then scan again.
 - `can_open: null`: unknown. Check the cable and scan again.
 - A `support_request`, or a model not in `supported`: see the last section.
-- An instrument behind a network adapter never shows here. If the user has one, see
-  "Behind a network adapter".
+- An instrument on the network never shows here. If the user has one, see "On a network
+  port of its own" or "Behind a network adapter".
 - A model in a `from_manual` list: say now that its commands come from the manual, that
   nobody here has tried one, and that step 5 asks whether they accept that.
 
@@ -190,6 +190,29 @@ PGH03109-1110.
   the power switch. Don't use the key for all outputs: it can turn them all on (UG
   p. 1-5).
 
+### HP and Agilent 66xx (`hp66xx`)
+
+It's behind a GPIB adapter: see "Behind a network adapter" for asking it. UB is the user's
+guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
+
+- **Say first that this driver is written from the makers' guides, and that nobody has tried
+  it on a real supply.** Step 5's `unconfirmed` question is about that.
+- **If it doesn't answer, it may speak the older command language.** Many 6631B to 6634B were
+  delivered so. Have the user press **Address** and look at `LANG`, which has to say `SCPI`
+  (UB pp. 19, 37). A supply in the other language wakes up with its output on, at 0 V (P
+  p. 83), so check that nothing is connected.
+- **Ask whether a battery will ever be on it.** If so, leave `supply_volts_cap` out: the
+  supply's over-voltage shutoff shorts what's connected when it trips (UB p. 26), and can
+  act 2.4% and up to 1.2 V early. With option 760 Beamfind never sets it anyway.
+- It has one output, `CH1`. Give `volts` and `amps`. `supply_amps_cap` isn't possible, since
+  the over-current shutoff has no level of its own.
+- **Beamfind runs its timer,** and the way there is an adapter's bus. Tell the user that a
+  turn-off waits while another instrument on that bus measures, and that the output stays on
+  if the computer, the network or the adapter fails.
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise, and only if the
+  display doesn't show **Dis**, press **Local**, then **Output On/Off** once. It toggles (UB
+  pp. 36, 38).
+
 ## Generator
 
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
@@ -244,19 +267,31 @@ Guide*, 34401-90004). Before the call:
 - **Before LOCAL is pressed, nothing may be in the amps jack (I), front and rear, that a
   measurement could disturb, and nothing on VM Comp that a 5 V pulse could set off.** In local the
   meter measures by itself. Have the user look, then press LOCAL if `Rmt` is lit.
-- Then Shift, and `<` for the menu, and go to E: I/O MENU. 2: INTERFACE has to say RS-232 and 5: LANGUAGE SCPI. Give `baud` and `parity` as in
-  3: BAUD RATE and 4: PARITY. From the factory they're 9600 and `even` (pp. 148, 163 and 164).
-  Beamfind doesn't take 300 or 600 baud: have the user set 9600.
-  `data_bits` is 7, or 8 if the parity is `none`, and `stop_bits` always 2.
+- Then Shift, and `<` for the menu, and go to E: I/O MENU. 2: INTERFACE has to say RS-232 and
+  5: LANGUAGE SCPI. Give `baud` and `parity` as in 3: BAUD RATE and 4: PARITY. From the factory
+  they're 9600 and `even` (pp. 148, 163 and 164). `data_bits` is 7, or 8 if the parity is
+  `none`, and `stop_bits` always 2. Beamfind doesn't take 300 or 600 baud: have the user set
+  9600.
 - 1: HP-IB ADDR must not say 31, or the meter sends readings by itself (p. 91).
 - It gives 0 for its serial number, so step 4 goes by its firmware: compare `firmware` with
   8: REVISION in its D: SYS MENU (p. 89). With two of them, only the cables tell them apart.
 
+## On a network port of its own
+
+For now that's a Keysight 34461A, which has USB too. Ask the user which of the two they
+want, since only one can be in the bench file. For the network, ask for the meter's own
+IPv4 address, from its network menu. It should be a fixed one. Tell them that everybody
+on that network can operate the meter too, without a password and without Beamfind's
+prompts. Then call `bench_identify_network` without `link`, with `sends` and `note` from
+the driver's row in `supported` that connects by network. If nothing comes, follow
+`reason`. Each call needs another approval.
+
 ## Behind a network adapter
 
-For now that's an HP 34401A or 3456A meter, an HP 5335A counter or a Tektronix TDS 540C, 754C
-or 784C, or 2445B, 2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11.
-Beamfind never searches the network or the bus, so ask the user for:
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter
+or a Tektronix TDS 540C, 754C or 784C, or 2445B, 2455B, 2465B or 2467B scope on a GPIB
+adapter that speaks VXI-11. Beamfind never searches the network or the bus, so ask the user
+for:
 
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
   It should be a fixed one.
@@ -294,15 +329,16 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
 - For an HP 34401A, `wiring` needs `volts`, `current` and `vm_comp`: see the end of "Meter".
   For an HP 3456A it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
-  or 2465B needs none. They have no limits, timer or off tool, and `bench_safe` skips them.
+  or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
+  them. A 66xx supply has them all: see "Supply".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
   `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way.
 
 ## Meter
 
-A Keysight 34461A connects by USB, and an HP 34401A through a network adapter or on a serial
-cable. Their points are at the end of this section. The others are for any other meter on a
-serial cable.
+A Keysight 34461A connects by USB or its own network port, and an HP 34401A through a
+network adapter or on a serial cable. Their points are at the end of this section. The
+others are for any other meter on a serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.

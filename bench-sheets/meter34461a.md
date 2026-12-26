@@ -4,9 +4,9 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 
 > **You approve every prompt yourself, in Claude Code.** Claude must never ask you to approve something in the chat, and nothing you type in the chat counts as approval.
 
-**For:** the Keysight 34461A over USB. Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13).
+**For:** the Keysight 34461A over USB, or by its own network port with [part 4](#part-4-by-its-own-network-port-10-minutes). Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13).
 
-**What it shows:** the meter gives its name as expected, Beamfind's settings and readings match the display, and in DC current Beamfind sends no setting and starts no measurement. It doesn't show what happens inside the meter. The short version is parts 1 and 2, about 15 minutes. Part 3 takes about 15 minutes more. No step has an approval prompt.
+**What it shows:** the meter gives its name as expected, Beamfind's settings and readings match the display, and in DC current Beamfind sends no setting and starts no measurement. It doesn't show what happens inside the meter. The short version is parts 1 and 2, about 15 minutes. Part 3 takes about 15 minutes more. Only part 4 has approval prompts, for asking the meter who it is and for changing the bench file.
 
 **You need** two clip leads, a 1.5 V battery and a loose resistor of about 1 kΩ.
 
@@ -51,6 +51,16 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 12. Pull the USB cable, `meter_status()`, and plug it back in. Wait 10 seconds and call it again. Then switch the meter off and on, wait until it has started, and call it once more. **Expect:** it answers again both times. **Ask:** "Which function did it start in?"
 
 **Whether a circuit in the amps jack stays closed** isn't tested here. That takes a circuit made for it and a scope, and Beamfind doesn't measure current on this meter for that reason.
+
+## Part 4: by its own network port (10 minutes)
+
+Only if the meter is on your network. It can't be in the bench file twice, so remove its USB entry first, or do this part alone. Read its IPv4 address in its network menu, and [what else can operate it](../guide/bench-file.md#an-instrument-on-its-own-network-port).
+
+13. Leave the USB cable out. Have Claude ask the meter with `bench_identify_network`, with the address and no link, and add it. **Expect:** one prompt for the question, then its model and the serial number on its label. After the restart, `meter_status()` and `meter_read()` as in steps 1 and 6.
+14. Open the meter's web page in a browser and leave it open. `meter_read()` ten times. **Expect:** ten readings. Write down how long they took.
+15. Have the person pull the network cable, then `meter_read()`. **Expect:** an error that says to look at its network menu. Plug it back in, wait 10 seconds and read again. **Expect:** a reading.
+16. Have the person switch the meter off and on. Call `meter_status()` as soon as its display shows readings again, and once more a minute later. **Expect:** it answers, at the latest the second time. Write down what the first one said.
+17. Leave everything alone for 20 minutes, then `meter_read()`. **Expect:** a reading.
 
 ## Put it back
 

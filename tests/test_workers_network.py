@@ -53,7 +53,12 @@ async def test_a_lost_reply_is_reported_and_the_next_call_opens_a_new_connection
     network,
 ):
     bench, server, device = network
-    server.spoil = lambda answer: None
+
+    def opened(answer):  # the link, and then the message's own answer is lost
+        server.spoil = lambda answer: None
+        return answer
+
+    server.spoil = opened
     with pytest.raises(AmbiguousIO) as lost:
         await ask(bench)
     assert bench.worker.state.health is Health.ABSENT

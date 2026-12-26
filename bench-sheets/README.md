@@ -11,6 +11,7 @@ Your result tells everyone whether that model works. It can move a model from "s
 | [supply.md](supply.md) | Keithley 2220 and 2230 supplies | 10 min | 30 min | Nothing |
 | [rigol-dp800.md](rigol-dp800.md) | Rigol DP832, DP822 and DP821 supplies | 15 min | 45 min | Nothing |
 | [scope.md](scope.md) | Tektronix MSO/DPO2000 and 2000B scopes | 10 min | 35 to 45 min | A probe |
+| [hp66xx.md](hp66xx.md) | HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C, behind a network adapter | 15 min | 35 min | A 10 Ω resistor that takes 5 W |
 | [scope-tds.md](scope-tds.md) | Tektronix TDS 540C, 754C and 784C scopes, behind a network adapter | 15 min | 30 min | A probe |
 | [scope-tds2000.md](scope-tds2000.md) | Tektronix TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B scopes | 15 min | 30 min | A probe |
 | [scope-2465b.md](scope-2465b.md) | Tektronix 2445B, 2455B, 2465B and 2467B scopes with Option 10, behind a network adapter | 20 min | 40 min | A generator, a BNC cable |

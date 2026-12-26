@@ -51,6 +51,21 @@ The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
 - **The DP831, DP813 and DP811 aren't supported,** with or without an A. Beamfind recognises them and refuses to add them. The DP831 has a negative output, and the other two have one output with two ranges.
 - **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, and recalling saved settings. Beamfind changes no output that one of them could move.
 
+### HP and Agilent 66xx (`hp66xx` driver)
+
+**This driver is written from the makers' guides, and nobody has tried it on a real supply yet.** It needs [a GPIB adapter that speaks VXI-11](guide/bench-file.md#an-instrument-behind-a-network-adapter). [Its page](guide/hp66xx.md) says how to use it, and what to watch with a battery.
+
+| Model | Output | Commands | Bench-checked firmware |
+|---|---|---|---|
+| `6631B`, `6632B`, `6633B`, `6634B` | 8 V 10 A, 20 V 5 A, 50 V 2 A, 100 V 1 A | From its manual | — |
+| `66332A` | 20 V, 5 A | From its manual | — |
+| `6611C`, `6612C`, `6613C`, `6614C` | 8 V 5 A, 20 V 2 A, 50 V 1 A, 100 V 0.5 A | From its manual | — |
+
+The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Under the Address key, `LANG` has to say `SCPI`. **Not supported:** the 66312A, the older 6632A to 6634A, the 664xA and 665xA, and the serial port of any of them.
+
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/hp66xx.md) with Claude.
+
 ## Oscilloscopes
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
@@ -195,7 +210,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| Keysight or Agilent 34461A | USB, ID `2a8d:1301` | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| Keysight or Agilent 34461A | USB, ID `2a8d:1301`, or its own network port (VXI-11) | Volts, ohms, frequency, continuity and diodes, from its manual | — |
 | 34460A, 34465A, 34470A | | No | — |
 
 **Nobody has tried this driver on a real 34461A.** It was written from Keysight's manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. To help get it confirmed, run its [bench sheet](bench-sheets/meter34461a.md).

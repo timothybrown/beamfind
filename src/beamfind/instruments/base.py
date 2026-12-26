@@ -843,7 +843,7 @@ class Driver:
 
     - ``reached_by``: the links that lead to the instrument (``transports.open``), the
       usual one first: ``Usbtmc()``, ``Serial()``, ``Vxi11(behind_adapter=True)`` or, for
-      a network port of its own, which setup can't ask yet, ``Vxi11()``. Each has the
+      a network port of its own, ``Vxi11()``, without outputs so far. Each has the
       family's own transport if its wire isn't the plain one. With several, the fields of
       the entry in the bench file pick one. It opens the instrument for the worker, setup
       and the simulator alike.
@@ -854,8 +854,8 @@ class Driver:
       ``vid`` and no row with a ``pid`` (the IDs are the cable's), and uses
       ``StbMode.NONE``. A USBTMC instrument takes none of those fields, and a
       ``current_jack`` only if it's a meter with ``current_jacks``. A network adapter
-      answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``), and is only
-      for a driver without outputs.
+      answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``). A driver
+      with outputs needs ``over_network`` for one.
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
     - ``over_network``: a class with outputs can turn them off behind a network adapter,
@@ -1502,7 +1502,8 @@ class Driver:
         identity = _identity_in(
             self, reply, self.unit.name, serial_problem, self.row_problem
         )
-        if behind_adapter and shown_name(identity.firmware) != identity.firmware:
+        networked = self.unit.address is not None  # where anybody could answer
+        if networked and shown_name(identity.firmware) != identity.firmware:
             raise ToolError(
                 f"{self.unit.name}'s {self.identity_question()} gives a firmware that"
                 f" Beamfind can't show: {identity.firmware[:SHOWN_NAME]!r}",
@@ -1831,7 +1832,9 @@ def _identity_in(
             ),
             unit=unit,
             command=question,
-            next_step=next_step,
+            next_step=next_step
+            and f"{next_step}. One that was just switched on may still be starting up:"
+            " wait, then try again",
         )
     maker, model, serial, field = fields
     wrong = []

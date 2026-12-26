@@ -677,7 +677,7 @@ def access_lines(report: Report, answer: dict, share: Path) -> None:
     )
     if network := answer.get("network"):  # a service from before it has none
         report.note(
-            f"Behind a network adapter, so not checked here: {', '.join(network)}. Ask"
+            f"On the network, so not checked here: {', '.join(network)}. Ask"
             " Claude for its status."
         )
     if answer["not_set_up"]:

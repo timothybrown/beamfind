@@ -15,6 +15,7 @@ try there. ``bench_file_edit`` adds no such instrument without it, and opens not
 import asyncio
 import logging
 import time
+from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio.from_thread
@@ -29,6 +30,7 @@ from beamfind.first_contact import (
     NoFullAnswer,
     NothingSent,
     adapter_contact,
+    first_contact,
 )
 from beamfind.instruments.base import (
     NOT_REPORTED,
@@ -39,11 +41,13 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    shown_name,
 )
 from beamfind.journal import JournalError
 from beamfind.setup_tools import (
     _PROMPT_ONLY,
     COPY_INTO_AFTER,
+    UNSUPPORTED,
     _ask_about_manual,
     _still_to_give,
     _suggested_name,
@@ -51,7 +55,8 @@ from beamfind.setup_tools import (
     network_words,
 )
 from beamfind.transports.open import link_by
-from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
+from beamfind.transports.vxi11 import ADAPTER, OWN_PORT, Vxi11Transport
+from beamfind.workers import OWN_PORT_STEP
 
 if TYPE_CHECKING:
     from beamfind.app import App
@@ -76,15 +81,17 @@ class IdentifyNetworkArgs(ToolInput):
         description="All that is sent, in Beamfind's words: copy sends from the same row"
     )
     driver: StrictStr = Field(
-        description="The driver for what the user says is behind the adapter, such as"
-        " hp3456a"
+        description="The driver for what the user says is there, such as hp3456a"
     )
-    link: GpibLink = Field(
-        description="gpib0, a comma and the GPIB address set on the instrument, such as"
-        " gpib0,1"
+    link: GpibLink | None = Field(
+        None,
+        description="Behind an adapter: gpib0, a comma and the GPIB address set on the"
+        " instrument, such as gpib0,1. Leave it out for an instrument with a network port"
+        " of its own",
     )
     address: Annotated[StrictStr, AfterValidator(ipv4)] = Field(
-        description="The adapter's own IPv4 address, from the user"
+        description="The IPv4 address of the adapter, or of the instrument itself, from"
+        " the user"
     )
 
 
@@ -104,9 +111,17 @@ class NewNetworkEntry(BaseModel):
     gateway_serial: str
 
 
+class NewPortEntry(BaseModel):
+    """The same for one with a network port of its own."""
+
+    driver: str
+    address: str
+    instrument_serial: str
+
+
 class AskedNetwork(ToolResult):
     address: str
-    link: str
+    link: str | None
     outcome: Literal["identified", "not_usable", "no_answer", "not_asked"]
     reason: str | None = Field(None, description="Why there's nothing to add")
     adapter: str | None = Field(
@@ -125,14 +140,16 @@ class AskedNetwork(ToolResult):
     )
     firmware: str | None = None
     suggested_name: str | None = None
-    add: NewNetworkEntry | None = Field(None, description=COPY_INTO_AFTER)
+    add: NewNetworkEntry | NewPortEntry | None = Field(
+        None, description=COPY_INTO_AFTER
+    )
     add_also_needs: list[str] = Field(
         default_factory=list,
         description="The rest that after needs to add it. Ask the user for each.",
     )
 
     def summary(self) -> str:
-        where = f"{self.address} {self.link}"
+        where = _place(self.address, self.link)
         parts = []
         if self.adapter_serial is not None:
             named = f"calls itself {self.adapter!r}" if self.adapter else None
@@ -145,7 +162,9 @@ class AskedNetwork(ToolResult):
             )
         if self.heard is None:
             firmware = f", firmware {self.firmware}" if self.firmware else ""
-            parts.append(f"At {self.link} is a {self.model}{firmware}.")
+            parts.append(
+                f"At {self.link or 'this address'} is a {self.model}{firmware}."
+            )
         else:
             parts.append(
                 f"From {self.link} came {self.heard}, as a {self.model} sends it."
@@ -165,6 +184,10 @@ class AskedNetwork(ToolResult):
                 " values in add."
             )
         return " ".join([f"{where}:", *parts, *self.notes])
+
+
+def _place(address: str, link: str | None) -> str:
+    return address if link is None else f"{address} {link}"
 
 
 def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
@@ -188,8 +211,13 @@ def _driver_to_ask(app: App, args: IdentifyNetworkArgs) -> type[Driver]:
     if cls is None or (words := network_words(cls)) is None:
         others = [n for n, c in app.driver_classes.items() if network_words(c)]
         raise NothingSent(
-            f"{args.driver!r} isn't a driver for an instrument behind a network adapter."
+            f"{args.driver!r} isn't a driver for an instrument on a network."
             f" Those are {', '.join(others) or 'none'}."
+        )
+    if (args.link is None) is not (link_by(cls, "network") is not None):
+        raise NothingSent(
+            "Give link for a driver whose instrument is behind an adapter, and leave it"
+            " out for one with a network port of its own."
         )
     if (args.sends, args.note) != (words["sends"], words["note"]):
         raise NothingSent(
@@ -240,7 +268,7 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
 
     def audit(text: str, reply: bytes | None, errors: list[str]) -> None:
         try:
-            app.setup_log.audit(session, " ".join(key), text, reply, errors)
+            app.setup_log.audit(session, _place(*key), text, reply, errors)
         except JournalError as e:
             log.error("the audit log couldn't record %r at %s: %s", text, key, e)
             notes.append(f"Setup's log couldn't record {text}: {e}")
@@ -252,21 +280,28 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
                 "Beamfind is running a simulation, so there's no real instrument to ask."
             )
         # One call at a time for each place, so that the last one's answer stands.
-        with app.device_locks.held(" ".join(key), 0):
+        with app.device_locks.held(_place(*key), 0):
             app.network_answers.pop(key, None)
-            adapter_contact(
-                cls,
-                Vxi11Transport(
-                    *key,
-                    adapter=ADAPTER,
-                    answers=cls.first_listen is None,
-                    late_s=link_by(cls, "adapter").late_s,
-                ),
-                found,
-                audit=audit,
-                before_each=still_wanted,
-                clock=CLOCK,
-            )
+            if args.link is None:  # asked as one on USB is
+                port = partial(Vxi11Transport, args.address, OWN_PORT)
+                still_wanted()
+                try:
+                    asked = first_contact((cls,), port, audit=audit, clock=CLOCK)
+                except (NoFullAnswer, NothingSent) as e:
+                    look = f"Have the user {OWN_PORT_STEP.format(args.address)}."
+                    e.next_step = e.next_step or look
+                    raise
+                found = AdapterContact(asked.reply, identity=asked.identity)
+                firmware = asked.identity.firmware
+                if shown_name(firmware) != firmware:  # Claude reads it, as anybody's
+                    said = f"Beamfind can't show its firmware: {firmware[:40]!r}."
+                    raise AnswerRefused(ToolError(said), asked.reply, error_left=False)
+            else:
+                how = {"answers": cls.first_listen is None}
+                how |= {"late_s": link_by(cls, "adapter").late_s}
+                port = Vxi11Transport(*key, adapter=ADAPTER, **how)
+                own = {"audit": audit, "before_each": still_wanted, "clock": CLOCK}
+                adapter_contact(cls, port, found, **own)
             app.network_answers[key] = (cls.model, found.reply, found.said)
     except (AnswerRefused, NoFullAnswer, NothingSent) as e:
         outcome = _OUTCOMES[type(e)]
@@ -277,21 +312,27 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         if outcome == "not_asked" and e.next_step is not None and held is not None:
             reason += f" Beamfind itself has one for `{held}`."
         return answer(outcome, reason)
-    assert found.serial is not None
     identity = found.identity or Identity(cls.models[0], found.serial, NOT_REPORTED)
     model = f"{identity.row.idn_maker} {identity.row.idn_model}"
     firmware = None if found.identity is None else identity.firmware
-    moved = _same_instrument(app, found.serial, args.link)
+    moved = _same_instrument(app, args.link, found.serial, cls, identity)
     if moved is not None and moved == _given_up(app, args):
         app.workers[moved].ask_again()
         notes.append(f"It's `{moved}`, and it can be used again.")
         return answer("identified", heard=found.heard, model=model, firmware=firmware)
-    notes.append(TAKES_YOUR_WORD)
+    if args.link is not None:
+        notes.append(TAKES_YOUR_WORD)
     if moved:
-        notes.append(
-            f"It's `{moved}`, whose adapter had another address before, so don't add it"
-            f" again. Change {moved}'s address with bench_file_edit."
+        change = f"Change {moved}'s address with bench_file_edit."
+        if app.file_config.units[moved].address is None:
+            change = "To use it here, remove that entry and add it again."
+        whose = (
+            "" if args.link is None else ", whose adapter had another address before"
         )
+        notes.append(f"It's `{moved}`{whose}, so don't add it again. {change}")
+        return answer("identified", heard=found.heard, model=model, firmware=firmware)
+    if not identity.row.supported:
+        notes.append(f"It can't be added: {UNSUPPORTED.format(identity.row.idn_model)}")
         return answer("identified", heard=found.heard, model=model, firmware=firmware)
     if identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
@@ -303,7 +344,11 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         suggested_name=_suggested_name(
             cls, {*app.config.units, *app.file_config.units}
         ),
-        add=NewNetworkEntry(
+        add=NewPortEntry(
+            driver=args.driver, address=args.address, instrument_serial=identity.serial
+        )
+        if args.link is None
+        else NewNetworkEntry(
             driver=args.driver,
             address=args.address,
             link=args.link,
@@ -313,10 +358,20 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
     )
 
 
-def _same_instrument(app: App, serial: str, link: str) -> str | None:
-    """The entry that has this adapter and link at another address."""
+def _same_instrument(
+    app: App,
+    link: str | None,
+    serial: str | None,
+    cls: type[Driver],
+    identity: Identity,
+) -> str | None:
+    """The entry that has this adapter and link at another address, or this instrument
+    itself, there or on USB."""
 
     def same(entry: UnitConfig) -> bool:
+        if link is None:
+            known = app.driver_classes.get(entry.driver), entry.instrument_serial
+            return known == (cls, identity.serial)
         return (entry.gateway_serial, entry.link) == (serial, link)
 
     return next((n for n, u in app.file_config.units.items() if same(u)), None)
@@ -340,11 +395,13 @@ def network_setup_spec() -> ToolSpec:
         description=(
             "Connect to one GPIB adapter on the network, ask it who it is, and then ask the"
             " instrument behind it the same, or listen to it once if it can't answer that."
+            " Or, without link, ask one instrument by its own network port who it is."
             " The user approves each call in Claude Code."
             " Beamfind does what sends says, closes the connection, and sets and turns on"
             " nothing. It never searches the network or the bus: first ask the user for"
             " the adapter's IPv4 address, the GPIB address set on the instrument, and"
-            " whether any other program is using that bus. Copy sends and note from the"
+            " whether any other program is using that bus, or for the instrument's own"
+            " IPv4 address, from its network menu. Copy sends and note from the"
             " driver's row in supported in bench_scan, and give the arguments in the order"
             " listed. An instrument that's in the bench file is refused, unless a call to it"
             " said to ask it again with this tool. So is a call"

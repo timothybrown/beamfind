@@ -12,7 +12,7 @@ from beamfind import daemon, network_setup
 from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.sim.keysight34461a import Sim34461A
-from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+from beamfind.sim.vxi11 import SimAnswerer, SimGateway, SimOnLink
 from beamfind.transports.open import Vxi11
 from beamfind.transports.vxi11 import Vxi11Transport
 from tests.conftest import FakeClock
@@ -45,27 +45,12 @@ class Answers(Keysight34461A):
     identity_sequence = IdentitySequence()
 
 
-class OnTheBus:
+class OnTheBus(SimOnLink):
     """The pretend meter at the end of a GPIB link."""
 
     def __init__(self, sim, clock):
-        self.sim, self.clock, self.heard, self._message = sim, clock, [], b""
-
-    def hear(self, data, end):
-        self._message += data
-        if end:
-            message, self._message = self._message, b""
-            self.heard.append(message.decode().strip())
-            self.sim.handle(message)
-        return 0
-
-    def say(self, size, wait_s):
-        until = self.clock.monotonic() + wait_s
-        while (part := self.sim.next_transfer(size)) is None:
-            if self.clock.monotonic() >= until:
-                return None
-            self.clock.sleep(0.01)
-        return 0.0, *part
+        super().__init__(sim, clock=clock.monotonic, sleep=clock.sleep)
+        self.clock = clock
 
 
 def behind_one(clock):
