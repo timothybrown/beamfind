@@ -259,22 +259,38 @@ class Sim34401A:
         if header not in SETTINGS:
             raise self._refuse(-113, "Undefined header")
         value = self.values[header]
+        if header == "TRIG:DEL" and self.values["TRIG:DEL:AUTO"]:
+            value = self._delay()
         return _shown(self.top_ac if value == 750 else value)
 
     # Measuring
 
+    def _delay(self) -> float:
+        """The automatic trigger delay in remote (p. 81)."""
+        function, values = self.function, self.values
+        if function in ("VOLT:AC", "CURR:AC"):
+            return _FILTERS[values["DET:BAND"]]
+        if function in ("FREQ", "PER"):
+            return 1.0
+        slow = self._cycles() >= 1
+        limit = values.get(f"{function}:RANG", 0) if function.endswith("RES") else 0
+        if limit >= 1e6:
+            return 0.1 if limit > 1e6 else 0.015 if slow else 0.01
+        return 0.0015 if slow else 0.001
+
+    def _cycles(self) -> float:
+        return self.values.get(f"{self.function.removesuffix(':RAT')}:NPLC", 10.0)
+
     def _takes(self) -> float:
         """The time of one measurement in remote (pp. 59, 81 and 217)."""
         function, values = self.function, self.values
-        if function in ("VOLT:AC", "CURR:AC"):
-            delay, own = _FILTERS[values["DET:BAND"]], 0.0
-        elif function in ("FREQ", "PER"):
-            delay, own = 1.0, values[f"{function}:APER"]
+        if function in ("VOLT:AC", "CURR:AC", "FREQ", "PER"):
+            own = values.get(f"{function}:APER", 0.0)
         else:
-            cycles = values.get(f"{function.removesuffix(':RAT')}:NPLC", 10.0)
-            each = 4 if function == "FRES" else 2 if values["ZERO:AUTO"] else 1
-            delay, own = 0.0015, each * cycles / 50
-        return own + (delay if values["TRIG:DEL:AUTO"] else values["TRIG:DEL"])
+            zeroed = values["ZERO:AUTO"] or function == "VOLT:DC:RAT"  # p. 59
+            each = 4 if function == "FRES" else 2 if zeroed else 1
+            own = each * self._cycles() / 50
+        return own + (self._delay() if values["TRIG:DEL:AUTO"] else values["TRIG:DEL"])
 
     def _read(self, text: str) -> str:
         if self.current:

@@ -194,8 +194,8 @@ def _switch(reply: str) -> bool | None:
 
 
 def _differences(old: Settings, new: Settings) -> list[str]:
-    """What changed, by what was read both times. A range that the meter chooses, and
-    what follows from another function, isn't a change of its own."""
+    """What changed, by what was read both times. A range or a trigger delay that the meter
+    chooses, and what follows from another function, isn't a change of its own."""
 
     def differs(name: str) -> bool:
         a, b = getattr(old, name), getattr(new, name)
@@ -207,6 +207,8 @@ def _differences(old: Settings, new: Settings) -> list[str]:
         names = [name for name in Settings.model_fields if differs(name)]
         if old.autorange or new.autorange:
             names = [name for name in names if name != "range"]
+        if old.auto_delay and new.auto_delay:  # it follows the range
+            names = [name for name in names if name != "delay_s"]
     return [f"{name} {getattr(old, name)} -> {getattr(new, name)}" for name in names]
 
 

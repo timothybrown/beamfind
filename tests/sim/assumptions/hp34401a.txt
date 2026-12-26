@@ -46,6 +46,10 @@ Remote: guess: every message over GPIB puts the meter in remote. SYSTem:LOCal, R
 RWLock give error 514 there (p. 178), and the LOCAL key gives the panel back (guess: with
 every setting as it was). Not yet settled on the bench.
 
+Trigger delay: guess: while it's automatic, TRIG:DEL? gives the one in use, which follows
+the function, the range, the speed and the filter (p. 81), as the panel shows it (p. 79).
+Nobody has seen what a real one answers then. Not yet settled on the bench.
+
 Overload: 9.9E37 above 120% of a fixed range (p. 61), above 1.2 V in a diode test and above
 1.2 kohm in continuity (guess: 120% of their fixed ranges there too). Not yet settled on the
 bench.

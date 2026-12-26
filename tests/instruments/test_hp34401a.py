@@ -157,6 +157,7 @@ ON = {"CALC:STAT": True}
     "function,values,signal,validity,value,unit,said",
     [
         ("VOLT:DC", {}, 5.0, "ok", 5.0, "V DC", ""),
+        ("RES", {}, 5e6, "ok", 5e6, "ohm", ""),  # its range moves, and the delay too
         ("VOLT:DC", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
         ("DIOD", {}, 1.9, "overload", None, "V DC", "many LEDs"),
         ("CONT", {}, 9e9, "overload", None, "ohm", "an open circuit"),
