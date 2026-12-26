@@ -79,9 +79,8 @@ class Player:
             stop = rnd.choice(["psu_output_off", "bench_safe"])
             behind = rnd.choice(["STATUS?", "IOUT1?", "VSET1?", "ISET1?", "OUT1"])
             place = rnd.choice(["at once", "pause", "silence"])
-            behind = [behind] * rnd.choice(
-                [1, 2, 3]
-            )  # the third ISET1? is an ON's last look
+            # The third ISET1? is an ON's last look.
+            behind = [behind] * rnd.choice([1, 2, 3])
             stops = r.stop_behind(stop, *behind, place=place)
         await rnd.choices([*self.calls], [*self.calls.values()])[0]()
         for _, stopped in stops:

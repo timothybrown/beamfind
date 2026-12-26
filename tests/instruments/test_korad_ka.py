@@ -100,9 +100,8 @@ async def test_a_stop_goes_out_at_once_and_twice(
         said = f"{found.text} {found.data}"
         assert "'CH1': 'off'" in said and not r.sim.on, said
         assert "gave 5.00 V as last read on, and 0.00 now" in said, said
-        assert (
-            "didn't read the voltage" not in said
-        )  # which that sentence has just told
+        # That sentence has just told what it read.
+        assert "didn't read the voltage" not in said
 
 
 @pytest.mark.parametrize("stop", STOPS)

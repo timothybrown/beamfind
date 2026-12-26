@@ -1530,9 +1530,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             report = self._turn_off(ctx, named)
             if left := [o for o in named if report.outputs[o] != "off"]:
                 read = ", ".join(f"{o} reads {report.outputs[o]}" for o in left)
-                why = self._unsure(
-                    {o: report.outputs[o] for o in left}
-                )  # with a way out
+                # Each with a way out.
+                why = self._unsure({o: report.outputs[o] for o in left})
                 way = "" if len(why) == len(left) else f" {self.stop_failed()}"
                 report.notes.append(f"{read} after this turn-off.{way}")
             return report
