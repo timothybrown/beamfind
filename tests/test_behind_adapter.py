@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from beamfind import daemon
-from beamfind.instruments.base import IdentitySequence, check_driver
+from beamfind.instruments.base import IdentitySequence, check_driver, live_in
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
@@ -61,10 +61,10 @@ CH1 = "nothing"
     another="RIGOL TECHNOLOGIES,DS1054Z,0,00.04.04",
     # Its own name, but for the firmware that a bad line has spoiled
     spoiled="RIGOL TECHNOLOGIES,DP821,0,00.\xff1.17",
-    # Another one there: with other outputs, and with the same
-    others=("DP832", "DP821A"),
-    another_there=lambda clock, model: SimRigolDP800(
-        model, serial="0", clock=clock.monotonic
+    # Another one there: with other outputs, with the same, and of the same model
+    others={"other": ("DP832", "0"), "same": ("DP821A", "0"), "serial": ("DP821", "7")},
+    another_there=lambda clock, model, serial: SimRigolDP800(
+        model, serial=serial, clock=clock.monotonic
     ),
 )
 RIGS = [pytest.param(SUPPLY, id="supply")]
@@ -182,6 +182,13 @@ def bench_fixture(tmp_path):
     return start
 
 
+async def pass_time(call, bus, seconds):
+    bus.clock.sleep(seconds)
+    call.app.drivers["out"].timer._on_change()  # as time does for the service
+    await asyncio.sleep(0.05)
+    await settle(call.app)
+
+
 async def turned_on(call, bus, timer_s=300):
     """The approved call, ready to send."""
     tool, args = bus.rig.set_up
@@ -252,6 +259,13 @@ async def away(bus, call):
     bus.server.reachable = True
 
 
+async def never_asked(bus, call):
+    bus.in_use[WRITE] = bus.clock.monotonic() + 3
+    assert (await call("status")).is_error
+    # What was read before doesn't let an entry go, or limits be raised.
+    assert live_in(call.app.workers["out"].state.snapshot, "CH1") == "unknown"
+
+
 async def adapter_in_use(bus, call):
     call.disconnect()
     bus.at_the_adapter = True
@@ -259,7 +273,9 @@ async def adapter_in_use(bus, call):
 
 
 @pytest.mark.parametrize("rig", RIGS)
-@pytest.mark.parametrize("trouble", [silent, lost, lost_and_held, away, adapter_in_use])
+@pytest.mark.parametrize(
+    "trouble", [silent, lost, lost_and_held, away, never_asked, adapter_in_use]
+)
 async def test_a_stop_gets_through_after_trouble(bench, rig, trouble):
     bus = Bus(rig)
     bus.muted = trouble is silent
@@ -306,6 +322,13 @@ async def test_no_odd_answer_to_who_is_there_holds_a_stop_back(
             bus.answer(*replies)
         else:
             bus.names = [getattr(rig, str(name), name) for name in replies]
+        if replies == ["spoiled"] * 99:  # another call has met it before
+            state = call.app.workers["out"].state
+            connection = state.generation
+            assert (await call("status")).is_error
+            assert state.generation > connection  # which ends every cover
+            [unit] = (await call("bench_status")).structured_content["units"]
+            assert unit["outputs"]["CH1"] == "unknown"
         said = text(await call(rig.stop))
         assert not bus.live and ('"CH1":"off"' in said) is counts, said
 
@@ -321,21 +344,14 @@ async def test_a_timer_goes_on_until_its_instrument_is_back(bench, rig, there):
         said = {} if reply is None else {b"*IDN?\n": f"{reply}\n".encode("latin-1")}
         real, bus.server.devices[LINK] = bus.server.devices[LINK], SimAnswerer(said)
         call.disconnect()
-
-        async def pass_time():
-            bus.clock.sleep(10)
-            call.app.drivers["out"].timer._on_change()  # as time does for the service
-            await asyncio.sleep(0.05)
-            await settle(call.app)
-
         for _ in range(12):
-            await pass_time()
+            await pass_time(call, bus, 10)
         assert bus.live
         [unit] = (await call("bench_status")).structured_content["units"]
         assert unit["outputs"]["CH1"] == "unknown"
         bus.server.devices[LINK] = real
         for _ in range(2):
-            await pass_time()
+            await pass_time(call, bus, 10)
         assert not bus.live
 
 
@@ -373,42 +389,67 @@ async def test_no_turn_on_comes_late(bench, rig, how):
 
 
 @pytest.mark.parametrize("rig", RIGS)
-@pytest.mark.parametrize("what", ["own", "bench_safe", "turn-on", "status"])
-@pytest.mark.parametrize("fits", [False, True])
-async def test_somebody_put_another_one_there(bench, rig, what, fits):
+@pytest.mark.parametrize("what", ["own", "bench_safe", "timer", "turn-on", "status"])
+@pytest.mark.parametrize("which", ["other", "same", "serial"])
+async def test_somebody_put_another_one_there(bench, rig, what, which):
     """The adapter stays, and the one before may still be on. ``fits``: the new one could be
     the one in the bench file, by its outputs. Then it's taken from the next call on."""
-    bus = Bus(rig)
+    bus, fits = Bus(rig), which != "other"
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus)
         if what != "turn-on":
             await call(tool, **args)
             assert bus.live
             tool, args = {"own": rig.stop}.get(what, what), {}
-        there = rig.another_there(bus.clock, rig.others[fits])
+        there = rig.another_there(bus.clock, *rig.others[which])
         ours, other = bus.device, OnTheBus(there, bus.clock)
         bus.server.devices[LINK] = other
         rig.on(there)
         state = call.app.workers["out"].state
         connection = state.generation
-        result = await call(tool, **args)
+        state.remote = "unknown"  # a panel not given back, which isn't this one's
+        await call("bench_release", instruments=["out"])
+        await settle(call.app)
+        assert not other.heard
+        if what == "timer":
+            await pass_time(call, bus, 310)
+        result = None if what == "timer" else await call(tool, **args)
+        said = "" if result is None else text(result)
+        if what == "status" and fits:
+            said = str(result.structured_content["notes"])
         assert state.generation > connection or not fits  # which ends every cover
-        said, stops = text(result), what in ("own", "bench_safe")
+        stops = what in ("own", "bench_safe", "timer")
         assert '"all_off":true' not in said, said
         assert bool(other.heard and rig.is_off(other.heard[0])) is stops, other.heard
         assert not any(map(rig.is_on, other.heard))
+        bench_says = await call("bench_status")
         if fits:
-            assert "it was a" in said and "check it at its panel" in said.lower(), said
-        if what != "status":
-            [unit] = (await call("bench_status")).structured_content["units"]
+            assert "it was a" in said or what == "timer", said
+            assert "Check it at its panel" in text(bench_says), text(bench_says)
+        if what not in ("status", "timer"):  # which have read the new one by now
+            [unit] = bench_says.structured_content["units"]
             assert unit["outputs"]["CH1"] == "unknown"
         # Nor does a new address in the bench file leave this one's timer behind.
         moved = {"before": {"link": LINK}, "after": {"link": "gpib0,6"}}
         assert "remove the entry" in text(await edit(call.client, "out", **moved))
         again = await call(rig.stop)
-        assert not again.is_error is fits and not rig.live(there) is (fits or stops)
+        assert not again.is_error is fits and not rig.live(there)
         bus.server.devices[LINK] = ours
         await call(rig.stop)
+
+
+@pytest.mark.parametrize("rig", RIGS)
+async def test_a_new_connection_has_proved_nothing(bench, rig):
+    """A call finds the old one cut and tries again, and another one is there."""
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        await call("status")
+        there = rig.another_there(bus.clock, *rig.others["other"])
+        bus.server.devices[LINK] = other = OnTheBus(there, bus.clock)
+        call.disconnect()
+        for tool in ("status", rig.stop):
+            assert (await call(tool)).is_error
+        assert set(other.heard) == {"*IDN?"}
 
 
 @pytest.mark.parametrize(

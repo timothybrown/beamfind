@@ -668,6 +668,8 @@ class SequenceContext:
         # that's another one than before.
         self._set_sent = self._ask_after = False
         self._changed = ""
+        # Who is there by this connection, as another call asks that again.
+        self._proven: Identity | None = None
         # How many of its writes had gone out at its commit (not a raise's, which
         # changes the bench file), and whether a stop refused the next one.
         self._writes_at_commit: int | None = None
@@ -3570,9 +3572,12 @@ class InstrumentWorker:
             ctx._identity_delegated = True
         if health is Health.WEDGED and not safe and self._transport is not None:
             self._close()  # a wedged unit gets one reopen attempt per call
-        if self._ask_first and self._identified and not delegated:
-            # A stop on a connection that has proved who is there sends its OFF first.
-            ctx._ask_after = safe
+        # A stop on a connection that has proved who is there sends its OFF first. That's of
+        # this connection only: on a second try it may be a new one.
+        asks = self._ask_first and self._identified and not delegated
+        ctx._ask_after = asks and safe
+        ctx._proven = self.state.identity if asks and not safe else None
+        if asks:
             self._identified = safe
         needed = (
             self._transport is None
@@ -4089,6 +4094,14 @@ class InstrumentWorker:
             self._new_connection()
         self.state.identity = self._last_identity = identity
         self._identity_reply = reply
+        if changed:  # whoever notices it, a timer too
+            start = f"{self.unit.link} now says"
+            self._edit_notices(
+                lambda notices: [
+                    *(notice for notice in notices if not notice.startswith(start)),
+                    changed,
+                ]
+            )
         if changed and ctx.authority.route == "safe":
             ctx._changed = changed
         elif changed and ctx.authority.route != "none":
@@ -4247,7 +4260,18 @@ class InstrumentWorker:
         elif error is not None and stage == "open":
             tried = f"opened it afresh, which failed: {_describe(error)}"
             self._unreachable(f"couldn't open it for {item.label}: {_describe(error)}")
-        if error is not None and stage in ("open", "identify"):
+        # A wrong name in a call that isn't a stop: nothing that was read or approved
+        # counts any more, but the connection stays, so that a stop's OFF still goes first.
+        stands = (
+            stage == "identify"
+            and ctx._proven is not None
+            and self._refused_reply is not None
+            and self._transport is not None
+            and not self._transport.poisoned
+        )
+        if stands:
+            self._new_connection()
+        elif error is not None and stage in ("open", "identify"):
             self._close()  # any failure while opening or identifying closes it
             if stage == "identify" and gone is None and ctx._gone is None:
                 from beamfind.instruments.base import ToolError
@@ -4269,6 +4293,9 @@ class InstrumentWorker:
             failed = getattr(self._driver, "on_link_failure", None)
             if failed is not None:
                 failed(ctx)
+        if stands:
+            self.state.identity, self._identified = ctx._proven, True
+            self._accepted(ctx._proven)
         if tried is not None and self._recovery is not None:
             with self._lock:
                 begins = (
