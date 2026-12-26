@@ -1173,7 +1173,8 @@ fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must neve
 hardware or use real bench state.
 
 - Run the equipment class's conformance suite first. A meter on USBTMC runs its `USBTMC_CHECKS`, as
-  `tests/instruments/test_keysight34461a.py` does. For a `CurrentPathMeter`, follow
+  `tests/instruments/test_keysight34461a.py` does, and one behind a network adapter that answers `*IDN?` its
+  `NETWORK_CHECKS`, as `test_hp34401a.py` beside it does. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`
