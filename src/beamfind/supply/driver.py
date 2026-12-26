@@ -1502,10 +1502,12 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 seen = again if error is None else [*again, error]
             self._unanswered = self._odd is not None
         if seen is None:
-            notes.append(
-                "This stop didn't read the voltage left on the outputs, nor what could"
-                f" turn one on again by itself. {self.unit.name}_status with full does."
-            )
+            # A family without any reads as much each time as with full.
+            if not inherits(type(self), SupplyHooks, "restarters"):
+                notes.append(
+                    "This stop didn't read the voltage left on the outputs, nor what could"
+                    f" turn one on again by itself. {self.unit.name}_status with full does."
+                )
             return {}
         notes += seen
         return voltages
