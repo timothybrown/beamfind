@@ -17,7 +17,7 @@ These small Tektronix scopes are reached over the USB port on their back. Claude
 
 - **A record always has 2,500 points,** 250 a division (PM p. 2-113).
 - **Channels have no offset.** `position_div` moves a trace, and the volts stay right.
-- **Set the probe's ratio yourself.** The scope can't tell. `probe_ratio` takes 1, 10, 20, 50, 100, 500 or 1000 (PM p. 2-56). If it's wrong, all volts are wrong by that factor.
+- **Set the probe's ratio yourself.** The scope can't tell. `probe_ratio` takes 1, 10, 20, 50, 100, 500 or 1000 (PM p. 2-56). If it's wrong, all volts are wrong by that factor. A new ratio also changes the volts a division and the trigger's level, and the result says to what.
 - **`timebase.delay_s` is how long after the trigger the middle of the record is.** It's always on, and 0 has the trigger in the middle.
 - **Averages** are 4, 16, 64 or 128 (PM p. 2-42), and the holdoff is 500 ns to 10 s (PM p. 2-196).
 - **The time a division goes in steps of 1, 2.5 and 5.** The scope takes the nearest, so 2 µs becomes 2.5 µs. Compare `accepted` with what was asked.
@@ -27,10 +27,10 @@ These small Tektronix scopes are reached over the USB port on their back. Claude
 - **A new recording is really new.** Before each one Beamfind sets the scope's count of acquisitions to 0. It does that by moving a channel's position by 0.2 divisions and back. If the count doesn't go to 0, it starts nothing and says so. **If that happens each time, please tell us:** then these scopes don't work as we read the manual.
 - **Sample and Average can be recorded.** Peak Detect can't.
 - **At 100 ns a division and faster the scope works out points between its samples** (user manual 071-1817-02, p. 76). The result says so. A detail between two samples isn't real.
-- **In auto mode at 100 ms a division or slower the scope draws the signal as it comes** ("scan mode"). About a division of what it holds then isn't valid (PM p. 2-68), so Beamfind doesn't read that screen. A new recording is taken in normal mode, and that works at any speed.
+- **In auto mode at 100 ms a division or slower the scope draws the signal as it comes** ("scan mode"). About a division of what it holds then isn't valid (PM p. 2-68). The scope counts no acquisitions in that mode, so Beamfind reads a slow screen only if there's a count. A new recording is taken in normal mode, where there's no scan mode. It can last up to about two minutes.
 - **Set the display to YT, and the horizontal view to Main,** or a recording is refused. The refusal gives the command.
-- **An inverted channel is recorded inverted,** and the result says so. A channel set to amps is refused.
-- **Reading the screen gives that record's own volts and times,** whatever has been set since.
+- **An inverted channel is recorded inverted,** and the result says so. For a recording read from the screen, the scope doesn't say whether it was inverted then. A channel set to amps is refused.
+- **Reading the screen gives that record's own volts and times,** whatever has been set since. If any setting was changed, the scope no longer says how many acquisitions an average has, and the result says so.
 
 ## Screenshots and setups
 

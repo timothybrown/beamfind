@@ -150,6 +150,9 @@ async def test_configure_shows_what_the_scope_made_of_it(bench):
             },
             "acquisition": {"mode": "average", "averages": 64},
         }
+        # What goes along with a probe's ratio is said.
+        out = await call("configure", channels={"CH1": {"probe_ratio": 10}})
+        assert "CH1's scale is 0.5 V a division" in srv.text(out)
 
 
 @pytest.mark.parametrize(
@@ -190,10 +193,8 @@ def recorded(app, out, ch):
 
 
 @pytest.mark.parametrize("delay", ["0", "2E-3", "-1E-3"])
-@pytest.mark.parametrize("mode,step", [("SAMple", 1.0), ("AVErage", 1 / 256)])
-async def test_a_recording_has_the_signals_volts_at_their_times(
-    bench, mode, step, delay
-):
+@pytest.mark.parametrize("mode", ["SAMple", "AVErage"])
+async def test_a_recording_has_the_signals_volts_at_their_times(bench, mode, delay):
     """The trigger is where the first channel rises through 0 V, and that's time 0. Another
     program left its own encoding, half a record and short names behind."""
 
@@ -224,7 +225,7 @@ async def test_a_recording_has_the_signals_volts_at_their_times(
             times, kept = recorded(app, out, ch)
             assert np.allclose(times, record.times(), atol=1e-9) and len(times) == 2500
             wanted = volts * np.sin(2 * np.pi * hertz * truth)
-            assert np.abs(kept - wanted).max() <= 0.51 * step * code
+            assert np.abs(kept - wanted).max() <= 0.51 * code
         assert srv.text(out).count("is inverted at the scope") == 1
         # The user's settings are as they were, and it runs again if it did.
         assert sim.settings["CH1:POSition"] == -1.52
@@ -262,6 +263,7 @@ async def test_each_capture_is_a_new_record_however_fast(bench, zeroes_by):
 @pytest.mark.parametrize(
     "change,why,model",
     [
+        ({}, "doesn't know CH1's volts", "TDS 2024B"),
         ({"DISplay_FORMat": "XY"}, "shows XY", "TDS 2024B"),
         ({"HORizontal_VIEW": "WINDOW"}, "a window of the record", "TDS 1012B"),
         ({"ACQuire_MODe": "PEAKdetect"}, "requires Sample or Average", "TDS 2024B"),
@@ -270,6 +272,7 @@ async def test_each_capture_is_a_new_record_however_fast(bench, zeroes_by):
 )
 async def test_a_record_it_cant_read_right_is_refused(bench, change, why, model):
     async with bench(panel(**change), model=model) as (call, sim, app):
+        sim.unscaled = not change
         assert why in await call("capture", channels=["CH1"], fails=True)
         assert not app.capture_store.list() and 113 not in sim.events + sim.told
         # A TBS1000B has no window, and isn't asked about one.
@@ -286,14 +289,30 @@ async def test_the_screen_is_read_as_it_is_or_not_at_all(bench):
         assert not sim.running
         out = await call("capture", channels=["CH1"], record="on_screen")
         assert np.allclose(recorded(app, out, "CH1")[0], sim.records[-1].times())
+        # What's set since isn't the record's, and whether it was inverted it doesn't say.
+        panel(CH1_YUNit='"A"', CH1_INVert="ON", CH1_SCAle="5")(sim)
+        out = await call("capture", channels=["CH1"], record="on_screen")
+        kept = app.capture_store.get(fields(out, "capture_id")).channels["CH1"]
+        assert (kept.settings["unit"], kept.settings["inverted"]) == ("V", None)
+        assert "If it was as this was recorded" in srv.text(out)
         # A channel that wasn't on has no part in the record.
         sim.turn("SELect:CH2", "ON")
         await call("capture", channels=["CH2"], record="on_screen", fails=True)
-        panel(TRIGger_MAIn_MODe="AUTO", HORizontal_MAIn_SCAle="0.1")(sim)
+        # Scan mode leaves a part that isn't valid, whatever the trigger's mode is later.
+        slow = panel(TRIGger_MAIn_MODe="AUTO", HORizontal_MAIn_SCAle="0.1")
+        slow(sim)
+        sim.turn("ACQuire:STOPAfter", "RUNSTop")
+        sim.press_run_stop()
+        sim._clock.__self__.sleep(5)
+        sim.press_run_stop()
+        sim.turn("TRIGger:MAIn:MODe", "NORMal")
         why = await call("capture", channels=["CH1"], record="on_screen", fails=True)
-        assert "isn't valid" in why
-        # A new one is taken in normal mode, where there's no scan.
-        assert await call("capture", channels=["CH1"], timeout_s=5)
+        assert "may be from scan mode" in why
+        # A new one has no such part, and can be read again while there's its count.
+        panel(CH1_YUNit='"V"', CH1_INVert="OFF", CH1_SCAle="1")(sim)
+        for record in ("new", "on_screen"):
+            out = await call("capture", channels=["CH1"], record=record)
+            assert np.abs(recorded(app, out, "CH1")[1][1000:1250]).max() > 1.9
 
 
 async def test_a_setup_goes_back_with_the_probe_and_what_hangs_on_it(bench):
@@ -303,6 +322,7 @@ async def test_a_setup_goes_back_with_the_probe_and_what_hangs_on_it(bench):
         _,
     ):
         before = dict(sim.settings)
+        sim.bare_setup = True
         kept = fields(await call("setup_snapshot"), "setup", "id")
         panel(
             CH1_PRObe="1",

@@ -10,6 +10,7 @@ does what the bench's TDS 784C did, or the thing that's harder for a driver. ``S
 
 import errno
 import math
+import re
 import struct
 from collections.abc import Callable, Mapping
 from typing import ClassVar
@@ -64,8 +65,8 @@ _CHANNEL = {
     "SCAle": Setting("", 1.0, low=2e-3, high=5e3),
     "POSition": Setting("", 0.0, low=-1000, high=1000),
     "COUPling": Setting("", "DC", ("AC", "DC", "GND")),
-    "BANdwidth": Setting("", "OFF", ("OFF", "ON")),
-    "INVert": Setting("", "OFF", ("OFF", "ON")),
+    "BANdwidth": Setting("", "OFF", ("ON", "OFF")),  # and so it answers with the word
+    "INVert": Setting("", "OFF", ("ON", "OFF")),
     "YUNit": Setting("", '"V"', ('"V"', '"A"')),
 }
 # In the order of the manual's factory setup (PM p. B-1).
@@ -152,6 +153,13 @@ class _Recorded(Record):
     trigger."""
 
     @property
+    def scanned(self) -> bool:
+        return (
+            self.settings["TRIGger:MAIn:MODe"] == "AUTO"
+            and float(self.settings["HORizontal:MAIn:SCAle"]) >= SCAN_FROM_S
+        )
+
+    @property
     def step_s(self) -> float:
         scale = self.settings["HORizontal:MAIn:SCAle"]
         assert isinstance(scale, float)
@@ -187,6 +195,10 @@ class SimTDS2000(SimTekTDS):
         self._unplugged = False
         self._busy_until = 0.0
         self.busy_s = STILL_BUSY_S
+        self.unscaled = (
+            False  # YMULT 0: a record whose volts it doesn't know (PM p. 2-218)
+        )
+        self.bare_setup = False  # SET? without a colon at its start (PM p. 2-173)
         super().__init__(clock=clock, model=model, firmware=firmware)
         self.identity = f"TEKTRONIX,{model},{serial},{firmware}"
         self.first_s, self.select_s = 0.0, 0.5
@@ -263,6 +275,8 @@ class SimTDS2000(SimTekTDS):
 
     def _acquired(self, run: _Run) -> None:
         super()._acquired(run)
+        if self.records[-1].scanned:
+            self._count, self._late = 0, []
         if run.phase == "SAVE":
             self._busy_until = run.until + self.busy_s
 
@@ -300,8 +314,11 @@ class SimTDS2000(SimTekTDS):
         elif name == "ACQuire:NUMAVg":
             value = min((4, 16, 64, 128), key=lambda n: abs(n - float(value)))
         self.settings[name] = value
-        if not name.startswith((*CHANNELS, "HORizontal", "ACQuire:", "TRIGger")) or (
-            name.endswith(("LEVel", "HOLDOff:VALue", "STOPAfter"))
+        if not name.startswith((*CHANNELS, "HORizontal", "ACQuire:", "TRIGger")):
+            return
+        average = self.settings["ACQuire:MODe"] == "AVERAGE"
+        if name.endswith("STOPAfter") or (
+            name.endswith(("LEVel", "HOLDOff:VALue")) and not average
         ):
             return
         if self._run is not None:
@@ -324,6 +341,13 @@ class SimTDS2000(SimTekTDS):
             if head.startswith(("HOR:DEL", "HORIZONTAL:DEL")) or head.endswith("VIEW"):
                 raise Refused(113, EVENTS[113])
         return super()._unit(words, value, query=query)
+
+    def _set(self, *_: object) -> str:
+        """A probe's ratio reads like 1.0E1 here (PM p. B-1)."""
+        text = re.sub(
+            r"\bPROBE (\d+)", lambda m: f"PROBE {_nr3(float(m[1]))}", super()._set()
+        )
+        return text.removeprefix(":") if self.bare_setup else text
 
     def _record_length(self, *_: object) -> str:
         return str(POINTS)
@@ -376,7 +400,7 @@ class SimTDS2000(SimTekTDS):
             ("PT_OFF", "0"),
             ("XZERO", _nr3(float(record.times()[0]))),
             ("XUNIT", '"s"'),
-            ("YMULT", _nr3(scale / CODES / finer)),
+            ("YMULT", _nr3(0.0 if self.unscaled else scale / CODES / finer)),
             ("YZERO", _nr3(0.0)),
             ("YOFF", _nr3(position * CODES * finer)),
             ("YUNIT", '"Volts"' if volts else '"A"'),
@@ -397,7 +421,7 @@ class SimTDS2000(SimTekTDS):
 
     @staticmethod
     def codes(record: Record, ch: str) -> np.ndarray:
-        """A channel's samples as 16-bit codes, of which Sample has 8 bits. A channel that
+        """A channel's samples as 16-bit codes, whose low byte is always 0. A channel that
         was off in the record has the lowest code, as on the bench's TDS 784C."""
         if ch not in record.channels:
             return np.full(record.points, -32768, dtype=np.int32)
@@ -411,9 +435,10 @@ class SimTDS2000(SimTekTDS):
         if made[f"{ch}:INVert"] == "ON":
             volts = -volts
         divisions = volts / float(made[f"{ch}:SCAle"]) + float(made[f"{ch}:POSition"])
-        fine = 256 if made["ACQuire:MODe"] == "AVERAGE" else 1
-        wide = np.rint(divisions * CODES * fine) * (256 // fine)
-        return np.clip(wide, -32768, 32767 if fine > 1 else 32512).astype(np.int32)
+        codes = np.rint(divisions * CODES)
+        if record.scanned:  # a division of it isn't valid
+            codes[1000:1250] = 0
+        return (np.clip(codes, -128, 127) * 256).astype(np.int32)
 
     def _hardcopy(self, _name: str, value: str, query: bool) -> bytes:
         if query or value.upper() not in ("START", "STAR"):

@@ -9,9 +9,11 @@ Identity: *IDN? gives TEKTRONIX, the model with a space in it, such as TDS 2024B
 number and the firmware (p. 2-116). A TBS has the same form, a guess. Not yet settled on the
 bench.
 
-Replies: numbers read like 5.0E-4, as in the manual's examples, a switch like 1 or 0, and
-words are spelled out. SET? gives every setting with its header (p. 2-172), in the order of
-the factory setup (p. B-1), and the simulator knows about seventy. It takes 2.2 s, a guess
+Replies: numbers read like 5.0E-4, as in the manual's examples, and words are spelled out. A
+channel's bandwidth limit and inversion read ON or OFF (pp. 2-55 and B-1), and every other
+switch 1 or 0. SET? gives every setting with its header (p. 2-172), in the order of the
+factory setup and with a probe's ratio like 1.0E1 (p. B-1). It starts with a colon there and
+without one on p. 2-173, and tests can choose. The simulator knows about seventy settings. It takes 2.2 s, a guess
 from the TDS 784C. Not yet settled on the bench.
 
 Events wait until *ESR? is asked, and only then does ALLEv? give them (p. 2-43). A word that
@@ -21,7 +23,7 @@ the bench.
 The acquisition count is 0 after a RUN (p. 2-42), and a new position, scale, time base or
 trigger setting sets it to 0 (p. 2-41), here also while the scope is stopped, which the
 manual doesn't say. The same value written again doesn't, the stricter guess. A new trigger
-level, holdoff or stop setting leaves it as it is. Tests can also make it react to every
+level or holdoff leaves it as it is, but in Average (p. 2-41), and so does a stop setting. Tests can also make it react to every
 write, or to none. Not yet settled on the bench.
 
 A Single stops after one trigger, or after the average's number of them (p. 2-43). The count
@@ -31,15 +33,15 @@ the end (p. 2-42). Until BUSY? is 0 a transfer still sends the record before, th
 guess. Not yet settled on the bench.
 
 Scan mode is auto at 100 ms a division or slower (p. 2-197). TRIGger:STATE? then says SCAN
-(p. 2-205) and the count stays 0 (p. 2-41). That a part of its record is invalid (p. 2-68) isn't
-simulated. Not yet settled on the bench.
+(p. 2-205) and the count stays 0 (p. 2-41), here also once it's stopped. One division of its
+record is invalid (p. 2-68): here it's the fifth, and reads 0, a guess. Not yet settled on the bench.
 
 A record has 2,500 points over ten divisions. Its middle is HORizontal:MAIn:POSition after the
 trigger (p. 2-112), and XZERO is the first point's time (p. 2-217) with PT_OFF 0 (p. 2-214).
 The position goes in steps of 1/25 of a division, from 4 divisions before the trigger to 20 ms,
 50 ms or 50 s after it (user manual p. 110). Not yet settled on the bench.
 
-25 codes are a division: the codes end one division above and below the screen (p. 2-71). The
+25 codes are a division, and the low byte of a two-byte point is 0, in an average too (p. 2-40): the codes end one division above and below the screen (p. 2-71). The
 signal's 0 V is at YOFF, which is the position times 25, and YZERO is 0, a guess from the TDS
 784C. An inverted channel has its samples inverted, a guess. Not yet settled on the bench.
 

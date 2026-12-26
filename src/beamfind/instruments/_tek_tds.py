@@ -52,6 +52,8 @@ _NOT_COMPARED = (":HEADER", ":VERBOSE", ":ACQUIRE:STATE")
 class TekTDSScope(TekScope):
     # The command whose reply is a record, for what's refused about one.
     transfer_command: ClassVar[str]
+    # Whether an average has more than 8 bits.
+    finer_average: ClassVar[bool] = True
 
     @abstractmethod
     def _picture(self, ctx: SequenceContext) -> dict[str, str]:
@@ -143,6 +145,13 @@ class TekTDSScope(TekScope):
                 f"{raw.channel}'s preamble {error}", unit=self.unit.name
             ) from error
         codes = np.frombuffer(raw.codes, dtype=f">i{raw.width}")
+        if numbers["YMULT"] <= 0:  # 0 says that the scale isn't known
+            raise ToolError(
+                f"the scope doesn't know {raw.channel}'s volts in this record (YMULT is"
+                f" {p['YMULT']}). Nothing was kept",
+                unit=self.unit.name,
+                next_step="Take a new recording.",
+            )
         rails = self.sample_meaning(raw).clipped
         return Waveform(
             channel=raw.channel,
@@ -156,7 +165,9 @@ class TekTDSScope(TekScope):
             provenance={
                 "rails": list(rails),
                 "width": raw.width,
-                "bits": 8 if raw.mode == "sample" else 8 * raw.width,
+                "bits": 8 * raw.width
+                if raw.mode == "average" and self.finer_average
+                else 8,
                 "filter_hz": None,
                 "wfid": _unquoted(p["WFID"]),
                 "record_length": codes.size,
@@ -183,7 +194,7 @@ class TekTDSScope(TekScope):
             text = ctx.query("setup.read").strip(_REPLY_SPACE)
         except ContractViolation as error:
             ctx.poison(str(error))
-        if not text.startswith(":") or not _clean_text(text):
+        if not _SETUP_START.match(text) or not _clean_text(text):
             ctx.poison(f"SET? didn't give the scope's settings: {text[:60]!r}")
         return text
 
@@ -274,6 +285,7 @@ class TekTDSScope(TekScope):
         return TimedScreenImage(png, changed, put_back_ok, running, trigger, taken)
 
 
+_SETUP_START = re.compile(r":?[A-Z]+[0-9]*[: ]")
 _SETTING = re.compile(r'(?:"[^"]*"|[^";])+')
 _PATH = re.compile(r"(?::[A-Z][A-Z0-9_]*)+")
 
@@ -334,7 +346,9 @@ def _as_command(catalog: Catalog, path: str, value: str) -> ParsedCommand | None
     """The setting as a command of the catalog, or None if that has none for it."""
     level = _LEVELS.get(value.upper())
     said = value if level is None else str(level)
-    for text in (said, {"0": "OFF", "1": "ON"}.get(said, said)):
+    number = _numbers(said)
+    whole = f"{number[0]:g}" if number and len(number) == 1 else said  # such as 1.0E1
+    for text in (said, {"0": "OFF", "1": "ON"}.get(said, said), whole):
         try:
             return parse(catalog, f"{path} {text}")
         except CommandRefused:

@@ -901,9 +901,10 @@ class DigitalScope(ScopeDriver):
         meaning = self.sample_meaning(raw)
         settings["rails"] = list(meaning.clipped)
         settings["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
-        if meaning.unit != "V":
+        # Over what the channel is set to now: these are the record's.
+        if meaning.unit != "V" or "unit" in settings:
             settings["unit"] = meaning.unit
-        if meaning.inverted is not None:
+        if meaning.inverted is not None or "inverted" in settings:
             settings["inverted"] = meaning.inverted
         if not _reads_back(raw, wf, settings):
             raise ToolError(

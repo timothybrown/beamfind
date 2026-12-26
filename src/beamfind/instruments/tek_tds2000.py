@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
+from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
 from beamfind.instruments._tek_scope import (
     _ACQ_MODES,
@@ -48,6 +49,8 @@ from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.scope.configure import check_models
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.types import (
+    ChannelChange,
+    ChannelSettings,
     PlainChannel,
     RawWaveform,
     SampleMeaning,
@@ -183,6 +186,7 @@ _IN_A_WINDOW = (
         "HORizontal:VIEW MAIn",
     ),
 )
+_CURRENT_PROBES = (0.2, 1, 2, 5, 10, 50, 100, 1000)  # PM p. 2-53
 _STEP_DIV = 0.2  # how far a position goes, and back, to set the count to 0
 BUSY_S, BUSY_POLL_S = (
     3.0,
@@ -199,6 +203,11 @@ OUTPUTS = [
 ]
 
 
+def _on_off(reply: str) -> bool | None:
+    """The manual has a switch as a word in some answers (PM pp. 2-5 and 2-55)."""
+    return {"ON": True, "OFF": False}.get(_upper(reply), _switch(reply))
+
+
 class TekTDS2000(TekTDSScope):
     model = "tek_tds2000"
     reached_by = (Usbtmc(),)
@@ -206,6 +215,7 @@ class TekTDS2000(TekTDSScope):
     vid = "0699"
     catalog_file = "tek_tds2000.json"
     transfer_command = "WFMPre?"
+    finer_average = False  # PM p. 2-40
     family_label = "Tek TDS1000B/2000B/C and TBS1000"
     bench_sheet = "scope-tds2000"
     checked_text = None
@@ -263,7 +273,7 @@ class TekTDS2000(TekTDSScope):
     def channel_get(self, ctx: SequenceContext, ch: str) -> PlainChannel:
         n = self._channel(ctx, ch)
         scale, bounds = _read_setting(self._q(ctx, "channel.scale", n))
-        limit = _switch(self._q(ctx, "channel.bandwidth", n))
+        limit = _on_off(self._q(ctx, "channel.bandwidth", n))
         unit = _unquoted(self._q(ctx, "channel.unit", n))
         return PlainChannel(
             enabled=_switch(self._q(ctx, "select", n)),
@@ -273,7 +283,7 @@ class TekTDS2000(TekTDSScope):
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_ratio=_positive(_setting_number(self._q(ctx, "channel.probe", n))),
             bandwidth_limit=None if limit is None else ("full", "20mhz")[limit],
-            inverted=_switch(self._q(ctx, "channel.invert", n)),
+            inverted=_on_off(self._q(ctx, "channel.invert", n)),
             unit=unit if unit in ("V", "A") else None,
         )
 
@@ -285,6 +295,18 @@ class TekTDS2000(TekTDSScope):
 
     def require_probe_ratio(self, ctx: SequenceContext, ch: str) -> None:
         """Somebody sets it, whatever probe there is."""
+
+    def channel_set(
+        self, ctx: SequenceContext, ch: str, change: ChannelChange
+    ) -> ChannelSettings:
+        read = super().channel_set(ctx, ch, change)
+        if change.probe_ratio is not None and change.volts_per_div is None:
+            scale = read.volts_per_div
+            shown = (
+                "couldn't be read" if scale is None else f"is {scale:g} V a division"
+            )
+            ctx.note(f"With its new probe ratio, {ch}'s scale {shown}.")
+        return read
 
     def _probe_set(self, ctx: SequenceContext, n: int, ratio: float) -> None:
         ctx.send("channel.probe", {"x": n, "ratio": f"{ratio:g}"})
@@ -403,9 +425,8 @@ class TekTDS2000(TekTDSScope):
                 next_step=f"Turn {ch} on and acquire, then read it.",
             )
         self._refuse_views(ctx)
-        self._refuse_scan(ctx)
         self._wait_until_done(ctx)
-        inverted = _switch(self._q(ctx, "channel.invert", n))
+        inverted = _on_off(self._q(ctx, "channel.invert", n))
         for entry, args in (
             ("data.source", {"source": ch}),
             ("data.encoding", {"encoding": "RIBinary"}),
@@ -426,6 +447,15 @@ class TekTDS2000(TekTDSScope):
         if len(codes) != POINTS * width:
             ctx.poison(f"{ch}'s transfer has {len(codes)} bytes, not {POINTS * width}")
         mode = self._check_record(ch, fields, points=POINTS, width=width)
+        if _upper(ctx.query("data.source")) != ch:
+            raise ToolError(
+                f"another program asked the scope for another waveform while {ch}'s points"
+                " came. Nothing was kept",
+                unit=self.unit.name,
+                command="DATa:SOUrce?",
+            )
+        step = _number(fields["XINCR"])
+        self._refuse_scan(ctx, step)
         if _upper(fields["YUNIT"]) != '"VOLTS"':
             raise ToolError(
                 f"{ch}'s record is in {fields['YUNIT']}, and Beamfind reads volts alone."
@@ -434,28 +464,36 @@ class TekTDS2000(TekTDSScope):
                 command="WFMPre?",
                 next_step=f'Send CH{n}:YUNit "V" with command_set, and take a new record.',
             )
-        if inverted:
-            ctx.note(
-                f"{ch} is inverted at the scope: its volts have the signal's opposite sign."
+        if getattr(ctx, "reads_screen", False):
+            if inverted is not False:
+                ctx.note(
+                    f"{ch} is inverted at the scope now, or that couldn't be read. If it was"
+                    " as this was recorded, its volts have the signal's opposite sign."
+                )
+            inverted = None  # the record doesn't say
+        elif inverted is not False:
+            how = (
+                "is inverted at the scope: its" if inverted else "may be inverted: its"
             )
-        self._say_worked_out(ctx, ch, _number(fields["XINCR"]))
+            ctx.note(f"{ch} {how} volts have the signal's opposite sign.")
+        self._say_worked_out(ctx, ch, step)
         fields["INVERTED"] = {True: "1", False: "0"}.get(inverted, "?")
         return RawWaveform(ch, fields, codes, width, None, mode=mode)
 
-    def _refuse_scan(self, ctx: SequenceContext) -> None:
-        if _word(ctx.query("trigger.mode"), _TRIGGER_MODES) != "auto":
-            return
-        scale = _number(ctx.query("horizontal.scale"))
-        if scale is None or scale >= SCAN_FROM_S * 0.999:
+    def _refuse_scan(self, ctx: SequenceContext, step: float | None) -> None:
+        """In scan mode the count stays 0, so a slow record with a count may be taken. With
+        none, it may be from scan mode, or a setting was changed since."""
+        slow = step is None or step * POINTS / 10 >= SCAN_FROM_S * 0.999
+        if slow and self.acquisition_counter(ctx) in (0, None):
             raise ToolError(
-                "in auto mode at 100 ms a division or slower the scope draws as the signal"
-                " comes, and about a division of what it holds then isn't valid; nothing"
-                " was transferred",
+                "this record may be from scan mode, which is auto at 100 ms a division or"
+                " slower. About a division of it isn't valid then, and the scope doesn't say"
+                " which. Nothing was kept",
                 unit=self.unit.name,
                 next_step=(
-                    "Take a new record, which Beamfind does in normal mode. If the one on"
-                    " the screen was taken in normal mode, set the trigger mode to normal"
-                    " and read it again."
+                    "Take a new recording, which Beamfind does in normal mode. Or press"
+                    " Single in normal mode, and read the screen before any setting is"
+                    " changed."
                 ),
             )
 
@@ -490,6 +528,37 @@ class TekTDS2000(TekTDSScope):
         """The codes end a division above and below the screen (PM p. 2-71)."""
         inverted = {"1": True, "0": False}.get(raw.preamble.get("INVERTED", ""))
         return dataclasses.replace(super().sample_meaning(raw), inverted=inverted)
+
+    # Direct commands
+
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        super().check_parsed(parsed)
+        entry, args = parsed.entry.id, parsed.args
+        if parsed.kind != "set":
+            return
+        if entry == "channel.unit" and args["unit"].upper() not in ("V", "A"):
+            raise ToolError('a channel\'s unit is "V" or "A"', unit=self.unit.name)
+        if entry == "channel.current_probe" and args["ratio"] not in _CURRENT_PROBES:
+            choices = ", ".join(f"{ratio:g}" for ratio in _CURRENT_PROBES)
+            raise ToolError(
+                f"a current probe's scale is one of {choices}", unit=self.unit.name
+            )
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        self._direct_channels(ctx, parsed)
+
+    def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
+        """It comes first of all with a set, so a channel that this model hasn't is refused
+        before anything is sent."""
+        self._direct_channels(ctx, parsed)
+        return super().direct_snapshot(ctx, parsed)
+
+    def _direct_channels(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        if "x" in parsed.args:
+            self._channel(ctx, f"CH{parsed.args['x']}")
+        source = str(parsed.args.get("source", "")).upper()
+        if source.startswith("CH"):
+            self._channel(ctx, source)
 
     # Screen
 

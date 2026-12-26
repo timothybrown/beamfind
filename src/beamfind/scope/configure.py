@@ -547,7 +547,8 @@ def apply_changes(
     moved = {
         ch
         for ch, c in args.channels.items()
-        if c.position_div is not None or (scales and c.volts_per_div is not None)
+        if c.position_div is not None
+        or (scales and (c.volts_per_div is not None or c.probe_ratio is not None))
     }
     before = None
     if moved and args.trigger.level_v is None:
