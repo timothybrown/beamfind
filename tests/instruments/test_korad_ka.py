@@ -9,16 +9,16 @@ from korad_log import answer_in_its_words
 
 from beamfind.first_contact import AnswerRefused, NoFullAnswer, first_contact
 from beamfind.instruments._korad_ka import REFUSED, KoradKA, Said, judged
-from beamfind.sim.korad_ka import NOTHING, BadLine, Load, Sides, SimKoradKA
+from beamfind.sim.korad_ka import BadLine, Sides, SimKoradKA
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.line import LineTransport
 from beamfind.transports.serial import LineSettings
 from tests.conftest import FakeClock
+from tests.instruments.korad_play import BATTERY, Player, any_supply
 from tests.instruments.korad_rig import korad_rig
 
 pytestmark = pytest.mark.anyio
 STOPS = ["psu_output_off", "bench_safe"]
-BATTERY = Load(0.5, 12.1)
 LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
 CLEARED = "Clearing a trip at its key may bring the power back."
 HELD = "something holds its terminals at 12.10 V, such as a battery"
@@ -85,7 +85,7 @@ async def test_a_stop_goes_out_at_once_and_twice(
             assert (await r.call("psu_status")).error
             r.sim.line = BadLine()
         r.sent.clear()
-        r.lose, r.garble = [*lose], garble
+        r.lose, r.odd = [*lose], ["*IDN?"] * garble
         if behind:
             asked = r.stop_behind(stop, behind)
             await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=6.0)
@@ -222,75 +222,14 @@ def test_who_it_is_and_who_is_refused_by_name(name, serial):
             assert ask().identity.serial == serial
 
 
-# In 16 a stop ends a call before the supply is done with its last command.
-@pytest.mark.parametrize("seed", [*range(6), 16])
+# In 11 a stop ends a call before the supply is done with its last command.
+@pytest.mark.parametrize("seed", [*range(6), 11])
 @pytest.mark.parametrize("line", ["good", "bad"])
 async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, line, seed):
     """Whatever Claude, a person and the line do, in any order. The supply check judges it."""
     rnd = random.Random(f"{line}{seed}")
-    how = {"serial": rnd.choice(["1234567", None]), "seed": seed}
-    how["sides"] = Sides(volts_while_off=rnd.choice(["zero", "terminals"]))
+    how = any_supply(rnd) | {"seed": seed}
     async with korad_rig(tmp_path, monkeypatch, **how) as r:
-        sim = r.sim
-        r.clean = line == "good"
-        if line == "bad":
-            strays = {"strays": 0.1, "stray_bytes": b"\0\x37\x51", "burst": 4}
-            sim.line = BadLine(lost=0.02, late=0.02, dropped=0.03, **strays)
-
-        async def turn_on():
-            timer = rnd.choice([30.0, 60.0, "none"])
-            found = await r.call(
-                "psu_preview_output_on", channels=["CH1"], timer_s=timer
-            )
-            if given := found.data.get("arguments"):
-                await r.call("psu_output_on", **given)
-
-        async def change():
-            now = {name: float(v) for name, v in zip(("volts", "amps"), sim.setpoints)}
-            wanted = {rnd.choice(["volts", "amps"]): rnd.choice([0.2, 1.5, 3.3])}
-            given = {"channel": "CH1", "expect_before": now, "timer_s": 60.0, **wanted}
-            await r.call("psu_set_live", **given)
-
-        volts, amps = partial(rnd.uniform, 0, 15), partial(rnd.uniform, 0, 2.2)
-        steps = {
-            turn_on: 5,
-            change: 3,
-            lambda: r.call("psu_status", full=rnd.random() < 0.3): 3,
-            lambda: r.call(
-                "psu_configure", channel="CH1", volts=volts(), amps=amps()
-            ): 4,
-            lambda: r.call("psu_output_off"): 3,
-            lambda: r.call("bench_safe"): 1,
-            lambda: r.call("bench_status"): 1,
-            lambda: r.wait(rnd.choice([1, 25, 65])): 3,
-        }
-        acts = {
-            sim.panel_output: 2,
-            lambda: sim.panel_knob("volts", round(volts(), 2)): 1,
-            lambda: sim.connect(rnd.choice([NOTHING, Load(10), Load(0.0), BATTERY])): 2,
-            sim.switch_off: 0.5,
-            sim.switch_on: 1.5,
-            lambda: setattr(sim, "gone", True): 0.5,
-            lambda: setattr(sim, "gone", False): 1.5,
-        }
-        for _ in range(40):
-            if rnd.random() < 0.3:
-                rnd.choices([*acts], [*acts.values()])[0]()
-                r.log.note("tick")
-            else:
-                stops, places = [], ["STATUS?", "IOUT1?", "VSET1?", "ISET1?", "OUT1"]
-                if rnd.random() < 0.3:  # by the other session, in the middle of that
-                    stop = rnd.choice(["psu_output_off", "bench_safe"])
-                    pause = rnd.random() < 0.5
-                    stops = r.stop_behind(stop, rnd.choice(places), in_pause=pause)
-                await rnd.choices([*steps], [*steps.values()])[0]()
-                for _, call in stops:
-                    await call
-                r.behind, r._due = [], None
-        sim.line, sim.gone = BadLine(), False
-        sim.switch_on()
-        sim.connect(NOTHING)  # with a battery it never reads off
-        await r.wait(2)
-        for _ in range(2):  # the first may still meet what the line did before
-            await r.call("psu_output_off")
-        assert not sim.on
+        player = Player(r, rnd, line)
+        await player.play()
+        await player.end()

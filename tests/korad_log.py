@@ -82,6 +82,7 @@ class KoradLog(SupplyLog):
         # Whether a first *IDN? got no answer, which isn't noted yet, and a second went out.
         self._silent = self._again = False
         self._told: list[tuple] = []  # the supply's last answer, byte by byte
+        self._own = sim.name  # another one at its port is no way to it either
         command, forget = sim._command, sim._forget
 
         def taken(data: bytes, began: float, at: float) -> None:
@@ -123,7 +124,7 @@ class KoradLog(SupplyLog):
         if self._silent and kind in _NEXT:
             self._silent = False
             self.note("broke", what="AmbiguousIO")
-        there = not sim._unplugged and sim._powered
+        there = not sim._unplugged and sim._powered and sim.name == self._own
         link = {"reachable": there, "connection": self._links}
         if kind in ("read", "broke"):
             detail["unserved"] = any(byte in sim._sent for byte in self._told)

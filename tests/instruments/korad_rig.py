@@ -85,19 +85,20 @@ class Rig:
         self.log = log
         self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
         self.sent, self.lose = [], []  # each message and its time, and what gets lost
-        self.garble = 0  # how many more names come with a stray digit behind them
+        self.odd = []  # each question whose next answer gets a stray digit behind it
         # What to do right as the last of these has gone out, or in the pause behind its
         # answer, and that once it's due.
         self.behind, self.act, self.in_pause, self._due = [], None, False, None
         self.sends, self.clean = 0, True  # and whether nothing spoils an answer
-        receive = sim.receive_bytes
+        self.loses = lambda: False  # whether the line loses this byte
+        receive, output = sim.receive_bytes, sim.output
 
         def received(data, now):
             message = data.decode()
             self.sent.append((now, message))
             self.sends += 1
-            if message == "*IDN?" and self.garble:
-                self.garble -= 1
+            if message in self.odd:
+                self.odd.remove(message)
                 sim._send(now + 0.1, b"7")
             if message in self.lose:
                 self.lose.remove(message)
@@ -108,7 +109,17 @@ class Rig:
                 if not self.behind:
                     self._due = self.act if self.in_pause else self.act()
 
-        sim.receive_bytes = received
+        def arrived(now, settings):
+            """Two names in a row that lost a byte would cost a stop its OFF, which is known.
+            And 0.5007, which a Tenma can say with the sixth byte of its name behind the
+            amps, reads 0.507 without its fourth digit, which nobody can tell."""
+            data, last = output(now, settings), [text for _, text in self.sent[-2:]]
+            digit = last[-1:] == ["ISET1?"] and sim.name[5:6].isdigit()
+            if digit or last == ["*IDN?", "*IDN?"]:
+                return data
+            return bytes(byte for byte in data if not self.loses())
+
+        sim.receive_bytes, sim.output = received, arrived
 
     async def call(self, name, /, *, who=0, **arguments):
         session, client = self.people[who]
@@ -130,6 +141,13 @@ class Rig:
             data=result.structured_content or {},
             took=took,
         )
+
+    def plug_in(self, name):
+        """The supply of this name, in place of what was at the port, which then hangs up:
+        a new one is opened, even if nobody asked anything meanwhile."""
+        if (port := getattr(self.worker._transport, "_port", None)) is not None:
+            port.hung_up = True
+        self.sim.gone, self.sim.name, self.sim.gone = True, name, False
 
     def pausing(self, seconds):
         """The service waits this long, for longer than the port does for a byte."""
