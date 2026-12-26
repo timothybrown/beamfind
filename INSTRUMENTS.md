@@ -175,10 +175,10 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 |---|---:|---:|---|---|
 | `2445B` | 4 | 150 MHz | Option 10, and a GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | — |
 | `2455B` | 4 | 250 MHz | The same | — |
-| `2465B` | 4 | 400 MHz | The same | — |
+| `2465B` | 4 | 400 MHz | The same | SYS:FV10 BB:FV02 GPIB:FV04 |
 | `2467B` | 4 | 400 MHz | The same | — |
 
-**Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's guide for Option 10, and what it relies on was measured on one 2465B with firmware FV10 (2026-12-25). Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-2465b.md) says what to look out for, and the [bench sheet](bench-sheets/scope-2465b.md) would confirm it.
+**Tried on one 2465B** with firmware SYS:FV10 BB:FV02 GPIB:FV04 (2026-12-26): settings, cursors, the counter, its own measurements and setups, but not yet switching the 50 Ω input or the counter from Beamfind. Nobody has tried a 2445B, 2455B or 2467B: their commands come from Tektronix's guide for Option 10. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and for a model or firmware that nobody has confirmed asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-2465b.md) says what to look out for, and the [bench sheet](bench-sheets/scope-2465b.md) would confirm another one.
 
 - **These are analog scopes, with no recording and no screenshot.** Beamfind reads and sets them, reads and places cursors, and has the scope make its own measurements.
 - **An input at 50 Ω takes 5 V rms and no more.** Claude can switch it on, without an approval prompt, and has to give the highest voltage there.

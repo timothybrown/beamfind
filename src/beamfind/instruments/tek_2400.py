@@ -3,7 +3,8 @@
 These are analog scopes: they give settings, cursor and counter readings and their own
 measurements, and no recording. The commands come from the 24X5B/2467B Option 10 Instrument
 Interfacing Guide (070-6859-00, "IG"). What the bench showed was on one 2465B with firmware
-FV10 (2026-12-25).
+FV10 (2026-12-25), which this driver was then confirmed on (2026-12-26). The others rest on
+the guide.
 
 **It says who it is with ``ID?``,** and doesn't know ``*IDN?``. It has no serial number.
 
@@ -91,13 +92,17 @@ class AnalogRow(ModelRow):
 
 
 def _row(model: str, fastest_s: float) -> AnalogRow:
+    seen = model == "2465B"
     return AnalogRow(
         idn_maker="TEK",
         idn_model=model,
         pid=None,
-        name_seen=model == "2465B",
-        bench_checked=frozenset(),
+        name_seen=seen,
+        # Each step of the bench sheet (2026-12-26)
+        bench_checked=frozenset({"SYS:FV10 BB:FV02 GPIB:FV04"} if seen else ()),
         from_manual=True,
+        # A profile of its own, so that its bench records don't count for the others
+        profile="tek2465b" if seen else "tek_2400b",
         fastest_s=fastest_s,
     )
 
@@ -389,7 +394,7 @@ class Tek2400(AnalogScope):
     catalog_file = "tek_2400.json"
     family_label = "Tek 2465B family"
     bench_sheet = "scope-2465b"
-    checked_text = None
+    checked_text = "a 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
