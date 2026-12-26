@@ -31,6 +31,30 @@
       }
     },
     {
+      "id": "remote",
+      "header": "SYSTem:REMote",
+      "page": "153", "group": "RS-232 Interface",
+      "description": "Puts the meter in remote over RS-232, where every key but LOCAL is off.",
+      "pattern": "SYSTem:REMote",
+      "set": {
+        "wire": "SYSTem:REMote", "effect": "CONFIGURE",
+        "internal": "the driver sends it as each call over RS-232 begins. Over GPIB the meter refuses it (p. 178)",
+        "manual_by_profile": {"hp34401a": ["SYSTem:REMote"]}
+      }
+    },
+    {
+      "id": "local",
+      "header": "SYSTem:LOCal",
+      "page": "153", "group": "RS-232 Interface",
+      "description": "Gives the panel back over RS-232.",
+      "pattern": "SYSTem:LOCal",
+      "set": {
+        "wire": "SYSTem:LOCal", "effect": "CONFIGURE",
+        "internal": "the driver sends it as each call over RS-232 ends, except in current or while a session holds the meter. Over GPIB the meter refuses it (p. 178), and its LOCAL key gives the panel back",
+        "manual_by_profile": {"hp34401a": ["SYSTem:LOCal"]}
+      }
+    },
+    {
       "id": "system.version",
       "header": "SYSTem:VERSion?",
       "page": "133", "group": "System-Related",
@@ -822,12 +846,6 @@
       "refused": "never sent because the display is the user's. A dark one, or one with a message on it, would hide what the meter does",
       "commands": [
         "DISPlay", "DISPlay:TEXT", "DISPlay:TEXT:CLEar"
-      ]
-    },
-    {
-      "refused": "never sent because the meter takes it only over RS-232 (p. 178). Over GPIB its LOCAL key gives the panel back",
-      "commands": [
-        "SYSTem:LOCal", "SYSTem:REMote"
       ]
     },
     {

@@ -167,6 +167,7 @@ from beamfind.instruments.base import (
     check_adapter,
     declared_sequence,
     flow_problem,
+    known_by_cable,
     not_this_unit,
 )
 from beamfind.instruments.loader import load_drivers
@@ -1719,11 +1720,12 @@ def _identify_one(
                 "One error from this question is still in the instrument's error list."
             )
         step = "" if e.next_step is None else f" Next step: {e.next_step}."
+        if not e.no_name:
+            step += f" If Beamfind doesn't support this model, {asking.if_unusable}."
         return answer(
             outcome="not_usable",
             reason=f"It answered, and Beamfind can't use the answer:"
-            f" {e.what.rstrip('.')}.{step}"
-            f" If Beamfind doesn't support this model, {asking.if_unusable}.",
+            f" {e.what.rstrip('.')}.{step}",
             maker=e.maker,
             model=e.model,
             firmware=e.firmware,
@@ -1758,6 +1760,8 @@ def _identify_one(
         )
     entry = asking.entry(device, found)
     problem = _cant_be_added(asking, found, entry)
+    if problem is None:
+        notes += _may_be_filed(app, found, entry)
     if problem is None and identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(driver)}")
     return answer(
@@ -1802,7 +1806,8 @@ def _cant_be_added(
     app, model = asking.app, found.identity.row
     if not model.supported:
         return f"It can't be added: {UNSUPPORTED.format(model.idn_model)}"
-    if isinstance(entry, NewSerialEntry):  # moved to another port or cable
+    moved = not known_by_cable(found.driver, found.identity.serial)
+    if isinstance(entry, NewSerialEntry) and moved:  # to another port or cable
         for name, filed in app.file_config.units.items():
             cls = app.driver_classes.get(filed.driver)
             if (cls, filed.instrument_serial) == (found.driver, found.identity.serial):
@@ -1838,6 +1843,33 @@ def _cant_be_added(
             f" plugged in has its USB serial number ({e})."
         )
     return None
+
+
+def _may_be_filed(
+    app: App, found: FirstContact, entry: NewEntry | NewSerialEntry
+) -> list[str]:
+    """For an instrument that only its cable tells from another of its kind: a note on each
+    entry that may be the same one, moved to another port or cable."""
+    known = known_by_cable(found.driver, found.identity.serial)
+    if not (known and isinstance(entry, NewSerialEntry)):
+        return []
+    notes = []
+    for name, filed in app.file_config.units.items():
+        cls = app.driver_classes.get(filed.driver)
+        if cls is not found.driver or not filed.usb_vid:
+            continue  # another's, or one on another link
+        where = f"with the cable whose USB serial is {filed.usb_serial}"
+        step = f"remove `{name}` before you add this one"
+        if filed.usb_port is not None:
+            where = f"at USB port {filed.usb_port}"
+            ids = entry.usb_vid.lower(), entry.usb_pid.lower()
+            if (filed.usb_vid, filed.usb_pid) == ids:
+                step = "change its usb_port instead"
+        what = cls.instrument_label
+        notes.append(
+            f"The bench file has `{name}` {where}. If this is that {what}, {step}."
+        )
+    return notes
 
 
 def _serial_taken(config: BenchConfig, serial: str) -> str | None:

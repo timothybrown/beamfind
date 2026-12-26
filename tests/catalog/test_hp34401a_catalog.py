@@ -12,7 +12,7 @@ from beamfind.catalog.scpi import parse, render
 from beamfind.command_tools import _prepared
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
-from beamfind.sim.hp34401a import Sim34401A
+from beamfind.sim.hp34401a import SimLine34401A
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
 # Each setting that can be sent: by the driver alone, or by command_set too.
@@ -21,7 +21,7 @@ VOLTage:AC:RANGe VOLTage:AC:RANGe:AUTO RESistance:RANGe RESistance:RANGe:AUTO
 RESistance:NPLCycles FRESistance:RANGe FRESistance:RANGe:AUTO FRESistance:NPLCycles
 FREQuency:VOLTage:RANGe FREQuency:VOLTage:RANGe:AUTO PERiod:VOLTage:RANGe
 PERiod:VOLTage:RANGe:AUTO TRIGger:SOURce TRIGger:COUNt TRIGger:DELay:AUTO
-SAMPle:COUNt"""
+SAMPle:COUNt SYSTem:REMote SYSTem:LOCal"""
 DIRECT = """DETector:BANDwidth INPut:IMPedance:AUTO ZERO:AUTO FREQuency:APERture
 PERiod:APERture CALCulate:STATe"""
 NEVER = """MEAS:CURR:DC?|MEAS:VOLT:DC?|CONF:CURR:AC|CONF:VOLT:DC|CONF?|FUNC "CURR:DC"
@@ -36,10 +36,11 @@ def test_what_can_be_sent_is_the_manuals_and_never_reaches_current():
     catalog = load_catalog(CATALOGS / "hp34401a.json")
     pages = {e.header: e.page for e in load_index(CATALOGS / "hp34401a.index.json")}
     clock, sent = FakeClock(), {}
-    sim = Sim34401A(clock.monotonic)
+    sim = SimLine34401A(clock.monotonic)  # which knows the two of RS-232 too
 
     def goes(form, text):
         parsed = parse(catalog, f"{form.wire} {text}".strip())
+        sim.remote = True
         sim.hear(render(parsed.form, parsed.args).encode() + b"\n", True)
         clock.sleep(30)
         assert parsed.kind == "set" or sim.say(512, 0) is not None, form.wire
