@@ -356,6 +356,10 @@ def no_number(sim):
     sim.serial = "0"
 
 
+def old_reading(sim):
+    sim.identity = "+5.00000000E+00"
+
+
 GPIB_TABLE = """
 [units.gpib]
 driver = "hp34401a"
@@ -406,6 +410,7 @@ FILED = [
         # Another says 0 too. Only a meter's port tells them apart: a load's timers go by
         # its serial number.
         ("hp34401a", no_number, "identified", [b"*IDN?\n"]),
+        ("hp34401a", old_reading, "not_usable", [b"*IDN?\n"]),
         ("owon_oel", no_number, "identified", [b"*IDN?\n"]),
     ],
 )
@@ -443,7 +448,9 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
             assert advice in asked["reason"] and asked["add"] is None
             assert "close its menu" in asked["reason"]
         elif outcome == "not_usable":
-            assert "off and on" in asked["reason"] and "type" not in asked["reason"]
+            helps = "off and on" if meter else "HP-IB ADDR may be 31"
+            assert helps in asked["reason"] and "type" not in asked["reason"]
+            assert ("ask for support" in asked["reason"]) is meter
         elif change == "OEL8511":
             [unsupported] = asked["notes"]
             assert asked["add"] is None and "OEL8511 yet" in unsupported

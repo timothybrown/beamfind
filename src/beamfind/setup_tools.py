@@ -1708,11 +1708,12 @@ def _identify_one(
                 "One error from this question is still in the instrument's error list."
             )
         step = "" if e.next_step is None else f" Next step: {e.next_step}."
+        if not e.no_name:
+            step += f" If Beamfind doesn't support this model, {asking.if_unusable}."
         return answer(
             outcome="not_usable",
             reason=f"It answered, and Beamfind can't use the answer:"
-            f" {e.what.rstrip('.')}.{step}"
-            f" If Beamfind doesn't support this model, {asking.if_unusable}.",
+            f" {e.what.rstrip('.')}.{step}",
             maker=e.maker,
             model=e.model,
             firmware=e.firmware,

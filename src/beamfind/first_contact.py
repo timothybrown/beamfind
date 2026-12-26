@@ -34,6 +34,7 @@ from beamfind.instruments.base import (
     Driver,
     ErrorsRemain,
     Identity,
+    NotAName,
     ToolError,
     ask_identity,
     declared_sequence,
@@ -119,6 +120,7 @@ class AnswerRefused(ToolError):
     def __init__(self, error: ToolError, reply: str, *, error_left: bool) -> None:
         super().__init__(error.what, command="*IDN?", next_step=error.next_step)
         self.error_left = error_left
+        self.no_name = isinstance(error, NotAName)
         lines = [line.split(",") for line in reply.split("\n")]
         named = [[field.strip() for field in line] for line in lines if len(line) == 4]
         fields = [shown_name(field) for field in named[0]] if len(named) == 1 else []
@@ -361,6 +363,8 @@ def adapter_contact(
             said += f" {found.said.strip()[:SHOWN_REPLY]!r}."
             try:
                 identity = cls.found_identity(found.said)
+            except NotAName:
+                _refuse(found, said, "That's an old answer, so call this again.")
             except ToolError:
                 _refuse(
                     found, f"{said} The {cls.family_label} driver can't use it.", step

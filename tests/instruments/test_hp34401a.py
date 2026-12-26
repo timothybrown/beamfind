@@ -121,6 +121,9 @@ async def test_which_names_it_takes(tmp_path):
             with pytest.raises(ToolError, match="such as Keysight's 34461A") as refused:
                 ask(reply)
             assert "choose 34461A as its SCPI ID" in refused.value.next_step
+    for ask in (FAMILY.found_identity, ours.check_identity):
+        with pytest.raises(ToolError, match="so it's an old one"):
+            ask("+5.00000000E+00")
     others = ("FLUKE,45,1234567,1.0", "HP3456A,,,", "ARD,34401A,0,11-5-2", "+1.0E+00")
     for reply in (*others, "Keysight Technologies,34461A,1234567,A.03.03"):
         for ask in (FAMILY.found_identity, ours.check_identity):
@@ -130,6 +133,7 @@ async def test_which_names_it_takes(tmp_path):
     for name, wrong, says in (
         ("stop_bits", 1, form),
         ("parity", "none", form),
+        ("data_bits", 8, form),
         ("baud", 19200, form),
         ("baud", 600, "600 baud is too slow"),
     ):
@@ -287,25 +291,29 @@ async def test_only_the_user_gives_the_panel_back_and_nobody_reads_latest(tmp_pa
         assert not rig.sim.errors
 
 
-@pytest.mark.parametrize("deaf,says,asked", [(0, IDENTITY, 1), (1, IDENTITY, 2)])
-@pytest.mark.parametrize("stranger", [False, True])
+@pytest.mark.parametrize("deaf,asked", [(0, 1), (1, 2)])
+@pytest.mark.parametrize(
+    "stranger,says",
+    [(None, ""), ("ACME,34401A,0,1-1-1", "ACME"), ("+5.00000000E+00", "an old one")],
+)
 async def test_over_rs232_only_its_name_is_asked_until_it_is_known(
-    tmp_path, deaf, says, asked, stranger
+    tmp_path, deaf, asked, stranger, says
 ):
     """Once more only if nothing came. What opening the port left in the error list is no
     news to the first call, and is to a later one."""
     async with rig_for(tmp_path, on_a_line, initialize=False) as rig:
         sim = rig.sim
-        sim.deaf, sim.identity = deaf, "ACME,34401A,0,1-1-1" if stranger else says
-        sim.noise = [(-101, "Invalid character"), (511, "RS-232 framing error")]
+        sim.deaf, sim.identity = deaf, stranger or IDENTITY
+        sim.noise = [(code, "of the opening") for code in (-101, 511, 513, -113)]
         if stranger:
-            with pytest.raises(ToolError, match="ACME"):
+            with pytest.raises(ToolError, match=says):
                 await rig.status()
             assert rig.lines == ["*IDN?"] * asked
             return
         first = await rig.status()
         assert rig.lines[asked] == REMOTE and rig.lines.count("*IDN?") == asked
-        assert "511" not in notes(first) and "-101" not in notes(first)
+        assert "513" not in notes(first) and "-101" not in notes(first)
+        assert "-113" in notes(first)  # no noise, but a command it doesn't know
         sim.port_opened(0)
         assert "511" in notes(await rig.status())
 

@@ -48,6 +48,7 @@ from beamfind.instruments.base import (
     CallContext,
     Identity,
     IdentitySequence,
+    NotAName,
     ToolError,
     tool,
 )
@@ -243,8 +244,19 @@ class HP34401A(NoCurrentMeter):
         return super().identity_fields(reply[max(reply.find(MAKER), 0) :])
 
     @classmethod
-    def _check_form(cls, reply: str) -> None:
+    def _check_form(cls, reply: str, unit: str | None = None) -> None:
         """The serial field is always 0, and three numbers follow (p. 89)."""
+        if _READING.fullmatch(reply.strip()):
+            raise NotAName(
+                f"its answer to *IDN? was a reading, {reply.strip()}, so it's an old one",
+                unit=unit,
+                command="*IDN?",
+                next_step=(
+                    "call this again. If that goes on over RS-232, its HP-IB ADDR may be 31,"
+                    " with which it sends readings by itself (p. 91 of its User's Guide):"
+                    " set another one in its I/O MENU"
+                ),
+            )
         maker, model, serial, firmware, *_ = [*cls.identity_fields(reply), *[""] * 4]
         if (maker, model) != (MAKER, MODEL):
             return
@@ -262,7 +274,7 @@ class HP34401A(NoCurrentMeter):
 
     def check_identity(self, reply: str) -> Identity:
         self._behind = self._behind or len(self.identity_fields(reply)) != 4
-        self._check_form(reply)
+        self._check_form(reply, self.unit.name)
         return super().check_identity(reply)
 
     @classmethod

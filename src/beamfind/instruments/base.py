@@ -1777,6 +1777,11 @@ class Driver:
         return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
+class NotAName(ToolError):
+    """An answer to who it is that isn't one, such as an old reading. It says nothing of the
+    model, so setup doesn't suggest asking for its support."""
+
+
 def known_by_cable(cls: type[Driver], serial: str) -> bool:
     """Whether only its cable tells an instrument from another of its kind, since its serial
     number is nothing but zeros, as every HP 34401A's is. Never for one with outputs: its
