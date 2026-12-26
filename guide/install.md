@@ -215,7 +215,14 @@ systemctl --user start beamfind.socket
 ~/.local/bin/beamfind status
 ```
 
-If it still doesn't answer, `journalctl --user -u beamfind.service` says why.
+If it still doesn't answer, `journalctl --user -u beamfind.service` says why. **If it says that this version can't start with your bench file or a driver of yours, and a newer one is waiting,** as `install.sh` told you, switch to that one. `--force` skips the checks for outputs that are on, so look at the instruments first:
+
+```sh
+systemctl --user reset-failed beamfind.socket beamfind.service
+~/.local/bin/beamfind restart --force
+```
+
+Without the first line systemd may still refuse every start. **If no newer one is waiting, or it can't read the file either,** correct the file or the driver until `~/.local/bin/beamfindd --check` accepts it. Then run the first three lines again.
 
 ### Forcing a restart
 
