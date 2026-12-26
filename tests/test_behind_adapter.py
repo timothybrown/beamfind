@@ -312,6 +312,15 @@ async def pass_time(call, bus, seconds):
     await settle(call.app)
 
 
+async def stop_through(call, bus):
+    """Until no stop goes on. The service's end would wait for one on the fake clock."""
+    for _ in range(20):
+        if not call.app.drivers["out"].timer.stopping():
+            return
+        await pass_time(call, bus, 10)
+    pytest.fail("a stop still goes on")
+
+
 async def standing(call):
     """The timer's notices of CH1 in bench_status."""
     [unit] = (await call("bench_status")).structured_content["units"]
@@ -507,8 +516,7 @@ async def test_no_odd_answer_to_who_is_there_holds_a_stop_back(
         assert ("goes on trying" in said) is not counts, said
         bus.names = []
         bus.sim._replies.clear()
-        for _ in range(3):  # and if it doesn't count, the stop goes on until one does
-            await pass_time(call, bus, 10)
+        await stop_through(call, bus)  # it goes on until an answer counts
 
 
 @pytest.mark.parametrize("rig", RIGS)
@@ -625,6 +633,7 @@ async def test_somebody_put_another_one_there(bench, rig, what, which):
         assert not again.is_error is fits and not rig.live(there)
         bus.server.devices[LINK] = ours
         await call(rig.stop)
+        await stop_through(call, bus)
 
 
 @pytest.mark.parametrize("rig", BUS_RIGS)
@@ -640,7 +649,7 @@ async def test_a_new_connection_has_proved_nothing(bench, rig):
             assert (await call(tool)).is_error
         assert set(other.heard) == {"*IDN?"}
         bus.server.devices[LINK] = bus.device
-        await pass_time(call, bus, 10)  # the stop has gone on, and ends here
+        await stop_through(call, bus)
 
 
 DOUBTS = {
