@@ -158,13 +158,16 @@ async def test_current_chosen_in_the_middle_ends_the_call(tmp_path):
             "function VOLT -> CURR. It may have been taken in current",
         ),
         ({"VOLT_NULL": True, "VOLT_NULL_VAL": 5.0}, "null False -> True"),
+        ({"TRIG_DEL": 0.5}, "delay_s 0.2 -> 0.5"),
         ({"garbled": {"FUNC": "?"}}, "function VOLT -> unknown. It may have been"),
     ],
-    ids=["current", "null", "unreadable"],
+    ids=["current", "null", "delay", "unreadable"],
 )
 async def test_a_change_after_the_last_question_gives_no_number(tmp_path, change, said):
     """Nothing can stop it, but 0 V from a nulled or a current reading would mislead."""
     async with rig_for(tmp_path) as rig:
+        if "TRIG_DEL" in change:  # one set by hand, not the meter's own
+            rig.sim.values |= {"TRIG:DEL": 0.2, "TRIG:DEL:AUTO": False}
         await rig.status()
         rig.sim.running, rig.sim.signal["VOLT"] = False, 5.0
         count = len(rig.lines)
@@ -363,6 +366,8 @@ async def test_nothing_is_measured_that_could_wait_or_move_the_zero(
     "function,values,signal,validity,value,unit,said",
     [
         ("VOLT", {}, 5.0, "ok", 5.0, "V DC", ""),
+        ("RES", {}, 5e6, "ok", 5e6, "ohm", ""),  # its range moves, and the delay too
+        ("FRES", {}, 5e6, "ok", 5e6, "ohm", ""),
         ("VOLT", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
         ("DIOD", {}, 6.0, "overload", None, "V DC", "open"),
         ("CONT", {}, 9.9e37, "overload", None, "ohm", "an open circuit"),

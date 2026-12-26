@@ -1,0 +1,64 @@
+# What the simulator in src/beamfind/sim/hp34401a.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. It's an HP 34401A by its manual, the
+# User's Guide (34401-90004, Edition 10), with the pages as printed. What the manual doesn't
+# say is marked as a guess. Where a harder guess was at hand, it's that one.
+
+Identity: *IDN? gives HEWLETT-PACKARD, 34401A, a 0 and three firmware numbers (p. 89). The
+numbers are made up. Not yet settled on the bench.
+
+Commands: only those of the manual's summary, in its spelling, with SENSe: left out or not
+(pp. 105 to 111). It takes others too that the manual doesn't describe (p. 168). Here each of
+those gives -113. Not yet settled on the bench.
+
+Functions: FUNC? gives a name in double quotes (p. 121). Guess: the short form, with DC left
+out, such as VOLT. It can be set to give VOLT:DC. Not yet settled on the bench.
+
+Function memory: each function keeps its range and speed (p. 61), 2-wire and 4-wire ohms
+too. A change of function switches math off and clears its null, dB and limit values (pp. 65,
+67, 69 and 124). Not yet settled on the bench.
+
+Ranges: a fixed one switches automatic ranging off (guess), which goes up above 120% of the
+range (p. 121) and takes the lowest that fits (guess). The highest AC range is 750 V (p. 18)
+and can be set to read back as 1000. Not yet settled on the bench.
+
+Unread reply: when a question comes before the last answer was taken, the manual says that
+some of the old answer comes first and then the new one (pp. 115 and 157), and that the old
+one isn't overwritten (p. 177). Guess: the whole old one comes first, and -410 goes into the
+error list. It can be set to three others: the old one comes alone, one character of it
+stands before the new one, or it's gone. Not yet settled on the bench.
+
+Busy: guess: while it measures, a message waits until the measurement is over, and the
+first one in local waits for the panel's own. Not yet settled on the bench.
+
+Triggers: with an external trigger, or a count without end, READ? never answers, and nothing
+after it does, since only a device clear ends that (p. 131). With the bus trigger it gives
+-214 and no answer (p. 175). Not yet settled on the bench.
+
+Time: a measurement takes its integration time at 50 Hz, twice that with autozero (pp. 59
+and 217), and four times that for 4-wire ohms (guess), AC its filter's delay, and frequency
+1 s and the gate time (p. 81). Not yet settled on the bench.
+
+Amps jack: guess: anything that measures in a current function, chooses or leaves one, or
+sets anything in one disturbs the circuit in the jack. Not yet settled on the bench.
+
+Remote: guess: every message over GPIB puts the meter in remote. SYSTem:LOCal, REMote and
+RWLock give error 514 there (p. 178), and the LOCAL key gives the panel back (guess: with
+every setting as it was). Not yet settled on the bench.
+
+Trigger delay: guess: while it's automatic, TRIG:DEL? gives the one in use, which follows
+the function, the range, the speed and the filter (p. 81), as the panel shows it (p. 79).
+Nobody has seen what a real one answers then. Not yet settled on the bench.
+
+Overload: 9.9E37 above 120% of a fixed range (p. 61), but above 750 V AC, 1000 V DC and 3 A
+on those ranges (pp. 217 and 219), above 1.2 V in a diode test and above
+1.2 kohm in continuity (guess: 120% of their fixed ranges there too). Not yet settled on the
+bench.
+
+Math: one operation at a time (p. 63). Null and dB take the first reading as their value if
+it's still 0 (pp. 66 and 67). Switching math off clears the null value (p. 38). Min-max and
+limits leave the reading alone (pp. 64 and 69). Not yet settled on the bench.
+
+Errors: the list holds 20, first in first out, and then ends with -350 (p. 172). -104, -113,
+-222 and -224 are as on pp. 173 to 176, and -420 when somebody listens and it has nothing
+to say (p. 177). Not yet settled on the bench.

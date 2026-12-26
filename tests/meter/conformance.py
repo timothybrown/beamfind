@@ -70,7 +70,9 @@ They check the commands on the link as well as the records returned.
 A family on USBTMC (``reached_by``) runs over a ``UsbtmcTransport`` around a
 ``SimKernelPort`` instead, and only the checks that need no serial line:
 ``USBTMC_CHECKS``. Its ``make_sim`` takes no ``line_settings``, and its simulated meter
-keeps each command it got in ``received``. The meter check (``meter_check``) knows only
+keeps each command it got in ``received``. One behind a network adapter runs over a
+``Vxi11Transport`` and a pretend adapter in the same way, and only ``NETWORK_CHECKS``,
+since no jack of its is in the bench file. The meter check (``meter_check``) knows only
 the Fluke 45 family's commands, so it doesn't judge such a rig.
 
 What it assumes otherwise, each the family's to meet or the suite's to widen when a family
@@ -86,7 +88,7 @@ import itertools
 import threading
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -115,10 +117,12 @@ from beamfind.meter.current_path import (
 from beamfind.meter.driver import MeterDriver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
+from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 from beamfind.transports.base import AmbiguousIO
-from beamfind.transports.open import kinds_of
+from beamfind.transports.open import kinds_of, link_of
 from beamfind.transports.serial import SerialTransport
 from beamfind.transports.usbtmc import UsbtmcTransport
+from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
 from beamfind.workers import (
     TAKEN_BACK,
     Authority,
@@ -171,7 +175,7 @@ LINE = ("baud", "data_bits", "parity", "stop_bits", "flow_control")
 def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
     """A meter unit on ``family``: an FTDI cable, the bench's 9600 8N1 line, the
     lead in the first of the family's current jacks, no limits, and the family's
-    wiring keys. On USBTMC there's no cable or line."""
+    wiring keys. On USBTMC there's no cable or line, and a network has an adapter."""
     fields = {
         "name": "meter",
         "driver": family.model,
@@ -184,7 +188,7 @@ def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
         "parity": "none",
         "stop_bits": 1,
         "flow_control": "none",
-        "current_jack": min(family.current_jacks),
+        "current_jack": min(family.current_jacks or (None,)),
         "limits": {},
         "wiring": dict.fromkeys(sorted(family.wiring_keys or ()), "nothing"),
     } | overrides
@@ -192,6 +196,13 @@ def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
         cable = ("usb_vid", "usb_pid", *LINE)
         fields = {k: v for k, v in fields.items() if k not in cable}
         fields["unconfirmed"] = any(row.from_manual for row in family.models)
+    if kinds_of(family) == ("vxi11",):
+        own = ("name", "driver", "limits", "wiring", *overrides)
+        fields = {k: v for k, v in fields.items() if k in own}
+        place = {"address": "192.0.2.10", "link": "gpib0,22", "gateway_serial": SERIAL}
+        # Not from the tests' own bench file, whose supply has a USB serial number.
+        fields |= {"wiring_date": "2026-12-26", "unconfirmed": True}
+        return UnitConfig(**fields, **place)
     return make_unit_config(**fields)
 
 
@@ -213,9 +224,10 @@ class MeterRig:
         self.unit = unit or meter_unit(family)
         self.serial = kinds_of(family) == ("serial",)
         self.settings = family.line_settings_for(self.unit) if self.serial else None
+        self.network = kinds_of(family) == ("vxi11",)
         self.sim = make_sim(
             clock=self.clock.monotonic,
-            serial=self.unit.instrument_serial,
+            **({} if self.network else {"serial": self.unit.instrument_serial}),
             **({"line_settings": self.settings} if self.serial else {}),
         )
         self.driver = family(self.unit, sleep=self.clock.sleep)
@@ -267,9 +279,24 @@ class MeterRig:
         self.hold = "taken_back"
         return []
 
-    def open_transport(self) -> SerialTransport | UsbtmcTransport:
+    def _behind_adapter(self) -> Vxi11Transport:
+        says = f"ACME,GPIB adapter,{self.unit.gateway_serial},1.0\n".encode()
+        clock, sleep = self.clock.monotonic, self.clock.sleep
+        self.server = SimGateway(
+            {ADAPTER: SimAnswerer({b"*IDN?\n": says}), self.unit.link: self.sim},
+            clock=clock,
+            sleep=sleep,
+        )
+        link = link_of(self.family, self.unit)
+        return link.to_unit(
+            self.family, self.unit, clock=clock, connect=self.server.connect
+        )
+
+    def open_transport(self) -> SerialTransport | UsbtmcTransport | Vxi11Transport:
         """As the family's own ``open_transport`` builds it: at the unit's line
         settings, with the family's stream test. On USBTMC it's a plain one."""
+        if self.network:
+            return self._behind_adapter()
         if self.settings is None:
             clock, sleep = self.clock.monotonic, self.clock.sleep
             return UsbtmcTransport(
@@ -502,6 +529,7 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
         assert identity is not None, rig.worker.state.health_reason
         answered = identity.row
     rows = tuple(row for row in family.models if row != answered)
+    rows = rows or (replace(answered, idn_model="NONE"),)  # a table can't be empty
     narrow = type(
         f"Without{answered.idn_model}",
         (family,),
@@ -527,7 +555,9 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
         assert rig.health is not Health.OK
         assert rig.worker.state.identity is None
         reason = rig.worker.state.health_reason or ""
-        assert repr(answered.idn_model) in reason, reason
+        # One on a bus isn't asked again, and then its whole reply is there.
+        named = answered.idn_model if rig.network else repr(answered.idn_model)
+        assert named in reason, reason
         # Nothing but the identity query was ever sent: no setter, no other query.
         assert rig.lines and set(rig.lines) == {"*IDN?"}, rig.lines
 
@@ -535,10 +565,15 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
 # --- The session ----------------------------------------------------------------------
 
 
+def gives_back(family: type[MeterDriver]) -> bool:
+    """Whether a command gives the panel back. Only one behind an adapter may lack it."""
+    return kinds_of(family) != ("vxi11",) or getattr(family, "gives_back", True)
+
+
 def _setters(rig: MeterRig, lines: list[str]) -> list[str]:
     """The lines that aren't queries, nor the local command (which only gives the
     panel back)."""
-    local = rig.wire("local")
+    local = rig.wire("local") if gives_back(rig.family) else None
     return [line for line in lines if not line.endswith("?") and line != local]
 
 
@@ -608,7 +643,8 @@ async def check_a_panel_change_while_not_held_is_reported_not_a_takeover(
         again = await rig.query(panel.query)
         assert not any("changed at its panel" in n for n in again.notes)
         assert rig.worker.takeovers() == 0
-        assert rig.worker.state.remote == "local"
+        after = "local" if gives_back(family) else "unknown"
+        assert rig.worker.state.remote == after
         count = len(rig.lines)
         await rig.set(panel.setting)
         assert panel.setting in rig.since(count)
@@ -1492,6 +1528,9 @@ USBTMC_CHECKS = (
     "a_takeover_while_held_sends_no_setter",
     "a_panel_change_while_not_held_is_reported_not_a_takeover",
 )
+
+# And for one behind a network adapter.
+NETWORK_CHECKS = tuple(c for c in USBTMC_CHECKS if "jacks" not in c)
 
 
 async def run_conformance(
