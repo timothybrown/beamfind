@@ -264,13 +264,22 @@ async def test_stalled_bench_file_read_allows_a_limits_lower(tmp_path, monkeypat
 @pytest.mark.anyio
 async def test_only_the_drivers_limit_lines_go_in_shown(tmp_path):
     path = example_path(tmp_path)
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    (folder / "onport.py").write_text(
+        "from tests.test_behind_adapter import SupplyOnPort\n\n"
+        'class OnPort(SupplyOnPort):\n    model = "onport"\n'
+        "    identity_sequence = SupplyOnPort.identity_sequence\n"
+    )
     async with served(path) as (app, client):
         read = await client.call_tool("bench_file_read")
         assert "shown" not in read.structured_content
         supply = {"driver": SUPPLY2["driver"], "limits": LIMITS_2220}
-        preview = await client.call_tool("bench_file_read", {"proposed": supply})
-        assert not preview.is_error, text(preview)
-        assert preview.structured_content == read.structured_content
+        two = {output: {"volts": 1, "amps": 1} for output in ("CH1", "CH2")}
+        for proposed in (supply, {"driver": "onport", "limits": two}):
+            preview = await client.call_tool("bench_file_read", {"proposed": proposed})
+            assert not preview.is_error, text(preview)
+            assert preview.structured_content == read.structured_content
         args = {"instrument": "supply2", "after": SUPPLY2, "reason": REASON}
         refused = await client.call_tool(
             "bench_file_edit", {**args, "shown": ["CH1 −1 V to +1 V at High Z"]}

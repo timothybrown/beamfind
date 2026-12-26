@@ -1,6 +1,5 @@
 """A driver that more than one link leads to: the entry in the bench file picks one."""
 
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +24,7 @@ from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport, _without_class_requests
 from tests.conftest import FakeClock
 from tests.instruments.test_rigol_dp import BENCH
-from tests.test_adapter_asks import Answers, behind_one, reachable
+from tests.test_adapter_asks import LINK, Answers, behind_one, reachable
 from tests.test_adapter_asks import installed as by_adapter
 from tests.test_app_swap import write_bench
 from tests.test_identify_port import FTDI, ask, cables  # noqa: F401
@@ -211,15 +210,28 @@ def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
         cls(UnitConfig(**(given | other)))
 
 
-@pytest.mark.parametrize("cls", ["LineOrBus", "AnyWay"])
+AFG = {b"*IDN?\n": b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9\n"}
+
+
+@pytest.mark.parametrize(
+    ("cls", "link", "says", "outcome"),
+    [
+        ("LineOrBus", LINK, {}, "no_answer"),
+        ("AnyWay", LINK, AFG, "identified"),
+        ("AnyWay", None, AFG, "identified"),
+    ],
+)
 async def test_setup_asks_at_the_link_that_the_tool_is_for(
     tmp_path,
     monkeypatch,
     cables,  # noqa: F811
     cls,
+    link,
+    says,
+    outcome,
 ):
-    """Nobody answers, and only a serial line is asked again for that. Over a network one
-    question goes out, whatever its driver sends over USB."""
+    """Over a network one question goes out, whatever its driver sends over USB. Only a
+    serial line is asked again if nobody answers."""
     silent = SimpleNamespace(
         gone=False,
         receive_bytes=lambda data, now: None,
@@ -228,54 +240,30 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
     )
     cables.plug("ttyUSB0", "1-3", silent, **FTDI)
     b = behind_one(FakeClock())
-    b.meter.sim.handle = lambda message: None
+    there = b.server.devices[link or "inst0"] = SimAnswerer(says)
     path = by_adapter(write_bench(tmp_path), cls, "tests.test_links")
     async with served(path) as (app, client):
-        call = await reachable(monkeypatch, b, app)(client.call_tool)
-        if cls == "AnyWay":
-            rows = edited(await client.call_tool("bench_scan"))["supported"]
-            port, adapter = (
-                {name: row[name] for name in ("sends", "note")}
-                for row in rows
-                if (row["driver"], row["connects_by"]) == ("answers", "network")
-            )
-            wrong = edited(
-                await client.call_tool("bench_identify_network", call | port)
-            )
-            assert wrong["outcome"] == "not_asked"
-            says = {b"*IDN?\n": b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9\n"}
-            for link, words in ((call["link"], adapter), (None, port)):
-                there = b.server.devices[link or "inst0"] = SimAnswerer(says)
-                asked = edited(
-                    await client.call_tool(
-                        "bench_identify_network", call | words | {"link": link}
-                    )
-                )
-                assert asked["outcome"] == "identified", asked
-                assert there.heard == [b"*IDN?\n"]
-            # With its own port alone, too, limits can be shown before there's an entry.
-            alone = {"reached_by": (Vxi11(),), "vid": None}
-            alone["identity_sequence"] = IdentitySequence()
-            alone["models"] = tuple(replace(row, pid=None) for row in AnyWay.models)
-            for name, value in alone.items():
-                monkeypatch.setattr(f"tests.test_links.AnyWay.{name}", value)
-            proposed = {"driver": "answers", "limits": LIMITS}
-            shown = await client.call_tool("bench_file_read", {"proposed": proposed})
-            assert edited(shown)["shown"]
-            return
-        asked = edited(await client.call_tool("bench_identify_network", call))
-        assert (asked["outcome"], b.meter.heard) == ("no_answer", ["*IDN?"])
+        call = await reachable(monkeypatch, b, app)(client.call_tool) | {"link": link}
+        ways = {
+            (row["connects_by"], "the adapter" in str(row["sends"])): {
+                name: row[name] for name in ("sends", "note")
+            }
+            for row in edited(await client.call_tool("bench_scan"))["supported"]
+            if row["driver"] == "answers"
+        }
+        call |= ways["network", link is not None]
+        other = ways.get(("network", link is None), {"note": "nothing"})
+        for words, ends, heard in ((other, "not_asked", 0), ({}, outcome, 1)):
+            asked = await client.call_tool("bench_identify_network", call | words)
+            assert edited(asked)["outcome"] == ends, text(asked)
+            assert there.heard == [b"*IDN?\n"] * heard
         app.scan_root = cables.root
-        rows = edited(await client.call_tool("bench_scan"))["supported"]
-        [row] = [
-            row
-            for row in rows
-            if (row["driver"], row["connects_by"]) == ("answers", "serial cable")
-        ]
-        words = {name: row[name] for name in ("sends", "note")}
-        asked = await ask(client, "1-3", "answers", **words)
-        assert asked["outcome"] == "no_answer", asked
-        assert cables.log == ["open, raised", b"*IDN?\n", b"*IDN?\n", "close"]
+        lines = [words for way, words in ways.items() if way[0] == "serial cable"]
+        for words in lines:
+            asked = await ask(client, "1-3", "answers", **words)
+            assert asked["outcome"] == "no_answer", asked
+        twice = ["open, raised", b"*IDN?\n", b"*IDN?\n", "close"]
+        assert cables.log == twice * (cls == "LineOrBus")
 
 
 @pytest.mark.parametrize(
