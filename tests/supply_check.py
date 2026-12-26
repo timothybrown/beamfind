@@ -142,6 +142,11 @@ RATED = {
 }
 PAIRS = {"DP832": ("CH1", "CH2")}  # which can track each other, UG pp. 2-10 and 2-12
 PAIRS |= {"MADE-UP": ("CH1", "CH2")}
+# Korad's KA3000/6000 guide p. 17 and Tenma's p. 7. Their tests write down what they sent and
+# answered in the DP800's words (``korad_log``).
+KORADS = {"KA3003P": (30, 3), "KA3005P": (30, 5), "KA6003P": (60, 3)}
+KORADS |= {"320-KA3005P": (30, 5), "72-2535": (30, 3), "72-2540": (30, 5)}
+RATED |= {model: {"CH1": rated} for model, rated in KORADS.items()}
 _CH, _N, _VALUE = "(?P<ch>CH[123])", "(?P<n>[123])", r"(?P<value>\d+(\.\d+)?)"
 # Every command that may go out, by what it asks for or sets.
 QUERIES = {
@@ -190,6 +195,11 @@ LOOK += ["ocp?", "ocp_on?", "ocp_tripped?"]
 # switch for the over-voltage one, so a last look can't ask for those.
 UNASKED = {"ocp?", "ovp_on?"}
 TABLES = {"MADE-UP": {"LOOK": [query for query in LOOK if query not in UNASKED]}}
+# A Korad's output is read by its status, the volts and the amps that it gives, and its status
+# again. Those two are "other" questions, and a stop asks them after a lost reply too.
+_KORAD = {"LOOK": ["output?", "other?", "other?", "output?", "volts?", "amps?"]}
+_KORAD |= {"LOST": LOST | {"other?"}}
+TABLES |= dict.fromkeys(KORADS, _KORAD)
 # Each shutoff with its setting, the cap that asks for it, and its name in the notes.
 SHUTOFFS = {"ovp": ("volts", "supply_volts_cap", "over-voltage shutoff")}
 SHUTOFFS |= {"ocp": ("amps", "supply_amps_cap", "over-current shutoff")}

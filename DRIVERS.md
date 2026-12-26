@@ -485,13 +485,13 @@ Subclass `SeparateSwitchSupply` and follow `RigolDP800` in `src/beamfind/instrum
 The class owns the eight tools, the order of everything they send, the approval's text, the timer and
 every turn-off. Your family translates. It never decides whether something may go out.
 
-`check_class` wants a `local_key` (the panel key that ends remote), `no_class_requests` with the
-reason, `words` (below), a `check_wire` of your own and `SupplyModelRow` entries, and refuses an
-override of the class's own methods. Leave `limits_model` alone. A row without `channels` is a model
-that Beamfind only recognises.
+`check_class` wants a `local_key` (the panel key that ends remote) or `keys_return` (below), over USB
+`no_class_requests` with the reason, `words` (below), a `check_wire` of your own and `SupplyModelRow`
+entries, and refuses an override of the class's own methods. Leave `limits_model` alone. A row without
+`channels` is a model that Beamfind only recognises.
 
-Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last four in this table have a
-default, for a supply that says what it lacks or has nothing that restarts an output.
+Implement the synchronous hooks in `src/beamfind/supply/hooks.py`. The last five in this table have a
+default, for a supply that says what it lacks, has nothing that restarts an output or can't say more.
 
 | Hooks | What they do |
 |---|---|
@@ -504,13 +504,15 @@ default, for a supply that says what it lacks or has nothing that restarts an ou
 | `panel_stop`, `fixed_outputs` | How a person stops it, and what no turn-off reaches. No I/O |
 | `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. One that can't be switched off reads as on. Clear one only by a command that leaves the output off |
 | `restarters` | Those of the `movers` that can turn an output on again after an OFF |
+| `why_unknown` | Why the last read of an output came out unknown, if the family can tell, and what a person does then. A refusal, a stop and the status show it. No I/O |
 
 Say what holds for your family alone in these class attributes. A family that forgets one it needs
 doesn't load:
 
 | Attribute | What it says |
 |---|---|
-| `words` | A `SupplyWords`: how long an ON can take, how a second output follows, how a person raises a shutoff at the panel, and why an output may stay off with no trip to show for it |
+| `words` | A `SupplyWords`: how long an ON can take, how a second output follows, how a person raises a shutoff at the panel, why an output may stay off with no trip to show for it, and what a person stops it with |
+| `keys_return` | On a supply with neither a key nor a command that ends remote: when its keys come back. It has no `local_key`, and its `release_panel` sends nothing |
 | `no_level` | The shutoffs that can be read but have no level of their own, and why, as a `Lacking`. Their `Trip.level` is `None`. The bench file can't ask for them |
 | `unreadable` | The shutoffs that Beamfind can neither set nor read, or that the supply hasn't got, and why. A status and a turn-on's prompt say so, and the bench file can't ask for them |
 | `no_clear` | What a person does about a trip, if Beamfind sends no command that clears one. A trip then blocks a turn-on |
@@ -538,6 +540,10 @@ rules read the DP800's commands, replies and simulator. A second family gives it
 in `TABLES` what it has in place of another table. A supply with other commands or replies needs more
 than that. `tests/supply/made_up.py` has supplies that lack each of these things, and an `Adapter` for
 one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
+
+**A supply with one output isn't run through the conformance suite yet,** since most of its checks
+name three. For `_korad_ka.py` the supply check judges every test and a random play over all tools
+instead, from a log that writes the serial line down in the check's words (`tests/korad_log.py`).
 
 ### Share what the output classes share
 
@@ -814,6 +820,8 @@ without checking the entry against it, and says so.
   reply was read to its end.
 - `again_if_silent=True` asks `*IDN?` once more if no whole reply came, after silence. Only over a serial line
   without a clear byte, and a model from its manual may have it too. Such an instrument may just have woken up.
+- `twice=True` has setup ask `*IDN?` a second time, and refuse an instrument that then says nothing or something else.
+  It's for a family whose older ones answer only once after each power-up. An ordinary connection doesn't do it.
 - `error_list` and `read_errors` empty the error list afterwards. `read_errors` yields each error as it
   takes it out, and raises `ErrorsRemain` if it can't read the list to its end. Use them only if
   identifying leaves an error there that the next connection would report. A family whose connection empties an error list for

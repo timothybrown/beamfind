@@ -23,6 +23,7 @@ class SupplyWords(NamedTuple):
     raise_volts: str  # how to raise {output}'s over-voltage shutoff at the panel
     raise_any: str  # the same for any shutoff of any output
     stays_off: str  # why one may stay off after an ON, though no shutoff tripped
+    within_reach: str  # what a person stops it with
 
 
 class Lacking(NamedTuple):
@@ -43,6 +44,10 @@ class SupplyHooks(ABC):
     # What a person does about a trip on {output}, if Beamfind sends no clear. It then
     # blocks a turn-on. None if ``clear_trip`` clears it.
     no_clear: ClassVar[str | None] = None
+    # When the keys come back by themselves, as a whole sentence, on a supply with neither
+    # a key nor a command for that. It has no ``local_key``, and ``release_panel`` sends
+    # nothing. A status and a turn-on's prompt say it.
+    keys_return: ClassVar[str | None] = None
     # Whether the switch may go on reading on after a trip.
     trip_reads_on: ClassVar[bool] = False
 
@@ -64,6 +69,11 @@ class SupplyHooks(ABC):
         """On or off as the switch reads, else unknown. Never infer it. If one query
         can say off while the output still gives power, as during a delay, ask what else
         tells: off means that each of them says off."""
+
+    def why_unknown(self, output: str) -> tuple[str, str] | None:
+        """Why the last read of this output came out unknown, and what a person does then,
+        if the family can tell. No I/O."""
+        return None
 
     @abstractmethod
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
@@ -126,7 +136,8 @@ class SupplyHooks(ABC):
 
     @abstractmethod
     def release_panel(self, ctx: SequenceContext) -> None:
-        """Give the panel back to the person, and send nothing else."""
+        """Give the panel back to the person, and send nothing else. Nothing at all on
+        one with ``keys_return``."""
 
     @abstractmethod
     def panel_stop(self) -> str:

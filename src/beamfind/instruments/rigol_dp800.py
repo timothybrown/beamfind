@@ -111,6 +111,7 @@ class RigolDP800(SeparateSwitchSupply):
             "An earlier trip may still block it, and switching the supply off and on may"
             " clear that."
         ),
+        within_reach="keys",
     )
     bench_sheet = "rigol-dp800"
     identity_sequence = IdentitySequence()

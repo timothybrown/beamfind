@@ -34,10 +34,10 @@ PROFILES = {
 QUERIES = {
     "*IDN?": ("2", "quiet", 40, rb"[A-Z]+ (320-|72-|KA)\w+ V5\.8 SN:1234567\x01"),
     "STATUS?": ("2", "count", 1, rb"\x11"),
-    "VSET1?": ("1", "quiet", 8, rb"20\.50"),
-    "ISET1?": ("1", "quiet", 8, rb"2\.225[ 2]"),
-    "VOUT1?": ("1", "quiet", 8, rb"00\.00"),
-    "IOUT1?": ("1", "quiet", 8, rb"0\.000"),
+    "VSET1?": ("1", "quiet", 16, rb"20\.50"),
+    "ISET1?": ("1", "quiet", 16, rb"2\.225[ 2]"),
+    "VOUT1?": ("1", "quiet", 16, rb"00\.00"),
+    "IOUT1?": ("1", "quiet", 16, rb"0\.000"),
 }
 # What only the driver sends, with its page, its effect and the most that it takes.
 SETS = {
