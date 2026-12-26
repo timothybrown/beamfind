@@ -118,6 +118,12 @@ def entry_kind(given: Iterable[str]) -> Kind:
     return "serial" if names & {"usb_port", *SERIAL_FIELDS} else "usbtmc"
 
 
+def tells(serial: str) -> bool:
+    """Whether a serial number tells an instrument from another of its kind. One of nothing
+    but zeros doesn't: every HP 34401A gives 0. Then its cable or its address does."""
+    return bool(serial.strip("0"))
+
+
 # Limits are finite and not negative: a NaN limit would pass every comparison with a maximum.
 # Strict, so true or "0.5" is refused; a TOML integer is still accepted.
 Magnitude = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]

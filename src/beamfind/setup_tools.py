@@ -141,6 +141,7 @@ from beamfind.config import (
     UsbId,
     UsbPort,
     ipv4,
+    tells,
 )
 from beamfind.effects import Effect
 from beamfind.first_contact import (
@@ -1790,7 +1791,8 @@ def _cant_be_added(
     app, model = asking.app, found.identity.row
     if not model.supported:
         return f"It can't be added: {UNSUPPORTED.format(model.idn_model)}"
-    if isinstance(entry, NewSerialEntry):  # moved to another port or cable
+    own = tells(found.identity.serial)
+    if isinstance(entry, NewSerialEntry) and own:  # moved to another port or cable
         for name, filed in app.file_config.units.items():
             cls = app.driver_classes.get(filed.driver)
             if (cls, filed.instrument_serial) == (found.driver, found.identity.serial):

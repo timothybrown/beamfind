@@ -311,6 +311,10 @@ def unusual(sim):
     sim.set_extra_serial_digit(4)
 
 
+def no_number(sim):
+    sim.serial = "0"
+
+
 @pytest.mark.parametrize(
     ("driver", "change", "outcome", "sent"),
     [
@@ -326,6 +330,8 @@ def unusual(sim):
         ),
         # Beamfind only recognises this one.
         ("owon_oel", "OEL8511", "identified", [b"*IDN?\n"]),
+        # Another load says 0 too, so only its port tells them apart.
+        ("owon_oel", no_number, "identified", [b"*IDN?\n"]),
     ],
 )
 async def test_a_port_gets_what_the_prompt_says_and_is_closed(
@@ -337,8 +343,9 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         change(sim)
     elif change is not None:
         sim.model = change
+    other = [LOAD_TABLE.replace("1234567", "0")] if change is no_number else []
     cables.plug("ttyUSB0", "1-3", sim, **(FTDI if meter else CH340))
-    async with served(write_bench(tmp_path)) as (app, client):
+    async with served(bench(tmp_path, *other)) as (app, client):
         app.scan_root = cables.root
         line = UNUSUAL if change is unusual else {}
         call = await approved(client, "1-3", driver, **line)
@@ -369,7 +376,7 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
                 **by,
                 "usb_vid": ids["vid"],
                 "usb_pid": ids["pid"],
-                "instrument_serial": "1234567",
+                "instrument_serial": sim.serial,
             }
             needs = ["wiring", "wiring_date", "current_jack" if meter else "limits"]
             assert asked["add_also_needs"] == needs

@@ -134,8 +134,16 @@ def test_a_driver_that_clears_on_open_cannot_opt_in_to_a_port(tmp_path):
         daemon.check_bench(path, drivers_dir=folder)
 
 
+# With 0 for a serial number, as every HP 34401A has, two are told apart by their ports.
+@pytest.mark.parametrize(
+    ("serials", "says"),
+    [
+        (("1234567", "7654321"), "meter already uses USB port 1-6.6"),
+        (("0", "0"), "meter and spare are the same instrument"),
+    ],
+)
 @pytest.mark.anyio
-async def test_an_edit_moves_an_instrument_to_another_port(tmp_path):
+async def test_an_edit_moves_an_instrument_to_another_port(tmp_path, serials, says):
     """The port is written, unless another instrument has it. After a restart the
     service sends the port *IDN? and nothing else, and refuses another model there,
     even one with the same serial number."""
@@ -143,7 +151,10 @@ async def test_an_edit_moves_an_instrument_to_another_port(tmp_path):
     install_port_driver(path)
     meter = with_cable('usb_port = "1-6.5"')
     spare = with_cable('usb_port = "1-6.4"').replace("units.meter", "units.spare")
-    spare = spare.replace("1234567", "7654321")
+    meter, spare = (
+        entry.replace("1234567", serial)
+        for entry, serial in zip((meter, spare), serials, strict=True)
+    )
     path.write_text(path.read_text() + meter + spare)
     async with served(path) as (app, client):
         after = {"usb_port": PORT}
@@ -152,8 +163,7 @@ async def test_an_edit_moves_an_instrument_to_another_port(tmp_path):
         )
         assert changed["changes"] == ['usb_port: "1-6.5" → "1-6.6"']
         taken = await edit(client, "spare", before={"usb_port": "1-6.4"}, after=after)
-        assert taken.is_error
-        assert "meter already uses USB port 1-6.6" in text(taken)
+        assert taken.is_error and says in text(taken)
         [op] = bench_edits(app)
         assert (op["route"], op["status"]) == ("prompt", "done")
         assert app.drivers["meter"].unit.usb_port == "1-6.5"  # until the restart

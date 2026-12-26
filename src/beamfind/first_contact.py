@@ -27,7 +27,7 @@ from typing import NoReturn
 
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.catalog.scpi import CommandRefused, render
-from beamfind.config import IDN_FIELD, ConfigError
+from beamfind.config import IDN_FIELD, ConfigError, tells
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUPPORT_FORM,
@@ -441,7 +441,7 @@ def _read_adapter(found: AdapterContact) -> None:
             "Beamfind can use only an adapter that gives four fields, with a serial number"
             f" of printable characters and no spaces as the third. {ASK_FOR_IT}",
         )
-    if not fields[2].strip("0"):
+    if not tells(fields[2]):
         _refuse(
             found,
             what,

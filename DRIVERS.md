@@ -746,6 +746,9 @@ family also has limits, set `serial_preview_settings` to cable IDs and line sett
 accepts, so setup can show proposed limits. `bench_scan` names the family as a hint for a cable
 with those USB IDs.
 
+**An instrument that gives nothing but zeros as its serial number** isn't told from another of its kind by that,
+so Beamfind goes by the cable. You need do nothing for it, and the entry has the zeros as `instrument_serial`.
+
 ### Reach an instrument behind a network adapter
 
 `reached_by = (Vxi11(behind_adapter=True),)` is for an instrument on a GPIB bus, behind an adapter that speaks
