@@ -103,6 +103,10 @@ REUSED_NOTE = (
     "and may differ from the record's; the record's own scaling describes it "
     "as acquired."
 )
+AVERAGE_UNKNOWN = (
+    "The acquisition mode is Average, and with a count of 0 the scope doesn't say how many"
+    " acquisitions this record is made of. It can be fewer than averages says."
+)
 COUNT_ZERO = (
     "The scope's acquisition count reads 0: settings changed after this record "
     "was taken, a Single was stopped early, or nothing has been acquired since "
@@ -1340,6 +1344,9 @@ class _ScreenRead:
     the same worker context, shortening its deadline only inside that marker.
     """
 
+    # For a family whose record doesn't say all of the settings it was made with.
+    reads_screen = True
+
     def __init__(self, ctx: SequenceContext):
         self.ctx = ctx
 
@@ -1700,6 +1707,8 @@ def capture_on_screen(
         )
     if count == 0:
         warnings.append(COUNT_ZERO)
+        if average:
+            warnings.append(AVERAGE_UNKNOWN)
     elif count < target:
         if not warnings:
             raise _partial(driver, count, target)

@@ -1,6 +1,6 @@
 # Using the scope
 
-**This page is about the Tektronix MSO/DPO2000 and 2000B.** A [TDS 540C, 754C or 784C](tek-tds.md) has the same tools without the digital lines, and [some differences](tek-tds.md#if-you-know-the-mso2000). The analog [2445B, 2455B, 2465B and 2467B](tek-2465b.md) have tools of their own.
+**This page is about the Tektronix MSO/DPO2000 and 2000B.** A [TDS 540C, 754C or 784C](tek-tds.md) has the same tools without the digital lines, and [some differences](tek-tds.md#if-you-know-the-mso2000). So has a small [TDS1000B, TDS2000B, TDS2000C, TBS1000 or TBS1000B](tek-tds2000.md), which nobody has tried yet. The analog [2445B, 2455B, 2465B and 2467B](tek-2465b.md) have tools of their own.
 
 For a steady signal, start it and confirm it's running before calling `scope_capture(channels=["CH1"])`. The result includes a capture ID and voltage statistics. Use `capture_window` for the saved samples, or `capture_info` with `preview=true` for the outline of the whole record.
 

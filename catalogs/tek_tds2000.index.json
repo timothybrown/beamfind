@@ -1,0 +1,1692 @@
+[
+  {
+    "header": "ACQuire?",
+    "group": "Acquisition",
+    "page": "2-39"
+  },
+  {
+    "header": "ACQuire:MODe",
+    "group": "Acquisition",
+    "page": "2-40"
+  },
+  {
+    "header": "ACQuire:NUMACq?",
+    "group": "Acquisition",
+    "page": "2-41"
+  },
+  {
+    "header": "ACQuire:NUMAVg",
+    "group": "Acquisition",
+    "page": "2-41"
+  },
+  {
+    "header": "ACQuire:STATE",
+    "group": "Acquisition",
+    "page": "2-42"
+  },
+  {
+    "header": "ACQuire:STOPAfter",
+    "group": "Acquisition",
+    "page": "2-43"
+  },
+  {
+    "header": "ALLEv?",
+    "group": "Status and Error",
+    "page": "2-43"
+  },
+  {
+    "header": "AUTORange",
+    "group": "Miscellaneous",
+    "page": "2-44"
+  },
+  {
+    "header": "AUTORange:STATE",
+    "group": "Miscellaneous",
+    "page": "2-44"
+  },
+  {
+    "header": "AUTORange:SETTings",
+    "group": "Miscellaneous",
+    "page": "2-45"
+  },
+  {
+    "header": "AUTOSet",
+    "group": "Miscellaneous",
+    "page": "2-45"
+  },
+  {
+    "header": "AUTOSet:ENABLE",
+    "group": "Miscellaneous",
+    "page": "2-46"
+  },
+  {
+    "header": "AUTOSet:SIGNAL?",
+    "group": "Miscellaneous",
+    "page": "2-46"
+  },
+  {
+    "header": "AUTOSet:VIEW",
+    "group": "Miscellaneous",
+    "page": "2-47"
+  },
+  {
+    "header": "BUSY?",
+    "group": "Status and Error",
+    "page": "2-48"
+  },
+  {
+    "header": "*CAL?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-48"
+  },
+  {
+    "header": "CALibrate:ABOrt",
+    "group": "Calibration and Diagnostic",
+    "page": "2-49"
+  },
+  {
+    "header": "CALibrate:CONTINUE",
+    "group": "Calibration and Diagnostic",
+    "page": "2-49"
+  },
+  {
+    "header": "CALibrate:FACtory",
+    "group": "Calibration and Diagnostic",
+    "page": "2-50"
+  },
+  {
+    "header": "CALibrate:INTERNAL",
+    "group": "Calibration and Diagnostic",
+    "page": "2-50"
+  },
+  {
+    "header": "CALibrate:STATUS?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-51"
+  },
+  {
+    "header": "CH<x>?",
+    "group": "Vertical",
+    "page": "2-51"
+  },
+  {
+    "header": "CH<x>:BANdwidth",
+    "group": "Vertical",
+    "page": "2-52"
+  },
+  {
+    "header": "CH<x>:COUPling",
+    "group": "Vertical",
+    "page": "2-53"
+  },
+  {
+    "header": "CH<x>:CURRENTPRObe",
+    "group": "Vertical",
+    "page": "2-53"
+  },
+  {
+    "header": "CH<x>:INVert",
+    "group": "Vertical",
+    "page": "2-54"
+  },
+  {
+    "header": "CH<x>:POSition",
+    "group": "Vertical",
+    "page": "2-55"
+  },
+  {
+    "header": "CH<x>:PRObe",
+    "group": "Vertical",
+    "page": "2-56"
+  },
+  {
+    "header": "CH<x>:SCAle",
+    "group": "Vertical",
+    "page": "2-56"
+  },
+  {
+    "header": "CH<x>:VOLts",
+    "group": "Vertical",
+    "page": "2-57"
+  },
+  {
+    "header": "CH<x>:YUNit",
+    "group": "Vertical",
+    "page": "2-57"
+  },
+  {
+    "header": "*CLS",
+    "group": "Status and Error",
+    "page": "2-58"
+  },
+  {
+    "header": "COUNTERFreq?",
+    "group": "Counter",
+    "page": "2-58"
+  },
+  {
+    "header": "COUNTERFreq:CH1Level",
+    "group": "Counter",
+    "page": "2-59"
+  },
+  {
+    "header": "COUNTERFreq:CH1State",
+    "group": "Counter",
+    "page": "2-59"
+  },
+  {
+    "header": "COUNTERFreq:CH1Value?",
+    "group": "Counter",
+    "page": "2-59"
+  },
+  {
+    "header": "COUNTERFreq:CH2Level",
+    "group": "Counter",
+    "page": "2-59"
+  },
+  {
+    "header": "COUNTERFreq:CH2State",
+    "group": "Counter",
+    "page": "2-60"
+  },
+  {
+    "header": "COUNTERFreq:CH2Value?",
+    "group": "Counter",
+    "page": "2-60"
+  },
+  {
+    "header": "CURSor?",
+    "group": "Cursor",
+    "page": "2-60"
+  },
+  {
+    "header": "CURSor:FUNCtion",
+    "group": "Cursor",
+    "page": "2-61"
+  },
+  {
+    "header": "CURSor:HBArs?",
+    "group": "Cursor",
+    "page": "2-61"
+  },
+  {
+    "header": "CURSor:HBArs:DELTa?",
+    "group": "Cursor",
+    "page": "2-62"
+  },
+  {
+    "header": "CURSor:HBArs:POSITION<x>",
+    "group": "Cursor",
+    "page": "2-62"
+  },
+  {
+    "header": "CURSor:HBArs:UNIts?",
+    "group": "Cursor",
+    "page": "2-63"
+  },
+  {
+    "header": "CURSor:SELect:SOUrce",
+    "group": "Cursor",
+    "page": "2-64"
+  },
+  {
+    "header": "CURSor:VBArs?",
+    "group": "Cursor",
+    "page": "2-64"
+  },
+  {
+    "header": "CURSor:VBArs:DELTa?",
+    "group": "Cursor",
+    "page": "2-64"
+  },
+  {
+    "header": "CURSor:VBArs:HDELTa?",
+    "group": "Cursor",
+    "page": "2-65"
+  },
+  {
+    "header": "CURSor:VBArs:HPOS<x>?",
+    "group": "Cursor",
+    "page": "2-65"
+  },
+  {
+    "header": "CURSor:VBArs:POSITION<x>",
+    "group": "Cursor",
+    "page": "2-66"
+  },
+  {
+    "header": "CURSor:VBArs:SLOPE?",
+    "group": "Cursor",
+    "page": "2-67"
+  },
+  {
+    "header": "CURSor:VBArs:UNIts",
+    "group": "Cursor",
+    "page": "2-67"
+  },
+  {
+    "header": "CURSor:VBArs:VDELTa?",
+    "group": "Cursor",
+    "page": "2-68"
+  },
+  {
+    "header": "CURVe",
+    "group": "Waveform",
+    "page": "2-68"
+  },
+  {
+    "header": "DATa",
+    "group": "Waveform",
+    "page": "2-69"
+  },
+  {
+    "header": "DATa:DESTination",
+    "group": "Waveform",
+    "page": "2-70"
+  },
+  {
+    "header": "DATa:ENCdg",
+    "group": "Waveform",
+    "page": "2-70"
+  },
+  {
+    "header": "DATa:SOUrce",
+    "group": "Waveform",
+    "page": "2-72"
+  },
+  {
+    "header": "DATa:STARt",
+    "group": "Waveform",
+    "page": "2-72"
+  },
+  {
+    "header": "DATa:STOP",
+    "group": "Waveform",
+    "page": "2-73"
+  },
+  {
+    "header": "DATa:TARget",
+    "group": "Waveform",
+    "page": "2-73"
+  },
+  {
+    "header": "DATa:WIDth",
+    "group": "Waveform",
+    "page": "2-74"
+  },
+  {
+    "header": "DATALOGging?",
+    "group": "Data Logging",
+    "page": "2-74"
+  },
+  {
+    "header": "DATALOGging:DURAtion",
+    "group": "Data Logging",
+    "page": "2-74"
+  },
+  {
+    "header": "DATALOGging:SOURCE",
+    "group": "Data Logging",
+    "page": "2-75"
+  },
+  {
+    "header": "DATALOGging:STATE",
+    "group": "Data Logging",
+    "page": "2-76"
+  },
+  {
+    "header": "DATE",
+    "group": "Miscellaneous",
+    "page": "2-76"
+  },
+  {
+    "header": "*DDT",
+    "group": "Miscellaneous",
+    "page": "2-77"
+  },
+  {
+    "header": "DESE",
+    "group": "Status and Error",
+    "page": "2-77"
+  },
+  {
+    "header": "DIAg:RESUlt:FLAg?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-78"
+  },
+  {
+    "header": "DIAg:RESUlt:LOG?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-79"
+  },
+  {
+    "header": "DISplay?",
+    "group": "Display",
+    "page": "2-79"
+  },
+  {
+    "header": "DISplay:BACKLight",
+    "group": "Display",
+    "page": "2-79"
+  },
+  {
+    "header": "DISplay:BRIGHTness",
+    "group": "Display",
+    "page": "2-80"
+  },
+  {
+    "header": "DISplay:CONTRast",
+    "group": "Display",
+    "page": "2-80"
+  },
+  {
+    "header": "DISplay:FORMat",
+    "group": "Display",
+    "page": "2-81"
+  },
+  {
+    "header": "DISplay:INVert",
+    "group": "Display",
+    "page": "2-81"
+  },
+  {
+    "header": "DISplay:PERSistence",
+    "group": "Display",
+    "page": "2-82"
+  },
+  {
+    "header": "DISplay:STYle",
+    "group": "Display",
+    "page": "2-82"
+  },
+  {
+    "header": "ERRLOG:FIRST?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-83"
+  },
+  {
+    "header": "ERRLOG:NEXT?",
+    "group": "Calibration and Diagnostic",
+    "page": "2-83"
+  },
+  {
+    "header": "*ESE",
+    "group": "Status and Error",
+    "page": "2-84"
+  },
+  {
+    "header": "*ESR?",
+    "group": "Status and Error",
+    "page": "2-84"
+  },
+  {
+    "header": "EVENT?",
+    "group": "Status and Error",
+    "page": "2-85"
+  },
+  {
+    "header": "EVMsg?",
+    "group": "Status and Error",
+    "page": "2-85"
+  },
+  {
+    "header": "EVQty?",
+    "group": "Status and Error",
+    "page": "2-86"
+  },
+  {
+    "header": "FACtory",
+    "group": "Miscellaneous",
+    "page": "2-86"
+  },
+  {
+    "header": "FILESystem?",
+    "group": "File system",
+    "page": "2-88"
+  },
+  {
+    "header": "FILESystem:CWD",
+    "group": "File system",
+    "page": "2-88"
+  },
+  {
+    "header": "FILESystem:DELEte",
+    "group": "File system",
+    "page": "2-89"
+  },
+  {
+    "header": "FILESystem:DIR?",
+    "group": "File system",
+    "page": "2-90"
+  },
+  {
+    "header": "FILESystem:FORMat",
+    "group": "File system",
+    "page": "2-90"
+  },
+  {
+    "header": "FILESystem:FREESpace?",
+    "group": "File system",
+    "page": "2-91"
+  },
+  {
+    "header": "FILESystem:MKDir",
+    "group": "File system",
+    "page": "2-91"
+  },
+  {
+    "header": "FILESystem:REName",
+    "group": "File system",
+    "page": "2-92"
+  },
+  {
+    "header": "FILESystem:RMDir",
+    "group": "File system",
+    "page": "2-93"
+  },
+  {
+    "header": "FFT?",
+    "group": "FFT",
+    "page": "2-94"
+  },
+  {
+    "header": "FFT:HORizontal:POSition",
+    "group": "FFT",
+    "page": "2-94"
+  },
+  {
+    "header": "FFT:HORizontal:SCAle",
+    "group": "FFT",
+    "page": "2-94"
+  },
+  {
+    "header": "FFT:SOURce",
+    "group": "FFT",
+    "page": "2-95"
+  },
+  {
+    "header": "FFT:SRCWFM",
+    "group": "FFT",
+    "page": "2-95"
+  },
+  {
+    "header": "FFT:VERtical:POSition",
+    "group": "FFT",
+    "page": "2-95"
+  },
+  {
+    "header": "FFT:VERtical:SCAle",
+    "group": "FFT",
+    "page": "2-95"
+  },
+  {
+    "header": "FFT:WIN",
+    "group": "FFT",
+    "page": "2-96"
+  },
+  {
+    "header": "HARDCopy",
+    "group": "Hard copy",
+    "page": "2-96"
+  },
+  {
+    "header": "HARDCopy:BUTTON",
+    "group": "Hard copy",
+    "page": "2-97"
+  },
+  {
+    "header": "HARDCopy:FORMat",
+    "group": "Hard copy",
+    "page": "2-98"
+  },
+  {
+    "header": "HARDCopy:INKSaver",
+    "group": "Hard copy",
+    "page": "2-100"
+  },
+  {
+    "header": "HARDCopy:LAYout",
+    "group": "Hard copy",
+    "page": "2-100"
+  },
+  {
+    "header": "HARDCopy:PORT",
+    "group": "Hard copy",
+    "page": "2-101"
+  },
+  {
+    "header": "HARmonics?",
+    "group": "Power Measurement",
+    "page": "2-102"
+  },
+  {
+    "header": "HARmonics:ENABle",
+    "group": "Power Measurement",
+    "page": "2-102"
+  },
+  {
+    "header": "HARmonics:FREquency?",
+    "group": "Power Measurement",
+    "page": "2-103"
+  },
+  {
+    "header": "HARmonics:HRMS?",
+    "group": "Power Measurement",
+    "page": "2-103"
+  },
+  {
+    "header": "HARmonics:PERCent?",
+    "group": "Power Measurement",
+    "page": "2-104"
+  },
+  {
+    "header": "HARmonics:PHAse?",
+    "group": "Power Measurement",
+    "page": "2-104"
+  },
+  {
+    "header": "HARmonics:RMS?",
+    "group": "Power Measurement",
+    "page": "2-104"
+  },
+  {
+    "header": "HARmonics:SAVe",
+    "group": "Power Measurement",
+    "page": "2-104"
+  },
+  {
+    "header": "HARmonics:SELect",
+    "group": "Power Measurement",
+    "page": "2-105"
+  },
+  {
+    "header": "HARmonics:SETUp",
+    "group": "Power Measurement",
+    "page": "2-106"
+  },
+  {
+    "header": "HARmonics:SHOW",
+    "group": "Power Measurement",
+    "page": "2-106"
+  },
+  {
+    "header": "HARmonics:SOUrce",
+    "group": "Power Measurement",
+    "page": "2-107"
+  },
+  {
+    "header": "HARmonics:THDF?",
+    "group": "Power Measurement",
+    "page": "2-107"
+  },
+  {
+    "header": "HARmonics:THDR?",
+    "group": "Power Measurement",
+    "page": "2-108"
+  },
+  {
+    "header": "HDR",
+    "group": "Miscellaneous",
+    "page": "2-108"
+  },
+  {
+    "header": "HEADer",
+    "group": "Miscellaneous",
+    "page": "2-108"
+  },
+  {
+    "header": "HORizontal?",
+    "group": "Horizontal",
+    "page": "2-109"
+  },
+  {
+    "header": "HORizontal:DELay?",
+    "group": "Horizontal",
+    "page": "2-109"
+  },
+  {
+    "header": "HORizontal:DELay:POSition",
+    "group": "Horizontal",
+    "page": "2-110"
+  },
+  {
+    "header": "HORizontal:DELay:SCAle",
+    "group": "Horizontal",
+    "page": "2-110"
+  },
+  {
+    "header": "HORizontal:DELay:SECdiv",
+    "group": "Horizontal",
+    "page": "2-111"
+  },
+  {
+    "header": "HORizontal:MAIn?",
+    "group": "Horizontal",
+    "page": "2-111"
+  },
+  {
+    "header": "HORizontal:MAIn:POSition",
+    "group": "Horizontal",
+    "page": "2-112"
+  },
+  {
+    "header": "HORizontal:MAIn:SCAle",
+    "group": "Horizontal",
+    "page": "2-112"
+  },
+  {
+    "header": "HORizontal:MAIn:SECdiv",
+    "group": "Horizontal",
+    "page": "2-113"
+  },
+  {
+    "header": "HORizontal:POSition",
+    "group": "Horizontal",
+    "page": "2-113"
+  },
+  {
+    "header": "HORizontal:RECOrdlength?",
+    "group": "Horizontal",
+    "page": "2-113"
+  },
+  {
+    "header": "HORizontal:SCAle",
+    "group": "Horizontal",
+    "page": "2-114"
+  },
+  {
+    "header": "HORizontal:SECdiv",
+    "group": "Horizontal",
+    "page": "2-114"
+  },
+  {
+    "header": "HORizontal:VIEW",
+    "group": "Horizontal",
+    "page": "2-114"
+  },
+  {
+    "header": "ID?",
+    "group": "Miscellaneous",
+    "page": "2-115"
+  },
+  {
+    "header": "*IDN?",
+    "group": "Miscellaneous",
+    "page": "2-116"
+  },
+  {
+    "header": "LANGuage",
+    "group": "Miscellaneous",
+    "page": "2-117"
+  },
+  {
+    "header": "LIMit?",
+    "group": "Limit Test",
+    "page": "2-118"
+  },
+  {
+    "header": "LIMit:COMpare",
+    "group": "Limit Test",
+    "page": "2-118"
+  },
+  {
+    "header": "LIMit:RESUlt:FAIL?",
+    "group": "Limit Test",
+    "page": "2-119"
+  },
+  {
+    "header": "LIMit:RESUlt:PASS?",
+    "group": "Limit Test",
+    "page": "2-119"
+  },
+  {
+    "header": "LIMit:RESUlt:TOTAL?",
+    "group": "Limit Test",
+    "page": "2-120"
+  },
+  {
+    "header": "LIMit:SAVEIMAge",
+    "group": "Limit Test",
+    "page": "2-120"
+  },
+  {
+    "header": "LIMit:SAVEWFM",
+    "group": "Limit Test",
+    "page": "2-121"
+  },
+  {
+    "header": "LIMit:SOUrce",
+    "group": "Limit Test",
+    "page": "2-121"
+  },
+  {
+    "header": "LIMit:STATE",
+    "group": "Limit Test",
+    "page": "2-122"
+  },
+  {
+    "header": "LIMit:STOPAfter:MODe",
+    "group": "Limit Test",
+    "page": "2-122"
+  },
+  {
+    "header": "LIMit:STOPAfter:TIMe",
+    "group": "Limit Test",
+    "page": "2-123"
+  },
+  {
+    "header": "LIMit:STOPAfter:VIOLation",
+    "group": "Limit Test",
+    "page": "2-124"
+  },
+  {
+    "header": "LIMit:STOPAfter:WAVEform",
+    "group": "Limit Test",
+    "page": "2-124"
+  },
+  {
+    "header": "LIMit:TEMPLate",
+    "group": "Limit Test",
+    "page": "2-125"
+  },
+  {
+    "header": "LIMit:TEMPLate:DESTination",
+    "group": "Limit Test",
+    "page": "2-125"
+  },
+  {
+    "header": "LIMit:TEMPlate:DUALSOUrce",
+    "group": "Limit Test",
+    "page": "2-126"
+  },
+  {
+    "header": "LIMit:TEMPLate:SAVEFIRSource",
+    "group": "Limit Test",
+    "page": "2-126"
+  },
+  {
+    "header": "LIMit:TEMPLate:SAVESECSource",
+    "group": "Limit Test",
+    "page": "2-127"
+  },
+  {
+    "header": "LIMit:TEMPLate:SAVESOUrce",
+    "group": "Limit Test",
+    "page": "2-127"
+  },
+  {
+    "header": "LIMit:TEMPLate:SOUrce",
+    "group": "Limit Test",
+    "page": "2-127"
+  },
+  {
+    "header": "LIMit:TEMPLate:TOLerance:HORizontal",
+    "group": "Limit Test",
+    "page": "2-128"
+  },
+  {
+    "header": "LIMit:TEMPLate:TOLerance:VERTical",
+    "group": "Limit Test",
+    "page": "2-129"
+  },
+  {
+    "header": "LOCk",
+    "group": "Miscellaneous",
+    "page": "2-129"
+  },
+  {
+    "header": "*LRN?",
+    "group": "Miscellaneous",
+    "page": "2-130"
+  },
+  {
+    "header": "MATH?",
+    "group": "Math",
+    "page": "2-130"
+  },
+  {
+    "header": "MATH:DEFINE",
+    "group": "Math",
+    "page": "2-130"
+  },
+  {
+    "header": "MATH:FFT?",
+    "group": "Math",
+    "page": "2-132"
+  },
+  {
+    "header": "MATH:FFT:HORizontal:POSition",
+    "group": "Math",
+    "page": "2-132"
+  },
+  {
+    "header": "MATH:FFT:HORizontal:SCAle",
+    "group": "Math",
+    "page": "2-133"
+  },
+  {
+    "header": "MATH:FFT:VERtical:POSition",
+    "group": "Math",
+    "page": "2-134"
+  },
+  {
+    "header": "MATH:FFT:VERtical:SCAle",
+    "group": "Math",
+    "page": "2-134"
+  },
+  {
+    "header": "MATH:VERtical?",
+    "group": "Math",
+    "page": "2-135"
+  },
+  {
+    "header": "MATH:VERtical:POSition",
+    "group": "Math",
+    "page": "2-135"
+  },
+  {
+    "header": "MATH:VERtical:SCAle",
+    "group": "Math",
+    "page": "2-136"
+  },
+  {
+    "header": "MEASUrement?",
+    "group": "Measurement",
+    "page": "2-136"
+  },
+  {
+    "header": "MEASUrement:CLEARSNAPSHOT",
+    "group": "Measurement",
+    "page": "2-137"
+  },
+  {
+    "header": "MEASUrement:GATing",
+    "group": "Measurement",
+    "page": "2-137"
+  },
+  {
+    "header": "MEASUrement:IMMed?",
+    "group": "Measurement",
+    "page": "2-137"
+  },
+  {
+    "header": "MEASUrement:IMMed:SOUrce[1]",
+    "group": "Measurement",
+    "page": "2-138"
+  },
+  {
+    "header": "MEASUrement:IMMed:SOURCE2",
+    "group": "Measurement",
+    "page": "2-138"
+  },
+  {
+    "header": "MEASUrement:IMMed:TYPe",
+    "group": "Measurement",
+    "page": "2-139"
+  },
+  {
+    "header": "MEASUrement:IMMed:UNIts?",
+    "group": "Measurement",
+    "page": "2-143"
+  },
+  {
+    "header": "MEASUrement:IMMed:VALue?",
+    "group": "Measurement",
+    "page": "2-143"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>?",
+    "group": "Measurement",
+    "page": "2-144"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:SOUrce",
+    "group": "Measurement",
+    "page": "2-145"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:TYPe",
+    "group": "Measurement",
+    "page": "2-145"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:UNIts?",
+    "group": "Measurement",
+    "page": "2-149"
+  },
+  {
+    "header": "MEASUrement:MEAS<x>:VALue?",
+    "group": "Measurement",
+    "page": "2-149"
+  },
+  {
+    "header": "MEASUrement:SNAPSHOT",
+    "group": "Measurement",
+    "page": "2-150"
+  },
+  {
+    "header": "MEASUrement:SNAPSOUrce",
+    "group": "Measurement",
+    "page": "2-151"
+  },
+  {
+    "header": "*OPC",
+    "group": "Status and Error",
+    "page": "2-151"
+  },
+  {
+    "header": "PICTBridge:DATEPRINT",
+    "group": "PictBridge",
+    "page": "2-152"
+  },
+  {
+    "header": "PICTBridge:DEF",
+    "group": "PictBridge",
+    "page": "2-152"
+  },
+  {
+    "header": "PICTBridge:IDPRINT",
+    "group": "PictBridge",
+    "page": "2-153"
+  },
+  {
+    "header": "PICTBridge:IMAGESIZE",
+    "group": "PictBridge",
+    "page": "2-153"
+  },
+  {
+    "header": "PICTBridge:PAPERSIZE",
+    "group": "PictBridge",
+    "page": "2-154"
+  },
+  {
+    "header": "PICTBridge:PAPERTYPE",
+    "group": "PictBridge",
+    "page": "2-155"
+  },
+  {
+    "header": "PICTBridge:PRINTQUAL",
+    "group": "PictBridge",
+    "page": "2-155"
+  },
+  {
+    "header": "POWer?",
+    "group": "Power and Battery-Related",
+    "page": "2-156"
+  },
+  {
+    "header": "POWer:AC:PRESENt?",
+    "group": "Power and Battery-Related",
+    "page": "2-156"
+  },
+  {
+    "header": "POWer:BATTERY<x>:GASgauge?",
+    "group": "Power and Battery-Related",
+    "page": "2-156"
+  },
+  {
+    "header": "POWer:BATTERY<x>:STATUS?",
+    "group": "Power and Battery-Related",
+    "page": "2-157"
+  },
+  {
+    "header": "POWer:BATTERIES:TIME?",
+    "group": "Power and Battery-Related",
+    "page": "2-157"
+  },
+  {
+    "header": "POWer:BUTTONLIGHT",
+    "group": "Power and Battery-Related",
+    "page": "2-158"
+  },
+  {
+    "header": "POWerANALYSIS:SOUrces",
+    "group": "Power Measurement",
+    "page": "2-158"
+  },
+  {
+    "header": "*PSC",
+    "group": "Status and Error",
+    "page": "2-159"
+  },
+  {
+    "header": "*RCL",
+    "group": "Save and Recall",
+    "page": "2-160"
+  },
+  {
+    "header": "RECAll:SETUp",
+    "group": "Save and Recall",
+    "page": "2-160"
+  },
+  {
+    "header": "RECAll:WAVEForm",
+    "group": "Save and Recall",
+    "page": "2-161"
+  },
+  {
+    "header": "REM",
+    "group": "Miscellaneous",
+    "page": "2-162"
+  },
+  {
+    "header": "RS232?",
+    "group": "RS-232",
+    "page": "2-162"
+  },
+  {
+    "header": "RS232:BAUd",
+    "group": "RS-232",
+    "page": "2-162"
+  },
+  {
+    "header": "RS232:HARDFlagging",
+    "group": "RS-232",
+    "page": "2-163"
+  },
+  {
+    "header": "RS232:PARity",
+    "group": "RS-232",
+    "page": "2-164"
+  },
+  {
+    "header": "RS232:SOFTFlagging",
+    "group": "RS-232",
+    "page": "2-164"
+  },
+  {
+    "header": "RS232:TRANsmit:TERMinator",
+    "group": "RS-232",
+    "page": "2-165"
+  },
+  {
+    "header": "*RST",
+    "group": "Miscellaneous",
+    "page": "2-166"
+  },
+  {
+    "header": "*SAV",
+    "group": "Save and Recall",
+    "page": "2-167"
+  },
+  {
+    "header": "SAVe:IMAge",
+    "group": "Save and Recall",
+    "page": "2-167"
+  },
+  {
+    "header": "SAVe:IMAge:FILEFormat",
+    "group": "Save and Recall",
+    "page": "2-168"
+  },
+  {
+    "header": "SAVe:SETUp",
+    "group": "Save and Recall",
+    "page": "2-169"
+  },
+  {
+    "header": "SAVe:WAVEform",
+    "group": "Save and Recall",
+    "page": "2-170"
+  },
+  {
+    "header": "SELect?",
+    "group": "Vertical",
+    "page": "2-171"
+  },
+  {
+    "header": "SELect:<wfm>",
+    "group": "Vertical",
+    "page": "2-171"
+  },
+  {
+    "header": "SELect:FFT",
+    "group": "FFT",
+    "page": "2-172"
+  },
+  {
+    "header": "SET?",
+    "group": "Miscellaneous",
+    "page": "2-172"
+  },
+  {
+    "header": "*SRE",
+    "group": "Status and Error",
+    "page": "2-173"
+  },
+  {
+    "header": "*STB?",
+    "group": "Status and Error",
+    "page": "2-173"
+  },
+  {
+    "header": "SWLoss?",
+    "group": "Power Measurement",
+    "page": "2-174"
+  },
+  {
+    "header": "SWLoss:ACQuire",
+    "group": "Power Measurement",
+    "page": "2-174"
+  },
+  {
+    "header": "SWLoss:AVErage:CONDUCTION?",
+    "group": "Power Measurement",
+    "page": "2-175"
+  },
+  {
+    "header": "SWLoss:AVErage:N?",
+    "group": "Power Measurement",
+    "page": "2-175"
+  },
+  {
+    "header": "SWLoss:AVErage:TOTAL?",
+    "group": "Power Measurement",
+    "page": "2-176"
+  },
+  {
+    "header": "SWLoss:AVErage:TURNOFF?",
+    "group": "Power Measurement",
+    "page": "2-176"
+  },
+  {
+    "header": "SWLoss:AVErage:TURNON?",
+    "group": "Power Measurement",
+    "page": "2-177"
+  },
+  {
+    "header": "SWLoss:ENABLe",
+    "group": "Power Measurement",
+    "page": "2-178"
+  },
+  {
+    "header": "SWLoss:LEVELS",
+    "group": "Power Measurement",
+    "page": "2-178"
+  },
+  {
+    "header": "SWLoss:LOG:CONDUCTION?",
+    "group": "Power Measurement",
+    "page": "2-179"
+  },
+  {
+    "header": "SWLoss:LOG:INDEX",
+    "group": "Power Measurement",
+    "page": "2-179"
+  },
+  {
+    "header": "SWLoss:LOG:TOTAL?",
+    "group": "Power Measurement",
+    "page": "2-180"
+  },
+  {
+    "header": "SWLoss:LOG:TURNOFF?",
+    "group": "Power Measurement",
+    "page": "2-180"
+  },
+  {
+    "header": "SWLoss:LOG:TURNON?",
+    "group": "Power Measurement",
+    "page": "2-181"
+  },
+  {
+    "header": "SWLoss:SAVE",
+    "group": "Power Measurement",
+    "page": "2-181"
+  },
+  {
+    "header": "SWLoss:SOURCES",
+    "group": "Power Measurement",
+    "page": "2-182"
+  },
+  {
+    "header": "SWLoss:STOPAfter",
+    "group": "Power Measurement",
+    "page": "2-183"
+  },
+  {
+    "header": "SWLoss:TOFFEND",
+    "group": "Power Measurement",
+    "page": "2-183"
+  },
+  {
+    "header": "SWLoss:TONEND",
+    "group": "Power Measurement",
+    "page": "2-184"
+  },
+  {
+    "header": "SWLoss:TOFFSTART",
+    "group": "Power Measurement",
+    "page": "2-184"
+  },
+  {
+    "header": "SWLoss:TONSTART",
+    "group": "Power Measurement",
+    "page": "2-185"
+  },
+  {
+    "header": "SWLoss:UNITs",
+    "group": "Power Measurement",
+    "page": "2-185"
+  },
+  {
+    "header": "SWLoss:VALue:CONDUCTION?",
+    "group": "Power Measurement",
+    "page": "2-186"
+  },
+  {
+    "header": "SWLoss:VALue:TOTAL?",
+    "group": "Power Measurement",
+    "page": "2-186"
+  },
+  {
+    "header": "SWLoss:VALue:TURNOFF?",
+    "group": "Power Measurement",
+    "page": "2-187"
+  },
+  {
+    "header": "SWLoss:VALue:TURNON?",
+    "group": "Power Measurement",
+    "page": "2-187"
+  },
+  {
+    "header": "SWLoss:VSAT",
+    "group": "Power Measurement",
+    "page": "2-188"
+  },
+  {
+    "header": "TIMe",
+    "group": "Miscellaneous",
+    "page": "2-188"
+  },
+  {
+    "header": "TRENDPLOT?",
+    "group": "Trend plot",
+    "page": "2-189"
+  },
+  {
+    "header": "TRENDPLOT:STATE",
+    "group": "Trend plot",
+    "page": "2-189"
+  },
+  {
+    "header": "TRENDPLOT:TIME",
+    "group": "Trend plot",
+    "page": "2-189"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:AVG?",
+    "group": "Trend plot",
+    "page": "2-190"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:MAX?",
+    "group": "Trend plot",
+    "page": "2-190"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:MIN?",
+    "group": "Trend plot",
+    "page": "2-190"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:SCALE?",
+    "group": "Trend plot",
+    "page": "2-191"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:SCALEMAX?",
+    "group": "Trend plot",
+    "page": "2-191"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:SCALEMIN?",
+    "group": "Trend plot",
+    "page": "2-191"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:SOURCE",
+    "group": "Trend plot",
+    "page": "2-191"
+  },
+  {
+    "header": "TRENDPLOT:TP<x>:TYPe",
+    "group": "Trend plot",
+    "page": "2-192"
+  },
+  {
+    "header": "*TRG",
+    "group": "Miscellaneous",
+    "page": "2-192"
+  },
+  {
+    "header": "TRIGger",
+    "group": "Trigger",
+    "page": "2-192"
+  },
+  {
+    "header": "TRIGger:MAIn",
+    "group": "Trigger",
+    "page": "2-193"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE?",
+    "group": "Trigger",
+    "page": "2-193"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE:COUPling",
+    "group": "Trigger",
+    "page": "2-194"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE:SLOpe",
+    "group": "Trigger",
+    "page": "2-194"
+  },
+  {
+    "header": "TRIGger:MAIn:EDGE:SOUrce",
+    "group": "Trigger",
+    "page": "2-195"
+  },
+  {
+    "header": "TRIGger:MAIn:FREQuency?",
+    "group": "Trigger",
+    "page": "2-195"
+  },
+  {
+    "header": "TRIGger:MAIn:HOLDOff?",
+    "group": "Trigger",
+    "page": "2-196"
+  },
+  {
+    "header": "TRIGger:MAIn:HOLDOff:VALue",
+    "group": "Trigger",
+    "page": "2-196"
+  },
+  {
+    "header": "TRIGger:MAIn:LEVel",
+    "group": "Trigger",
+    "page": "2-197"
+  },
+  {
+    "header": "TRIGger:MAIn:MODe",
+    "group": "Trigger",
+    "page": "2-197"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse?",
+    "group": "Trigger",
+    "page": "2-198"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:SOUrce",
+    "group": "Trigger",
+    "page": "2-198"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth?",
+    "group": "Trigger",
+    "page": "2-199"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth:POLarity",
+    "group": "Trigger",
+    "page": "2-199"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth:WHEN",
+    "group": "Trigger",
+    "page": "2-199"
+  },
+  {
+    "header": "TRIGger:MAIn:PULse:WIDth:WIDth",
+    "group": "Trigger",
+    "page": "2-200"
+  },
+  {
+    "header": "TRIGger:MAIn:TYPe",
+    "group": "Trigger",
+    "page": "2-201"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo?",
+    "group": "Trigger",
+    "page": "2-201"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:LINE",
+    "group": "Trigger",
+    "page": "2-201"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:POLarity",
+    "group": "Trigger",
+    "page": "2-202"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:SOUrce",
+    "group": "Trigger",
+    "page": "2-202"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:STANDard",
+    "group": "Trigger",
+    "page": "2-203"
+  },
+  {
+    "header": "TRIGger:MAIn:VIDeo:SYNC",
+    "group": "Trigger",
+    "page": "2-204"
+  },
+  {
+    "header": "TRIGger:STATE?",
+    "group": "Trigger",
+    "page": "2-204"
+  },
+  {
+    "header": "*TST?",
+    "group": "Miscellaneous",
+    "page": "2-205"
+  },
+  {
+    "header": "UNLock",
+    "group": "Miscellaneous",
+    "page": "2-205"
+  },
+  {
+    "header": "VERBose",
+    "group": "Miscellaneous",
+    "page": "2-206"
+  },
+  {
+    "header": "*WAI",
+    "group": "Status and Error",
+    "page": "2-206"
+  },
+  {
+    "header": "WAVEFORMANALYSIS:SOUrce",
+    "group": "Power Measurement",
+    "page": "2-207"
+  },
+  {
+    "header": "WAVFrm?",
+    "group": "Waveform",
+    "page": "2-207"
+  },
+  {
+    "header": "WFMPre?",
+    "group": "Waveform",
+    "page": "2-208"
+  },
+  {
+    "header": "WFMPre:<wfm>?",
+    "group": "Waveform",
+    "page": "2-209"
+  },
+  {
+    "header": "WFMPre:<wfm>:YZEro",
+    "group": "Waveform",
+    "page": "2-209"
+  },
+  {
+    "header": "WFMPre:BIT_Nr",
+    "group": "Waveform",
+    "page": "2-209"
+  },
+  {
+    "header": "WFMPre:BN_Fmt",
+    "group": "Waveform",
+    "page": "2-210"
+  },
+  {
+    "header": "WFMPre:BYT_Nr",
+    "group": "Waveform",
+    "page": "2-210"
+  },
+  {
+    "header": "WFMPre:BYT_Or",
+    "group": "Waveform",
+    "page": "2-211"
+  },
+  {
+    "header": "WFMPre:ENCdg",
+    "group": "Waveform",
+    "page": "2-211"
+  },
+  {
+    "header": "WFMPre:NR_Pt?",
+    "group": "Waveform",
+    "page": "2-212"
+  },
+  {
+    "header": "WFMPre:<wfm>:NR_Pt?",
+    "group": "Waveform",
+    "page": "2-212"
+  },
+  {
+    "header": "WFMPre:PT_Fmt",
+    "group": "Waveform",
+    "page": "2-213"
+  },
+  {
+    "header": "WFMPre:<wfm>:PT_Fmt",
+    "group": "Waveform",
+    "page": "2-214"
+  },
+  {
+    "header": "WFMPre:PT_Off",
+    "group": "Waveform",
+    "page": "2-214"
+  },
+  {
+    "header": "WFMPre:<wfm>:PT_Off",
+    "group": "Waveform",
+    "page": "2-214"
+  },
+  {
+    "header": "WFMPre:WFId?",
+    "group": "Waveform",
+    "page": "2-215"
+  },
+  {
+    "header": "WFMPre:<wfm>:WFId?",
+    "group": "Waveform",
+    "page": "2-215"
+  },
+  {
+    "header": "WFMPre:XINcr",
+    "group": "Waveform",
+    "page": "2-215"
+  },
+  {
+    "header": "WFMPre:<wfm>:XINcr",
+    "group": "Waveform",
+    "page": "2-216"
+  },
+  {
+    "header": "WFMPre:XUNit",
+    "group": "Waveform",
+    "page": "2-216"
+  },
+  {
+    "header": "WFMPre:<wfm>:XUNit",
+    "group": "Waveform",
+    "page": "2-217"
+  },
+  {
+    "header": "WFMPre:XZEro",
+    "group": "Waveform",
+    "page": "2-217"
+  },
+  {
+    "header": "WFMPre:<wfm>:XZEro",
+    "group": "Waveform",
+    "page": "2-218"
+  },
+  {
+    "header": "WFMPre:YMUlt",
+    "group": "Waveform",
+    "page": "2-218"
+  },
+  {
+    "header": "WFMPre:<wfm>:YMUlt",
+    "group": "Waveform",
+    "page": "2-219"
+  },
+  {
+    "header": "WFMPre:YOFf",
+    "group": "Waveform",
+    "page": "2-219"
+  },
+  {
+    "header": "WFMPre:<wfm>:YOFf",
+    "group": "Waveform",
+    "page": "2-219"
+  },
+  {
+    "header": "WFMPre:YUNit",
+    "group": "Waveform",
+    "page": "2-220"
+  },
+  {
+    "header": "WFMPre:<wfm>:YUNit",
+    "group": "Waveform",
+    "page": "2-221"
+  },
+  {
+    "header": "WFMPre:YZEro",
+    "group": "Waveform",
+    "page": "2-221"
+  },
+  {
+    "header": "ZOOM?",
+    "group": "Zoom",
+    "page": "2-222"
+  },
+  {
+    "header": "ZOOM:FACtor",
+    "group": "Zoom",
+    "page": "2-222"
+  },
+  {
+    "header": "ZOOM:HORizontal:POSition",
+    "group": "Zoom",
+    "page": "2-223"
+  },
+  {
+    "header": "ZOOM:HORizontal:SCAle?",
+    "group": "Zoom",
+    "page": "2-223"
+  },
+  {
+    "header": "ZOOM:MODE",
+    "group": "Zoom",
+    "page": "2-223"
+  },
+  {
+    "header": "ZOOM:STATE",
+    "group": "Zoom",
+    "page": "2-224"
+  }
+]

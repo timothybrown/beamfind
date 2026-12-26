@@ -1,0 +1,2297 @@
+{
+  "model": "tek_tds2000",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "TDS2000 PM",
+  "notes": "The commands are from Tektronix's manual for the TDS1000 to TBS1000B. To change something, use <unit>_configure where it can, since that reads back what the scope made of it.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-116",
+      "group": "Miscellaneous",
+      "description": "Reads the maker, the model, the serial number and the firmware.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "*IDN?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "2-84",
+      "group": "Status and Error",
+      "description": "Reads the event status register, which clears it. ALLEv? gives the events only after this.",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "*ESR?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "events.all",
+      "header": "ALLEv?",
+      "page": "2-43",
+      "group": "Status and Error",
+      "description": "Reads every event with its text, and empties the queue.",
+      "pattern": "ALLEv",
+      "query": {
+        "wire": "ALLEv?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 65536,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ALLEv?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "header",
+      "header": "HEADer",
+      "page": "2-108",
+      "group": "Miscellaneous",
+      "description": "Whether a reply starts with the command's name. Beamfind turns that off.",
+      "pattern": "HEADer",
+      "set": {
+        "wire": "HEADer",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "OFF"
+            ]
+          }
+        ],
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HEADer"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HEADer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HEADer?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "verbose",
+      "header": "VERBose",
+      "page": "2-206",
+      "group": "Miscellaneous",
+      "description": "Whether words in a reply are spelled out. Beamfind turns that on.",
+      "pattern": "VERBose",
+      "set": {
+        "wire": "VERBose",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON"
+            ]
+          }
+        ],
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "VERBose"
+          ]
+        }
+      },
+      "query": {
+        "wire": "VERBose?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "VERBose?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "lock",
+      "header": "LOCk",
+      "page": "2-129",
+      "group": "Miscellaneous",
+      "description": "Whether the front panel's controls work.",
+      "pattern": "LOCk",
+      "set": {
+        "wire": "LOCk",
+        "effect": "FORBIDDEN",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ALL"
+            ]
+          }
+        ],
+        "refused": "never sent because the panel should stay the user's"
+      },
+      "query": {
+        "wire": "LOCk?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "sent or read only by the worker",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "LOCk?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "unlock",
+      "header": "UNLock",
+      "page": "2-205",
+      "group": "Miscellaneous",
+      "description": "Makes the front panel's controls work again.",
+      "pattern": "UNLock",
+      "set": {
+        "wire": "UNLock",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "ALL"
+            ]
+          }
+        ],
+        "internal": "the server reads the panel lock at connect and unlocks a locked panel",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "UNLock"
+          ]
+        }
+      }
+    },
+    {
+      "id": "busy",
+      "header": "BUSY?",
+      "page": "2-48",
+      "group": "Status and Error",
+      "description": "Whether a Single, or another job that takes long, is still going on.",
+      "pattern": "BUSY",
+      "query": {
+        "wire": "BUSY?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "BUSY?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.state",
+      "header": "ACQuire:STATE",
+      "page": "2-42",
+      "group": "Acquisition",
+      "description": "Starts or stops recording. A start sets the acquisition count to 0.",
+      "pattern": "ACQuire:STATE",
+      "set": {
+        "wire": "ACQuire:STATE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "RUN",
+              "STOP"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:STATE"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:STATE?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.stopafter",
+      "header": "ACQuire:STOPAfter",
+      "page": "2-43",
+      "group": "Acquisition",
+      "description": "Whether the scope records until it's stopped, or takes one record.",
+      "pattern": "ACQuire:STOPAfter",
+      "set": {
+        "wire": "ACQuire:STOPAfter",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "RUNSTop",
+              "SEQuence"
+            ]
+          }
+        ],
+        "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:STOPAfter"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:STOPAfter?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:STOPAfter?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.mode",
+      "header": "ACQuire:MODe",
+      "page": "2-40",
+      "group": "Acquisition",
+      "description": "How a record's points come from the samples. Recordings take Sample and Average.",
+      "pattern": "ACQuire:MODe",
+      "set": {
+        "wire": "ACQuire:MODe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "SAMple",
+              "AVErage",
+              "PEAKdetect"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:MODe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:MODe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.numavg",
+      "header": "ACQuire:NUMAVg",
+      "page": "2-41",
+      "group": "Acquisition",
+      "description": "How many records an average is made of.",
+      "pattern": "ACQuire:NUMAVg",
+      "set": {
+        "wire": "ACQuire:NUMAVg",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "count",
+            "type": "int",
+            "min": 4,
+            "max": 128
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:NUMAVg"
+          ]
+        }
+      },
+      "query": {
+        "wire": "ACQuire:NUMAVg?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:NUMAVg?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "acquire.numacq",
+      "header": "ACQuire:NUMACq?",
+      "page": "2-41",
+      "group": "Acquisition",
+      "description": "How many records there have been since the start. In scan mode it stays 0.",
+      "pattern": "ACQuire:NUMACq",
+      "query": {
+        "wire": "ACQuire:NUMACq?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "ACQuire:NUMACq?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.state",
+      "header": "TRIGger:STATE?",
+      "page": "2-204",
+      "group": "Trigger",
+      "description": "What the trigger is doing at that moment.",
+      "pattern": "TRIGger:STATE",
+      "query": {
+        "wire": "TRIGger:STATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_status",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:STATE?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.force",
+      "header": "TRIGger",
+      "page": "2-192",
+      "group": "Trigger",
+      "description": "TRIGger FORCe triggers now, if the scope is ready. It's ignored otherwise.",
+      "pattern": "TRIGger",
+      "set": {
+        "wire": "TRIGger",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "FORCe"
+            ]
+          }
+        ],
+        "internal": "<unit>_capture and <unit>_fetch force a trigger when asked (if_no_trigger)",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.type",
+      "header": "TRIGger:MAIn:TYPe",
+      "page": "2-201",
+      "group": "Trigger",
+      "description": "What kind of event triggers.",
+      "pattern": "TRIGger:MAIn:TYPe",
+      "set": {
+        "wire": "TRIGger:MAIn:TYPe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "type",
+            "type": "enum",
+            "values": [
+              "EDGE",
+              "PULse",
+              "VIDeo"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:TYPe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:TYPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:TYPe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.mode",
+      "header": "TRIGger:MAIn:MODe",
+      "page": "2-197",
+      "group": "Trigger",
+      "description": "Whether the scope also triggers by itself when no trigger comes (auto) or waits (normal). Auto at 100 ms a division or slower is scan mode.",
+      "pattern": "TRIGger:MAIn:MODe",
+      "set": {
+        "wire": "TRIGger:MAIn:MODe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "AUTO",
+              "NORMal"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:MODe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:MODe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:MODe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:MAIn:EDGE:SOUrce",
+      "page": "2-195",
+      "group": "Trigger",
+      "description": "The input that the edge trigger watches.",
+      "pattern": "TRIGger:MAIn:EDGE:SOUrce",
+      "set": {
+        "wire": "TRIGger:MAIn:EDGE:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4",
+              "EXT",
+              "EXT5",
+              "ACLINE"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:EDGE:SOUrce"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:EDGE:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:EDGE:SOUrce?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.slope",
+      "header": "TRIGger:MAIn:EDGE:SLOpe",
+      "page": "2-194",
+      "group": "Trigger",
+      "description": "Which edge triggers.",
+      "pattern": "TRIGger:MAIn:EDGE:SLOpe",
+      "set": {
+        "wire": "TRIGger:MAIn:EDGE:SLOpe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "slope",
+            "type": "enum",
+            "values": [
+              "RISe",
+              "FALL"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:EDGE:SLOpe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:EDGE:SLOpe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:EDGE:SLOpe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.coupling",
+      "header": "TRIGger:MAIn:EDGE:COUPling",
+      "page": "2-194",
+      "group": "Trigger",
+      "description": "What part of the signal reaches the edge trigger.",
+      "pattern": "TRIGger:MAIn:EDGE:COUPling",
+      "set": {
+        "wire": "TRIGger:MAIn:EDGE:COUPling",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "AC",
+              "DC",
+              "HFRej",
+              "LFRej",
+              "NOISErej"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:EDGE:COUPling"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:EDGE:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:EDGE:COUPling?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.level",
+      "header": "TRIGger:MAIn:LEVel",
+      "page": "2-197",
+      "group": "Trigger",
+      "description": "The voltage that triggers, for edge and pulse. With the power line as the source there is none.",
+      "pattern": "TRIGger:MAIn:LEVel",
+      "set": {
+        "wire": "TRIGger:MAIn:LEVel",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:LEVel"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:LEVel?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:LEVel?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.holdoff",
+      "header": "TRIGger:MAIn:HOLDOff:VALue",
+      "page": "2-196",
+      "group": "Trigger",
+      "description": "How long after a trigger the scope takes no other.",
+      "pattern": "TRIGger:MAIn:HOLDOff:VALue",
+      "set": {
+        "wire": "TRIGger:MAIn:HOLDOff:VALue",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "nr3": true,
+            "min": 5e-07,
+            "max": 10
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:HOLDOff:VALue"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:HOLDOff:VALue?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:HOLDOff:VALue?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.pulse_source",
+      "header": "TRIGger:MAIn:PULse:SOUrce",
+      "page": "2-198",
+      "group": "Trigger",
+      "description": "The input that the pulse trigger watches.",
+      "pattern": "TRIGger:MAIn:PULse:SOUrce",
+      "set": {
+        "wire": "TRIGger:MAIn:PULse:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4",
+              "EXT",
+              "EXT5"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:SOUrce"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:PULse:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:SOUrce?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.pulse_polarity",
+      "header": "TRIGger:MAIn:PULse:WIDth:POLarity",
+      "page": "2-199",
+      "group": "Trigger",
+      "description": "Whether the pulse trigger looks at high or low pulses.",
+      "pattern": "TRIGger:MAIn:PULse:WIDth:POLarity",
+      "set": {
+        "wire": "TRIGger:MAIn:PULse:WIDth:POLarity",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "polarity",
+            "type": "enum",
+            "values": [
+              "POSITIVe",
+              "NEGAtive"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:WIDth:POLarity"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:PULse:WIDth:POLarity?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:WIDth:POLarity?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.pulse_when",
+      "header": "TRIGger:MAIn:PULse:WIDth:WHEN",
+      "page": "2-199",
+      "group": "Trigger",
+      "description": "How a pulse has to compare with the width.",
+      "pattern": "TRIGger:MAIn:PULse:WIDth:WHEN",
+      "set": {
+        "wire": "TRIGger:MAIn:PULse:WIDth:WHEN",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "when",
+            "type": "enum",
+            "values": [
+              "EQual",
+              "NOTEqual",
+              "INside",
+              "OUTside"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:WIDth:WHEN"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:PULse:WIDth:WHEN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:WIDth:WHEN?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.pulse_width",
+      "header": "TRIGger:MAIn:PULse:WIDth:WIDth",
+      "page": "2-200",
+      "group": "Trigger",
+      "description": "The width that the pulse trigger compares with.",
+      "pattern": "TRIGger:MAIn:PULse:WIDth:WIDth",
+      "set": {
+        "wire": "TRIGger:MAIn:PULse:WIDth:WIDth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "nr3": true,
+            "min": 3.3e-08,
+            "max": 10
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:WIDth:WIDth"
+          ]
+        }
+      },
+      "query": {
+        "wire": "TRIGger:MAIn:PULse:WIDth:WIDth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "TRIGger:MAIn:PULse:WIDth:WIDth?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "select",
+      "header": "SELect:<wfm>",
+      "page": "2-171",
+      "group": "Vertical",
+      "description": "Whether channel <x> is on.",
+      "pattern": "SELect:CH<x>",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "SELect:CH{x}",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "SELect:CH1",
+            "SELect:CH2",
+            "SELect:CH3",
+            "SELect:CH4"
+          ]
+        }
+      },
+      "query": {
+        "wire": "SELect:CH{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "SELect:CH1?",
+            "SELect:CH2?",
+            "SELect:CH3?",
+            "SELect:CH4?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "select.math",
+      "header": "SELect:<wfm>",
+      "page": "2-171",
+      "group": "Vertical",
+      "description": "Whether the math waveform is shown.",
+      "pattern": "SELect:MATH",
+      "set": {
+        "wire": "SELect:MATH",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "SELect:MATH"
+          ]
+        }
+      },
+      "query": {
+        "wire": "SELect:MATH?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "SELect:MATH?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.probe",
+      "header": "CH<x>:PRObe",
+      "page": "2-56",
+      "group": "Vertical",
+      "description": "How many times the probe on channel <x> makes the signal smaller, as set by hand. The volts go by it.",
+      "pattern": "CH<x>:PRObe",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:PRObe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "ratio",
+            "type": "enum",
+            "values": [
+              "1",
+              "10",
+              "20",
+              "50",
+              "100",
+              "500",
+              "1000"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:PRObe",
+            "CH2:PRObe",
+            "CH3:PRObe",
+            "CH4:PRObe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:PRObe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:PRObe?",
+            "CH2:PRObe?",
+            "CH3:PRObe?",
+            "CH4:PRObe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.current_probe",
+      "header": "CH<x>:CURRENTPRObe",
+      "page": "2-53",
+      "group": "Vertical",
+      "description": "The scale of a current probe on channel <x>, which counts only while the channel's unit is A.",
+      "pattern": "CH<x>:CURRENTPRObe",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:CURRENTPRObe",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "ratio",
+            "type": "number",
+            "nr3": true,
+            "min": 0.2,
+            "max": 1000
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:CURRENTPRObe",
+            "CH2:CURRENTPRObe",
+            "CH3:CURRENTPRObe",
+            "CH4:CURRENTPRObe"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:CURRENTPRObe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:CURRENTPRObe?",
+            "CH2:CURRENTPRObe?",
+            "CH3:CURRENTPRObe?",
+            "CH4:CURRENTPRObe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.unit",
+      "header": "CH<x>:YUNit",
+      "page": "2-57",
+      "group": "Vertical",
+      "description": "Whether channel <x> shows volts or amps.",
+      "pattern": "CH<x>:YUNit",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:YUNit",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "unit",
+            "type": "string",
+            "max_len": 1
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:YUNit",
+            "CH2:YUNit",
+            "CH3:YUNit",
+            "CH4:YUNit"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:YUNit?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:YUNit?",
+            "CH2:YUNit?",
+            "CH3:YUNit?",
+            "CH4:YUNit?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": "CH<x>:SCAle",
+      "page": "2-56",
+      "group": "Vertical",
+      "description": "Channel <x>'s volts per division at the probe tip.",
+      "pattern": "CH<x>:SCAle",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:SCAle",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts_per_div",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:SCAle",
+            "CH2:SCAle",
+            "CH3:SCAle",
+            "CH4:SCAle"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:SCAle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:SCAle?",
+            "CH2:SCAle?",
+            "CH3:SCAle?",
+            "CH4:SCAle?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.position",
+      "header": "CH<x>:POSition",
+      "page": "2-55",
+      "group": "Vertical",
+      "description": "How many divisions above the middle channel <x>'s 0 V is. This scope has no other offset.",
+      "pattern": "CH<x>:POSition",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:POSition",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "nr3": true,
+            "min": -1000,
+            "max": 1000
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:POSition",
+            "CH2:POSition",
+            "CH3:POSition",
+            "CH4:POSition"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:POSition?",
+            "CH2:POSition?",
+            "CH3:POSition?",
+            "CH4:POSition?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": "CH<x>:COUPling",
+      "page": "2-53",
+      "group": "Vertical",
+      "description": "Whether channel <x> takes the whole signal (DC), only its changes (AC), or none (GND).",
+      "pattern": "CH<x>:COUPling",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:COUPling",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "AC",
+              "DC",
+              "GND"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:COUPling",
+            "CH2:COUPling",
+            "CH3:COUPling",
+            "CH4:COUPling"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:COUPling?",
+            "CH2:COUPling?",
+            "CH3:COUPling?",
+            "CH4:COUPling?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.bandwidth",
+      "header": "CH<x>:BANdwidth",
+      "page": "2-52",
+      "group": "Vertical",
+      "description": "Whether channel <x> is limited to 20 MHz (ON).",
+      "pattern": "CH<x>:BANdwidth",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:BANdwidth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "limit",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:BANdwidth",
+            "CH2:BANdwidth",
+            "CH3:BANdwidth",
+            "CH4:BANdwidth"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:BANdwidth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:BANdwidth?",
+            "CH2:BANdwidth?",
+            "CH3:BANdwidth?",
+            "CH4:BANdwidth?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel.invert",
+      "header": "CH<x>:INVert",
+      "page": "2-54",
+      "group": "Vertical",
+      "description": "Whether channel <x> is shown upside down. Its recorded points are then, too.",
+      "pattern": "CH<x>:INVert",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x}:INVert",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "state",
+            "type": "enum",
+            "values": [
+              "ON",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:INVert",
+            "CH2:INVert",
+            "CH3:INVert",
+            "CH4:INVert"
+          ]
+        }
+      },
+      "query": {
+        "wire": "CH{x}:INVert?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CH1:INVert?",
+            "CH2:INVert?",
+            "CH3:INVert?",
+            "CH4:INVert?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.scale",
+      "header": "HORizontal:MAIn:SCAle",
+      "page": "2-112",
+      "group": "Horizontal",
+      "description": "The seconds per division. The scope takes the nearest of its steps, 1, 2.5 and 5.",
+      "pattern": "HORizontal:MAIn:SCAle",
+      "set": {
+        "wire": "HORizontal:MAIn:SCAle",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds_per_div",
+            "type": "number",
+            "unit": "s",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HORizontal:MAIn:SCAle"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:MAIn:SCAle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HORizontal:MAIn:SCAle?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.delay",
+      "header": "HORizontal:MAIn:POSition",
+      "page": "2-112",
+      "group": "Horizontal",
+      "description": "How long after the trigger the middle of the record is.",
+      "pattern": "HORizontal:MAIn:POSition",
+      "set": {
+        "wire": "HORizontal:MAIn:POSition",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HORizontal:MAIn:POSition"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:MAIn:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HORizontal:MAIn:POSition?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.record",
+      "header": "HORizontal:RECOrdlength?",
+      "page": "2-113",
+      "group": "Horizontal",
+      "description": "The points in a record, which is always 2500.",
+      "pattern": "HORizontal:RECOrdlength",
+      "query": {
+        "wire": "HORizontal:RECOrdlength?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HORizontal:RECOrdlength?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.view",
+      "header": "HORizontal:VIEW",
+      "page": "2-114",
+      "group": "Horizontal",
+      "description": "Whether the screen shows the main time base, or a window of it at a faster one.",
+      "pattern": "HORizontal:VIEW",
+      "set": {
+        "wire": "HORizontal:VIEW",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "view",
+            "type": "enum",
+            "values": [
+              "MAIn",
+              "WINDOW",
+              "ZONE"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tds2000": [
+            "HORizontal:VIEW"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:VIEW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds2000": [
+            "HORizontal:VIEW?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.window_scale",
+      "header": "HORizontal:DELay:SCAle",
+      "page": "2-110",
+      "group": "Horizontal",
+      "description": "The window's seconds per division.",
+      "pattern": "HORizontal:DELay:SCAle",
+      "set": {
+        "wire": "HORizontal:DELay:SCAle",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds_per_div",
+            "type": "number",
+            "unit": "s",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tds2000": [
+            "HORizontal:DELay:SCAle"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:DELay:SCAle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds2000": [
+            "HORizontal:DELay:SCAle?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.window_position",
+      "header": "HORizontal:DELay:POSition",
+      "page": "2-110",
+      "group": "Horizontal",
+      "description": "How long after the trigger the middle of the window is.",
+      "pattern": "HORizontal:DELay:POSition",
+      "set": {
+        "wire": "HORizontal:DELay:POSition",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds",
+            "type": "number",
+            "unit": "s",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tds2000": [
+            "HORizontal:DELay:POSition"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HORizontal:DELay:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tds2000": [
+            "HORizontal:DELay:POSition?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "display.format",
+      "header": "DISplay:FORMat",
+      "page": "2-81",
+      "group": "Display",
+      "description": "Whether the screen shows signals over time (YT), or channel 2 over channel 1 (XY).",
+      "pattern": "DISplay:FORMat",
+      "set": {
+        "wire": "DISplay:FORMat",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "format",
+            "type": "enum",
+            "values": [
+              "YT",
+              "XY"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DISplay:FORMat"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DISplay:FORMat?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DISplay:FORMat?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.source",
+      "header": "DATa:SOUrce",
+      "page": "2-72",
+      "group": "Waveform",
+      "description": "The waveform that a transfer sends.",
+      "pattern": "DATa:SOUrce",
+      "set": {
+        "wire": "DATa:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4"
+            ]
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:SOUrce"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:SOUrce?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.encoding",
+      "header": "DATa:ENCdg",
+      "page": "2-70",
+      "group": "Waveform",
+      "description": "How a transfer's points are coded.",
+      "pattern": "DATa:ENCdg",
+      "set": {
+        "wire": "DATa:ENCdg",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "encoding",
+            "type": "enum",
+            "values": [
+              "RIBinary",
+              "RPBinary",
+              "SRIbinary",
+              "SRPbinary",
+              "ASCIi"
+            ]
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:ENCdg"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:ENCdg?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:ENCdg?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.width",
+      "header": "DATa:WIDth",
+      "page": "2-74",
+      "group": "Waveform",
+      "description": "The bytes of each point in a transfer.",
+      "pattern": "DATa:WIDth",
+      "set": {
+        "wire": "DATa:WIDth",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "bytes",
+            "type": "enum",
+            "values": [
+              "1",
+              "2"
+            ]
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:WIDth"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:WIDth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:WIDth?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.start",
+      "header": "DATa:STARt",
+      "page": "2-72",
+      "group": "Waveform",
+      "description": "The first point of a transfer.",
+      "pattern": "DATa:STARt",
+      "set": {
+        "wire": "DATa:STARt",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "point",
+            "type": "int",
+            "min": 1,
+            "max": 2500
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:STARt"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:STARt?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "data.stop",
+      "header": "DATa:STOP",
+      "page": "2-73",
+      "group": "Waveform",
+      "description": "The last point of a transfer.",
+      "pattern": "DATa:STOP",
+      "set": {
+        "wire": "DATa:STOP",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "point",
+            "type": "int",
+            "min": 1,
+            "max": 2500
+          }
+        ],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:STOP"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DATa:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "DATa:STOP?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "waveform.preamble",
+      "header": "WFMPre?",
+      "page": "2-208",
+      "group": "Waveform",
+      "description": "What a transfer's points mean: their form, times and volts.",
+      "pattern": "WFMPre",
+      "query": {
+        "wire": "WFMPre?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 15.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "WFMPre?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "waveform",
+      "header": "CURVe",
+      "page": "2-68",
+      "group": "Waveform",
+      "description": "Transfers a waveform's points.",
+      "pattern": "CURVe",
+      "query": {
+        "wire": "CURVe?",
+        "effect": "PASSIVE",
+        "reply": "block",
+        "max_bytes": 5100,
+        "deadline_s": 30.0,
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "CURVe?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "setup.read",
+      "header": "SET?",
+      "page": "2-172",
+      "group": "Miscellaneous",
+      "description": "Reads most settings, always with their names.",
+      "pattern": "SET",
+      "query": {
+        "wire": "SET?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 65536,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_setup_snapshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "SET?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.format",
+      "header": "HARDCopy:FORMat",
+      "page": "2-98",
+      "group": "Hard copy",
+      "description": "The kind of picture that the scope makes.",
+      "pattern": "HARDCopy:FORMat",
+      "set": {
+        "wire": "HARDCopy:FORMat",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "format",
+            "type": "enum",
+            "values": [
+              "BMP",
+              "JPEG",
+              "BUBBLEJet",
+              "DESKJet",
+              "DPU3445",
+              "DPU411",
+              "DPU412",
+              "EPSC60",
+              "EPSC80",
+              "EPSIMAGE",
+              "EPSOn",
+              "INTERLEAF",
+              "LASERJet",
+              "PCX",
+              "RLE",
+              "THINkjet",
+              "TIFF"
+            ]
+          }
+        ],
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HARDCopy:FORMat"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HARDCopy:FORMat?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HARDCopy:FORMat?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.layout",
+      "header": "HARDCopy:LAYout",
+      "page": "2-100",
+      "group": "Hard copy",
+      "description": "Which way round the picture is.",
+      "pattern": "HARDCopy:LAYout",
+      "set": {
+        "wire": "HARDCopy:LAYout",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "layout",
+            "type": "enum",
+            "values": [
+              "PORTRait",
+              "LANdscape"
+            ]
+          }
+        ],
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HARDCopy:LAYout"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HARDCopy:LAYout?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HARDCopy:LAYout?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.port",
+      "header": "HARDCopy:PORT",
+      "page": "2-101",
+      "group": "Hard copy",
+      "description": "Where a picture goes. These scopes have USB alone.",
+      "pattern": "HARDCopy:PORT",
+      "set": {
+        "wire": "HARDCopy:PORT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "port",
+            "type": "enum",
+            "values": [
+              "USB"
+            ]
+          }
+        ],
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HARDCopy:PORT"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HARDCopy:PORT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 15.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HARDCopy:PORT?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "image.capture",
+      "header": "HARDCopy",
+      "page": "2-96",
+      "group": "Hard copy",
+      "description": "HARDCopy STARt sends the screen as a picture.",
+      "pattern": "HARDCopy",
+      "set": {
+        "wire": "HARDCopy",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "enum",
+            "values": [
+              "STARt"
+            ]
+          }
+        ],
+        "reply": "binary",
+        "max_bytes": 1048576,
+        "deadline_s": 60.0,
+        "internal": "use <unit>_screenshot",
+        "manual_by_profile": {
+          "tbs1000b, tds2000": [
+            "HARDCopy"
+          ]
+        }
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-166",
+      "group": "Miscellaneous",
+      "description": "Sets everything back to the factory's settings.",
+      "pattern": "*RST",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "factory",
+      "header": "FACtory",
+      "page": "2-86",
+      "group": "Miscellaneous",
+      "description": "Sets everything back to the factory's settings.",
+      "pattern": "FACtory",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "autoset",
+      "header": "AUTOSet",
+      "page": "2-45",
+      "group": "Miscellaneous",
+      "description": "Chooses the settings by itself.",
+      "pattern": "AUTOSet",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "common.rcl",
+      "header": "*RCL",
+      "page": "2-160",
+      "group": "Save and Recall",
+      "description": "Recalls a setup kept in the scope.",
+      "pattern": "*RCL",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "recall.setup",
+      "header": "RECAll:SETUp",
+      "page": "2-160",
+      "group": "Save and Recall",
+      "description": "Recalls a setup kept in the scope or on its drive.",
+      "pattern": "RECAll:SETUp",
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup"
+    },
+    {
+      "id": "common.cal",
+      "header": "*CAL?",
+      "page": "2-48",
+      "group": "Calibration and Diagnostic",
+      "description": "Runs the scope's self-calibration.",
+      "pattern": "*CAL",
+      "refused": "never sent because a calibration is started at the scope"
+    },
+    {
+      "id": "common.tst",
+      "header": "*TST?",
+      "page": "2-205",
+      "group": "Miscellaneous",
+      "description": "Always answers 0.",
+      "pattern": "*TST",
+      "refused": "never sent because it only tests the GPIB port and always answers 0"
+    },
+    {
+      "refused": "never sent because it can cut the link. An interface is set at the scope's panel",
+      "commands": [
+        {
+          "RS232?": [
+            "RS<n>"
+          ]
+        },
+        {
+          "RS232:BAUd": [
+            "RS<n>:BAUd"
+          ]
+        },
+        {
+          "RS232:HARDFlagging": [
+            "RS<n>:HARDFlagging"
+          ]
+        },
+        {
+          "RS232:PARity": [
+            "RS<n>:PARity"
+          ]
+        },
+        {
+          "RS232:SOFTFlagging": [
+            "RS<n>:SOFTFlagging"
+          ]
+        },
+        {
+          "RS232:TRANsmit:TERMinator": [
+            "RS<n>:TRANsmit:TERMinator"
+          ]
+        }
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind leaves the scope's drive to the user. Look at it and change it at the scope",
+      "commands": [
+        "FILESystem?",
+        "FILESystem:CWD",
+        "FILESystem:DELEte",
+        "FILESystem:DIR?",
+        "FILESystem:FORMat",
+        "FILESystem:FREESpace?",
+        "FILESystem:MKDir",
+        "FILESystem:REName",
+        "FILESystem:RMDir"
+      ]
+    },
+    {
+      "refused": "never sent because it writes over what is kept in the scope or on its drive. Beamfind keeps its captures and setups on its own machine",
+      "commands": [
+        "*SAV",
+        "SAVe:IMAge",
+        "SAVe:IMAge:FILEFormat",
+        "SAVe:SETUp",
+        "SAVe:WAVEform",
+        "RECAll:WAVEForm"
+      ]
+    },
+    {
+      "refused": "never sent because it waits for something to finish, and with no trigger that's never",
+      "commands": [
+        "*WAI",
+        "*OPC"
+      ]
+    },
+    {
+      "refused": "never sent because it lets a trigger message run stored commands",
+      "commands": [
+        "*DDT",
+        "*TRG"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind reads the scope's errors itself and shows them with each result",
+      "commands": [
+        "*CLS",
+        "*ESE",
+        "*SRE",
+        "*PSC",
+        "*STB?",
+        "DESE",
+        "EVENT?",
+        "EVMsg?",
+        "EVQty?"
+      ]
+    },
+    {
+      "refused": "never sent because it's a diagnostic or a calibration. Run it at the scope",
+      "commands": [
+        "CALibrate:ABOrt",
+        "CALibrate:CONTINUE",
+        "CALibrate:FACtory",
+        "CALibrate:INTERNAL",
+        "CALibrate:STATUS?",
+        "DIAg:RESUlt:FLAg?",
+        "DIAg:RESUlt:LOG?"
+      ]
+    },
+    {
+      "refused": "never sent because it writes a waveform into the scope, or reads one without checking first that it's new and whole. Use <unit>_capture",
+      "commands": [
+        "WAVFrm?",
+        "DATa",
+        "DATa:DESTination",
+        "DATa:TARget"
+      ]
+    },
+    {
+      "refused": "never sent because the limit test can stop the scope, ring its bell and print. Set it up at the scope",
+      "commands": [
+        "LIMit?",
+        "LIMit:COMpare",
+        "LIMit:RESUlt:FAIL?",
+        "LIMit:RESUlt:PASS?",
+        "LIMit:RESUlt:TOTAL?",
+        "LIMit:SAVEIMAge",
+        "LIMit:SAVEWFM",
+        "LIMit:SOUrce",
+        "LIMit:STATE",
+        "LIMit:STOPAfter:MODe",
+        "LIMit:STOPAfter:TIMe",
+        "LIMit:STOPAfter:VIOLation",
+        "LIMit:STOPAfter:WAVEform",
+        "LIMit:TEMPLate",
+        "LIMit:TEMPLate:DESTination",
+        "LIMit:TEMPlate:DUALSOUrce",
+        "LIMit:TEMPLate:SAVEFIRSource",
+        "LIMit:TEMPLate:SAVESECSource",
+        "LIMit:TEMPLate:SAVESOUrce",
+        "LIMit:TEMPLate:SOUrce",
+        "LIMit:TEMPLate:TOLerance:HORizontal",
+        "LIMit:TEMPLate:TOLerance:VERTical"
+      ]
+    },
+    {
+      "refused": "never sent because it's another name for a command that Beamfind knows",
+      "commands": [
+        "HDR",
+        "ID?",
+        "*LRN?",
+        "CH<x>:VOLts",
+        "HORizontal:MAIn:SECdiv",
+        "HORizontal:SECdiv",
+        "HORizontal:SCAle",
+        "HORizontal:POSition",
+        "HORizontal:DELay:SECdiv"
+      ]
+    }
+  ]
+}

@@ -109,7 +109,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 
 ## Part 4: a live change, the timer, the panel and `bench_safe`
 
-Use `supply_output_off()` with no channels in this part, even after a timer has run out. Beamfind turns outputs on only with the supply's master switch off, and naming one channel leaves the master on.
+Use `supply_output_off()` with no channels in this part, even after a timer has run out. Beamfind turns outputs on only with the supply's master switch off, and naming one channel leaves the master on while another channel is still enabled.
 
 **9. Turn CH1 on again. Prompt.** First `supply_preview_output_on(channels=["CH1"])`, which should match step 5. Then the call in step 6, with `timer_s=600`.
 - **Expect:** CH1 `on`, about 1.0 V.

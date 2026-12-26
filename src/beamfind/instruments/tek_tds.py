@@ -31,18 +31,12 @@ probe may need it.
 
 import math
 import re
-import struct
 import time
-import zlib
 from collections.abc import Callable, Mapping, Sequence
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-import numpy as np
-
-from beamfind.catalog.model import Catalog, load_catalog
-from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse
 from beamfind.config import UnitConfig
 from beamfind.instruments._tek_scope import (
     _ACQ_MODES,
@@ -50,46 +44,36 @@ from beamfind.instruments._tek_scope import (
     _SLOPES,
     _TRIGGER_MODES,
     SENTINELS,
-    TekScope,
-    _clean_text,
     _count,
     _number,
     _read_setting,
     _reading_bounds,
     _setting_number,
     _switch,
-    _unquoted,
     _upper,
     _word,
-    calibration,
     read_block,
 )
+from beamfind.instruments._tek_tds import _LEVELS, TekTDSScope
 from beamfind.instruments.base import IdentitySequence, ToolError
 from beamfind.scope.base import unchanged
 from beamfind.scope.configure import check_models
 from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeModelRow,
-    ScopeStatus,
-    TimedScreenImage,
 )
 from beamfind.scope.types import (
-    PNG_SIGNATURE,
     HeldTrigger,
-    LearnCheck,
     PlacedTimebase,
     RawWaveform,
     RecordPlace,
-    SampleMeaning,
     TerminatedChannel,
     Timebase,
     TimebaseChange,
     TriggerSettings,
 )
-from beamfind.scope.waveform import Waveform, validity
 from beamfind.sim.tek_tds import sim_adapter
 from beamfind.sim.vxi11 import SimGateway
-from beamfind.transports.base import ContractViolation
 from beamfind.transports.open import Vxi11
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import SequenceContext
@@ -166,18 +150,7 @@ _TYPES = {
     "VIDEO": "video",
 }
 _SOURCES = {"LINE": "line", "AUX": "aux", "AUXILIARY": "aux"}
-_LEVELS = {"TTL": 1.4, "ECL": -1.3}  # what it can say in place of a number
 _HOLDOFFS = {"DEFA": "default", "DEFAULT": "default", "TIM": "time", "TIME": "time"}
-# How a record names its mode in WFID (bench).
-_WFID = re.compile(r"CH([1-4]), .*, ([0-9]+) POINTS, ([A-Z ]+) MODE")
-_RECORD_MODES = {"SAMPLE": "sample", "AVERAGE": "average"}
-
-# How often a restore sends what still differs, and how many settings its note names.
-RESTORE_ROUNDS = 3
-LEFT_SHOWN = 12
-# Beamfind's own on every connection, and the run state, which a restore leaves stopped.
-_NOT_COMPARED = (":HEADER", ":VERBOSE", ":ACQUIRE:STATE")
-
 # Builder's numbers. A transfer behind an adapter: 100,000 bytes took 0.56 s on the bench, and
 # an answer after a setting up to 2.8 s.
 TRANSFER_START_S = 5.0
@@ -197,12 +170,13 @@ OUTPUTS = [
 ]
 
 
-class TekTDS(TekScope):
+class TekTDS(TekTDSScope):
     model = "tek_tds"
     reached_by = (Vxi11(behind_adapter=True),)
     models = _ROWS
     vid = None
     catalog_file = "tek_tds.json"
+    transfer_command = "WAVFrm?"
     family_label = "Tek TDS 500C/700C"
     bench_sheet = "scope-tds"
     checked_text = "a TDS 784C on firmware v5.0e"
@@ -257,13 +231,6 @@ class TekTDS(TekScope):
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )
-
-    def _header_off(self, ctx: SequenceContext) -> None:
-        """And every name spelled out, which ``WAVFrm?`` and ``SET?`` have anyway. Another
-        program on the bus can have changed that since the last call."""
-        super()._header_off(ctx)
-        with ctx.framing():
-            ctx.send("verbose", {"state": "ON"})
 
     # Channels
 
@@ -364,21 +331,6 @@ class TekTDS(TekScope):
 
     # What a record needs
 
-    # Whether RUN/STOP ran the scope continuously before Beamfind's Single.
-    _ran_on = False
-
-    def arm_single(self, ctx: SequenceContext) -> None:
-        self._ran_on = self.stop_after(ctx) == "runstop"
-        super().arm_single(ctx)
-
-    def end_single(self, ctx: SequenceContext) -> None:
-        """Here a Single stays in the Acquire menu, and the panel's RUN/STOP then takes one
-        record and stops (user manual 070-9869-00, p. 3-36). This leaves the record and its
-        count alone (bench)."""
-        if self._ran_on:
-            ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
-            self._ran_on = False
-
     def zero_count(self, ctx: SequenceContext) -> None:
         reply = self._q(ctx, "channel.position", 1)
         if (position := _setting_number(reply)) is None:
@@ -417,17 +369,6 @@ class TekTDS(TekScope):
                     ' it, and read what it shows with record="on_screen".'
                 ),
             )
-
-    def _refuse_modes(
-        self, ctx: SequenceContext, modes: Sequence[tuple[str, str, str, str]]
-    ) -> None:
-        for entry, fine, what, how in modes:
-            if (reply := _upper(ctx.query(entry))) not in fine.split():
-                raise ToolError(
-                    f"{what} (it reads {reply}); {unchanged(ctx)}",
-                    unit=self.unit.name,
-                    next_step=f"Send {how} with command_set, then take a new recording.",
-                )
 
     def record_place(
         self, ctx: SequenceContext, base: Timebase, asked: Sequence[str]
@@ -523,186 +464,9 @@ class TekTDS(TekScope):
             " some may be missing."
         )
 
-    def _check_record(
-        self, ch: str, fields: Mapping[str, str], *, points: int, width: int
-    ) -> str:
-        """Refuse a transfer that isn't the whole record of ``ch`` as asked, and say in
-        which mode it was recorded."""
-
-        def refuse(why: str) -> ToolError:
-            return ToolError(
-                f"{ch}'s recording {why}. Nothing was kept",
-                unit=self.unit.name,
-                command="WAVFrm?",
-            )
-
-        asked = {"BYT_NR": str(width), "ENCDG": "BIN", "BN_FMT": "RI", "BYT_OR": "MSB"}
-        for field, value in asked.items():
-            if _upper(fields[field]) != value:
-                raise refuse(f"came with {field} {fields[field]}, not {value}")
-        about = _unquoted(fields["WFID"]) or ""
-        said = _WFID.fullmatch(about.upper())
-        if said is None or f"CH{said[1]}" != ch:
-            raise refuse(f"says that it is {about!r}")
-        if not int(said[2]) == _count(fields["NR_PT"]) == points:
-            raise refuse(
-                f"has {said[2]} points, and {fields['NR_PT']} of them came. The record"
-                f" length is {points} now, so it was changed since"
-            )
-        mode = _RECORD_MODES.get(said[3])
-        if mode is None or _upper(fields["PT_FMT"]) != "Y":
-            raise refuse(
-                f"was made in {said[3].capitalize()} mode, and Beamfind reads Sample and"
-                " Average"
-            )
-        return mode
-
-    def to_waveform(self, raw: RawWaveform) -> Waveform:
-        p = raw.preamble
-        for field, value in {"XUNIT": '"s"', "YUNIT": '"Volts"'}.items():
-            if p.get(field) != value:
-                raise ToolError(
-                    f"{raw.channel}'s preamble {field} isn't {value}: {p.get(field)!r}",
-                    unit=self.unit.name,
-                )
-        try:
-            numbers = calibration(p)
-        except ValueError as error:
-            raise ToolError(
-                f"{raw.channel}'s preamble {error}", unit=self.unit.name
-            ) from error
-        codes = np.frombuffer(raw.codes, dtype=f">i{raw.width}")
-        rails = self.sample_meaning(raw).clipped
-        return Waveform(
-            channel=raw.channel,
-            codes=codes,
-            t0=numbers["XZERO"],
-            dt=numbers["XINCR"],
-            y_mult=numbers["YMULT"],
-            y_off=numbers["YOFF"],
-            y_zero=numbers["YZERO"],
-            valid=validity(codes, rails=rails),
-            provenance={
-                "rails": list(rails),
-                "width": raw.width,
-                "bits": 8 if raw.mode == "sample" else 8 * raw.width,
-                "filter_hz": None,
-                "wfid": _unquoted(p["WFID"]),
-                "record_length": codes.size,
-                "preamble": dict(p),
-            },
-        )
-
-    def sample_meaning(self, raw: RawWaveform) -> SampleMeaning:
-        """25 codes are a division (bench), so the screen ends at 125. Where a signal is cut
-        off nobody has measured: the last code on each side is taken as cut."""
-        most = 127 * (256 if raw.width == 2 else 1)
-        return SampleMeaning((-most, most), "V", None)
-
-    def may_be_placeholder(self, waveform: Waveform) -> bool:
-        """A channel turned on after the recording gives the lowest code throughout (bench)."""
-        codes = waveform.codes
-        return bool((codes >> 8 * (codes.itemsize - 1) == -128).all())
-
-    # Setups
-
-    def setup_text(self, ctx: SequenceContext) -> str:
-        """``SET?``, about 6.5 kB in 2 to 4 s (bench). A menu title may hold a line feed."""
-        try:
-            text = ctx.query("setup.read").strip(_REPLY_SPACE)
-        except ContractViolation as error:
-            ctx.poison(str(error))
-        if not text.startswith(":") or not _clean_text(text):
-            ctx.poison(f"SET? didn't give the scope's settings: {text[:60]!r}")
-        return text
-
-    def learn_check(self, text: str) -> LearnCheck:
-        """The saved text is only compared with the scope's settings, and never sent."""
-        try:
-            saved = split_setup(text)
-        except ValueError as error:
-            return LearnCheck(False, str(error), None, None)
-        if ":ACQUIRE:MODE" not in saved:
-            return LearnCheck(False, "it holds no TDS settings", None, None)
-        return LearnCheck(True, None, text, None)
-
-    def setup_send(self, ctx: SequenceContext, body: str) -> None:
-        """Each setting that differs, by its own command, until none does or three rounds are
-        over (bench). What the catalog has no command for stays as it is, and
-        ``_restore_warnings`` names it."""
-        self.stop(ctx)
-        saved = split_setup(body)
-        catalog = load_catalog(self.catalog_path())
-        for _ in range(RESTORE_ROUNDS):
-            now = split_setup(self.setup_text(ctx))
-            forms = [
-                (parsed.entry.id, parsed.args)
-                for path in sorted(_different(saved, now), key=_restore_order)
-                if (parsed := _as_command(catalog, path, saved[path])) is not None
-            ]
-            if not forms:
-                return
-            for entry, args in forms:
-                ctx.send(entry, args)
-
-    def _restore_warnings(
-        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
-    ) -> list[str]:
-        assert check.body is not None
-        saved, now = split_setup(check.body), split_setup(self.setup_text(ctx))
-        left = [
-            f"{path[1:]} ({now[path]}, saved as {saved[path]})"
-            for path in _different(saved, now)
-        ]
-        if not left:
-            return []
-        more = f" and {len(left) - LEFT_SHOWN} more" if len(left) > LEFT_SHOWN else ""
-        note = (
-            f"These settings still differ from the saved ones: {', '.join(left[:LEFT_SHOWN])}"
-            f"{more}. Beamfind has no command for them, or the scope didn't take it. Set"
-            " them at the scope."
-        )
-        return [note]
-
-    # Screen
-
-    def screen_image(self, ctx: SequenceContext) -> TimedScreenImage:
-        """The scope has no PNG, so its bitmap becomes one. HARDCopy STARt takes 6 s,
-        and a waiting Single goes on waiting (bench)."""
-
+    def _picture(self, ctx: SequenceContext) -> dict[str, str]:
         color = self._row(ctx).idn_model not in _MONOCHROME
-        wanted = _PICTURE | ({"palette": "CURRent"} if color else {"format": "BMP"})
-
-        def settings() -> dict[str, str]:
-            try:
-                return {name: _upper(ctx.query(f"image.{name}")) for name in wanted}
-            except ContractViolation as error:
-                ctx.poison(str(error))
-
-        before = settings()
-        changed: dict[str, tuple[str, str]] = {}
-        try:
-            for name, value in wanted.items():
-                if before[name] != value.upper():
-                    ctx.send(f"image.{name}", {name: value})
-                    changed[name] = (before[name], value.upper())
-            if changed and settings() != {k: v.upper() for k, v in wanted.items()}:
-                raise ToolError(
-                    "couldn't confirm the picture's settings", unit=self.unit.name
-                )
-            running = self.poll_running(ctx)
-            trigger = self.poll_trigger_state(ctx)
-            taken = self.services.wall()
-            try:
-                png = png_of(ctx.request("image.capture", {"value": "STARt"}))
-            except (ContractViolation, ValueError) as error:
-                ctx.poison(f"the picture didn't come whole: {error}")
-        finally:
-            with ctx.cleanup():
-                for name in changed:
-                    ctx.send(f"image.{name}", {name: before[name]})
-                put_back_ok = settings() == before
-        return TimedScreenImage(png, changed, put_back_ok, running, trigger, taken)
+        return _PICTURE | ({"palette": "CURRent"} if color else {"format": "BMP"})
 
     def outputs_inventory(self) -> list[str]:
         return list(OUTPUTS)
@@ -748,72 +512,11 @@ _NOT_A_RECORD = (
 # to choose (TDS PM p. 2-151), and doesn't answer a question about one.
 _PICTURE = {"port": "GPIb", "format": "BMPCOLOR", "layout": "PORTRait"}
 _MONOCHROME = ("TDS 540C",)
-_SETTING = re.compile(r'(?:"[^"]*"|[^";])+')
-_PATH = re.compile(r"(?::[A-Z][A-Z0-9_]*)+")
 _FIELD = re.compile(r'(?:CH[1-4]:)?([A-Z_]+) ("[^"]*"|[^";]*)(?:;|$)')
 _FIELDS = (
     *("BYT_NR", "BIT_NR", "ENCDG", "BN_FMT", "BYT_OR", "WFID", "NR_PT", "PT_FMT"),
     *("XUNIT", "XINCR", "XZERO", "PT_OFF", "YUNIT", "YMULT", "YOFF", "YZERO"),
 )
-
-
-def split_setup(text: str) -> dict[str, str]:
-    """``SET?``'s settings by full header. One without a leading colon goes on in the group of
-    the one before it (TDS PM p. 2-6). ValueError for text in another form."""
-    if text.count('"') % 2:
-        raise ValueError("the setup leaves a quote open")
-    found: dict[str, str] = {}
-    group = ""
-    for each in _SETTING.findall(text):
-        header, _, value = each.strip(_REPLY_SPACE).partition(" ")
-        path = header.upper() if header.startswith(":") else f"{group}:{header.upper()}"
-        if not _PATH.fullmatch(path) or not value:
-            raise ValueError(f"{each[:40]!r} isn't a setting")
-        group = path.rpartition(":")[0]
-        found[path] = value
-    return found
-
-
-def _numbers(value: str) -> list[float] | None:
-    try:
-        return [float(each) for each in value.split(",")]
-    except ValueError:
-        return None
-
-
-def _different(saved: Mapping[str, str], now: Mapping[str, str]) -> list[str]:
-    """The settings of both that aren't the same. After another record length the scope writes
-    the same number in another form (bench), so numbers are compared as numbers."""
-    return [
-        path
-        for path, value in saved.items()
-        if path in now
-        and path not in _NOT_COMPARED
-        and value != now[path]
-        and ((was := _numbers(value)) is None or was != _numbers(now[path]))
-    ]
-
-
-def _restore_order(path: str) -> int:
-    """InstaVu switches other settings off, an offset's limit goes by the scale, and a scale
-    moves the trigger's level (bench)."""
-    if path == ":DISPLAY:MODE":
-        return 0
-    if path.endswith((":OFFSET", ":POSITION")):
-        return 2
-    return 3 if path.endswith(":LEVEL") else 1
-
-
-def _as_command(catalog: Catalog, path: str, value: str) -> ParsedCommand | None:
-    """The setting as a command of the catalog, or None if that has none for it."""
-    level = _LEVELS.get(value.upper())
-    said = value if level is None else str(level)
-    for text in (said, {"0": "OFF", "1": "ON"}.get(said, said)):
-        try:
-            return parse(catalog, f"{path} {text}")
-        except CommandRefused:
-            continue
-    return None
 
 
 def split_wavfrm(reply: bytes) -> tuple[dict[str, str], bytes]:
@@ -848,33 +551,3 @@ def _first_point(fields: Mapping[str, str]) -> dict[str, str]:
         "SCOPE_XZERO": fields["XZERO"],
         "SCOPE_PT_OFF": fields["PT_OFF"],
     }
-
-
-def png_of(bitmap: bytes) -> bytes:
-    """A PNG of a bitmap with a table of colors, such as BMPCOLOR's 256. ValueError for any
-    other, or one that isn't whole."""
-    if len(bitmap) < 54 or bitmap[:2] != b"BM":
-        raise ValueError("it isn't a bitmap")
-    start, _, wide, high, _, bits, packed = struct.unpack_from("<IIiiHHI", bitmap, 10)
-    if bits not in (1, 4, 8) or packed or not (0 < wide <= 4096 and 0 < high <= 4096):
-        raise ValueError(f"it has {bits} bits a point and is {wide} by {high}")
-    table = 4 << bits
-    if start < 54 + table:
-        raise ValueError(f"its points start at {start}, too early for its colors")
-    # Both formats pack a row alike, but here each ends at a multiple of four bytes.
-    used = (wide * bits + 7) // 8
-    row = (used + 3) // 4 * 4
-    colors = np.frombuffer(bitmap, np.uint8, table, start - table).reshape(-1, 4)
-    points = np.frombuffer(bitmap, np.uint8, row * high, start).reshape(high, row)
-    lines = np.zeros((high, used + 1), np.uint8)  # each begins with its filter, none
-    lines[:, 1:] = points[::-1, :used]
-    parts = (
-        (b"IHDR", struct.pack(">IIBBBBB", wide, high, bits, 3, 0, 0, 0)),
-        (b"PLTE", colors[:, 2::-1].tobytes()),
-        (b"IDAT", zlib.compress(lines.tobytes())),
-        (b"IEND", b""),
-    )
-    return PNG_SIGNATURE + b"".join(
-        len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
-        for kind, data in parts
-    )

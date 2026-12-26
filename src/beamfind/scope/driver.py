@@ -115,6 +115,7 @@ from beamfind.scope.types import (
     LogicChange,
     LogicSettings,
     PlacedTimebase,
+    PlainChannel,
     RawWaveform,
     SampleMeaning,
     ScreenImage,
@@ -267,6 +268,7 @@ class ScopeCapabilities:
       ``parse_nr3``.
     - ``offset_ranges``: (largest V/div, offset limit in V) pairs at the probe tip
       with a 1× probe, ascending by V/div; the last may be unbounded (``math.inf``).
+      Empty for a scope whose channels have no offset.
     - ``average_counts``: the average counts the family takes, ascending.
     - ``bw_limits``: the family's bandwidth limit words, such as ``"20mhz"`` and
       ``"full"``.
@@ -280,6 +282,8 @@ class ScopeCapabilities:
       take to give its setup, to answer after a channel is turned on, and to give its first
       answer after RUN. A capture's and an arm's time limits allow for them.
     - ``scale_moves_level``: whether a channel's new scale moves the trigger level.
+    - ``probe_ratios``: the only probe ratios that the scope takes, ascending. Empty for one
+      that takes any.
     """
 
     header_mode: Literal["off_command", "none"]
@@ -295,6 +299,7 @@ class ScopeCapabilities:
     turn_on_s: float = 0.0
     run_s: float = 0.0
     scale_moves_level: bool = False
+    probe_ratios: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         for name, choices in _CHOICES.items():
@@ -356,7 +361,6 @@ class ScopeCapabilities:
         ranges = self.offset_ranges
         if not (
             isinstance(ranges, tuple)
-            and ranges
             and all(
                 isinstance(pair, tuple)
                 and len(pair) == 2
@@ -370,7 +374,7 @@ class ScopeCapabilities:
             and _ascending(tuple(pair[0] for pair in ranges))
         ):
             raise ValueError(
-                "offset_ranges must be a non-empty tuple of (largest V/div, offset"
+                "offset_ranges must be a tuple of (largest V/div, offset"
                 " limit in V) pairs, both above 0, the limit finite, ascending by"
                 f" V/div, not {ranges!r}"
             )
@@ -897,9 +901,10 @@ class DigitalScope(ScopeDriver):
         meaning = self.sample_meaning(raw)
         settings["rails"] = list(meaning.clipped)
         settings["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
-        if meaning.unit != "V":
+        # Over what the channel is set to now: these are the record's.
+        if meaning.unit != "V" or "unit" in settings:
             settings["unit"] = meaning.unit
-        if meaning.inverted is not None:
+        if meaning.inverted is not None or "inverted" in settings:
             settings["inverted"] = meaning.inverted
         if not _reads_back(raw, wf, settings):
             raise ToolError(
@@ -1030,7 +1035,7 @@ class ScopeStatus(ToolResult):
     notices: list[str]
     running: bool | None
     trigger_state: TriggerState
-    channels: dict[str, ChannelSettings | TerminatedChannel]
+    channels: dict[str, ChannelSettings | TerminatedChannel | PlainChannel]
     digital: DigitalSettings | None = Field(
         None, exclude_if=lambda value: value is None
     )

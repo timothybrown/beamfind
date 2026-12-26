@@ -191,8 +191,11 @@ For other names the bench file can use, declare a tuple of unique driver names i
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
-  `tek_mso2000`, and `tek_tds.py` beside it `TekTDS(TekScope)`, model `tek_tds`, for a scope behind a
-  network adapter. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what both speak alike.
+  `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
+  speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
+  behind a network adapter, and `tek_tds2000.py` defines `TekTDS2000(TekTDSScope)`, model
+  `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
+  what they are, bitmaps as pictures and setups that go back setting by setting.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).
@@ -280,8 +283,9 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
   If the bench file has to say where the current lead is, declare `current_jacks` here too. The base has no
   approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
-  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example: its `_guard` asks for
-  the function right before each setting and each measurement.
+  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example. The `_guard` of its base
+  `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and each measurement.
+  `_hp34401a.py`, which isn't offered yet, is on the same base.
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
@@ -1175,7 +1179,8 @@ fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must neve
 hardware or use real bench state.
 
 - Run the equipment class's conformance suite first. A meter on USBTMC runs its `USBTMC_CHECKS`, as
-  `tests/instruments/test_keysight34461a.py` does. For a `CurrentPathMeter`, follow
+  `tests/instruments/test_keysight34461a.py` does, and one behind a network adapter that answers `*IDN?` its
+  `NETWORK_CHECKS`, as `test_hp34401a.py` beside it does. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`
