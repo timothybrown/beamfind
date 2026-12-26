@@ -150,12 +150,14 @@ class _Commands:
             reply = record.get("reply")
             if record["command"].upper() == "*IDN?" and reply:
                 self.serials.update(part.strip() for part in reply.split(",")[2:3])
+            elif record["command"] == driver.identity_question() and reply:
+                self.serials.update({*fields_in(driver, reply)[2:3]} - {"none"})
             if record["unit"] == driver.unit.name and not self._from_adapter(record):
                 self._add(record, reply)
 
     def _from_adapter(self, record: dict) -> bool:
         """Whether the network adapter answered this, and not the instrument behind it, which
-        has an answer of its own."""
+        has an answer of its own. Both can have the serial number 0."""
         unit = self._driver.unit
         if unit.gateway_serial is None or self._driver.first_listen is not None:
             return False
@@ -165,7 +167,11 @@ class _Commands:
             check_adapter(unit, record["reply"])
         except ToolError:
             return False
-        return True
+        try:
+            self._driver.check_identity(record["reply"])
+        except ToolError:
+            return True
+        return False
 
     def _parse(self, text: str) -> ParsedCommand | None:
         if text not in self._parsed:
@@ -325,7 +331,7 @@ def _evidence(
     failed = {
         f"errors came back ({commands.errors})": commands.errors,
         f"some commands aren't shown ({hidden})": hidden,
-        "an *IDN? reply wasn't this instrument's": commands.strangers,
+        "an answer to who it is wasn't this instrument's": commands.strangers,
         "the model isn't known": last is None,
         "the model or firmware changed": len(seen) > 1,
         "the firmware can't be shown": any(
