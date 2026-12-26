@@ -49,6 +49,7 @@ class TwoWays(RigolDP800):
     reached_by = (Usbtmc(), Serial(LineTransport))
     line_framing = LF_LINES
     identity_sequence = IdentitySequence()
+    over_network = False  # as in a class that hasn't shown it
 
 
 class LineOrBus(Answers):

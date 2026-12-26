@@ -163,6 +163,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     switches = "separate"
     limits_model = SUPPLY_LIMITS
     reopens_after_lost_reply = True  # on any link, and for a confirmed model too
+    over_network = True  # shown by tests/test_behind_adapter.py
 
     timer: TimerBook | None = None
     # The model identified last. It outlives the connection: the limits go by it.

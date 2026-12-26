@@ -91,7 +91,6 @@ _ROWS = tuple(
 class HP66xx(SeparateSwitchSupply):
     model = "hp66xx"
     reached_by = (Vxi11(behind_adapter=True),)
-    over_network = True
     models = _ROWS
     vid = None
     catalog_file = "hp66xx.json"
@@ -364,10 +363,10 @@ class HP66xx(SeparateSwitchSupply):
         """No command does over GPIB (P p. 70)."""
 
     def panel_stop(self) -> str:
-        """U p. 38."""
+        """U pp. 36, 38."""
         return (
             "Unsure? Use its power switch. Otherwise press Local, then Output On/Off,"
-            " which toggles."
+            " which toggles. Its display shows Dis once the output is OFF."
         )
 
     def fixed_outputs(self) -> Mapping[str, str]:
