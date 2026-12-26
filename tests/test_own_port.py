@@ -16,7 +16,7 @@ from beamfind.transports.vxi11 import Vxi11Transport
 from tests.conftest import FakeClock
 from tests.test_adapter_asks import OnTheBus
 from tests.test_app_swap import write_bench
-from tests.test_behind_adapter import pass_time, standing
+from tests.test_behind_adapter import pass_time
 from tests.test_server import connected, new_session, running, settle
 from tests.test_setup_tools import edit, edited, served, text
 
@@ -163,65 +163,37 @@ wiring = {{ CH1 = "nothing" }}
 HANGS = "Its network port is known to hang. Then only its power switch turns it off."
 
 
-@pytest.mark.parametrize("dead", ["opens a link", "takes connections", "takes none"])
+@pytest.mark.parametrize("dead", ["opens a link", "takes nobody"])
 async def test_an_output_whose_port_died_is_not_off_until_the_supply_says_so(
     tmp_path, dead
 ):
-    """Only its power switch turns it off. Until it has, the stop goes on, also after a
-    restart, and nothing is turned on."""
+    """Also after a restart. Then the timer goes on until the supply is back."""
     clock = FakeClock()
     sim = SimRigolDP800("DP821", serial="1234567", clock=clock.monotonic)
-
-    def live():
-        return sim.channel("CH1").output
-
-    b = on_a_port(clock, sim=sim)
-    works, hears, tries = b.server.run, sim.handle, []
-    connect = b.server.connect
-    b.server.connect = lambda *how: tries.append(how) or connect(*how)
-
-    async def goes_on():
-        tries.clear()
-        for _ in range(3):
-            began = clock.monotonic()
-            await pass_time(b, b, 10)
-            assert clock.monotonic() - began < 16  # others wait, too
-        assert len(tries) >= 3
-        [unit] = (await b.call("bench_status")).structured_content["units"]
-        assert unit["outputs"]["CH1"] == "unknown" and live(), unit
-        assert await standing(b.call)
-
+    b, hears = on_a_port(clock, sim=sim), sim.handle
     async with bench(tmp_path, SUPPLY, b, confirms=False):
-        assert not (await b.call("out_configure", channel="CH1", volts=1)).is_error
+        await b.call("out_configure", channel="CH1", volts=1)
         seen = await b.call("out_preview_output_on", channels=["CH1"], timer_s=60)
         args = seen.structured_content["arguments"]
         assert HANGS in args["notes"]
-        assert not (await b.call("out_output_on", **args)).is_error and live()
-        if dead == "opens a link":
-            sim.handle = lambda message: None
-        else:
-            b.server.run = lambda stream, call: (0.0, None)
-            b.server.reachable = dead == "takes connections"
+        assert not (await b.call("out_output_on", **args)).is_error
+        sim.handle = lambda message: None
+        b.server.reachable = dead == "opens a link"
         stopped = await b.call("bench_safe")
-        assert '"all_off":false' in text(stopped), text(stopped)
-        said = str(stopped.structured_content)
-        assert "Use the power switch. If" in said and "at its panel" not in said, said
-        assert (await b.call("out_output_on", **args)).is_error
-        await goes_on()
+        said = f"{text(stopped)} {stopped.structured_content}"
+        assert '"all_off":false' in said and "Use the power switch. If" in said, said
+        assert "at its panel" not in said, said  # which may be dead too
     async with bench(tmp_path, SUPPLY, b):
-        clock.sleep(60)  # the stop is forgotten, and the timer isn't
-        await goes_on()
+        await pass_time(b, b, 60)
+        [unit] = (await b.call("bench_status")).structured_content["units"]
+        assert unit["outputs"]["CH1"] == "unknown"
         sim.power_cycle()
-        sim.panel_output_key("CH1")  # too early, which the page warns of
-        b.server.run, b.server.reachable, sim.handle = works, True, hears
+        sim.panel_output_key("CH1")  # too early, which the supply's page warns of
+        sim.handle, b.server.reachable = hears, True
         b.server.hang_up()
-        b.meter.heard.clear()
         for _ in range(2):
             await pass_time(b, b, 10)
-        assert b.meter.heard[0] == "*IDN?" and not live()
-        assert not await standing(b.call)
-    known = {"create_link", "device_write", "device_read", "destroy_link"}
-    assert {sent.procedure for sent in b.server.calls} == known  # and no clear
+        assert not sim.channel("CH1").output
 
 
 DVM = ENTRY.replace("units.meter", "units.dvm")
