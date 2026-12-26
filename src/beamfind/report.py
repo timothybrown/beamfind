@@ -378,9 +378,12 @@ _WRITTEN = (
 
 
 def _pattern(word: str, kind: str) -> str | None:
-    """A pattern that finds ``word`` in any case, with or without separators. A short one
+    """A pattern that finds ``word`` in any case, with or without separators, or an address
+    as it's written. A short one
     is found only as a whole word, and a number never inside a longer one. None for a
     serial number that would match ordinary words or readings."""
+    if kind == ADDRESS:
+        return rf"(?<!\d)(?<!\d\.){re.escape(word)}(?!\.?\d)"
     plain = "".join(c for c in word if c.isalnum())
     serial, digits = kind == SERIAL, plain.isdecimal()
     if serial and digits:
@@ -410,6 +413,7 @@ def _pattern(word: str, kind: str) -> str | None:
 def _blank(
     fields: Mapping[str, str],
     serials: Iterable[str],
+    addresses: Iterable[str],
     names: Iterable[str],
     homes: Iterable[str],
     makers: Iterable[str],
@@ -432,6 +436,7 @@ def _blank(
     )
     patterns = [
         *known(serials, SERIAL),
+        *known(addresses, ADDRESS),
         (SERIAL, third_of_four),
         *((FOLDER, f"(){re.escape(home)}{_PATH}") for home in homes),
         *_WRITTEN,
@@ -625,17 +630,15 @@ def _report(app: App, up_s: float, began: float, args: ReportArgs) -> ReportResu
         "commands": evidence,
     }
     units = [*app.config.units.values(), *app.file_config.units.values()]
-    own = [
-        (u.usb_serial, u.instrument_serial, u.gateway_serial or "", u.address or "")
-        for u in units
-    ]
+    own = [(u.usb_serial, u.instrument_serial, u.gateway_serial or "") for u in units]
+    addresses = {u.address for u in units if u.address}
     serials = {private for each in own for private in each}
     makers = {
         row.idn_maker for cls in app.driver_classes.values() for row in cls.models
     }
     names, homes = _own_names()
     blanked, counts, short = _blank(
-        fields, serials | commands.serials, names, homes, makers
+        fields, serials | commands.serials, addresses, names, homes, makers
     )
     # These two come from Beamfind's own tables.
     fields = {"sheet": sheet, "model": model, **blanked}

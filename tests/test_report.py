@@ -249,6 +249,15 @@ BENCH_OF_ANNA = (
     .replace('"A1B2C3D4"', '"A10KLMNP"')
     .replace('instrument_serial = "1234567"   # the meter', 'instrument_serial = "1"')
 )
+BENCH_OF_ANNA += """
+[units.far]
+driver = "tek_mso2000"
+address = "10.0.0.1"
+instrument_serial = "C777777"
+unconfirmed = true
+wiring_date = 2026-12-26
+wiring = { CH1 = "nothing" }
+"""
 ANNA = SimpleNamespace(pw_name="annab", pw_gecos="Anna Berg,,,", pw_dir="/people/annab")
 SCOPE_IDN = "TEKTRONIX,MSO2024B,{},CF:91.1CT FV:v1.56"
 IN_THE_LOG = [
@@ -285,6 +294,9 @@ PRIVATE = [
     ("scope", "pc", "Annab ran it; Anna Berg watched", ["anna", "berg"], []),
     ("scope", "pc", "/people/annab/x.png", ["people", "x.png"], []),
     ("scope", "pc", "/home/zoe/Blue Project/plan", ["zoe", "blue", "plan"], []),
+    # Few different digits, which a serial number of them wouldn't be looked for by.
+    ("scope", "pc", "at 10.0.0.1:111, not 110.0.0.1", ["t 10.0"], ["110.0.0.1"]),
+    ("scope", "pc", "TCPIP::10.0.0.1::INSTR", ["10.0"], []),
     ("scope", "pc", "ssh lena@otherhost", ["lena", "otherhost"], []),
     # A computer called like something of Beamfind's own takes nothing of that away.
     ("scope", "scale", "on scale", ["on scale"], ["CH1:SCAle?"]),
