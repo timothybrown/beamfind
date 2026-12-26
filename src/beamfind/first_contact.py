@@ -27,7 +27,7 @@ from typing import NoReturn
 
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.catalog.scpi import CommandRefused, render
-from beamfind.config import IDN_FIELD, ConfigError
+from beamfind.config import IDN_FIELD, ConfigError, Kind
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     SUPPORT_FORM,
@@ -38,6 +38,7 @@ from beamfind.instruments.base import (
     ToolError,
     ask_identity,
     declared_sequence,
+    sequence_over,
     shown_name,
 )
 from beamfind.transports.base import (
@@ -165,12 +166,13 @@ def first_contact(
     clock: Callable[[], float] = time.monotonic,
     speeds: Speeds | None = None,
     before_next: Callable[[], None] = lambda: None,
+    kind: Kind = "usbtmc",
 ) -> FirstContact:
     """Ask the instrument at the end of ``open_transport``'s unopened transport who it
     is, through ``drivers``: those that claim it, which must ask alike (``asks_alike``).
     The first that takes the answer is its driver. ``clock`` is the transport's. With
     ``speeds``, ask at the first of them that answers. ``before_next`` runs between two,
-    and what it raises ends it there.
+    and what it raises ends it there. ``kind`` is the link's, for what goes out over it.
 
     NothingSent, with nothing opened, for drivers that don't ask alike, a catalog that
     can't send the sequence, or a transport that shows it would send something else. A
@@ -190,7 +192,7 @@ def first_contact(
     try:
         if not asks_alike(drivers):
             raise ToolError(not_alike(drivers))
-        sequence = declared_sequence(cls)
+        sequence = sequence_over(declared_sequence(cls), kind)
         try:
             catalog = load_catalog(cls.catalog_path())
         except ConfigError as error:

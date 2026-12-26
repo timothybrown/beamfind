@@ -1,5 +1,6 @@
 """A driver that more than one link leads to: the entry in the bench file picks one."""
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,9 +9,11 @@ from pydantic import ValidationError
 
 from beamfind import daemon
 from beamfind.config import ConfigError, UnitConfig, load_bench_bytes
-from beamfind.instruments.base import IdentitySequence, check_driver
+from beamfind.instruments.base import Driver, IdentitySequence, check_driver
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.discovery import DeviceNode
@@ -66,6 +69,19 @@ class UsbOrPort(Keysight34461A):
     model = "answers"
     reached_by = (Usbtmc(), Vxi11(late_s=7))
     identity_sequence = IdentitySequence()
+
+
+class AnyWay(TekAFGFamily):
+    """A generator by its own network port, by USB or behind an adapter. Over USB more goes
+    out than the question."""
+
+    model = "answers"
+    reached_by = (
+        Vxi11(late_s=7),
+        Usbtmc(TekAFGTransport),
+        Vxi11(behind_adapter=True, late_s=7),
+    )
+    identity_sequence = TekAFGFamily.identity_sequence
 
 
 def installed(path: Path) -> Path:
@@ -146,24 +162,32 @@ async def test_an_entry_that_fits_no_link_is_refused_by_what_it_is_for(
 
 
 OWN = {"address": "192.0.2.10", "instrument_serial": "MY1234567"}
-OWN |= {"current_jack": "none"}
+LIMITS = {"CH1": {"high": 1.0, "low": -1.0, "load": 50}}
+GENERATOR = {"limits": LIMITS, "wiring": {"CH1": "nothing"}}
 
 
 @pytest.mark.parametrize(
     ("cls", "entry", "opens", "lacks"),
     [
         (LineOrBus, NETWORK, "192.0.2.10 gpib0,1", "gateway_serial"),
-        (UsbOrPort, OWN, "192.0.2.10 inst0", "instrument_serial"),
+        (
+            UsbOrPort,
+            OWN | {"current_jack": "none"},
+            "192.0.2.10 inst0",
+            "instrument_serial",
+        ),
+        (AnyWay, OWN | GENERATOR, "192.0.2.10 inst0", "instrument_serial"),
+        (AnyWay, NETWORK | GENERATOR, "192.0.2.10 gpib0,1", "gateway_serial"),
     ],
 )
 def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
     check_driver(cls)
     given = {"name": "meter", "driver": "answers", "wiring_date": "2026-12-26"}
-    wiring = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
-    unit = UnitConfig(**given, wiring=wiring, **entry)
+    given["wiring"] = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
+    unit = UnitConfig(**(given | entry))
     transport = cls.open_transport(unit)
     assert (transport.node, transport._late_s) == (opens, 7)
-    assert transport.adapter_due is (cls is LineOrBus)
+    assert transport.adapter_due is ("link" in entry)
     asked = []
 
     def silent(entry):
@@ -173,21 +197,25 @@ def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
     with pytest.raises(
         AmbiguousIO
     ):  # and only on a serial line would it be asked again
-        cls(unit).identify(SimpleNamespace(query=silent, clear=lambda: None))
+        ctx = SimpleNamespace(query=silent, clear=lambda: None)
+        Driver.identify(cls(unit), ctx)
     assert len(asked) == 1
     with pytest.raises((ConfigError, ValidationError), match=f"{lacks}|link"):
-        cls(UnitConfig(**given, wiring=wiring, **{**entry, lacks: None}))
+        cls(UnitConfig(**(given | entry | {lacks: None})))
     other = {**entry, "usb_serial": "MY1234567"}
     with pytest.raises(ConfigError, match="can't give usb_serial"):
-        cls(UnitConfig(**given, wiring=wiring, **other))
+        cls(UnitConfig(**(given | other)))
 
 
+@pytest.mark.parametrize("cls", ["LineOrBus", "AnyWay"])
 async def test_setup_asks_at_the_link_that_the_tool_is_for(
     tmp_path,
     monkeypatch,
     cables,  # noqa: F811
+    cls,
 ):
-    """Nobody answers, and only a serial line is asked again for that."""
+    """Nobody answers, and only a serial line is asked again for that. Over a network one
+    question goes out, whatever its driver sends over USB."""
     silent = SimpleNamespace(
         gone=False,
         receive_bytes=lambda data, now: None,
@@ -197,9 +225,40 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
     cables.plug("ttyUSB0", "1-3", silent, **FTDI)
     b = behind_one(FakeClock())
     b.meter.sim.handle = lambda message: None
-    path = by_adapter(write_bench(tmp_path), "LineOrBus", "tests.test_links")
+    path = by_adapter(write_bench(tmp_path), cls, "tests.test_links")
     async with served(path) as (app, client):
         call = await reachable(monkeypatch, b, app)(client.call_tool)
+        if cls == "AnyWay":
+            rows = edited(await client.call_tool("bench_scan"))["supported"]
+            port, adapter = (
+                {name: row[name] for name in ("sends", "note")}
+                for row in rows
+                if (row["driver"], row["connects_by"]) == ("answers", "network")
+            )
+            wrong = edited(
+                await client.call_tool("bench_identify_network", call | port)
+            )
+            assert wrong["outcome"] == "not_asked"
+            says = {b"*IDN?\n": b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9\n"}
+            for link, words in ((call["link"], adapter), (None, port)):
+                there = b.server.devices[link or "inst0"] = SimAnswerer(says)
+                asked = edited(
+                    await client.call_tool(
+                        "bench_identify_network", call | words | {"link": link}
+                    )
+                )
+                assert asked["outcome"] == "identified", asked
+                assert there.heard == [b"*IDN?\n"]
+            # With its own port alone, too, limits can be shown before there's an entry.
+            alone = {"reached_by": (Vxi11(),), "vid": None}
+            alone["identity_sequence"] = IdentitySequence()
+            alone["models"] = tuple(replace(row, pid=None) for row in AnyWay.models)
+            for name, value in alone.items():
+                monkeypatch.setattr(f"tests.test_links.AnyWay.{name}", value)
+            proposed = {"driver": "answers", "limits": LIMITS}
+            shown = await client.call_tool("bench_file_read", {"proposed": proposed})
+            assert edited(shown)["shown"]
+            return
         asked = edited(await client.call_tool("bench_identify_network", call))
         assert (asked["outcome"], b.meter.heard) == ("no_answer", ["*IDN?"])
         app.scan_root = cables.root

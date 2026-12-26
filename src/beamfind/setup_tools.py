@@ -382,7 +382,10 @@ class SupportedModels(BaseModel):
     the words that bench_identify_port's prompt must show."""
 
     driver: str
-    connects_by: str = Field(description="USB, serial cable or network")
+    connects_by: str = Field(
+        description="USB, serial cable or network. A driver can have two rows for a"
+        " network: sends names the adapter in the one for a call with link"
+    )
     models: list[str]
     from_manual: list[str] | None = Field(
         None,
@@ -1399,13 +1402,15 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
     USB, which asks nobody."""
     if kind == "serial":
         return _port_words(cls, driver)
-    return None if kind == "usbtmc" else network_words(cls)
+    return None if kind == "usbtmc" else network_words(cls, kind)
 
 
-def network_words(cls: type[Driver]) -> dict[str, str] | None:
-    """The same in a prompt to contact an instrument over a network, or None if ``cls``
-    isn't for one."""
-    if "network" in kinds_of(cls):
+def network_words(cls: type[Driver], kind: Kind) -> dict[str, str] | None:
+    """The same in a prompt to contact an instrument over a network, by its own port or
+    through an adapter, or None if ``cls`` has no such link."""
+    if kind not in kinds_of(cls):
+        return None
+    if kind == "network":
         return {
             "sends": (
                 "*IDN? once, to whatever answers at this address, which should be the"
@@ -1417,8 +1422,6 @@ def network_words(cls: type[Driver]) -> dict[str, str] | None:
                 " question can put its panel in remote, which its Local key ends."
             ),
         }
-    if "adapter" not in kinds_of(cls):
-        return None
     if (listen := cls.first_listen) is None:
         question = cls.identity_question()
         then = f"{question} goes once to the instrument at link. Nothing else."
@@ -1992,6 +1995,8 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
             "link": "gpib0,1",
             "gateway_serial": "1234567",
         }
+    elif usual == "network":
+        connection["address"] = "192.0.2.1"
     elif by_port:
         connection["usb_port"] = "1-1"
     else:

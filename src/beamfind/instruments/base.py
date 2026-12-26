@@ -451,6 +451,16 @@ class IdentitySequence:
     read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
 
 
+def sequence_over(
+    sequence: IdentitySequence | None, kind: Kind
+) -> IdentitySequence | None:
+    """What goes out over this kind of link. Over a network that's the question, once,
+    whatever ``sequence`` has for a driver's other links."""
+    if sequence is None or kind not in ("network", "adapter"):
+        return sequence
+    return IdentitySequence(question=sequence.question)
+
+
 def _asks_once(sequence: IdentitySequence | None) -> bool:
     """Whether its ``question`` goes out once and that's all."""
     return (
@@ -1473,8 +1483,8 @@ class Driver:
             ctx._ambiguous = None  # dealt with, so a later fault is named by its own
 
         ask = partial(ctx.query, IDN_ENTRY)
-        by_line = kind_of(self.unit, type(self)) == "serial"
-        reply = ask_identity(self.identity_sequence, ask, quiet if by_line else None)
+        kind = kind_of(self.unit, type(self))
+        reply = ask_identity(sequence_over(self.identity_sequence, kind), ask, quiet)
         return self.check_identity(reply)
 
     @classmethod
@@ -2092,12 +2102,11 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
     where = "behind a network adapter"
     if "network" in kinds:
         where = "on a network port of its own"
-    # One that answers *IDN? is asked once on each connection, and says its model. Asking
-    # again after silence is for a serial line.
+    # One that answers *IDN? is asked once on each connection, and says its model. What
+    # else its sequence has is for another link that it has.
     sequence = declared_sequence(cls)
-    asked = sequence is not None and _asks_once(
-        replace(sequence, again_if_silent=False)
-    )
+    alone = sequence == sequence_over(sequence, "network")
+    asked = sequence is not None and (alone or not {*kinds} <= {"network", "adapter"})
     if not asked and kinds != ("adapter",):
         raise TypeError(
             f"{name} is {where}, so it must declare identity_sequence ="
