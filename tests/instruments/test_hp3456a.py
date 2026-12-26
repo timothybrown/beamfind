@@ -557,6 +557,11 @@ def test_a_driver_with_outputs_cant_be_known_by_its_adapter():
         (HP3456A, {"models": (row, replace(row, idn_model="B"))}, "one model"),
         (HP3456A, {"identity_sequence": IdentitySequence()}, "not both"),
         (HP3456A, {}, "must declare first_listen"),
+        (
+            HP3456A,
+            {"first_listen": HP3456A.first_listen, "reached_by": (Vxi11(),)},
+            "on a network port of its own, so it must declare identity_sequence",
+        ),
     ):
         links = (Vxi11(behind_adapter=True),)
         attributes = {"model": "bad", "reached_by": links, **attributes}

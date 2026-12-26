@@ -703,9 +703,11 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 - **If it's found in another way,** derive a link from `Usbtmc` or `Serial`, with a `to_unit` of its own for the
   entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an
   `open_transport` or a `transport_to` of its own is refused.
-- **With USB and a serial line** the entry in the bench file picks one, by its fields: line settings mean a
-  cable, and otherwise it's USB. A network link can't stand beside another yet. The simulator then needs the
-  methods of both `SimDevice` and `SimLineDevice`, for whichever link an entry picks.
+- **With several links** the entry in the bench file picks one, by its fields: line settings mean a cable, `link` an
+  adapter, and otherwise it's USB. The driver keeps the rules of each. So beside a network link it declares
+  `identity_sequence = IdentitySequence()`, and `again_if_silent` in it counts on the serial line only. A driver with
+  USB can't have that. With USB and a serial line the simulator needs the methods of both `SimDevice` and
+  `SimLineDevice`, for whichever link an entry picks.
 - **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
   `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which

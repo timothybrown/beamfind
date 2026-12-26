@@ -92,6 +92,7 @@ _LOCKED, _NOT_SUPPORTED, _TIMED_OUT = 11, 8, 15
 _IDENTITY = "*IDN?"  # the one question for an adapter in its instrument's place
 # An adapter itself, by custom: VXI-11.2 names only its buses and what's on them (B.1).
 ADAPTER = "inst0"
+OWN_PORT = "inst0"  # what an instrument on a port of its own calls itself, by custom
 # Table B.2, in our words.
 _ERRORS = {
     1: "a syntax error",

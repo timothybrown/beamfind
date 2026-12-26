@@ -274,7 +274,6 @@ _IDENTITY = ("driver", "usb_serial")
 # changing the line settings takes effect at the next restart.
 _CABLE = ("usb_vid", "usb_pid")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
-_TO_ADD_ON_NETWORK = ("driver", *NETWORK_FIELDS, "wiring_date", "wiring")
 # The effects, by name, of a journaled operation that surely energizes nothing. One
 # that is DESTRUCTIVE may: that class is the stricter of the two.
 _NOT_ENERGIZING = (Effect.PASSIVE.name, Effect.CONFIGURE.name)
@@ -1268,12 +1267,13 @@ class _OnPort:
                 " drivers under supported. One that was put in place since Beamfind"
                 " started needs bench_restart first."
             )
-        if "vxi11" in kinds_of(cls):
+        kinds = kinds_of(cls)
+        if "serial" not in kinds and "adapter" in kinds:
             raise NothingSent(
                 f"The {args.driver} driver reaches its instrument through a network"
                 " adapter. Ask it with bench_identify_network."
             )
-        if "serial" not in kinds_of(cls):
+        if "serial" not in kinds:
             raise NothingSent(
                 f"The {args.driver} driver reaches its instrument by USB, not through a"
                 " serial port. Ask it with bench_identify."
@@ -1398,13 +1398,13 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
     USB, which asks nobody."""
     if kind == "serial":
         return _port_words(cls, driver)
-    return network_words(cls) if kind == "vxi11" else None
+    return network_words(cls) if kind == "adapter" else None
 
 
 def network_words(cls: type[Driver]) -> dict[str, str] | None:
     """The same in a prompt to contact an instrument behind a network adapter, or None if
     ``cls`` isn't for one."""
-    if "vxi11" not in kinds_of(cls):
+    if "adapter" not in kinds_of(cls):
         return None
     if (listen := cls.first_listen) is None:
         question = cls.identity_question()
@@ -1942,7 +1942,7 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
     usual = kinds_of(cls)[0]
     by_port = usual == "serial" and cls.allow_usb_port
     connection: dict[str, Any] = {"instrument_serial": "1234567"}
-    if usual == "vxi11":
+    if usual == "adapter":
         connection = {
             "address": "192.0.2.1",
             "link": "gpib0,1",
@@ -2269,10 +2269,12 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         except ConfigError as error:
             raise ToolError(f"to add {unit}: {error}") from None
         kind = None if picked is None else ENTRY_KINDS[picked]
-        networked = picked == "vxi11"
-        needed = _TO_ADD_ON_NETWORK if networked else _TO_ADD
+        networked = picked in ("network", "adapter")
+        needed = (
+            ("driver", *kind.needs, "wiring_date", "wiring") if networked else _TO_ADD
+        )
         missing = [name for name in needed if name not in after]
-        if networked and (extra := ENTRY_KINDS["vxi11"].not_its(after)):
+        if networked and (extra := kind.not_its(after)):
             raise ToolError(
                 f"the {driver.model} driver reaches its instrument {kind.how}, so after"
                 f" can't give {', '.join(extra)}"
@@ -2300,7 +2302,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
             unwired = "current_jack" in after and not getattr(
                 driver, "current_jacks", None
             )
-            if unwired and picked == "usbtmc":
+            if unwired and picked in ("usbtmc", "network"):
                 extra.append("current_jack")
             if extra:
                 raise ToolError(
@@ -2424,7 +2426,11 @@ def _check_against_instrument(
             return [f"{UNCHECKED} {not_alike([cls])}"]
         identity = _check_port(app, driver, root)
         return _check_accepted(driver, identity) if adding else []
-    if kind == "vxi11":
+    if kind == "network":
+        raise ToolError(
+            f"{UNCHANGED} Setup can't ask an instrument on its own network port yet."
+        )
+    if kind == "adapter":
         identity = _check_network(app, driver)
         return _check_accepted(driver, identity) if adding else []
 

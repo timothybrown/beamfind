@@ -50,6 +50,7 @@ from beamfind.setup_tools import (
     frozen,
     network_words,
 )
+from beamfind.transports.open import link_by
 from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
 
 if TYPE_CHECKING:
@@ -259,7 +260,7 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
                     *key,
                     adapter=ADAPTER,
                     answers=cls.first_listen is None,
-                    late_s=next(iter(cls.reached_by)).late_s,
+                    late_s=link_by(cls, "adapter").late_s,
                 ),
                 found,
                 audit=audit,

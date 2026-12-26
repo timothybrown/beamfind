@@ -77,13 +77,13 @@ def behind_one(clock):
     return SimpleNamespace(clock=clock, meter=meter, adapter=adapter, server=server)
 
 
-def installed(path):
+def installed(path, cls="Answers", module="tests.test_adapter_asks"):
     folder = path.parent / daemon.DRIVERS_FOLDER
     folder.mkdir(exist_ok=True)
     (folder / "answers.py").write_text(
-        "from tests.test_adapter_asks import Answers\n\n"
-        'class DropIn(Answers):\n    model = "answers"\n'
-        "    identity_sequence = Answers.identity_sequence\n"
+        f"from {module} import {cls}\n\n"
+        f'class DropIn({cls}):\n    model = "answers"\n'
+        f"    identity_sequence = {cls}.identity_sequence\n"
     )
     return path
 
@@ -235,8 +235,8 @@ def reachable(monkeypatch, b, app):
 
     async def arguments(call_tool):
         supported = edited(await call_tool("bench_scan"))["supported"]
-        [row] = [row for row in supported if row["driver"] == "answers"]
-        assert row["connects_by"] == "network"
+        ways = {r["connects_by"]: r for r in supported if r["driver"] == "answers"}
+        row = ways["network"]
         call = {"address": ADDRESS, "link": LINK, "driver": "answers"}
         return call | {name: row[name] for name in ("sends", "note")}
 
