@@ -244,6 +244,7 @@ Guide*, 34401-90004). Before the call:
 - Have the user press LOCAL if `Rmt` is lit. Then Shift, and `<` for the menu, and go to E: I/O
   MENU. 2: INTERFACE has to say RS-232 and 5: LANGUAGE SCPI. Give `baud` and `parity` as in
   3: BAUD RATE and 4: PARITY. From the factory they're 9600 and `even` (pp. 148, 163 and 164).
+  Beamfind doesn't take 300 or 600 baud: have the user set 9600.
   `data_bits` is 7, or 8 if the parity is `none`, and `stop_bits` always 2.
 - 1: HP-IB ADDR must not say 31, or the meter sends readings by itself (p. 91).
 - It gives 0 for its serial number, so step 4 goes by its firmware: compare `firmware` with

@@ -70,7 +70,8 @@ OLD_MAX = 5
 _OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 
 # The serial line (p. 148), always with 2 stop bits.
-_BAUDS = (300, 600, 1200, 2400, 4800, 9600)
+_BAUDS = (1200, 2400, 4800, 9600)
+_SLOW = (300, 600)  # the meter has these too, but a call would run out of time
 _FRAMES = ((8, "none"), (7, "even"), (7, "odd"))
 # Owners lost lines that came 15 to 50 ms after a setting. The manual gives no time.
 _PAUSE_S = 0.3
@@ -209,8 +210,13 @@ class HP34401A(NoCurrentMeter):
         frame = fields["data_bits"], fields["parity"]
         if fields["baud"] in _BAUDS and frame in _FRAMES and fields["stop_bits"] == 2:
             return None
+        if fields["baud"] in _SLOW:
+            return (
+                f"{fields['baud']} baud is too slow for Beamfind's calls. Have the user set"
+                " 9600 in the meter's I/O MENU, and give baud 9600"
+            )
         return (
-            "this meter takes 300, 600, 1200, 2400, 4800 or 9600 baud, 8 data bits with no"
+            "this meter takes 1200, 2400, 4800 or 9600 baud, 8 data bits with no"
             " parity or 7 with even or odd, and always 2 stop bits. Its I/O MENU shows the"
             " baud rate and the parity"
         )
@@ -218,7 +224,7 @@ class HP34401A(NoCurrentMeter):
     @classmethod
     def line_settings_for(cls, unit: UnitConfig) -> LineSettings:
         """The pause runs from when a line is handed to the port. So it's longer by the
-        time that the longest one takes to go out, which is 1.8 s at 300 baud."""
+        time that the longest one takes to go out, which is 0.46 s at 1200 baud."""
         settings = super().line_settings_for(unit)
         own = settings.framing
         pause = own.after_set_s + 11 * own.max_line_bytes / settings.baud

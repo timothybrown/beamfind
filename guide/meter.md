@@ -95,10 +95,10 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 **Never use it if the meter was changed to give pass/fail signals on pins 1 and 9** of that connector. RS-232 can then damage it (p. 148).
 
 - **The cable.** Between the USB-serial adapter and the meter goes a null-modem cable, with holes at both ends, that crosses the handshake lines too: DTR on pin 4 at each end to DSR on pin 6 at the other, beside data and ground (pp. 149 to 151). **With only three wires the meter hears and never answers:** it sends only while the computer's DTR is on (p. 151).
-- **At its panel,** press Shift, then `<` for the menu, and go to E: I/O MENU. 2: INTERFACE has to say RS-232, and then the meter doesn't answer over GPIB (p. 92). Look what 3: BAUD RATE and 4: PARITY say, and give the bench file the same. From the factory it's 9600 baud and even parity with 7 data bits (pp. 148, 163 and 164). 5: LANGUAGE has to say SCPI (p. 94). There are always 2 stop bits.
+- **At its panel,** press Shift, then `<` for the menu, and go to E: I/O MENU. 2: INTERFACE has to say RS-232, and then the meter doesn't answer over GPIB (p. 92). Look what 3: BAUD RATE and 4: PARITY say, and give the bench file the same. From the factory it's 9600 baud and even parity with 7 data bits (pp. 148, 163 and 164). Keep that if you can: parity shows most characters that a bad line spoils. **300 and 600 baud are too slow for Beamfind's calls,** so it refuses them. 5: LANGUAGE has to say SCPI (p. 94). There are always 2 stop bits.
 - **Its GPIB address must not be 31,** also under 1: HP-IB ADDR. With 31 the meter sends readings over RS-232 by itself while it's in local (p. 91).
 - **Two of them** both give 0 as their serial number (p. 89), so Beamfind knows them only by their cables. If you swap the cables, it can't tell. Put a label on each.
-- **It's slower than over GPIB:** Beamfind waits 0.3 s or more after each setting, since owners lost lines that came sooner. Use 9600 baud if you can: at 300 a status takes about 20 s, and a long series doesn't fit into a call.
+- **It's slower than over GPIB:** Beamfind waits 0.3 s or more after each setting, since owners lost lines that came sooner.
 
 ### Other programs on the GPIB bus
 

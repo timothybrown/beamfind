@@ -125,9 +125,15 @@ async def test_which_names_it_takes(tmp_path):
         for ask in (FAMILY.found_identity, ours.check_identity):
             with pytest.raises(ToolError):
                 ask(reply)
-    for wrong in ({"stop_bits": 1}, {"parity": "none"}, {"baud": 19200}):
-        with pytest.raises(ConfigError, match="always 2 stop bits"):
-            FAMILY(meter_unit(FAMILY, **on_a_line.entry | wrong))
+    form = "always 2 stop bits"
+    for name, wrong, says in (
+        ("stop_bits", 1, form),
+        ("parity", "none", form),
+        ("baud", 19200, form),
+        ("baud", 600, "600 baud is too slow"),
+    ):
+        with pytest.raises(ConfigError, match=says):
+            FAMILY(meter_unit(FAMILY, **on_a_line.entry | {name: wrong}))
     async with meter_rig(FAMILY, Sim34401A, tmp_path, initialize=False) as rig:
         rig.sim.identity = IDENTITY.replace("11-5-2", "4-3-1")
         status = await rig.status()
@@ -349,7 +355,7 @@ async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
         assert sim.remote is current and sim.touched == []
 
 
-@pytest.mark.parametrize("baud", [9600, 300])
+@pytest.mark.parametrize("baud", [9600, 1200])
 async def test_over_rs232_no_reply_is_the_one_before_and_no_line_is_lost(
     tmp_path, baud
 ):
