@@ -46,6 +46,8 @@ from beamfind.instruments._tek_scope import (
 )
 from beamfind.instruments._tek_tds import TekTDSScope, split_values
 from beamfind.instruments.base import IdentitySequence, ToolError
+from beamfind.scope.base import unchanged
+from beamfind.scope.captures import SIGN_UNKNOWN
 from beamfind.scope.configure import check_models
 from beamfind.scope.driver import ScopeCapabilities, ScopeModelRow
 from beamfind.scope.types import (
@@ -168,6 +170,7 @@ _FIELDS = (
     *("BYT_NR", "BIT_NR", "ENCDG", "BN_FMT", "BYT_OR", "NR_PT", "WFID", "PT_FMT"),
     *("XINCR", "PT_OFF", "XZERO", "XUNIT", "YMULT", "YZERO", "YOFF", "YUNIT"),
 )
+_NO_WAVEFORM = 5  # as many come for one that isn't there (PM p. 2-208)
 # Modes that a record is refused in: the question, what it may answer, what's wrong, and
 # the command that ends it.
 _NOT_OVER_TIME = (
@@ -405,6 +408,15 @@ class TekTDS2000(TekTDSScope):
         self, ctx: SequenceContext, base: Timebase, asked: Sequence[str]
     ) -> None:
         self._refuse_views(ctx)
+        for ch in asked:  # before a new record takes the old one's place
+            unit = _unquoted(self._q(ctx, "channel.unit", self._channel(ctx, ch)))
+            if unit == "A":
+                raise ToolError(
+                    f"{ch} is set to amps, and Beamfind records volts alone;"
+                    f" {unchanged(ctx)}",
+                    unit=self.unit.name,
+                    next_step=f'Send {ch}:YUNit "V" with command_set, then record.',
+                )
 
     # Waveform
 
@@ -440,6 +452,13 @@ class TekTDS2000(TekTDSScope):
             self._still_on(ctx, ch, n, "the transfer")
             try:
                 values = split_values(ctx.query("waveform.preamble"))
+                if len(values) == _NO_WAVEFORM:
+                    raise ToolError(
+                        f"the scope has no recording of {ch}; nothing was transferred",
+                        unit=self.unit.name,
+                        command="WFMPre?",
+                        next_step="Take a new recording.",
+                    )
                 fields = dict(zip(_FIELDS, values, strict=True))
                 codes = ctx.query_bytes("waveform")
             except (ContractViolation, ValueError) as error:
@@ -465,17 +484,13 @@ class TekTDS2000(TekTDSScope):
                 next_step=f'Send CH{n}:YUNit "V" with command_set, and take a new record.',
             )
         if getattr(ctx, "reads_screen", False):
-            if inverted is not False:
-                ctx.note(
-                    f"{ch} is inverted at the scope now, or that couldn't be read. If it was"
-                    " as this was recorded, its volts have the signal's opposite sign."
-                )
-            inverted = None  # the record doesn't say
-        elif inverted is not False:
-            how = (
-                "is inverted at the scope: its" if inverted else "may be inverted: its"
+            inverted = None  # as it is now, which needn't be the record's
+        if inverted is None:
+            ctx.note(f"{ch}'s recording {SIGN_UNKNOWN}")
+        elif inverted:
+            ctx.note(
+                f"{ch} is inverted at the scope: its volts have the signal's opposite sign."
             )
-            ctx.note(f"{ch} {how} volts have the signal's opposite sign.")
         self._say_worked_out(ctx, ch, step)
         fields["INVERTED"] = {True: "1", False: "0"}.get(inverted, "?")
         return RawWaveform(ch, fields, codes, width, None, mode=mode)
@@ -520,7 +535,7 @@ class TekTDS2000(TekTDSScope):
         if step is not None and step < 0.999 / row.samples_per_s:
             ctx.note(
                 f"{ch}'s points are {step:.3g} s apart, and this scope takes a sample every"
-                f" {1 / row.samples_per_s:.3g} s at the most. It worked out the points"
+                f" {1 / row.samples_per_s:.3g} s at the fastest. It worked out the points"
                 " between its samples, so a detail there isn't real."
             )
 

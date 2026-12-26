@@ -26,15 +26,15 @@ These small Tektronix scopes are reached over the USB port on their back. Claude
 
 - **A new recording is really new.** Before each one Beamfind sets the scope's count of acquisitions to 0. It does that by moving a channel's position by 0.2 divisions and back. If the count doesn't go to 0, it starts nothing and says so. **If that happens each time, please tell us:** then these scopes don't work as we read the manual.
 - **Sample and Average can be recorded.** Peak Detect can't.
-- **At 100 ns a division and faster the scope works out points between its samples** (user manual 071-1817-02, p. 76). The result says so. A detail between two samples isn't real.
-- **In auto mode at 100 ms a division or slower the scope draws the signal as it comes** ("scan mode"). About a division of what it holds then isn't valid (PM p. 2-68). The scope counts no acquisitions in that mode, so Beamfind reads a slow screen only if there's a count. A new recording is taken in normal mode, where there's no scan mode. It can last up to about two minutes.
+- **At 100 ns a division and faster the scope works out points between its samples** (user manual 071-1817-02, p. 76). On a model with 500 MS/s that starts at 250 ns. The result says so. A detail between two samples isn't real.
+- **In auto mode at 100 ms a division or slower the scope draws the signal as it comes** ("scan mode"). About a division of what it holds then isn't valid (PM p. 2-68). The scope counts no acquisitions in that mode, so Beamfind reads a slow screen only if there's a count. After a slow capture in auto mode there's none, since the mode is put back: use the capture that you have, by its `id`. A new recording is taken in normal mode, where there's no scan mode. It can last up to about two minutes.
 - **Set the display to YT, and the horizontal view to Main,** or a recording is refused. The refusal gives the command.
 - **An inverted channel is recorded inverted,** and the result says so. For a recording read from the screen, the scope doesn't say whether it was inverted then. A channel set to amps is refused.
 - **Reading the screen gives that record's own volts and times,** whatever has been set since. If any setting was changed, the scope no longer says how many acquisitions an average has, and the result says so.
 
 ## Screenshots and setups
 
-- **A screenshot is the scope's bitmap,** made into a PNG. With Ink Saver on, its background is white.
+- **A screenshot is the scope's bitmap,** made into a PNG. For the TBS1000B the manual contradicts itself on whether it has one. If yours gives no picture, please tell us. With Ink Saver on, its background is white.
 - **`scope_setup_restore` sends only the settings that differ,** each by its own command, and leaves the scope stopped. If a setting still differs, it says so. Beamfind has no command for some, such as cursors and math.
 
 ## Not supported

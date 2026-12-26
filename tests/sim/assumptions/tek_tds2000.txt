@@ -23,7 +23,8 @@ the bench.
 The acquisition count is 0 after a RUN (p. 2-42), and a new position, scale, time base or
 trigger setting sets it to 0 (p. 2-41), here also while the scope is stopped, which the
 manual doesn't say. The same value written again doesn't, the stricter guess. A new trigger
-level or holdoff leaves it as it is, but in Average (p. 2-41), and so does a stop setting. Tests can also make it react to every
+level or holdoff leaves it as it is, but in Average (p. 2-41), and so does a stop setting. In auto
+at 10 ms a division or slower a new position does too (p. 2-41). Tests can also make it react to every
 write, or to none. Not yet settled on the bench.
 
 A Single stops after one trigger, or after the average's number of them (p. 2-43). The count
@@ -63,7 +64,8 @@ A TBS1000B doesn't know HORizontal:VIEW and HORizontal:DELay (pp. 2-110 to 2-114
 each gets event 113, a guess. Not yet settled on the bench.
 
 The screen comes as a bitmap of 320 by 240 points with 256 colors, a guess for its form, after
-3 s, a guess too, and only with the format BMP. The port is always USB (p. 2-96). Not yet
+3 s, a guess too, and only with the format BMP. For a TBS1000B the
+manual says both that it takes BMP (p. 2-98) and that it doesn't (p. 2-99), and here it does. The port is always USB (p. 2-96). Not yet
 settled on the bench.
 
 USB: a reply is one USBTMC message with its end marked (p. 2-7). Nobody has said what a clear

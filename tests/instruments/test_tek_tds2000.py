@@ -55,6 +55,7 @@ def tds2000_bench(tmp_path):
                     assert out.is_error is fails, srv.text(out)
                     return srv.text(out) if fails else out
 
+                call.client = client
                 yield call, sim, app
 
     return start
@@ -275,6 +276,8 @@ async def test_a_record_it_cant_read_right_is_refused(bench, change, why, model)
         sim.unscaled = not change
         assert why in await call("capture", channels=["CH1"], fails=True)
         assert not app.capture_store.list() and 113 not in sim.events + sim.told
+        # The record on the screen stays, but for what only a new one could tell.
+        assert not change or sim.records[-1].settings["ACQuire:STOPAfter"] == "RUNSTOP"
         # A TBS1000B has no window, and isn't asked about one.
         assert model[:3] == "TDS" or "HORizontal:VIEW?" not in sim.received
 
@@ -290,11 +293,17 @@ async def test_the_screen_is_read_as_it_is_or_not_at_all(bench):
         out = await call("capture", channels=["CH1"], record="on_screen")
         assert np.allclose(recorded(app, out, "CH1")[0], sim.records[-1].times())
         # What's set since isn't the record's, and whether it was inverted it doesn't say.
-        panel(CH1_YUNit='"A"', CH1_INVert="ON", CH1_SCAle="5")(sim)
+        panel(CH1_YUNit='"A"', CH1_SCAle="5")(sim)
         out = await call("capture", channels=["CH1"], record="on_screen")
         kept = app.capture_store.get(fields(out, "capture_id")).channels["CH1"]
         assert (kept.settings["unit"], kept.settings["inverted"]) == ("V", None)
-        assert "If it was as this was recorded" in srv.text(out)
+        window = await call.client.call_tool(
+            "capture_window",
+            {"capture_id": fields(out, "capture_id"), "channel": "CH1"}
+            | {"start_s": 0, "stop_s": 1e-4},
+        )
+        for said in (out, window):
+            assert "doesn't say whether the channel was inverted" in srv.text(said)
         # A channel that wasn't on has no part in the record.
         sim.turn("SELect:CH2", "ON")
         await call("capture", channels=["CH2"], record="on_screen", fails=True)
@@ -309,10 +318,18 @@ async def test_the_screen_is_read_as_it_is_or_not_at_all(bench):
         why = await call("capture", channels=["CH1"], record="on_screen", fails=True)
         assert "may be from scan mode" in why
         # A new one has no such part, and can be read again while there's its count.
-        panel(CH1_YUNit='"V"', CH1_INVert="OFF", CH1_SCAle="1")(sim)
+        panel(CH1_YUNit='"V"', CH1_SCAle="1")(sim)
         for record in ("new", "on_screen"):
             out = await call("capture", channels=["CH1"], record=record)
             assert np.abs(recorded(app, out, "CH1")[1][1000:1250]).max() > 1.9
+        # One made in amps stays so, though the channel is on volts again.
+        panel(CH1_YUNit='"A"', HORizontal_MAIn_SCAle="1E-3")(sim)
+        sim.press_single()
+        sim._clock.__self__.sleep(5)
+        assert not sim.running
+        sim.turn("CH1:YUNit", '"V"')
+        why = await call("capture", channels=["CH1"], record="on_screen", fails=True)
+        assert "reads volts alone" in why
 
 
 async def test_a_setup_goes_back_with_the_probe_and_what_hangs_on_it(bench):

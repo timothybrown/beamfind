@@ -316,6 +316,10 @@ class SimTDS2000(SimTekTDS):
         self.settings[name] = value
         if not name.startswith((*CHANNELS, "HORizontal", "ACQuire:", "TRIGger")):
             return
+        slow = self._number("HORizontal:MAIn:SCAle") >= 10e-3
+        auto = self.settings["TRIGger:MAIn:MODe"] == "AUTO"
+        if ch in CHANNELS and name.endswith("POSition") and slow and auto:
+            return
         average = self.settings["ACQuire:MODe"] == "AVERAGE"
         if name.endswith("STOPAfter") or (
             name.endswith(("LEVel", "HOLDOff:VALue")) and not average

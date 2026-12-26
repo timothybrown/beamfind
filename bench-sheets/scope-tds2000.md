@@ -30,7 +30,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
 2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS2000 sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
-3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture. The channels that are on, their scales, the probe's ratio, the time a division, and the trigger's source and level are the same in both. **Write down** how long the picture took.
+3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture. The channels that are on, their scales, the probe's ratio, the time a division, and the trigger's source and level are the same in both. **Write down** how long the picture took. **If there's no picture,** write down the message and go on: the manual says two things about pictures from a TBS1000B. Compare with the scope's own screen from then on.
 
 ## Part 2: set it
 
@@ -66,7 +66,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 13. `scope_configure(timebase={"seconds_per_div": 0.000001})`, then `scope_capture(channels=["CH1"])` five times. **Expect:** five recordings, each with the edge at 0 s. This is where a recording is over before the first look.
 14. `scope_configure(timebase={"seconds_per_div": 0.0005}, trigger={"mode": "normal"})`, then two captures. **Expect:** both work, as with `auto` before. Then `{"mode": "auto"}`.
 15. `scope_configure(acquisition={"mode": "average", "averages": 16})`, then a capture. **Expect:** the square wave with the volts of step 7, to within 0.2 V. Then `scope_configure(acquisition={"mode": "sample"})`.
-16. `scope_configure(timebase={"seconds_per_div": 0.1}, run=true)`, then `scope_status()`. **Expect:** `trigger_state` is `scan`. Then a capture with `timeout_s=5`. **Expect:** `triggered`. Then `scope_configure(run=false)` and `scope_capture(channels=["CH1"], record="on_screen")`. **Expect: refused,** since the screen is from scan mode. Then `seconds_per_div` 0.0005, with `run=true`.
+16. `scope_configure(timebase={"seconds_per_div": 0.1}, run=true)`, then `scope_status()`. **Expect:** `trigger_state` is `scan`. Then a capture with `timeout_s=5`. **Expect:** `triggered`. Then `scope_configure(run=true)`, wait 3 seconds, `scope_configure(run=false)` and `scope_capture(channels=["CH1"], record="on_screen")`. **Expect: refused,** since the screen may be from scan mode. Then `seconds_per_div` 0.0005, with `run=true`.
 17. A capture, then `scope_configure(channels={"CH1": {"volts_per_div": 2}})` and `scope_capture(channels=["CH1"], record="on_screen")`. **Expect:** the same volts in both, and a warning about the settings. Then `volts_per_div` 1 again.
 18. A capture of CH1, then `scope_configure(channels={"CH2": {"enabled": true}})` and `scope_capture(channels=["CH2"], record="on_screen")`. **Expect: refused.** **If it gives a recording, write down its lowest and highest volts:** nobody knows what these scopes send for a channel that wasn't on. Then `scope_capture(channels=["CH1", "CH2"])`. **Expect:** both.
 19. **At the scope:** `scope_configure(trigger={"level_v": 8})`, then `scope_capture(channels=["CH1"], timeout_s=20)`, and meanwhile the person turns CH1's VOLTS/DIV knob one step. **Write down** what the result says. Then `level_v` 2.5 again.
