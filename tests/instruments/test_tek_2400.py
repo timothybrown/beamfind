@@ -149,6 +149,27 @@ async def test_status_shows_the_scope_and_changes_nothing(bench):
             74.9,
             None,
         ),
+        # A slow A sweep, where B can't follow, and B on another step by its knob
+        (
+            "time",
+            {"HORizontal ASEcdiv": 0.2, "HORizontal BSEcdiv": 0.15},
+            0.54,
+            "s",
+        ),
+        (
+            "frequency",
+            {
+                "HORizontal ASEcdiv": 0.1,
+                "HORizontal BSEcdiv": 0.005,
+                "HMOde": "BSWeep",
+                "DELTa MODe": "CPERTime",
+                "DTIme DELTa": 1.1785,
+                "sweep_var": 2.0,
+                "READOut": "OFF",
+            },
+            84.9,
+            None,
+        ),
         # Between two delays the A sweep counts, whatever is shown.
         (
             "time",
@@ -211,6 +232,9 @@ async def test_cursors_are_placed_or_refused(bench):
         assert (out["cursors"]["reference_div"], out["cursors"]["delta_div"]) == (9, -8)
         assert "205" not in str(out)  # never both out of range on the way
         await call("cursors", mode="time", reference_div=0.7, delta_div=-0.75)
+        # What was asked for goes out, also near a limit.
+        out = await call("cursors", mode="time", reference_div=9.9, delta_div=0.05)
+        assert out["cursors"]["reference_div"] == 9.9
         sim.received.clear()
         said = await call(
             "cursors", fails=True, mode="volts", reference_div=3, delta_div=2
@@ -219,8 +243,10 @@ async def test_cursors_are_placed_or_refused(bench):
         # Two delays with a B sweep that waits for its trigger: the scope's number is wrong.
         await call("cursors", mode="time")
         sim.settings |= {"HMOde": "ALTernate", "BTRigger MODe": "TRIGGERAble"}
-        reading = (await call("read", what="cursors"))["cursors"]["reading"]
-        assert reading["value"] is None and "delay" in reading["problem"]
+        for named in ("TIMe", "CTIMe"):  # as it may stay from B alone
+            sim.settings["DELTa MODe"] = named
+            reading = (await call("read", what="cursors"))["cursors"]["reading"]
+            assert reading["value"] is None and "delay" in reading["problem"]
         # With both sweeps shown there are no time cursors.
         sim.received.clear()
         said = await call(
@@ -261,6 +287,7 @@ async def test_a_measurement_and_every_setting_back(bench, what, values):
     def panel(sim):
         sim.settings |= {"HORizontal ASEcdiv": 1e-6, "HORizontal BSEcdiv": 0.5e-6}
         sim.settings |= {"CH1 COUpling": "FIFty", "CH1 VOLts": 0.1}
+        sim.settings["INTEnsity READOut"] = 254
 
     async with bench(panel) as (call, sim, _):
         before = settings(sim)
@@ -325,6 +352,15 @@ async def test_a_restore_puts_the_sweeps_back_together(bench):
         sim.settings["CH1 POSition"] = -0.16
         [left] = (await call("measure", what="frequency"))["left"]
         assert (left["setting"], left["now"]) == ("CH1 POSition", "not there")
+        # One without a command, and one that's neither on nor off
+        sim.received.clear()
+        sim._settings = lambda rest: (
+            whole(rest)
+            if sets(sim)
+            else whole(rest).replace(",UNIT:VOL", "").replace("MAG:OFF", "MAG:?")
+        )
+        left = (await call("measure", what="frequency"))["left"]
+        assert {e["setting"] for e in left} == {"HORizontal MAGnify", "MSETup UNITs"}
 
 
 async def test_a_number_that_stands_for_a_failure_is_no_value(bench):
@@ -411,7 +447,7 @@ async def test_configure_says_what_the_scope_made_of_it(bench):
         out = await call(
             "configure",
             channels={
-                "CH1": {"volts_per_div": 0.03, "position_div": 1, "coupling": "ac"},
+                "CH1": {"volts_per_div": 0.00201, "position_div": 1, "coupling": "ac"},
                 "CH4": {"shown": True, "position_div": 4},
             },
             sweeps={"a_seconds_per_div": 1e-3, "b_seconds_per_div": 1e-4, "shown": "b"},
@@ -427,7 +463,7 @@ async def test_configure_says_what_the_scope_made_of_it(bench):
         )
         accepted = {s["setting"]: s["accepted"] for s in out["settings"]}
         assert accepted == {
-            "CH1.volts_per_div": 0.05,
+            "CH1.volts_per_div": 0.005,
             "CH1.position_div": 0.999,
             "CH1.coupling": "ac",
             "CH4.shown": True,
@@ -454,6 +490,9 @@ async def test_configure_says_what_the_scope_made_of_it(bench):
         ):
             assert "nothing was sent" in await call("configure", fails=True, **wrong)
         assert not sim.received
+        least = {"CH1": {"volts_per_div": 0.001}, "CH2": {"shown": True}}
+        assert "minimum" in await call("configure", fails=True, channels=least)
+        assert not sets(sim)
 
 
 async def test_the_50_ohm_input_is_never_switched(bench):
@@ -461,6 +500,7 @@ async def test_the_50_ohm_input_is_never_switched(bench):
     async with bench() as (call, sim, _):
         at_dc = (await call("setup_snapshot"))["setup"]["id"]
         sim.turn("CH1 COUpling", "FIFty")
+        sim.turn("HORizontal TRACEsep", 0.0004)  # a hair past what it takes
         at_50 = (await call("setup_snapshot"))["setup"]["id"]
         said = await call("configure", fails=True, channels={"CH1": {"coupling": "dc"}})
         assert "only the user switches" in said
@@ -473,8 +513,12 @@ async def test_the_50_ohm_input_is_never_switched(bench):
         assert left == [{"setting": "CH1 COUpling", "was": "DC", "now": "FIF"}]
         assert sim.settings["CH2 COUpling"] == "DC"
         sim.turn("CH1 COUpling", "DC")
+        sim.turn("HORizontal TRACEsep", -2.0)
+        sim.turn("DTIme REFerence", 1.0)
         left = (await call("setup_restore", setup_id=at_50))["left"]
-        assert left == [{"setting": "CH1 COUpling", "was": "FIF", "now": "DC"}]
+        assert sim.settings["HORizontal TRACEsep"] == 0
+        assert sim.settings["DTIme DELTa"] == 2.6993
+        assert {"setting": "CH1 COUpling", "was": "FIF", "now": "DC"} in left
         assert not any(m.startswith("CH1 COU") for m in sets(sim))
 
 

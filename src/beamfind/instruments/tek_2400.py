@@ -69,6 +69,8 @@ CHANNELS = ("CH1", "CH2", "CH3", "CH4")
 # How often put_back sends what still differs, and how long the counter may take.
 ROUNDS = 3
 COUNTER_S = 10.0
+# How far past a limit the scope can read a place, by its own steps (bench: 0.0026).
+ROUNDING_DIV = 0.003
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -199,7 +201,7 @@ _ENTRIES = {
 # left wrong without a word. CH3 and CH4 have no VAR knob and no coupling.
 _ALWAYS = frozenset(_ENTRIES) - {
     f"{ch} {name}" for ch in ("CH3", "CH4") for name in ("VARiable", "COUpling")
-}
+} | {f"MSETup {name}" for name in ("AUTOSetup", "UNITs", "STArt", "STOP")}
 _CURSORS = {"DTIme": "cursors.time", "DVOlts": "cursors.volts"}
 _BRIGHTNESS = ("INTEnsity READOut", "INTEnsity SWEep")
 # CH2 INVert is VMOde INVert again.
@@ -571,7 +573,8 @@ class Tek2400(AnalogScope):
         divisions = _number(s.get(f"{header} DELTa"))
         entry = "cursors.volts.value" if volts else "cursors.time.value"
         reading = self._value(mode, None, self._bare(ctx, entry), {})
-        ratio = "RATIO" in (self._readout(ctx) or "")
+        row = self._readout(ctx)
+        ratio = "RATIO" in row if row else None  # None: nothing there to tell it
         delays = not volts and _is_delay(s)
         if delays and _word(s.get("BTRigger MODe"), {"RUN": "run"}) is None:
             reading.value = None
@@ -599,7 +602,7 @@ class Tek2400(AnalogScope):
         value: float,
         divisions: float,
         of: str | None,
-        ratio: bool,
+        ratio: bool | None,
     ) -> str | None:
         """What a cursor reading is in, if the settings account for it: divisions times a
         scale, or with RATIO in the readout percent of five divisions."""
@@ -613,9 +616,14 @@ class Tek2400(AnalogScope):
             right = scale is not None and _close(value, divisions * scale)
             return "V" if calibrated and right else None
         # Two delays are measured on the A sweep, whichever is shown (IG p. 7-13).
-        only_b = _word(s.get("HMOde"), _SHOWN) == "b" and not _is_delay(s)
-        scale = _number(s.get("HORizontal BSEcdiv" if only_b else "HORizontal ASEcdiv"))
-        if not scale or not _sweeps_calibrated(s):
+        shown, delays = _word(s.get("HMOde"), _SHOWN), _is_delay(s)
+        by_b = shown == "b" and not delays
+        scale = _number(s.get("HORizontal BSEcdiv" if by_b else "HORizontal ASEcdiv"))
+        if not (shown and scale and _is_step(scale) and _sweeps_calibrated(s)):
+            return None
+        # A turned knob can bring B onto another step. Then only the readout tells.
+        of_five = divisions / 5 * (100 if mode == "time" else 360)
+        if ratio is None and _close(value, of_five):
             return None
         # Whether the scope counts the magnifier into its number, nobody has seen.
         scales = (
@@ -630,8 +638,13 @@ class Tek2400(AnalogScope):
         self, ctx: SequenceContext, setup: str, args: CursorsArgs
     ) -> None:
         header = "DVOlts" if args.mode == "volts" else "DTIme"
-        both = _word(split_setup(setup).get("HMOde"), _SHOWN) == "a_and_b"
-        if both and args.mode in ("time", "frequency"):  # IG p. 6-11
+        shown = _word(split_setup(setup).get("HMOde"), _SHOWN)
+        if shown is None:
+            raise ToolError(
+                f"couldn't read which sweep the scope shows; {unchanged(ctx)}",
+                unit=self.unit.name,
+            )
+        if shown == "a_and_b" and args.mode in ("time", "frequency"):  # IG p. 6-11
             raise ToolError(
                 f"the scope has no {args.mode} cursors while it shows both sweeps;"
                 f" {unchanged(ctx)}",
@@ -660,17 +673,18 @@ class Tek2400(AnalogScope):
         header: str,
         reference: float | None,
         delta: float | None,
+        *,
+        back: bool = False,
     ) -> None:
         """One at a time, and never both out of range: the second onto the first, then the
-        first to its place, then the second to its own."""
+        first to its place, then the second to its own. None moves if one can't."""
         if reference is None or delta is None:
             raise ValueError(f"{header}'s places can't be read")
-        for name, divisions in (
-            ("DELTa", 0.0),
-            ("REFerence", reference),
-            ("DELTa", delta),
-        ):
-            self._send(ctx, f"{header} {name}", divisions)
+        places = (("DELTa", 0.0), ("REFerence", reference), ("DELTa", delta))
+        for each in [
+            self._prepared(f"{header} {n}", at, back=back) for n, at in places
+        ]:
+            self._send(ctx, *each)
 
     # Counter
 
@@ -804,8 +818,12 @@ class Tek2400(AnalogScope):
         if direct and _whole(reply) == NOTHING:
             raise self._refused(ctx)
 
-    def _send(self, ctx: SequenceContext, name: str, value: Any) -> None:
-        """One setting by its full name, such as ``CH1 VOLts``."""
+    def _prepared(
+        self, name: str, value: Any, *, back: bool = False
+    ) -> tuple[str, dict[str, Any]]:
+        """The entry and arguments that set ``name``, such as ``CH1 VOLts``. ValueError for
+        a value that the scope wouldn't take. ``back``: it's one that the scope gave, which
+        can lie a hair past what it takes, -4.0004 for -4. That goes back as the limit."""
         entry = self._catalog.entry(_ENTRIES[name])
         assert entry.set is not None
         args = {}
@@ -814,6 +832,8 @@ class Tek2400(AnalogScope):
         [arg] = entry.set.args
         if arg.type == "bool":
             value = _switch(value) if isinstance(value, str) else value
+            if value is None:
+                raise ValueError(f"{name} is neither on nor off")
         elif arg.values:
             full = [v for v in arg.values if _spells(str(value), v)]
             if not full:
@@ -821,17 +841,24 @@ class Tek2400(AnalogScope):
             value = full[0]
         else:
             value = float(value)
-            # The scope reads -4 divisions back as -4.0004, which it wouldn't take.
-            for limit in (arg.min, arg.max):
-                if limit is not None and abs(value - limit) < 0.01 * abs(limit):
-                    value = limit
+            if (
+                back
+                and arg.unit == "div"
+                and arg.min is not None
+                and arg.max is not None
+            ):
+                within = min(max(value, arg.min), arg.max)
+                value = within if abs(value - within) < ROUNDING_DIV else value
         args |= {arg.name: value}
         try:
             render(entry.set, args)
         except CommandRefused as refused:
             raise ValueError(refused.reason) from None
-        self._coupling_of = args.get("x") if name.endswith("COUpling") else None
-        ctx.send(entry.id, args)
+        return entry.id, args
+
+    def _send(self, ctx: SequenceContext, entry_id: str, args: dict[str, Any]) -> None:
+        self._coupling_of = args.get("x") if entry_id == "channel.coupling" else None
+        ctx.send(entry_id, args)
 
     def put_back(
         self, ctx: SequenceContext, saved: str, *, brightness: bool
@@ -844,14 +871,14 @@ class Tek2400(AnalogScope):
             to_send = [
                 n for n in _ENTRIES if n in differ and n in was and n not in failed
             ]
-            # Only the user switches the 50 ohms, in either direction.
+            # Only the user switches the 50 ohms, in either direction. Unread, it may be on.
             to_send = [
                 n
                 for n in to_send
                 if not (
                     n in ("CH1 COUpling", "CH2 COUpling")
-                    and "50ohm"
-                    in (_word(was[n], _COUPLINGS), _word(now.get(n), _COUPLINGS))
+                    and {_word(was[n], _COUPLINGS), _word(now.get(n), _COUPLINGS)}
+                    & {"50ohm", None}
                 )
             ]
             if not to_send:
@@ -870,20 +897,15 @@ class Tek2400(AnalogScope):
                                 _number(was.get(f"{header} {n}"))
                                 for n in ("REFerence", "DELTa")
                             ]
-                            self._cursors_go(ctx, header, *places)
+                            self._cursors_go(ctx, header, *places, back=True)
                     else:
-                        self._send(ctx, name, was[name])
+                        self._send(ctx, *self._prepared(name, was[name], back=True))
                 except (ValueError, KeyError) as error:
                     failed.add(name)
                     ctx.note(f"{name} wasn't sent: {error}")
         else:
             differ = self._different(
                 was, split_setup(self.setup_text(ctx)), brightness=brightness
-            )
-        if missing := sorted(_ALWAYS - was.keys()):
-            ctx.note(
-                f"The setup that was to be put back lacks {', '.join(missing)}. Nobody can"
-                " tell whether these are as they were."
             )
         return [
             Left(setting=name, was=was.get(name, "not in the setup"), now=now_is)
@@ -913,7 +935,7 @@ class Tek2400(AnalogScope):
         return {
             name: now.get(name, "not there")
             for name in (*was, *sorted(_ALWAYS - was.keys()))
-            if name not in skipped
+            if not (name in skipped and name in was and name in now)
             and (
                 name not in was
                 or name not in now
@@ -1020,10 +1042,15 @@ class Tek2400(AnalogScope):
             value = getattr(trigger, label)
             want(f"a_trigger.{label}", value, f"ATRigger {name}", value, _number)
         order = list(_ENTRIES)
-        for _, _, name, sent, _ in sorted(
-            wanted, key=lambda each: order.index(each[2])
-        ):
-            self._send(ctx, name, sent)
+        wanted_in_order = sorted(wanted, key=lambda each: order.index(each[2]))
+        try:
+            ready = [
+                self._prepared(name, sent) for _, _, name, sent, _ in wanted_in_order
+            ]
+        except ValueError as error:
+            raise ToolError(f"{error}; {unchanged(ctx)}", unit=self.unit.name) from None
+        for each in ready:
+            self._send(ctx, *each)
         now = split_setup(self.setup_text(ctx))
         return [
             Accepted(setting=label, requested=value, accepted=read(now.get(name)))
@@ -1033,18 +1060,20 @@ class Tek2400(AnalogScope):
 
 def _sweeps_calibrated(s: Mapping[str, str]) -> bool | None:
     """Whether the VAR knob is in its detent. It turns the A sweep if that's shown alone
-    (bench), and else B (operators manual 070-6860-00, p. 5-14)."""
-    steps = [
-        _is_step(_number(s.get(f"HORizontal {n}"))) for n in ("ASEcdiv", "BSEcdiv")
-    ]
-    return None if None in steps else all(steps)
+    (bench), and else B (operators manual 070-6860-00, p. 5-14). None if what's shown isn't
+    read."""
+    shown = _word(s.get("HMOde"), _SHOWN)
+    turned = "BSEcdiv" if shown in ("b", "a_and_b") else "ASEcdiv"
+    return _is_step(_number(s.get(f"HORizontal {turned}"))) if shown else None
 
 
 def _is_delay(s: Mapping[str, str]) -> bool:
     """Whether the time is that between two delays of the B sweep and not between cursors:
-    the modes without a C, unless A is shown alone (IG pp. 6-11, 7-13)."""
-    delays = _word(s.get("DELTa MODe"), {"TIM": "yes", "PERT": "yes"}) is not None
-    return delays and _word(s.get("HMOde"), _SHOWN) in ("b", "a_and_b")
+    with both sweeps shown always, and with B alone in the modes without a C (IG pp. 6-11,
+    7-13). If what's shown can't be read, it may be."""
+    shown = _word(s.get("HMOde"), _SHOWN)
+    named = _word(s.get("DELTa MODe"), {"TIM": "yes", "PERT": "yes"}) is not None
+    return shown in ("a_and_b", None) or (shown == "b" and named)
 
 
 def _is_step(seconds: float | None) -> bool | None:
