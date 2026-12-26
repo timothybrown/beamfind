@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_UP, Decimal
 from typing import Any, Final
 
 from beamfind.catalog.model import Form
@@ -26,14 +26,25 @@ from beamfind.supply.limits import Rated, Shutoff, SupplyModelRow
 from beamfind.supply.types import Connected, Measured, Quantity, Trip
 from beamfind.transports.base import ContractViolation
 from beamfind.transports.open import Vxi11
+from beamfind.words import listed
 from beamfind.workers import SequenceContext
 
 STEPS: Final = {"volts": Decimal("0.01"), "amps": Decimal("0.001")}
 _NUMBER = r"([+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)"
 _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 _ARMED, _CV, _CC = 32, 256, 1024 | 2048  # P p. 61
-# What else shuts the output off, by its bit (P p. 33).
-_FAULTS: Final = {4: "a blown fuse", 16: "too much heat", 512: "its inhibit input"}
+# What shuts the output off, by its bit (P p. 33).
+_SHUT: Final = {
+    1: "its over-voltage shutoff",
+    2: "its over-current shutoff",
+    4: "a blown fuse",
+    16: "too much heat",
+    512: "its inhibit input",
+}
+_FUSE: Final = (  # U p. 38
+    "Turn {output} off and disconnect it. The supply has to be opened for that fuse."
+)
+HELD: Final = 0.5  # with this many volts while it's off, something holds the terminals
 RELAYS = "760"  # the option with relays at the output, P p. 57
 
 
@@ -100,7 +111,9 @@ class HP66xx(SeparateSwitchSupply):
         comes_on=(
             "After your Yes, power comes on at once. If something holds its terminals"
             " above the volts you set, such as a battery, the supply takes current from"
-            " it. The amps you set don't limit that on a 6611C to 6614C."
+            " it. The amps you set don't limit that on a 6611C to 6614C. If its over-voltage"
+            " shutoff trips, it shorts whatever is connected. With option 760 its relays"
+            " are open until then, so Beamfind can't see whether that's a battery."
         ),
         follows="follows",  # it has one output
         raise_volts="press Local, then Shift, OV at the panel and raise its level",
@@ -126,6 +139,9 @@ class HP66xx(SeparateSwitchSupply):
 
     # What *OPT? named last, or None if that couldn't be read.
     _options = None
+    # The volts at the terminals as it was last off, and what the last look said was wrong.
+    _held = None
+    _bits_seen = 0
 
     @staticmethod
     def simulator(
@@ -222,7 +238,13 @@ class HP66xx(SeparateSwitchSupply):
     def read_trips(self, ctx: SequenceContext, output: str) -> dict[Quantity, Trip]:
         level = self._number(ctx, "output.ovp.level")
         on = self._switch(ctx, "output.ocp.state")
-        bits = self._bits(ctx, "status.questionable")
+        self._bits_seen = bits = self._bits(ctx, "status.questionable")
+        if found := [
+            what for bit, what in _SHUT.items() if bit > 2 and (bits or 0) & bit
+        ]:
+            ctx.note(
+                f"{self._shut(output, found)} The switch can read on all the same."
+            )
         volts, amps = (None if bits is None else bool(bits & b) for b in (1, 2))
         return {"volts": Trip(level, "on", volts), "amps": Trip(None, on, amps)}
 
@@ -232,6 +254,9 @@ class HP66xx(SeparateSwitchSupply):
         ctx.send("output.state", {"state": False})
 
     def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
+        if self._bits_seen:  # as the last look found it
+            found = [what for bit, what in _SHUT.items() if self._bits_seen & bit]
+            raise ToolError(self._shut(outputs[0], found), unit=self.unit.name)
         ctx.send("output.state", {"state": True})
 
     def write_setpoint(
@@ -242,28 +267,62 @@ class HP66xx(SeparateSwitchSupply):
     def write_trip(
         self, ctx: SequenceContext, output: str, quantity: Quantity, level: float
     ) -> None:
-        """Only if what's at the terminals can't set it off, as inexact as it is: the trip
-        would short a battery there (U p. 26). Open relays hide one."""
-        share, off_by = self.rated(output).shutoffs[quantity].tolerance
+        """``refuses`` has looked at the terminals in this call."""
+        ctx.send("output.ovp.level", {quantity: level})
+
+    def refuses(
+        self, ctx: SequenceContext, output: str, volts: float | None
+    ) -> tuple[str, str] | None:
+        """After it has shut itself off, everything, since a clear brings back what's set.
+        And with something at the terminals, volts that the over-voltage shutoff could act
+        at: it shorts a battery there (U p. 26). While the output is on nobody can tell a
+        battery from a load, so what counts is how it was before."""
+        bits = self._bits(ctx, "status.questionable")
+        if bits is None:
+            return (
+                f"Whether {output} has shut itself off couldn't be read.",
+                "Try again.",
+            )
+        if found := [what for bit, what in _SHUT.items() if bits & bit]:
+            way = _FUSE if bits & 4 else self.no_clear
+            return self._shut(output, found), way.format(output=output)
+        if volts is None:
+            return None
+        level, cap = self._number(ctx, "output.ovp.level"), None
+        if self._switch(ctx, "output.state") == "off":
+            self._held = self._number(ctx, "measure.voltage")
+            cap = self._cap(output, "volts", self.policy(output))
+        if level is None or self._held is None:
+            why = (
+                f"What's at {output}'s terminals isn't known, and it may be a battery."
+            )
+            return why, f"Turn {output} off first, and try again."
+        relays = self._options is None or RELAYS in self._options
+        if cap is not None and level > cap:
+            level = cap
+            if relays:
+                return (
+                    "Beamfind doesn't set the over-voltage shutoff of a supply that has"
+                    f" option {RELAYS}, or may have it: the open relays can hide a"
+                    " battery, which the shutoff would short."
+                ), f"Set its level to {cap:g} V or less at the panel, then try again."
+        share, off_by = self.rated(output).shutoffs["volts"].tolerance
+        reaches = max(Decimal(str(volts)), Decimal(str(self._held)))
         lowest = Decimal(str(level)) * (1 - share) - off_by
-        there = self._number(ctx, "measure.voltage")
-        if self._options is None or RELAYS in self._options:
-            held = f"may be behind the open relays of option {RELAYS}, which hide them"
-        elif there is None:
-            held = "couldn't be read"
-        elif Decimal(str(there)) >= lowest:
-            held = f"are at {there:.2f} V"
-        else:
-            ctx.send("output.ovp.level", {quantity: level})
-            return
-        raise ToolError(
-            f"The volts at its terminals {held}. An over-voltage shutoff at {level:g} V can"
-            f" act from {lowest:.2f} V, and then shorts whatever holds them up, such as a"
-            " battery.",
-            unit=self.unit.name,
-            next_step="Take that off, or raise the limit that asks for the shutoff. Or set"
-            " its level at the panel, and turn the output on without that limit.",
+        if self._held < HELD or relays or reaches < lowest:
+            return None
+        enough = ((reaches + off_by) / (1 - share)).quantize(STEPS["volts"], ROUND_UP)
+        return (
+            f"Something holds {output}'s terminals at {self._held:.2f} V. Its over-voltage"
+            f" shutoff at {level:g} V can act from {lowest:.2f} V, and shorts a battery"
+            " there."
+        ), (
+            f"Take it off, or have that level at {enough} V or more: at the panel, and in"
+            " the limit if that asks for the shutoff."
         )
+
+    def _shut(self, output: str, found: Sequence[str]) -> str:
+        return f"{output} has shut itself off, by {listed(found)}."
 
     # What can change the output by itself
 
@@ -271,17 +330,12 @@ class HP66xx(SeparateSwitchSupply):
         self, ctx: SequenceContext, outputs: Sequence[str]
     ) -> dict[str, OutputState]:
         """An armed trigger sets other volts and amps (P p. 21). An inhibit input that's
-        LIVE switches the output (P p. 57). Swapped relays turn plus and minus round. And
-        one that has shut itself off comes on by itself once somebody clears that."""
+        LIVE switches the output (P p. 57). Swapped relays turn plus and minus round."""
         bits = self._bits(ctx, "status.operation")
         armed = "unknown" if bits is None else "on" if bits & _ARMED else "off"
         found = self._ask(ctx, "output.inhibit", "LATC|LIVE|OFF")
         live = "unknown" if found is None else "on" if found[0] == "LIVE" else "off"
         states = {"An armed trigger": armed, "The inhibit input at the back": live}
-        bits = self._bits(ctx, "status.questionable")
-        for bit, what in _FAULTS.items():
-            shut = "unknown" if bits is None else "on" if bits & bit else "off"
-            states[f"Its shutdown for {what}"] = shut
         if self._options is None:
             states["Relays at the output, if it has any,"] = "unknown"
         elif RELAYS in self._options:
@@ -289,6 +343,16 @@ class HP66xx(SeparateSwitchSupply):
             swapped = {None: "unknown", "NORM": "off", "REV": "on"}[found and found[0]]
             states["The relays' swap of plus and minus"] = swapped
         return states
+
+    def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        """A clear can, even after an OFF. So a stop says that there's something to clear."""
+        bits = self._bits(ctx, "status.questionable")
+        if bits is None:
+            return {"A shutdown that somebody can clear": "unknown"}
+        if found := [what for bit, what in _SHUT.items() if bits & bit]:
+            way = (_FUSE if bits & 4 else self.no_clear).format(output="CH1")
+            ctx.note(f"{self._shut('CH1', found)} {way}")
+        return {}
 
     def read_error(self, ctx: SequenceContext) -> str | None:
         found = self._ask(ctx, "system.error", r"([+-]?\d+),.*")

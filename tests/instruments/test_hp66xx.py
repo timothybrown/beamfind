@@ -39,6 +39,10 @@ def hot(r):
     r.sim.fault("OT")
 
 
+def fuse(r):
+    r.sim.fault("FS")
+
+
 def armed(r):
     r.sim.armed = True
 
@@ -54,13 +58,11 @@ def swapped(r):
 @pytest.mark.parametrize(
     ("what", "says"),
     [
-        (
-            battery,
-            "are at 13.50 V. An over-voltage shutoff at 14 V can act from 13.42 V",
-        ),
-        (hidden, "behind the open relays of option 760"),
+        (battery, "holds CH1's terminals at 13.50 V. Its over-voltage shutoff at 14 V"),
+        (hidden, "the open relays can hide a battery"),
         (garbled, "Relays at the output, if it has any, couldn't be read"),
-        (hot, "Its shutdown for too much heat is on"),
+        (hot, "CH1 has shut itself off, by too much heat"),
+        (fuse, "The supply has to be opened for that fuse"),
         (armed, "An armed trigger is on"),
         (live_input, "The inhibit input at the back is on"),
         (swapped, "The relays' swap of plus and minus is on"),
@@ -69,21 +71,52 @@ def swapped(r):
 async def test_what_this_family_has_beside_its_switch_blocks_a_turn_on(
     tmp_path, monkeypatch, what, says
 ):
+    """Before anybody is asked for a Yes."""
     async with hp66xx_rig(tmp_path, monkeypatch, options="760") as r:
         await set_up(r)
         what(r)
         # The check has to know of whatever can move the output, too.
-        moves = what in (armed, live_input, swapped, hot)
+        moves = what in (armed, live_input, swapped, hot, fuse)
         assert bool(r.log.state()["lines"]) is moves
         r.server.hang_up()  # its options are read once on each connection
         found = await r.call("psu_preview_output_on", channels=["CH1"])
-        said = found.text
-        if given := found.data.get("arguments"):
-            notes = " ".join(given["notes"])
-            assert "takes current from it" in notes and "power switch" in notes, notes
-            said = (await r.call("psu_output_on", **given)).text
-        assert says in said, said
-        assert "OUTPut ON" not in r.texts and not r.sim.harmed and not r.sim.now.output
+        assert found.data["arguments"] is None and says in found.text, found.text
+        if moves:  # nor does a setting go out that a clear could bring up
+            found = await r.call("psu_configure", channel="CH1", volts=6)
+            assert found.error and says in found.text, found.text
+
+
+@pytest.mark.parametrize(
+    ("held", "level", "volts", "live", "allowed"),
+    [
+        (12.6, 14, 13.8, None, False),  # an ordinary charge
+        (12.6, 14, 12.8, 13.9, False),
+        (12.6, 14, 12.8, 13.3, True),
+        (0, 5.25, 5, None, True),  # 5 V logic, with a shutoff as tight as it can be
+        (0, 5.25, 4, 5, True),
+    ],
+)
+async def test_the_shutoff_is_kept_from_a_battery_and_not_from_a_load(
+    tmp_path, monkeypatch, held, level, volts, live, allowed
+):
+    async with hp66xx_rig(tmp_path, monkeypatch) as r:
+        r.sim.early = float(held > 0)  # a tight one that acts early only trips
+        r.sim.panel(ovp=level)
+        r.sim.connect(held=held, ohms=10)
+        await set_up(r, volts, 2)
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        if live is None and not allowed:
+            assert "14.39 V or more" in found.text, found.text
+            return
+        notes = " ".join(found.data["arguments"]["notes"])
+        assert "it shorts whatever is connected" in notes and "power switch" in notes
+        assert (await r.turn_on()).data["outputs"] == {"CH1": "on"}
+        if live is not None:
+            now = {"volts": float(volts), "amps": 2.0}
+            given = {"channel": "CH1", "expect_before": now, "timer_s": 60.0}
+            found = await r.call("psu_set_live", **given, volts=live)
+            assert found.error is not allowed, found.text
+        assert r.sim.now.live
 
 
 @pytest.mark.parametrize("sides", [{}, {"trip_reads_on": False}])
@@ -96,15 +129,29 @@ async def test_after_a_trip_only_a_person_clears_it(tmp_path, monkeypatch, sides
         assert (await r.turn_on()).data["outputs"] == {"CH1": "on"}
         r.sim.connect(ohms=2)
         reads = "off" if sides else "on"
-        assert (await r.call("psu_status")).data["outputs"]["CH1"]["output"] == reads
+        found = await r.call("psu_status")
+        assert found.data["outputs"]["CH1"]["output"] == reads
+        assert "CH1's over-current shutoff has tripped" in found.text, found.text
         assert r.log.state()["channels"]["CH1"]["tripped"] == {"OCP"}  # for the check
         found = await r.call("psu_preview_output_on", channels=["CH1"])
-        assert "over-current shutoff has tripped" in found.text, found.text
+        assert "itself off, by its over-current shutoff" in found.text, found.text
         way = "Prot Clr at the supply. Power may come on by that, so turn CH1 off once more"
         assert "Turn CH1 off" in found.text and way in found.text, found.text
         stopped = await r.call("psu_output_off")
         assert stopped.data["outputs"] == {"CH1": "off"}, stopped.text
+        assert way in stopped.text, stopped.text
+        # What's set now is what a clear brings up, so nothing new goes out.
+        assert (await r.call("psu_configure", channel="CH1", volts=13)).error
         assert "OUTPut:PROTection:CLEar" not in r.texts
+        # One that comes after the first look is seen in the last one.
+        r.sim.connect(ohms=1e6)
+        r.sim.panel_clear()
+        await r.call("psu_output_off")
+        r.sent.clear()
+        r.behind, r.act = ["MEASure:VOLTage?"] * 2, lambda: r.sim.fault("OT")
+        found = await r.turn_on()
+        assert found.error and "by too much heat" in found.text, found.text
+        assert "OUTPut ON" not in r.texts
         # Outside an approved turn-on an OFF is all that goes out of what can energize.
         switch = SimpleNamespace(wire="OUTPut", effect=Effect.ENERGIZE)
         r.driver.check_wire(switch, {"state": False})

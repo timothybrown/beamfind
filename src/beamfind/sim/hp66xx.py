@@ -116,6 +116,8 @@ class SimHP66xx:
       though an OFF came in between.
     - ``rounds``: whether a setting reads back in the supply's own steps.
     - ``both_modes``: whether it says constant voltage and constant current at once.
+    - ``early``: how far below its level the over-voltage shutoff acts, as a share of what
+      the guides allow, from 0 for exactly there to 1.
     """
 
     names = ("CH1",)
@@ -140,11 +142,13 @@ class SimHP66xx:
         self.ohms, self.held = inf, 0.0
         self.trip_reads_on = self.clear_restores = True
         self.rounds = self.both_modes = False
+        self.early = 1.0
         self.armed, self.reversed = False, False
+        self.input_low = False  # the inhibit input at the back
         self.poweron, self.inhibit = "RST", "LATC"
         self.trigger_levels = Decimal(0), self.max_amps / 10
         self.reply_delay_s = 0.02
-        self.harmed = False  # whether an over-voltage trip has shorted what's connected
+        self.harmed = False  # whether a command had the shutoff short a battery
         self.remote = self.gone = False
         self.connection = 0
         self.errors: list[int] = []
@@ -199,12 +203,22 @@ class SimHP66xx:
             self._origin = origin
             yield
             self._origin = "supply"
+            if self.inhibit == "LIVE" and self.input_low != ("RI" in self.now.faults):
+                flip = self.now.faults ^ {"RI"}  # the output follows it (P p. 57)
+                self._set("faults", flip)
             volts, _, mode = self.measured()
-            if volts > self.now.ovp:
+            if volts > float(self.now.ovp) - self.early * self._may_be_off():
+                by_command = origin == "server" and "OV" not in self.now.faults
+                self.harmed |= by_command and self.held > 0
                 self._trip("OV")
-                self.harmed |= self.held > 0
             if self.now.ocp_on and mode == CC:
                 self._trip("OC")
+
+    def _may_be_off(self) -> float:
+        """How far from its level the over-voltage shutoff may act (U p. 49, V p. 49)."""
+        fixed = {"66332A": 0.24, "6611C": 0.2}.get(self.model)
+        fixed = fixed or {"1": 0.1, "2": 0.24, "3": 0.6, "4": 1.2}[self.model[3]]
+        return 0.024 * float(self.now.ovp) + fixed
 
     def _trip(self, which: str) -> None:
         if which not in self.now.faults:
@@ -240,6 +254,14 @@ class SimHP66xx:
         with self._acting("panel"):
             self.ohms = self.ohms if ohms is None else ohms
             self.held = self.held if held is None else held
+
+    def pull(self, low: bool) -> None:
+        """The wire on the inhibit input. LATC shuts the output off, and only a clear ends
+        that. LIVE follows it."""
+        with self._acting("panel"):
+            self.input_low = low
+            if low and self.inhibit == "LATC":
+                self._trip("RI")
 
     def fault(self, which: str) -> None:
         with self._acting("supply"):
