@@ -106,9 +106,12 @@ class Player:
         await self.r.call("psu_configure", **given)
 
     async def end(self):
-        """All is well again, with nothing connected: with a battery it never reads off."""
+        """All is well again. With a battery connected, or after a trip that nobody cleared,
+        it would never read off."""
         self.sim.line, self.r.loses = BadLine(), lambda: False
         self.r.plug_in(self.own)
+        if self.sim._tripped:
+            self.sim.switch_off()
         self.sim.switch_on()
         self.sim.connect(NOTHING)
         await self.r.wait(2)
