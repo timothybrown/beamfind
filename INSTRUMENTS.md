@@ -249,10 +249,10 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| HP 5335A with Option 040 | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Frequency, period, totals over a gate time and trigger levels, from its manual | — |
+| HP 5335A with Option 040 | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Frequency, period, totals over a gate time and trigger levels, from its manual | Tried on one. It can't report its firmware |
 | HP 5335A without Option 040 | The same | Only `counter_read` | — |
 
-**Nobody has tried this driver on a real 5335A.** It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) would confirm it.
+**Tried on one 5335A** (2026-12-26): frequency, period, totals and trigger levels on input A at 1 MΩ. Nobody has tried 50 Ω, input B, or a count by the MANUAL key. It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. The counter can't say which one it has, so Beamfind treats each as confirmed. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter). [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) tries the rest.
 
 ## Function generators
 

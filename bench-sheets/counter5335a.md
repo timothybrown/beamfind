@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** the HP 5335A with Option 040, behind a VXI-11 adapter. Its driver was written from the manual, so **every step here is tried for the first time.** Pages are those of its *Operating and Service Manual* (05335-90021). The steps call it `counter`: use the name in the bench file.
+**For:** the HP 5335A with Option 040, behind a VXI-11 adapter. Its driver was written from the manual, and tried on one (2026-12-26). **New are** 50 ohms (step 11 and the faults), input B (step 13), the count by the MANUAL key (step 17), and what the person sees at the panel. Pages are those of its *Operating and Service Manual* (05335-90021). The steps call it `counter`: use the name in the bench file.
 
 **What it shows:** its readings match the display, the settings arrive, and silence is explained. It takes about 30 minutes. No step on the counter has an approval prompt.
 

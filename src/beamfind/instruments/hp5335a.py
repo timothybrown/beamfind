@@ -12,8 +12,9 @@ is at that address (``Driver.reached_by``).
 up to its line feed (``ReplyContract.until_lf``), which is all that this driver asks of its
 link beyond what the 3456A's does.
 
-**There are two firmware versions, and the counter doesn't say which it has.** This driver
-does what's right on both (add. pp. 3 to 7):
+**There are two firmware versions, and the counter doesn't say which it has.** The one on the
+bench sends no total of 0, as 1.0 does, and its gate wasn't 1.5 ms too long. This driver does
+what's right on both (add. pp. 3 to 7):
 
 - 1.1 may send the last measurement's letter first, and then the right one. The first of two
   is ignored. It may send its settings with one byte too many as well.
@@ -54,6 +55,7 @@ from pydantic import Field, StrictBool
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
+    NOT_REPORTED,
     SUMMARY_MAX,
     CallContext,
     FirstListen,
@@ -196,6 +198,7 @@ class CounterReadArgs(ToolInput):
 
 class MeasureArgs(ToolInput):
     max_v: float = Field(
+        strict=True,
         gt=0,
         allow_inf_nan=False,
         description="The highest voltage that the source can put on this input, DC plus AC"
@@ -299,7 +302,9 @@ class HP5335A(MeterDriver):
             idn_model="5335A",
             pid=None,
             name_seen=False,
-            bench_checked=frozenset(),
+            # The counter can't say which firmware it has, so this holds for each one. Tried
+            # were frequency, period, totals and levels on input A at 1 megohm (2026-12-26).
+            bench_checked=frozenset({NOT_REPORTED}),
             profile="hp5335a",
             from_manual=True,
         ),
@@ -311,7 +316,7 @@ class HP5335A(MeterDriver):
     instrument_label = "counter"
     suggested_name = "counter"
     bench_sheet = "counter5335a"
-    checked_text = None
+    checked_text = "one 5335A, whose firmware is not reported"
     untested_sentence = "Compare its first readings with the counter's display."
     absent_next_step = (
         "check that the adapter has power and is on the network, and that the bench file"
@@ -584,7 +589,9 @@ class HP5335A(MeterDriver):
             function=args.function,
             input=args.input,
             gate_s=args.gate_s,
-            trigger="auto" if level is None else level * (10 if args.tenfold else 1),
+            trigger="auto"
+            if level is None
+            else round(level * (10 if args.tenfold else 1), 2),
             slope=args.slope,
             impedance=args.impedance,
             coupling=args.coupling,

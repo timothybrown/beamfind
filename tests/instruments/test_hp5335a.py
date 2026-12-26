@@ -109,8 +109,8 @@ async def test_only_a_reading_is_taken_for_a_number(reply, expected):
             "FN17 {} GA1 AZ0AX1 BS1BA0BX0BF0BZ1 TR0AP1BP1AU1|RE",
         ),
         (
-            {"max_v": 24, "coupling": "AC", "lowpass": True, "trigger": -2.5},
-            "FN1 {} GA.1 BZ0BX1 AS0AA1AX1AF1AZ0 AP0BP0AU0TR1|AT -0.25|RE",
+            {"max_v": 24, "coupling": "AC", "lowpass": True, "trigger": -1.7},
+            "FN1 {} GA.1 BZ0BX1 AS0AA1AX1AF1AZ0 AP0BP0AU0TR1|AT -0.17|RE",
         ),
         (
             {"function": "period", "gate_s": 0.01},
@@ -127,6 +127,7 @@ async def test_only_a_reading_is_taken_for_a_number(reply, expected):
         ({"function": "total", "input": "B"}, "on input A only"),
         ({"gate_s": 0.5}, "no gate of 0.5 s"),
         ({"trigger": 5.1}, "outside -5 to 5 V"),
+        ({"max_v": True}, "valid number"),
         ({"trigger": 51, "max_v": 50}, "outside -50 to 50 V"),
     ],
 )
