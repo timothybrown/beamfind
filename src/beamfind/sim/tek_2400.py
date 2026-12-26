@@ -387,7 +387,7 @@ class Sim2400:
             if which == "ASEcdiv" or self._number(b) > self._number(a):
                 other = b if which == "ASEcdiv" else a
                 self.settings[other] = min(
-                    self._number(name), 0.15 if other == b else 1.5
+                    self._number(name), 0.05 if other == b else 1.5
                 )
         elif which == "POSition" and head in INPUTS:
             steps = round(self._number(name) / POSITION)
@@ -608,7 +608,7 @@ class Sim2400:
             f"{channel} VOLts": volts,
             f"{channel} POSition": 0.003,
             "HORizontal ASEcdiv": sweep,
-            "HORizontal BSEcdiv": min(sweep, 0.15),
+            "HORizontal BSEcdiv": min(sweep, 0.05),
             "HORizontal POSition": -0.001,
             "INTEnsity READOut": round(self._number("INTEnsity READOut") * 0.75),
         }

@@ -434,6 +434,8 @@ async def test_a_lost_measurement_says_where_the_settings_are(bench):
         assert settings(sim) != before
         sim._value, sim._ready_at, sim._deaf_until = answer, 0, 0
         kept = said.split("They're in setup ")[1].split(":")[0]
+        whole = sim._settings
+        sim._settings = lambda rest: whole(rest).replace("READO:106.0,", "")
         assert (await call("setup_restore", setup_id=kept))["left"] == []
         assert sim.settings["INTEnsity READOut"] == 106  # it's the user's now
         skipped = {"INTEnsity READOut", "INTEnsity SWEep"}
@@ -502,8 +504,10 @@ async def test_the_50_ohm_input_is_never_switched(bench):
         sim.turn("CH1 COUpling", "FIFty")
         sim.turn("HORizontal TRACEsep", 0.0004)  # a hair past what it takes
         at_50 = (await call("setup_snapshot"))["setup"]["id"]
-        said = await call("configure", fails=True, channels={"CH1": {"coupling": "dc"}})
-        assert "only the user switches" in said
+        both = {"CH1": {"coupling": "dc", "position_div": 1}}
+        sim.received.clear()
+        said = await call("configure", fails=True, channels=both)
+        assert "only the user switches" in said and not sets(sim)
         direct = {"instrument": "scope", "command": "CH1 COUpling:GND"}
         out = await call.client.call_tool("command_set", direct)
         assert out.is_error and "only the user switches" in srv.text(out)

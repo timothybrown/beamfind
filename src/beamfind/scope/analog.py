@@ -362,16 +362,19 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
         channel, self._coupling_of = self._coupling_of, None
         self._prepare_write(ctx)
         if channel is not None and self.at_50_ohms(ctx, channel):
-            raise ToolError(
-                f"CH{channel}'s input is at 50 ohms, which only the user switches;"
-                f" {unchanged(ctx)}",
-                unit=self.unit.name,
-                next_step="ask the user to press the scope's input coupling button, after"
-                " checking what's connected",
-            )
+            raise self.keeps_50_ohms(ctx, channel)
         if channel is not None:  # that look took seconds
             self._check_held(ctx)
         self._forget_readings(ctx)
+
+    def keeps_50_ohms(self, ctx: SequenceContext, channel: int) -> ToolError:
+        return ToolError(
+            f"CH{channel}'s input is at 50 ohms, which only the user switches;"
+            f" {unchanged(ctx)}",
+            unit=self.unit.name,
+            next_step="ask the user to press the scope's input coupling button, after"
+            " checking what's connected",
+        )
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         status = self.status_of(ctx, self.setup_text(ctx))
@@ -628,6 +631,7 @@ _ANALOG_LAYER = (
     "setup_restore",
     "before_write",
     "before_direct",
+    "keeps_50_ohms",
     "setups",
     "_prepare_write",
     "_save_setup",

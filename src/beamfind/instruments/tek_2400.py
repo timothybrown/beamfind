@@ -639,12 +639,13 @@ class Tek2400(AnalogScope):
     ) -> None:
         header = "DVOlts" if args.mode == "volts" else "DTIme"
         shown = _word(split_setup(setup).get("HMOde"), _SHOWN)
-        if shown is None:
+        timed = args.mode in ("time", "frequency")
+        if timed and shown is None:
             raise ToolError(
                 f"couldn't read which sweep the scope shows; {unchanged(ctx)}",
                 unit=self.unit.name,
             )
-        if shown == "a_and_b" and args.mode in ("time", "frequency"):  # IG p. 6-11
+        if timed and shown == "a_and_b":  # IG p. 6-11
             raise ToolError(
                 f"the scope has no {args.mode} cursors while it shows both sweeps;"
                 f" {unchanged(ctx)}",
@@ -927,15 +928,15 @@ class Tek2400(AnalogScope):
         self, was: Mapping[str, str], now: Mapping[str, str], *, brightness: bool
     ) -> dict[str, str]:
         """What isn't as it was, as it is now. AUTOLevel moves the A trigger's level."""
-        skipped = set(_NOT_COMPARED)
-        if not brightness:
-            skipped |= set(_BRIGHTNESS)
-        if _word(was.get("ATRigger MODe"), _MODES) == "auto_level":
-            skipped.add("ATRigger LEVel")
+        skipped = {*_NOT_COMPARED, *(() if brightness else _BRIGHTNESS)}
+        moves = "ATRigger LEVel"
+        auto = _word(was.get("ATRigger MODe"), _MODES) == "auto_level"
+        if auto and moves in was and moves in now:
+            skipped.add(moves)
         return {
             name: now.get(name, "not there")
             for name in (*was, *sorted(_ALWAYS - was.keys()))
-            if not (name in skipped and name in was and name in now)
+            if name not in skipped
             and (
                 name not in was
                 or name not in now
@@ -1049,6 +1050,10 @@ class Tek2400(AnalogScope):
             ]
         except ValueError as error:
             raise ToolError(f"{error}; {unchanged(ctx)}", unit=self.unit.name) from None
+        # A refused coupling leaves the rest undone too. ``before_write`` looks once more.
+        for entry_id, sent in ready:
+            if entry_id == "channel.coupling" and self.at_50_ohms(ctx, sent["x"]):
+                raise self.keeps_50_ohms(ctx, sent["x"])
         for each in ready:
             self._send(ctx, *each)
         now = split_setup(self.setup_text(ctx))
