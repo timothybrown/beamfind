@@ -77,13 +77,16 @@ class Player:
         r, rnd, stops = self.r, self.rnd, []
         if rnd.random() < 0.3:
             stop = rnd.choice(["psu_output_off", "bench_safe"])
-            pause = rnd.random() < 0.5
-            place = rnd.choice(["STATUS?", "IOUT1?", "VSET1?", "ISET1?", "OUT1"])
-            stops = r.stop_behind(stop, place, in_pause=pause)
+            behind = rnd.choice(["STATUS?", "IOUT1?", "VSET1?", "ISET1?", "OUT1"])
+            place = rnd.choice(["at once", "pause", "silence"])
+            behind = [behind] * rnd.choice(
+                [1, 2, 3]
+            )  # the third ISET1? is an ON's last look
+            stops = r.stop_behind(stop, *behind, place=place)
         await rnd.choices([*self.calls], [*self.calls.values()])[0]()
         for _, stopped in stops:
             await stopped
-        r.behind, r._due = [], None
+        r.behind, r.in_pause, r.in_silence = [], None, None
 
     async def turn_on(self):
         given = {"channels": ["CH1"], "timer_s": self.rnd.choice([30.0, 60.0, "none"])}

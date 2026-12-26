@@ -178,9 +178,10 @@ async def test_an_answer_that_is_not_one_is_never_a_value(tmp_path, monkeypatch)
         assert not (await r.call("psu_output_off")).error
 
 
+@pytest.mark.parametrize("place", ["pause", "silence"])
 @pytest.mark.parametrize("tool,held", [("on", "OUT1"), ("live", "VSET1:6.00")])
-async def test_a_stop_in_the_links_pause_holds_back_what_comes_next(
-    tmp_path, monkeypatch, tool, held
+async def test_a_stop_while_the_link_waits_holds_back_what_comes_next(
+    tmp_path, monkeypatch, tool, held, place
 ):
     async with korad_rig(tmp_path, monkeypatch) as r:
         await turned_on(r)
@@ -192,7 +193,7 @@ async def test_a_stop_in_the_links_pause_holds_back_what_comes_next(
             call = partial(r.call, "psu_output_on", **found.data["arguments"])
             looks *= 2
         r.sent.clear()
-        asked = r.stop_behind("psu_output_off", *looks, in_pause=True)
+        asked = r.stop_behind("psu_output_off", *looks, place=place)
         assert (await call()).error
         assert not (await asked[0][1]).error
         assert held not in [text for _, text in r.sent] and not r.sim.on
@@ -291,8 +292,8 @@ def test_who_it_is_and_who_is_refused_by_name(name, serial):
     assert {name: (one.volts, one.amps) for name, one in rated.items()} == KORADS
 
 
-# In 11 a stop ends a call before the supply is done with its last command.
-@pytest.mark.parametrize("seed", [*range(6), 11])
+# In 3 a stop comes while the link waits for silence before a setting, and in 31 before an ON.
+@pytest.mark.parametrize("seed", [*range(6), 31])
 @pytest.mark.parametrize("line", ["good", "bad"])
 async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, line, seed):
     """Whatever Claude, a person and the line do, in any order. The supply check judges it."""

@@ -86,9 +86,10 @@ class Rig:
         self.worker, self.driver = app.workers["psu"], app.drivers["psu"]
         self.sent, self.lose = [], []  # each message and its time, and what gets lost
         self.odd = []  # each question whose next answer gets a stray digit behind it
-        # What to do right as the last of these has gone out, or in the pause behind its
-        # answer, and that once it's due.
-        self.behind, self.act, self.in_pause, self._due = [], None, False, None
+        # What to do once the last of these has gone out: right then, in the link's pause
+        # behind it, or in the silence that the link waits for after a stray byte.
+        self.behind, self.act, self.place = [], None, "at once"
+        self.in_pause, self.in_silence = None, None  # what's due there
         self.sends, self.clean = 0, True  # and whether nothing spoils an answer
         self.loses = lambda: False  # whether the line loses this byte
         receive, output = sim.receive_bytes, sim.output
@@ -106,14 +107,19 @@ class Rig:
                 receive(data, now)
             if self.behind and message == self.behind[0]:
                 self.behind.pop(0)
-                if not self.behind:
-                    self._due = self.act if self.in_pause else self.act()
+                if not self.behind and self.place == "at once":
+                    self.act()
+                elif not self.behind:
+                    self.in_pause = self.act
 
         def arrived(now, settings):
             """Two names in a row that lost a byte would cost a stop its OFF, which is known.
             And 0.5007, which a Tenma can say with the sixth byte of its name behind the
             amps, reads 0.507 without its fourth digit, which nobody can tell."""
             data, last = output(now, settings), [text for _, text in self.sent[-2:]]
+            if data and self.in_silence is not None:
+                act, self.in_silence = self.in_silence, None
+                act()
             digit = last[-1:] == ["ISET1?"] and sim.name[5:6].isdigit()
             if digit or last == ["*IDN?", "*IDN?"]:
                 return data
@@ -151,13 +157,18 @@ class Rig:
 
     def pausing(self, seconds):
         """The service waits this long, for longer than the port does for a byte."""
-        if self._due is not None and seconds > 0.05:
-            act, self._due = self._due, None
-            act()
+        if self.in_pause is not None and seconds > 0.05:
+            act, self.in_pause = self.in_pause, None
+            if self.place == "silence":
+                self.sim._send(self.clock.now + seconds / 2, b"\0")
+                self.in_silence = act
+            else:
+                act()
 
-    def stop_behind(self, stop, *messages, in_pause=False):
+    def stop_behind(self, stop, *messages, place="at once"):
         """Have the other session ask for a stop once these have gone out, one after the
-        other. Returns a list that gets the time and the call's future."""
+        other: "at once", in the link's "pause" behind the last, or in the "silence" that
+        it waits for then. Returns a list that gets the time and the call's future."""
         loop, asked = asyncio.get_running_loop(), []
 
         def ask():
@@ -169,7 +180,7 @@ class Rig:
                     break
                 time.sleep(0.001)
 
-        self.behind, self.act, self.in_pause = [*messages], ask, in_pause
+        self.behind, self.act, self.place = [*messages], ask, place
         return asked
 
     async def turn_on(self, timer_s=60.0):
