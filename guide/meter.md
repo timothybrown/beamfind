@@ -49,25 +49,25 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 **Beamfind has no command that selects current on this meter, and it doesn't measure in it.** If the meter is in current, or its function can't be read, `meter_status` still works, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it.
 
-**Ask yourself before each change whether something is connected to the amps jack (I),** and tell Claude. By the circuit in HP's service guide, that jack probably conducts to LO in every function, whatever the meter shows. Nobody has measured it. Another function or range may also change what's in that path: in current the shunt is 0.1 Ω on the 1 A and 3 A ranges, and 5 Ω on the 10 mA and 100 mA ranges (pp. 217 and 219). The jack sits at about LO's voltage (p. iv).
+**Ask yourself before each change whether something is connected to the amps jack (I),** and tell Claude. By the circuit in HP's service guide, that jack probably conducts to LO in every function, whatever the meter shows. Nobody has measured it. Another function or range may also change what's in that path: in current the shunt is 0.1 Ω on the 1 A and 3 A ranges, and 5 Ω on the 10 mA and 100 mA ranges (pp. 217 and 219). **So a lead left in it may short a source through LO, also while the meter is in volts. Take it out, front and rear, before you measure voltage.** The jack sits at about LO's voltage (p. iv).
 
 **For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
 
 - **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts and ohms) and `trigger`. Period and ratio can be read once you've chosen them at the panel.
 - **The input's limits** (pp. iii to v). No range is a permission to go up to them, and your leads may allow less:
-  - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak.
+  - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak. A sine reaches that peak at 707 V rms.
   - LO to earth: 500 V peak. HI to earth: 1500 V peak.
   - Between the sense inputs, or from one of them to LO: 200 V peak. In ratio they take the reference, and much less can be measured there: 12 V, with sense LO within 2 V of LO (p. 44).
-  - The amps jack: 3 A rms. It has a 3 A fuse at the back and a 7 A one inside (p. 100).
-  - On the mains: 300 V AC, and only at an outlet or something plugged in to one (CAT II), never in a distribution panel or fixed wiring. Above 300 V AC, only circuits isolated from the mains, and none where spikes could pass 2500 V peak.
-  - On the 750 V AC range also at most 8 × 10⁷ V·Hz, which is about 100 kHz at 750 V (p. 219).
-- **AC volts doesn't show DC.** It measures only the AC part, on top of up to 400 V DC (p. 219). So a reading near 0 doesn't mean that nothing is there: look in DC volts too.
+  - The amps jack: 3 A rms. Its two fuses, 3 A at the back and 7 A inside, are rated 250 V (pp. 100 and 217). Replace them only with the same type (p. iii).
+  - **On the mains, only HI and LO:** 300 V AC, and only at an outlet or something plugged in to one (CAT II), never in a distribution panel or fixed wiring. **Never the sense inputs or the amps jack:** the manual allows the mains only on HI and LO (pp. iv and v). Above 300 V AC, only circuits isolated from the mains, and none where spikes could pass 2500 V peak.
+  - On the 750 V AC range: at most 100 kHz, and at most 8 × 10⁷ V·Hz (p. 219).
+- **AC volts doesn't show DC.** It measures only the AC part (p. 219). So a reading near 0 doesn't mean that nothing is there: look in DC volts too. With more than 400 V DC under it, don't use AC volts.
 - **Never move the Front/Rear switch with a signal on either side** (p. iii).
 - **Ohms, continuity and diode tests** pass up to 1 mA through the circuit: 1 mA on the 100 Ω and 1 kΩ ranges and in both tests, less on the others (p. 216). Switch the circuit off and discharge it first.
 - **The diode test stops at about 1.2 V,** 20% above its fixed 1 V range (pp. 61 and 217). Many LEDs need more, so a good one reads as open.
 - **How long it takes:** at 100 power line cycles about 4 s for each reading at 50 Hz, half of that for the meter's own zero (pp. 59 and 217). AC volts waits 1 s for each, and 7 s with the 3 Hz filter (p. 81).
 
-**The display stands still after any call.** Each one puts the meter in remote (`Rmt` lights, p. 4), where it measures only when Beamfind asks. That includes the question who it is, which Beamfind asks when it starts and connects. **Only the LOCAL key gives the panel back,** the one marked Shift (p. 2): over GPIB no command does (p. 178). It stays in remote even after the session that held the meter has released it.
+**The display stands still after any call.** Each one should put the meter in remote (`Rmt` lights, p. 4), where it measures only when Beamfind asks. **So the display can show an old value, 0 V too, while the input is live. Never take it, or one reading by Beamfind, as proof that a circuit is dead.** Beamfind reads only the side that the Front/Rear switch shows (p. 58). That includes the question who it is, which Beamfind asks when it starts and connects. **Only the LOCAL key gives the panel back,** the one marked Shift (p. 2): over GPIB no command does (p. 178). It stays in remote even after the session that held the meter has released it.
 
 - **Before you use the panel, have Claude call `bench_release`,** then press LOCAL. After a setting, Beamfind keeps the meter for the session for three minutes. A change at the panel meanwhile counts as somebody taking the meter back, and settings then wait until you approve `bench_reclaim`.
 - **Never use the panel during a call.** Beamfind asks for the function right before each setting and each measurement, but nothing stops a change to current just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed. It notices that somebody used the panel only if a setting changed.
@@ -75,8 +75,9 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 **What a reading can and can't say:**
 
 - **`latest` is refused.** The meter can't be asked for its last reading, and what Beamfind orders isn't stored in it (p. 114). `meter_status` has the last one that Beamfind took.
+- **`settled` works only in DC volts and ohms,** and not with dB or dBm. In the other functions take a `burst` and compare its readings.
 - **Null, dB and dBm change the number.** The result says when one is on, with null's stored value, dB's stored value or dBm's resistance. Only one of the meter's math operations is on at a time, and min-max and limits change no number (pp. 63, 64 and 69). A change of function switches them off (p. 63).
-- **A fresh reading is refused while null or dB may be waiting for its first one,** which would become the stored value (pp. 66 and 67). Beamfind takes a stored 0 for that. Press LOCAL and wait for a reading, or have Claude switch math off.
+- **A fresh reading is refused while null or dB may be waiting for its first one,** which would become the stored value (pp. 66 and 67). Beamfind takes a stored 0 for that. Have Claude call `bench_release`, press LOCAL and wait for a reading. Or have Claude switch math off.
 - **The meter's 9.9E37 is never given as a number.** The result says whether it's an overload or an open circuit. A frequency or period of 0 can mean no signal (p. 61).
 - **Every measurement gives a pulse at the rear VM Comp connector,** from 5 V down to 0 for about 2 µs (p. 83), the panel's own ones too. No command stops that. Say in the bench file's `vm_comp` what's connected there.
 

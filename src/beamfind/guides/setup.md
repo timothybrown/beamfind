@@ -243,8 +243,9 @@ Beamfind never searches the network or the bus, so ask the user for:
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
   It should be a fixed one.
 - **the GPIB address set on the instrument:**
-  - An HP 34401A shows it when it's switched on. It's 22 from the factory, and 31 can't be
-    used. To look it up or change it, press Shift, then `<` for the menu, and go to E: I/O
+  - An HP 34401A shows it when it's switched on. Switching it off and on puts its settings
+    back (p. 101), so if it's in use, look in the menu. It's 22 from the factory, and 31
+    can't be used. To look it up or change it, press Shift, then `<` for the menu, and go to E: I/O
     MENU, 1: HP-IB ADDR. There, 2: INTERFACE has to say HP-IB / 488 and 5: LANGUAGE has to
     say SCPI (*34401A User's Guide*, 34401-90004, pp. 91, 161, 162 and 165). Its RS-232
     port isn't supported yet.
@@ -264,11 +265,12 @@ Each call needs another approval.
 instrument, and is its address the one in `link`? **The HP 3456A and 5335A can't say who
 they are,** so also: does `heard` fit what the display showed? The 3456A's has no unit, and
 may be from a while ago. **The others give their model,** and it has to be the one in front
-of the user. An HP 34401A gives 0 for its serial number, so compare `firmware` with 8:
-REVISION in its D: SYS MENU (p. 89). If anything doesn't fit, stop. An adapter that
-doesn't answer `*IDN?` itself can't be used yet. For one whose serial number is 0, or an
-instrument that can't be heard, the user can write the entry by hand: `guide/bench-file.md`,
-"An instrument behind a network adapter".
+of the user. An HP 34401A gives 0 for its serial number, so its firmware has to do. The
+question put the meter in remote, so have the user press LOCAL (the Shift key) first. Then
+compare `firmware` with 8: REVISION in its D: SYS MENU (p. 89). If anything doesn't fit,
+stop. An adapter that doesn't answer `*IDN?` itself can't be used yet. For one whose serial
+number is 0, or an instrument that can't be heard, the user can write the entry by hand:
+`guide/bench-file.md`, "An instrument behind a network adapter".
 
 - **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
@@ -324,7 +326,7 @@ For an HP 34401A (`hp34401a`), once "Behind a network adapter" has found it:
 - **The rear VM Comp connector gives a 5 V pulse after each measurement,** so ask what's
   connected to it.
 - Beamfind never selects current on it, as with the 34461A.
-- **Its display stands still after any call.** Only its LOCAL key, the one marked Shift,
+- **Its display stands still after any call, so it can show an old value.** Only its LOCAL key, the one marked Shift,
   gives the panel back. Tell the user, and call `bench_release` before they use the panel.
 
 ## Load
