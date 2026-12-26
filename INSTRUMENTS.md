@@ -46,6 +46,11 @@ The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't fi
 
 The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
 
+- **It needs your word first.** Until somebody has confirmed a model and its firmware, Beamfind takes no call but a turn-off without [`unconfirmed = true`](guide/bench-file.md) in the bench file. [Stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it, too. Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/rigol-dp800.md) with Claude. The short version takes about 15 minutes.
+- **The DP831, DP813 and DP811 aren't supported,** with or without an A. Beamfind recognises them and refuses to add them. The DP831 has a negative output, and the other two have one output with two ranges.
+- **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, and recalling saved settings. Beamfind changes no output that one of them could move.
+
 ### HP and Agilent 66xx (`hp66xx` driver)
 
 **This driver is written from the makers' guides, and nobody has tried it on a real supply yet.** It needs [a GPIB adapter that speaks VXI-11](guide/bench-file.md#an-instrument-behind-a-network-adapter). [Its page](guide/hp66xx.md) says how to use it, and what to watch with a battery.
@@ -58,10 +63,8 @@ The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
 
 The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Under the Address key, `LANG` has to say `SCPI`. **Not supported:** the 66312A, the older 6632A to 6634A, the 664xA and 665xA, and the serial port of any of them.
 
-- **It needs your word first.** Until somebody has confirmed a model and its firmware, Beamfind takes no call but a turn-off without [`unconfirmed = true`](guide/bench-file.md) in the bench file. [Stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it, too. Setup asks you.
-- **To help confirm yours,** run its [bench sheet](bench-sheets/rigol-dp800.md) with Claude. The short version takes about 15 minutes.
-- **The DP831, DP813 and DP811 aren't supported,** with or without an A. Beamfind recognises them and refuses to add them. The DP831 has a negative output, and the other two have one output with two ranges.
-- **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, and recalling saved settings. Beamfind changes no output that one of them could move.
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/hp66xx.md) with Claude.
 
 ## Oscilloscopes
 

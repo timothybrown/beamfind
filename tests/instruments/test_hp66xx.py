@@ -8,8 +8,8 @@ import pytest
 from supply_check import HPS
 
 from beamfind.effects import Effect
-from beamfind.instruments._hp66xx import HP66xx
 from beamfind.instruments.base import ToolError
+from beamfind.instruments.hp66xx import HP66xx
 from tests.instruments.hp66xx_rig import BENCH, LINK, hp66xx_rig
 
 pytestmark = pytest.mark.anyio

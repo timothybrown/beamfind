@@ -9,7 +9,7 @@ from hp66xx_log import HPLog
 
 from beamfind import app as app_module
 from beamfind import daemon
-from beamfind.instruments._hp66xx import HP66xx
+from beamfind.instruments.hp66xx import HP66xx
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.hp66xx import SimHP66xx
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway

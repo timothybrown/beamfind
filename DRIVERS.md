@@ -190,6 +190,7 @@ For other names the bench file can use, declare a tuple of unique driver names i
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
+  `hp66xx.py` beside it defines `HP66xx`, model `hp66xx`, for supplies behind a network adapter.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
   `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
   speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
@@ -505,6 +506,7 @@ default, for a supply that says what it lacks, has nothing that restarts an outp
 | `panel_stop`, `fixed_outputs` | How a person stops it, and what no turn-off reaches. No I/O |
 | `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. One that can't be switched off reads as on. Clear one only by a command that leaves the output off |
 | `restarters` | Those of the `movers` that can turn an output on again after an OFF |
+| `refuses` | Why an output may not be set, or go on or up to these volts, beyond what the class checks, and what a person does then. For harm that this family's own shutoff can do, as `hp66xx.py`'s does to a battery |
 | `why_unknown` | Why the last read of an output came out unknown, if the family can tell, and what a person does then. A refusal, a stop and the status show it. No I/O |
 
 Say what holds for your family alone in these class attributes. A family that forgets one it needs
@@ -543,8 +545,9 @@ than that. `tests/supply/made_up.py` has supplies that lack each of these things
 one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
 **A supply with one output isn't run through the conformance suite yet,** since most of its checks
-name three. For `_korad_ka.py` the supply check judges every test and a random play over all tools
-instead, from a log that writes the serial line down in the check's words (`tests/korad_log.py`).
+name three. For `_korad_ka.py` and `hp66xx.py` the supply check judges every test and a random play
+over all tools instead, from a log that writes what went over the line down in the check's words
+(`tests/korad_log.py`, `tests/hp66xx_log.py`).
 
 ### Share what the output classes share
 

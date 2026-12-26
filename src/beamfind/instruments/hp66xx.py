@@ -95,6 +95,7 @@ class HP66xx(SeparateSwitchSupply):
     vid = None
     catalog_file = "hp66xx.json"
     family_label = "HP 66xx"
+    bench_sheet = "hp66xx"
     checked_text = None
     untested_sentence = (
         "Nobody has tried it on a real one, so stay within reach of its power switch."

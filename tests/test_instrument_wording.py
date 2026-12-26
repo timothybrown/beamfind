@@ -50,7 +50,7 @@ async def test_instrument_wording(tmp_path):
     }
     # These aren't on the example bench. The AFG3021B's tools are the AFG2021's.
     off_bench = {"tek_afg3000", "keysight34461a", "hp3456a", "hp5335a", "tek_tds"}
-    off_bench |= {"tek_2400", "tek_tds2000"}
+    off_bench |= {"tek_2400", "tek_tds2000", "hp66xx"}
     assert {*families.values(), *off_bench} == {
         driver.model for driver in load_drivers(None).values()
     }
