@@ -56,6 +56,7 @@ from beamfind.workers import SequenceContext
 MAKER, MODEL = "HEWLETT-PACKARD", "34401A"
 _FIRMWARE = re.compile(r"\d+-\d+-\d+")  # p. 89
 _VERSION = re.compile(r".*(?:19|20)\d\d\.\d", re.DOTALL)  # p. 90, and what's in front
+_READING = re.compile(r"[+-]\d\.\d{8}E[+-]\d\d")  # p. 159, an overload too
 # Chosen here, the manual gives none: how many old replies there may be, and how long to
 # listen for one.
 OLD_MAX = 5
@@ -221,6 +222,14 @@ class HP34401A(NoCurrentMeter):
         ctx.poison(f"{reply!r} isn't an answer to SYSTem:VERSion?")
 
     # What its base asks for
+
+    def _measure(self, ctx: SequenceContext, now: Settings, index: int) -> str:
+        """A reading in the meter's whole form. One that lost its sign on the way would
+        be another number."""
+        reply = super()._measure(ctx, now, index)
+        if not _READING.fullmatch(reply.strip()):
+            ctx.poison(f"{reply!r} isn't one reading")
+        return reply
 
     def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
         """One math operation is on at a time (p. 63)."""
