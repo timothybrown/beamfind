@@ -247,7 +247,7 @@ class TekTDSScope(TekScope):
             f"{more}. Beamfind has no command for them, or the scope didn't take it. Set"
             " them at the scope."
         )
-        return [note, ohms] if "IMPEDANCE (" in note else [note]
+        return [note, ohms] if ":IMPEDANCE (" in str(left) else [note]
 
     # Screen
 

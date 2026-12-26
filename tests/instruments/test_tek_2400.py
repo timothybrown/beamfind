@@ -379,6 +379,9 @@ async def test_a_number_that_stands_for_a_failure_is_no_value(bench):
         reading = (await call("cursors", mode="time"))["cursors"]["reading"]
         assert reading["value"] is None and reading["problem"]
         sim.settings["CTT"] = "COUNt"
+        sim.counted = 7.0  # from before anybody read it, so nobody knows of what
+        said = await call("read", fails=True, what="counter")
+        assert "no reading within 10 s" in said and sim.counted is None
         sim.counted = 1e98
         counter = (await call("read", what="counter"))["counter"]
         assert counter["value"] is None and "A trigger" in counter["problem"]
@@ -577,17 +580,28 @@ async def test_the_counter_goes_on_and_off_and_comes_back(bench):
     async with bench(lambda sim: sim.settings.update(was)) as (call, sim, _):
         assert (await call("status"))["counter"] == "DBE"
         kept = (await call("setup_snapshot"))["setup"]["id"]
-        sim.counted = 1000.0  # a reading of the last function, which has no name
         for name in ("total", "frequency", "off"):
             [out] = (await call("configure", counter=name))["settings"]
             assert out == {"setting": "counter", "requested": name, "accepted": name}
             assert (await call("status"))["counter"] == name
-            assert sim.settings["COUNt EVEnt"] == "ATRigger" and sim.counted is None
+            assert sim.settings["COUNt EVEnt"] == "ATRigger"
         out = await call("setup_restore", setup_id=kept)
         assert out["left"] == [] and "termination" not in str(out)
         assert {k: sim.settings[k] for k in was} == was
         sim.settings["CTT"] = "COUNt"
         assert (await call("status"))["counter"] == "period of the word recognizer"
+        # A reading that waits has no name. One from before a change is never used.
+        kept = (await call("setup_snapshot"))["setup"]["id"]
+        for change in (
+            call("configure", counter="frequency"),
+            call("setup_restore", setup_id=kept),
+        ):
+            await change
+            sim.counted = 7.0
+            await call("read", fails=True, what="counter")
+            sim.counted = 2.0
+            name = (await call("read", what="counter"))["counter"]["name"]
+            assert name == (await call("status"))["counter"]
         # Without that option nothing else of the call goes out.
         show = sim._show
         sim._show = lambda head, only: show(head if head != "CTT" else "?", only)

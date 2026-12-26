@@ -434,6 +434,8 @@ class Tek2400(AnalogScope):
 
     # Whether the next reply is to a direct command.
     _asked_directly = False
+    # What the counter's last reading was of, or None if that may have changed since.
+    _counted: tuple[str | None, ...] | None = None
 
     # Asking
 
@@ -724,9 +726,15 @@ class Tek2400(AnalogScope):
             )
         what = _word(s.get("COUNt MODe"), {k: k for k in _COUNTS})
         name, unit = _COUNTS.get(what or "", ("reading", None))
+        name = _counter_of(s) if unit else name
         if not _spells(s["CTT"], "COUNt"):
             name, unit = "reading", None  # a delay's: another function of the counter
         end = ctx.clock() + COUNTER_S
+        now = tuple(s.get(n) for n in ("CTT", "COUNt MODe", "COUNt EVEnt"))
+        if now != self._counted and self._bare(ctx, "counter.ready") == "1":
+            # It has no name, and may be from before the function was changed.
+            self._bare(ctx, "counter.reading", {"when": "IMMediate"})
+        self._counted = now
         while self._bare(ctx, "counter.ready") != "1":
             if ctx.clock() >= end:
                 raise ToolError(
@@ -872,6 +880,7 @@ class Tek2400(AnalogScope):
         self, ctx: SequenceContext, saved: str, *, brightness: bool
     ) -> list[Left]:
         was = split_setup(saved)
+        self._counted = None
         failed: set[str] = set()
         ended: set[str] = set()  # inputs that were at 50 ohms, and weren't before
         for _ in range(ROUNDS):
@@ -989,7 +998,8 @@ class Tek2400(AnalogScope):
             return place
         if change.impedance == "1Mohm":
             return "DC"
-        if change.coupling == "dc":  # as it is
+        if change.coupling == "dc":
+            ctx.note(f"{ch} stays at 50 ohms, which are DC coupled.")
             return None
         raise ToolError(
             f"{ch}'s input is at 50 ohms, where it's always DC coupled; {unchanged(ctx)}",
@@ -1056,6 +1066,7 @@ class Tek2400(AnalogScope):
                 want(f"{ch}.impedance", c.impedance, name, place, words(_IMPEDANCES))
         if args.counter is not None:
             self._bare(ctx, "counter")  # refused by a scope that has none
+            self._counted = None
         if args.counter not in (None, "off"):
             modes = {name: word for word, (name, _) in _COUNTS.items()}
             to_send |= {"COUNt MODe": modes[args.counter], "COUNt EVEnt": "ATRigger"}
@@ -1101,12 +1112,6 @@ class Tek2400(AnalogScope):
             raise ToolError(f"{error}; {unchanged(ctx)}", unit=self.unit.name) from None
         for each in ready:
             ctx.send(*each)
-        if (
-            args.counter not in (None, "off")
-            and self._bare(ctx, "counter.ready") == "1"
-        ):
-            # A reading that waited is one of the last function, and has no name.
-            self._bare(ctx, "counter.reading", {"when": "IMMediate"})
         now = split_setup(self.setup_text(ctx))
         return [
             Accepted(setting=label, requested=value, accepted=read(now.get(name)))

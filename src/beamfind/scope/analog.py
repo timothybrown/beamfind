@@ -418,7 +418,7 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
         and not them. Volts are those of the channel named. unit null means that the number
         can't be told from a ratio: don't use it as volts or seconds. The counter gives
         each reading once, and needs a triggered signal: without one the call ends after
-        10 s."""
+        10 s. A reading that waited from before its function changed is thrown away."""
 
         def take(ctx: SequenceContext) -> ReadingOut:
             setup = self.setup_text(ctx)
