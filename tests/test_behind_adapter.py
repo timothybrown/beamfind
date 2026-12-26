@@ -3,7 +3,7 @@ through a GPIB bus that others use, behind an adapter that speaks VXI-11, and th
 network port of the instrument's own while another program has it.
 
 Each class adds rigs and no test. The first is a made-up supply: the simulated DP800 at the
-end of the bus, or on a port of its own. The server carries out one request at a time, so all
+end of the bus, or on a port of its own. The generator is the simulated AFG3021B. The server carries out one request at a time, so all
 others wait. One whose own time is over by then is dropped, with error 15.
 
 What is only about a bus, ``BUS_RIGS`` runs: another instrument at the same address of a
@@ -21,7 +21,9 @@ import pytest
 from beamfind import daemon
 from beamfind.instruments.base import IdentitySequence, check_driver, live_in
 from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.sim.tek_afg3000 import SimAFG3021B
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 from beamfind.transports.open import Vxi11
 from tests.conftest import FakeClock
@@ -46,6 +48,19 @@ class SupplyOnBus(RigolDP800):
 class SupplyOnPort(SupplyOnBus):
     reached_by = (Vxi11(),)
     identity_sequence = IdentitySequence()
+
+
+async def supply_to_042(call):
+    before = {"volts": 5, "amps": 0.5}
+    return {"channel": "CH1", "timer_s": 60, "expect_before": before, "volts": 0.42}
+
+
+async def generator_to_042(call):
+    # Within the approved range it doesn't ask, though somebody asks who is there.
+    changed = await call("configure", frequency=2000)
+    assert not changed.is_error, text(changed)
+    seen = await call("preview_set_live", change={"amplitude": 0.42}, timer_s=60)
+    return seen.structured_content["arguments"]
 
 
 SUPPLY = SimpleNamespace(
@@ -76,6 +91,73 @@ CH1 = "nothing"
     another_there=lambda clock, model, serial: SimRigolDP800(
         model, serial=serial, clock=clock.monotonic
     ),
+    to_042=supply_to_042,  # a live change, with 0.42 only in the message that sets it
+    drops_old_answers=False,
+    off_again="unknown",  # what bench_status has of an off with its panel in remote
+)
+
+
+class GeneratorOnBus(TekAFG3000):
+    model = "onbus"
+    reached_by = (Vxi11(behind_adapter=True),)
+    vid = None
+    models = tuple(replace(row, pid=None) for row in TekAFG3000.models)
+    no_class_requests = None
+    identity_sequence = IdentitySequence()
+
+
+class GeneratorOnPort(GeneratorOnBus):
+    reached_by = (Vxi11(),)
+    identity_sequence = IdentitySequence()
+
+
+class SimOnNetwork(SimAFG3021B):
+    """Without USB's read requests. ``_replies`` come before its own."""
+
+    def __init__(self, clock, model="AFG3021B", serial="0"):
+        super().__init__(clock.monotonic, serial=serial)
+        self.name, self._replies = f"TEKTRONIX,{model}", []
+
+    def next_transfer(self, size):
+        if self._replies:
+            return self._replies.pop(0)[1], True
+        if self._reply is None and not self._endpoint:
+            return None
+        if not self._requests:
+            self.on_read_request(size)
+        return super().next_transfer(size)
+
+
+GENERATOR = SimpleNamespace(
+    cls="GeneratorOnBus",
+    link=LINK,
+    limits="""[units.out.limits]
+CH1 = { high = 5, low = -5, load = 50 }
+[units.out.wiring]
+CH1 = "nothing"
+""",
+    sim=SimOnNetwork,
+    on=lambda sim: sim._set_output(True, "panel"),
+    live=lambda sim: sim.output_on,
+    set_up=("configure", {"amplitude": 0.5, "frequency": 1000}),
+    turn_on=("output_on", {"channels": ["CH1"]}),
+    stop="output_off",
+    on_bytes=b"OUTPut1 ON",
+    off_bytes=b"OUTPut1 OFF",
+    asks_on=b"OUTPut1?",
+    is_on=lambda message: message == "OUTPut1 ON",
+    is_off=lambda message: message == "OUTPut1 OFF",
+    another="TEKTRONIX,MSO2024B,0,CF:91.1CT FV:v1.56",
+    spoiled="TEKTRONIX,AFG3021B,0,SCPI:99.0 FV:\xff2.0",
+    others={  # and Beamfind supports no other model with one output
+        "other": ("AFG3102", "0"),
+        "same": ("AFG3021B", "8"),
+        "serial": ("AFG3021B", "7"),
+    },
+    another_there=SimOnNetwork,
+    to_042=generator_to_042,
+    drops_old_answers=True,  # at the next message (PM p. 3-12)
+    off_again="last_read_off",  # its panel can be used at any time
 )
 
 
@@ -83,10 +165,14 @@ def on_port(rig, cls):
     return SimpleNamespace(**{**vars(rig), "cls": cls, "link": "inst0"})
 
 
-BUS_RIGS = [pytest.param(SUPPLY, id="supply")]
+BUS_RIGS = [
+    pytest.param(SUPPLY, id="supply"),
+    pytest.param(GENERATOR, id="generator"),
+]
 RIGS = [
     *BUS_RIGS,
     pytest.param(on_port(SUPPLY, "SupplyOnPort"), id="supply-port"),
+    pytest.param(on_port(GENERATOR, "GeneratorOnPort"), id="generator-port"),
 ]
 
 
@@ -277,7 +363,8 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then):
             bus.hold(100)
         else:
             bus.in_use[WRITE] = 1e9
-        said = text(await call(rig.stop if stop == "own" else "bench_safe"))
+        stopped = await call(rig.stop if stop == "own" else "bench_safe")
+        said = f"{text(stopped)} {stopped.structured_content}"  # a long text is cut
         assert bus.live and ("may be on" in said or then != "it's free"), said
         assert "goes on trying to turn off CH1" in said, said
         assert "a stop of out CH1 was asked for" in (await standing(call))[0]
@@ -390,6 +477,7 @@ async def test_no_odd_answer_to_who_is_there_holds_a_stop_back(
         rig.on(bus.sim)
         if replies == ["ON\n"]:
             bus.answer(*replies)
+            counts = rig.drops_old_answers
         else:
             bus.names = [getattr(rig, str(name), name) for name in replies]
         if replies == ["spoiled"] * 99:  # another call has met it before
@@ -432,9 +520,10 @@ async def test_a_timer_goes_on_until_its_instrument_is_back(bench, rig, there):
 
 
 @pytest.mark.parametrize("rig", RIGS)
-@pytest.mark.parametrize("how", ["held", "in use", "held before"])
+@pytest.mark.parametrize("how", ["held", "in use", "held before", "in use, live"])
 async def test_no_turn_on_comes_late(bench, rig, how):
-    """Another instrument takes the bus just as the approved turn-on is sent."""
+    """Another instrument takes the bus just as the approved turn-on is sent, or an
+    approved live change."""
     bus = Bus(rig)
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus)
@@ -446,7 +535,11 @@ async def test_no_turn_on_comes_late(bench, rig, how):
             else:
                 bus.in_use[WRITE] = now() + 3
 
-        if how == "held before":  # at a question on the way there
+        if how == "in use, live":
+            assert not (await call(tool, **args)).is_error
+            tool, args = "set_live", await rig.to_042(call)
+            bus.when[b"0.42"] = taken
+        elif how == "held before":  # at a question on the way there
             bus.when[rig.asks_on] = lambda: bus.hold(25)
         else:
             bus.when[rig.on_bytes] = taken
@@ -454,6 +547,9 @@ async def test_no_turn_on_comes_late(bench, rig, how):
         said = text(await call(tool, **args))
         assert now() - began < (35 if how == "held before" else 15)
         ended = [each["status"] for each in call.app.journal.operations()]
+        if how == "in use, live":
+            assert ended == ["done", "failed"] and "Nothing was changed" in said, said
+            return
         if how == "held":  # handed over, so nobody knows
             assert "may be on" in said and "bus was busy" in said, said
         else:
@@ -504,7 +600,9 @@ async def test_somebody_put_another_one_there(bench, rig, what, which):
             assert "Check it at its panel" in text(bench_says), text(bench_says)
         if what not in ("status", "timer"):  # which have read the new one by now
             [unit] = bench_says.structured_content["units"]
-            assert unit["outputs"]["CH1"] == "unknown"
+            # A stop goes on at once, and by now it may have read the new one.
+            read = {"unknown", rig.off_again if stops and fits else "unknown"}
+            assert unit["outputs"]["CH1"] in read
         # Nor does a new address in the bench file leave this one's timer behind.
         moved = {"before": {"link": LINK}, "after": {"link": "gpib0,6"}}
         assert "remove the entry" in text(await edit(call.client, "out", **moved))
