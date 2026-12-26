@@ -63,6 +63,7 @@ COUNT, QUIET, LINE = ReplyKind.COUNT, ReplyKind.QUIET, ReplyKind.LINE
         (QUIET, 32, [(n / 20, b"x") for n in range(20)], AmbiguousIO),  # never quiet
         (QUIET, 32, b"", AmbiguousIO),
         (LINE, 8, b"5.000\n", b"5.000"),
+        (LINE, 5, b"5.000\r\n", b"5.000"),  # the CR isn't counted either
         (LINE, 8, b"5.000", AmbiguousIO),
     ],
 )

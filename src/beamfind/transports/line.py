@@ -3,7 +3,8 @@ contract says. The family gives the rest as its ``LineFraming``.
 
 A serial line has no end of message of its own. So a reply is one of these:
 
-- ``ReplyKind.LINE``: up to a line feed. What follows it is no part of it.
+- ``ReplyKind.LINE``: up to a line feed, and a CR in front of that belongs to the line's
+  end too. What follows it is no part of it.
 - ``ReplyKind.COUNT``: exactly ``max_bytes`` bytes, and then silence.
 - ``ReplyKind.QUIET``: whatever comes until there is silence, at most ``max_bytes``.
 
@@ -163,6 +164,7 @@ class LineTransport(Transport):
             while b"\n" not in got:
                 got += self._until(port, end, len(got))
             reply, _, rest = bytes(got).partition(b"\n")
+            reply = reply.removesuffix(b"\r")
             if rest:
                 self._keep(rest)
         else:
