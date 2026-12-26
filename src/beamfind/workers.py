@@ -3182,9 +3182,12 @@ class InstrumentWorker:
                     ctx._end_stop()
                 self._note_standing_timers(ctx, error)
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
-                if ctx._sends_returned == 0 and _find(error, NotSent) is not None:
-                    # Nothing reached it, so its panel is as it was, and no hand-back
-                    # goes out by itself while another program has it.
+                nothing_sent = _find(error, NotSent) is not None and not (
+                    ctx._sends_returned or ctx._ambiguous or ctx._escalated
+                )
+                if nothing_sent and item.authority is not HAND_BACK:
+                    # Its panel is as it was, so no hand-back goes out by itself while
+                    # another program has it.
                     self.state.remote = ctx._remote_at_start
         finally:
             ctx._closed = True

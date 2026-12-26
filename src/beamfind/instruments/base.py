@@ -1819,7 +1819,9 @@ def _identity_in(
             ),
             unit=unit,
             command=question,
-            next_step=next_step,
+            next_step=next_step
+            and f"{next_step}. One that was just switched on may still be starting up:"
+            " wait, then try again",
         )
     maker, model, serial, field = fields
     wrong = []
