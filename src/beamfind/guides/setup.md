@@ -22,8 +22,8 @@ tell what's on a cable in `serial_ports`: ask the user to trace each.
   and do what it says. Then scan again.
 - `can_open: null`: unknown. Check the cable and scan again.
 - A `support_request`, or a model not in `supported`: see the last section.
-- An instrument behind a network adapter never shows here. If the user has one, see
-  "Behind a network adapter".
+- An instrument on the network never shows here. If the user has one, see "On a network
+  port of its own" or "Behind a network adapter".
 - A model in a `from_manual` list: say now that its commands come from the manual, that
   nobody here has tried one, and that step 5 asks whether they accept that.
 
@@ -234,6 +234,16 @@ settings from its section.
 If there's no answer, follow `reason`. For a load, correct its panel, not its settings.
 Each call needs another approval. **Try several speeds only through `other_speeds`.**
 
+## On a network port of its own
+
+For now that's a Keysight 34461A, which has USB too. Ask the user which of the two they
+want, since only one can be in the bench file. For the network, ask for the meter's own
+IPv4 address, from its network menu. It should be a fixed one. Tell them that everybody
+on that network can operate the meter too, without a password and without Beamfind's
+prompts. Then call `bench_identify_network` without `link`, with `sends` and `note` from
+the driver's row in `supported` that connects by network. If nothing comes, follow
+`reason`. Each call needs another approval.
+
 ## Behind a network adapter
 
 For now that's an HP 3456A voltmeter, an HP 5335A counter or a Tektronix TDS 540C, 754C or
@@ -271,7 +281,7 @@ instrument that can't be heard, the user can write the entry by hand: `guide/ben
 
 ## Meter
 
-A Keysight 34461A connects by USB and has its own points at the end of this section. The
+A Keysight 34461A connects by USB or its own network port, and has its own points at the end of this section. The
 others are for a meter on a serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,

@@ -1412,7 +1412,8 @@ def network_words(cls: type[Driver]) -> dict[str, str] | None:
             ),
             "note": (
                 "Beamfind connects to this address on your network, whatever is there. If"
-                " another program is using the instrument, this can disturb it."
+                " another program is using the instrument, this can disturb it. The"
+                " question can put its panel in remote, which its Local key ends."
             ),
         }
     if "adapter" not in kinds_of(cls):

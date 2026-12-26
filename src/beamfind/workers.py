@@ -264,6 +264,11 @@ PREPARE_S = 30.0
 # The most that a setting may wait on a network, where its instrument's bus can be busy, for
 # one with outputs. So no turn-on comes on late. A stop has all of its time.
 NETWORK_SET_S = 5.0
+# What to look at when nobody answers at an instrument's own network port.
+OWN_PORT_STEP = (
+    "check that it's switched on, that its network menu shows {}, and that no other"
+    " program is using it, since some allow only one connection"
+)
 # How long the end of a call waits for a network adapter to close a link (``let_go``).
 LET_GO_S = 1.0
 RECOVER_S = 30.0
@@ -3177,6 +3182,10 @@ class InstrumentWorker:
                     ctx._end_stop()
                 self._note_standing_timers(ctx, error)
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
+                if ctx._sends_returned == 0 and _find(error, NotSent) is not None:
+                    # Nothing reached it, so its panel is as it was, and no hand-back
+                    # goes out by itself while another program has it.
+                    self.state.remote = ctx._remote_at_start
         finally:
             ctx._closed = True
             self.state.maybe_on -= self.state.read_off
@@ -4631,10 +4640,7 @@ class InstrumentWorker:
         if health is Health.QUARANTINED and self._reopens:
             return A_STOP_OPENS_IT
         if health is Health.ABSENT and self.unit.address and not self.unit.link:
-            return (
-                f"check that it's switched on, and that its network menu shows"
-                f" {self.unit.address}. The next call connects again"
-            )
+            return f"{OWN_PORT_STEP.format(self.unit.address)}. The next call connects again"
         if health is Health.ABSENT and self._driver.absent_next_step is not None:
             return self._driver.absent_next_step
         return NEXT_STEPS[health]

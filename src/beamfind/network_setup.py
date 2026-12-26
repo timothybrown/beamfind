@@ -47,6 +47,7 @@ from beamfind.journal import JournalError
 from beamfind.setup_tools import (
     _PROMPT_ONLY,
     COPY_INTO_AFTER,
+    UNSUPPORTED,
     _ask_about_manual,
     _still_to_give,
     _suggested_name,
@@ -55,6 +56,7 @@ from beamfind.setup_tools import (
 )
 from beamfind.transports.open import link_by
 from beamfind.transports.vxi11 import ADAPTER, OWN_PORT, Vxi11Transport
+from beamfind.workers import OWN_PORT_STEP
 
 if TYPE_CHECKING:
     from beamfind.app import App
@@ -283,7 +285,12 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             if args.link is None:  # asked as one on USB is
                 port = partial(Vxi11Transport, args.address, OWN_PORT)
                 still_wanted()
-                asked = first_contact((cls,), port, audit=audit, clock=CLOCK)
+                try:
+                    asked = first_contact((cls,), port, audit=audit, clock=CLOCK)
+                except (NoFullAnswer, NothingSent) as e:
+                    look = f"Have the user {OWN_PORT_STEP.format(args.address)}."
+                    e.next_step = e.next_step or look
+                    raise
                 found = AdapterContact(asked.reply, identity=asked.identity)
                 firmware = asked.identity.firmware
                 if shown_name(firmware) != firmware:  # Claude reads it, as anybody's
@@ -323,6 +330,9 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             "" if args.link is None else ", whose adapter had another address before"
         )
         notes.append(f"It's `{moved}`{whose}, so don't add it again. {change}")
+        return answer("identified", heard=found.heard, model=model, firmware=firmware)
+    if not identity.row.supported:
+        notes.append(f"It can't be added: {UNSUPPORTED.format(identity.row.idn_model)}")
         return answer("identified", heard=found.heard, model=model, firmware=firmware)
     if identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(cls)}")
