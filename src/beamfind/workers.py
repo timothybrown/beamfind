@@ -4630,6 +4630,11 @@ class InstrumentWorker:
             return self._recovery.next_step
         if health is Health.QUARANTINED and self._reopens:
             return A_STOP_OPENS_IT
+        if health is Health.ABSENT and self.unit.address and not self.unit.link:
+            return (
+                f"check that it's switched on, and that its network menu shows"
+                f" {self.unit.address}. The next call connects again"
+            )
         if health is Health.ABSENT and self._driver.absent_next_step is not None:
             return self._driver.absent_next_step
         return NEXT_STEPS[health]

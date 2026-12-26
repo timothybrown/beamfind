@@ -202,11 +202,11 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
-from beamfind.sim.vxi11 import SimGateway
+from beamfind.sim.vxi11 import SimGateway, SimOnLink
 from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb, UsbAccess
-from beamfind.transports.open import Serial, Vxi11, kinds_of, link_of
+from beamfind.transports.open import OWN_PORT, Serial, Vxi11, kinds_of, link_of
 from beamfind.transports.usbtmc import (
     ForeignTransport,
     _without_class_requests,
@@ -2085,15 +2085,16 @@ def _sim_opener(
     """Build a fresh transport and port around the same simulator on every open.
 
     The transport is the one that the family's link makes (``transports.open``). The
-    simulated USB link supplies ``usb_path`` if present. One behind a network adapter has
-    a pretend adapter in memory, never a socket.
+    simulated USB link supplies ``usb_path`` if present. One on a network has a pretend
+    adapter, or a pretend port of its own, in memory and never a socket.
     """
     how: dict[str, Any] = {"clock": clock}
-    if isinstance(sim, SimGateway):
-        link = link_of(cls, unit)
-        assert isinstance(link, Vxi11)
-        return partial(link.to_unit, cls, unit, connect=sim.connect, sleep=sleep, **how)
     link = link_of(cls, unit)
+    if isinstance(link, Vxi11):
+        if not isinstance(sim, SimGateway):
+            port = SimOnLink(sim, clock=clock, sleep=sleep)
+            sim = SimGateway({OWN_PORT: port}, clock=clock, sleep=sleep)
+        return partial(link.to_unit, cls, unit, connect=sim.connect, sleep=sleep, **how)
     how |= {"sleep": sleep, "usb_path": usb_path}
     if isinstance(link, Serial):
         settings = cls.line_settings_for(unit)
@@ -2118,6 +2119,8 @@ def _sim_usb(
     unit, or a driver that lists no USB IDs: its quarantine then stands, as the
     worker says."""
     pids = [row.pid for row in cls.models if row.pid is not None]
+    if unit.address is not None:
+        return None
     if cls.quarantine_exit != "reenumeration" or cls.vid is None or not pids:
         return None
     model = getattr(sim, "model", None)

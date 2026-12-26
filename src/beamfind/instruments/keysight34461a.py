@@ -41,7 +41,7 @@ from beamfind.meter.types import (
     StatusArgs,
 )
 from beamfind.sim.keysight34461a import Sim34461A
-from beamfind.transports.open import Usbtmc
+from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
 
 KEYSIGHT, AGILENT = "Keysight Technologies", "Agilent Technologies"
@@ -85,7 +85,7 @@ NOT_GIVEN_BACK = (
 
 class Keysight34461A(NoCurrentMeter):
     model = "keysight34461a"
-    reached_by = (Usbtmc(),)
+    reached_by = (Usbtmc(), Vxi11())  # its own port, inst0 (p. 403)
     models = ROWS
     vid = "2a8d"
     catalog_file = "keysight34461a.json"

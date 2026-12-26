@@ -192,7 +192,7 @@ def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
         "limits": {},
         "wiring": dict.fromkeys(sorted(family.wiring_keys or ()), "nothing"),
     } | overrides
-    if kinds_of(family) == ("usbtmc",):
+    if kinds_of(family)[0] == "usbtmc":
         cable = ("usb_vid", "usb_pid", *LINE)
         fields = {k: v for k, v in fields.items() if k not in cable}
         fields["unconfirmed"] = any(row.from_manual for row in family.models)
