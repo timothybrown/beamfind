@@ -1777,6 +1777,14 @@ class Driver:
         return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
+def known_by_cable(cls: type[Driver], serial: str) -> bool:
+    """Whether only its cable tells an instrument from another of its kind, since its serial
+    number is nothing but zeros, as every HP 34401A's is. Never for one with outputs: its
+    timers, its limits and the journal go by the serial number."""
+    has_outputs = cls.output_bearing or cls.limits_model is not None
+    return not has_outputs and not serial.strip("0")
+
+
 def fields_in(driver: Driver | type[Driver], reply: str) -> list[str]:
     """``identity_fields``, or none if the family's reading of ``reply`` fails or isn't four
     texts: what can't be read names nobody."""

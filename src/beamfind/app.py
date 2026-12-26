@@ -165,9 +165,14 @@ from beamfind.benchfile import BenchFile, Candidate, RenamedButUnfinished, Writt
 from beamfind.capture_tools import capture_tool_specs
 from beamfind.catalog.model import Catalog, is_request, load_catalog
 from beamfind.command_tools import command_tool_specs
-from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig, tells
+from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver, DriverServices, ToolError
+from beamfind.instruments.base import (
+    Driver,
+    DriverServices,
+    ToolError,
+    known_by_cable,
+)
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import SETUP_AUDIT, Journal, JournalError, public_id
 from beamfind.kernlog import kernel_lines
@@ -423,8 +428,10 @@ class App:
             driver = cls(unit, sleep=sleep)
             # Else each could undo what the other set, and the looser limits would hold.
             if serial := unit.instrument_serial:
-                cable = (unit.usb_vid, unit.usb_pid, unit.usb_serial, unit.usb_port)
-                own = (cls, serial, *(() if tells(serial) else (*cable, unit.address)))
+                own: tuple[object, ...] = (cls, serial)
+                if known_by_cable(cls, serial):
+                    cable = unit.usb_serial.strip(), unit.usb_port, unit.address
+                    own += (unit.usb_vid, unit.usb_pid, *cable)
                 first = entries.setdefault(own, name)
                 if first != name:
                     raise ConfigError(

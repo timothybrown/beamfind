@@ -15,6 +15,7 @@ from tests.instruments.test_base import (
     SerialMeter,
 )
 from tests.test_app_swap import from_file, write_bench
+from tests.test_identify_port import HP_TABLE
 from tests.test_server import running, settle, text
 from tests.test_setup_tools import (
     REASON,
@@ -84,9 +85,22 @@ def with_cable(*lines: str) -> str:
 BY_PORT = f'usb_port = "{PORT}"'
 
 
+def twice(table: str, name: str, old: str, new: str) -> str:
+    """``table`` with 0 for its serial number, and again on another cable."""
+    table = table.replace("1234567", "0")
+    return table + table.replace(f"units.{name}", "units.spare").replace(old, new)
+
+
+HP_BY_SERIAL = HP_TABLE.replace('usb_port = "1-2"', 'usb_serial = "A1"')
+
+
 @pytest.mark.parametrize(
     ("lines", "says"),
     [
+        # What has limits goes by its serial number. A meter's cable is the same one,
+        # whatever spaces stand around its number.
+        (twice(with_cable(BY_PORT), "meter", PORT, "1-7"), "the same instrument"),
+        (twice(HP_BY_SERIAL, "dmm", '"A1"', '"A1 "'), "the same instrument"),
         ([], "give usb_serial or usb_port"),
         (['usb_serial = " "'], "give a non-blank usb_serial or usb_port"),
         (['usb_serial = "1234567"', BY_PORT], "never both"),
@@ -94,9 +108,10 @@ BY_PORT = f'usb_port = "{PORT}"'
     ],
 )
 def test_a_driver_that_takes_a_port_needs_one_identifier(tmp_path, lines, says):
-    path = write_bench(tmp_path, with_cable(*lines))
+    table = lines if isinstance(lines, str) else with_cable(*lines)
+    path = write_bench(tmp_path, table)
     folder = install_port_driver(path)
-    with pytest.raises(ConfigError, match=rf"meter.*{says}"):
+    with pytest.raises(ConfigError, match=rf"(meter|spare).*{says}"):
         daemon.check_bench(path, drivers_dir=folder)
 
 
@@ -134,16 +149,8 @@ def test_a_driver_that_clears_on_open_cannot_opt_in_to_a_port(tmp_path):
         daemon.check_bench(path, drivers_dir=folder)
 
 
-# With 0 for a serial number, as every HP 34401A has, two are told apart by their ports.
-@pytest.mark.parametrize(
-    ("serials", "says"),
-    [
-        (("1234567", "7654321"), "meter already uses USB port 1-6.6"),
-        (("0", "0"), "meter and spare are the same instrument"),
-    ],
-)
 @pytest.mark.anyio
-async def test_an_edit_moves_an_instrument_to_another_port(tmp_path, serials, says):
+async def test_an_edit_moves_an_instrument_to_another_port(tmp_path):
     """The port is written, unless another instrument has it. After a restart the
     service sends the port *IDN? and nothing else, and refuses another model there,
     even one with the same serial number."""
@@ -151,10 +158,7 @@ async def test_an_edit_moves_an_instrument_to_another_port(tmp_path, serials, sa
     install_port_driver(path)
     meter = with_cable('usb_port = "1-6.5"')
     spare = with_cable('usb_port = "1-6.4"').replace("units.meter", "units.spare")
-    meter, spare = (
-        entry.replace("1234567", serial)
-        for entry, serial in zip((meter, spare), serials, strict=True)
-    )
+    spare = spare.replace("1234567", "7654321")
     path.write_text(path.read_text() + meter + spare)
     async with served(path) as (app, client):
         after = {"usb_port": PORT}
@@ -163,7 +167,8 @@ async def test_an_edit_moves_an_instrument_to_another_port(tmp_path, serials, sa
         )
         assert changed["changes"] == ['usb_port: "1-6.5" → "1-6.6"']
         taken = await edit(client, "spare", before={"usb_port": "1-6.4"}, after=after)
-        assert taken.is_error and says in text(taken)
+        assert taken.is_error
+        assert "meter already uses USB port 1-6.6" in text(taken)
         [op] = bench_edits(app)
         assert (op["route"], op["status"]) == ("prompt", "done")
         assert app.drivers["meter"].unit.usb_port == "1-6.5"  # until the restart

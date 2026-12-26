@@ -749,6 +749,8 @@ with those USB IDs.
 
 **An instrument that gives nothing but zeros as its serial number** isn't told from another of its kind by that,
 so Beamfind goes by the cable. You need do nothing for it, and the entry has the zeros as `instrument_serial`.
+**That's only for one without outputs or limits.** Timers, limits and the journal go by the serial number, so a
+second supply, generator or load that gives zeros too is refused.
 
 ### Reach an instrument behind a network adapter
 
