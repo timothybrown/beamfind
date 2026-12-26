@@ -73,7 +73,8 @@ _OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 _BAUDS = (1200, 2400, 4800, 9600)
 _SLOW = (300, 600)  # the meter has these too, but a call would run out of time
 _FRAMES = ((8, "none"), (7, "even"), (7, "odd"))
-# Owners lost lines that came 15 to 50 ms after a setting. The manual gives no time.
+# Owners lost lines that came 15 to 50 ms after a setting, or 275 ms after a beep. The
+# manual gives no time.
 _PAUSE_S = 0.3
 # What opening the port can leave in the error list: a byte that made no sense (p. 173), or
 # one that came in badly (p. 178).
@@ -340,6 +341,8 @@ class HP34401A(NoCurrentMeter):
         """A reading in the meter's whole form. One that lost its sign on the way would
         be another number."""
         reply = super()._measure(ctx, now, index)
+        if self._by_line:  # it may have beeped, for a closed circuit, say
+            self.sleep(_PAUSE_S)
         if not _READING.fullmatch(reply.strip()):
             ctx.poison(f"{reply!r} isn't one reading")
         return reply

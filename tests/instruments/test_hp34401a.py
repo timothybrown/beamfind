@@ -370,11 +370,13 @@ async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
 async def test_over_rs232_no_reply_is_the_one_before_and_no_line_is_lost(
     tmp_path, baud
 ):
-    """The meter loses a line that comes too soon after a setting."""
+    """The meter loses a line that comes too soon after a setting or a beep."""
     unit = meter_unit(FAMILY, **on_a_line.entry | {"baud": baud})
     async with rig_for(tmp_path, on_a_line, unit=unit) as rig:
         sim = rig.sim
-        sim.running, sim.signal["VOLT:DC"] = False, 5.0
+        sim.running, sim.signal["VOLT:DC"], sim.signal["CONT"] = False, 5.0, 3.0
+        await configure(rig, function="continuity")
+        assert (await rig.read(mode="burst", count=3)).samples == 3
         done = await configure(rig, function="dc_volts", range=10, nplc=1)
         assert done.stopped is None and not sim.errors
         for header, late in (("READ", 25.0), ("SYST:ERR", 12.0), ("TRIG:DEL", 30.0)):

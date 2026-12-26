@@ -54,8 +54,14 @@ current either. Not yet settled on the bench.
 
 Lines over RS-232: a message ends with a line feed (p. 151) and a reply with CR and LF (p. 159).
 Guess: a line that begins within 0.25 s after a setting is lost and leaves -410, as owners
-saw 15 to 50 ms after one. The meter loses nothing else, though opening the port can be set to
-leave an error, and the first lines to go unheard. Not yet settled on the bench.
+saw 15 to 50 ms after one. Opening the port can be set to leave an error, and the first lines
+to go unheard. Not yet settled on the bench.
+
+Beeps over RS-232: it beeps in continuity below the threshold, which is 10 ohm from the
+factory (p. 52), and for 0.3 to 0.8 V in the diode test (p. 19). Guess: it does in remote too,
+for each reading while min-max or limits are on, though the manual has it beep only for a new
+extreme and the first failed one (pp. 64 and 69), and a line that begins within 0.275 s after
+such a reading is lost and leaves -410, as an owner saw. Not yet settled on the bench.
 
 A late reply over RS-232: it comes when it's ready, also after another question, and stays in
 the meter while the port is closed, since the computer's DTR is off then (p. 151). Not yet

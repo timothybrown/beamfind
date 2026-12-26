@@ -27,6 +27,7 @@ _GATES = (0.01, 0.1, 1.0)
 _FILTERS = {3.0: 7.0, 20.0: 1.0, 200.0: 0.6}  # what a reading waits for each (p. 81)
 _REPLY_S = 0.01
 _SETTING_S = 0.25  # after a setting, when a line that comes is lost
+_BEEP_S = 0.275  # and after a reading that it beeps for
 
 # Each setting by the short form of the manual's header: its value at power-on (p. 101), and
 # what it takes: these values, or for a pair of numbers anything between them.
@@ -369,7 +370,7 @@ class SimLine34401A(Sim34401A):
         self.noise: list[tuple[int, str]] = []
         self.deaf = 0
         self._sent = b""
-        self._line_free = self._busy_setting = 0.0
+        self._line_free = self._deaf_until = 0.0
 
     def port_opened(self, now: float) -> None:
         for code, words in self.noise:
@@ -394,7 +395,7 @@ class SimLine34401A(Sim34401A):
         while b"\n" in self._message:
             line, _, self._message = self._message.partition(b"\n")
             text = line.decode("latin-1").removesuffix("\r")
-            if self.deaf or starts < self._busy_setting:
+            if self.deaf or starts < self._deaf_until:
                 self.received.append(text)  # and lost
                 if self.deaf:
                     self.deaf -= 1
@@ -403,7 +404,7 @@ class SimLine34401A(Sim34401A):
             else:
                 self._handle(text)
                 if not text.partition(" ")[0].endswith("?"):
-                    self._busy_setting = self._line_free + _SETTING_S
+                    self._deaf_until = self._line_free + _SETTING_S
 
     def _now(self) -> float:
         return self._line_free
@@ -416,6 +417,16 @@ class SimLine34401A(Sim34401A):
         self.received.append(text)
         if header == "READ":
             self._error(550, "Command not allowed in local")
+
+    def _read(self, text: str) -> str:
+        readings = super()._read(text)
+        value, math = self.signal[self.function], self.values["CALC:FUNC"]
+        beeps = {"CONT": value < 10, "DIOD": 0.3 <= value <= 0.8}.get(
+            self.function, self.values["CALC:STAT"] and math in ("AVER", "LIM")
+        )
+        if beeps:
+            self._deaf_until = self._busy_until + _BEEP_S
+        return readings
 
     def _set(self, header: str, argument: str, text: str) -> None:
         if header not in ("SYST:LOC", "SYST:REM"):
