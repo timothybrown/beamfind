@@ -48,7 +48,7 @@
 <circle cx="753" cy="329.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
 <text x="765" y="334" font-size="13" fill="#087E24">TDS 784C tried on a real bench</text>
 <rect x="734" y="356" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="380" font-size="16" fill="#15231C" font-weight="600">Tek TDS1000B/2000B/C and TBS1000</text>
+<text x="748" y="380" font-size="16" fill="#15231C" font-weight="600">Tek TDS1000B/2000B/C and TBS1000/B</text>
 <text x="748" y="399" font-size="13" fill="#4A5B50">37 models</text>
 <circle cx="753" cy="413.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="418" font-size="13" fill="#955800">from its manual, not tried yet</text>
@@ -69,7 +69,7 @@
 <rect x="238" y="440.0" width="212" height="72" rx="8" fill="#EAF3EC" stroke="#A9BBAE" stroke-width="1.5"/>
 <text x="252" y="464.0" font-size="16" fill="#15231C" font-weight="600">Analog oscilloscope</text>
 <text x="252" y="483.0" font-size="12.5" fill="#4A5B50" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">AnalogScope</text>
-<text x="252" y="502.0" font-size="13" fill="#4A5B50">cursors, measurements, setups</text>
+<text x="252" y="502.0" font-size="13" fill="#4A5B50">cursors, readings, setups</text>
 <path d="M450 686.0H462Q470 686.0 470 678.0V568.0Q470 560.0 478 560.0H490" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <path d="M450 686.0H462Q470 686.0 470 678.0V652.0Q470 644.0 478 644.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
 <path d="M450 686.0H462Q470 686.0 470 694.0V720.0Q470 728.0 478 728.0H734" fill="none" stroke="#A9BBAE" stroke-width="2"/>
