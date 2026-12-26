@@ -102,6 +102,10 @@ def test_the_scope_takes_every_command_that_can_go_out(catalog):
         parsed = parse(catalog, text)
         assert render(parsed.form, parsed.args) == text
         assert catalog.unverified(parsed.form, text, "tds700c", manual=True) is None
+        # Confirmed on a real one, where a page counts no more
+        assert parsed.kind == "set" or not catalog.unverified(
+            parsed.form, text, "tds784c"
+        )
         # A record to read, whatever was set before.
         sim.settings |= {"DATa:SOUrce": "CH1", "SELect:CH1": "ON", "DATa:STARt": 1}
         sim.settings["DATa:STOP"] = 500
@@ -113,7 +117,8 @@ def test_the_scope_takes_every_command_that_can_go_out(catalog):
 
     for entry, kind, form in forms(catalog):
         assert entry.page == pages[entry.header]
-        assert set(form.manual_by_profile) == {"tds700c"} and not form.verified_on_bench
+        assert set(form.manual_by_profile) == {"tds700c", "tds784c"}
+        assert not form.verified_on_bench and "tds700c" not in form.verified_by_profile
         assert set(form.manual_by_profile["tds700c"].values()) == {
             f"TDS PM p. {entry.page}"
         }

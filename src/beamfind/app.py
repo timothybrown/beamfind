@@ -2039,7 +2039,12 @@ def _check_manual(cls: type[Driver], catalog: Catalog) -> None:
             for kind, form in forms
             if kind == "query" or is_request(kind, form)
             for text in form.manual_by_profile.get(profile, {})
-            if catalog.backing(form, text, profile) != "bench"
+            # A form that answers is cited without its argument, and recorded with it.
+            if text
+            not in {
+                form.cited_as(sent) if kind == "set" else sent
+                for sent in form.verified_by_profile.get(profile, {})
+            }
         ]
         if row.bench_checked and missing:
             problems.append(

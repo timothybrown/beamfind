@@ -2,7 +2,7 @@
 
 These Tektronix scopes are reached over GPIB, through an adapter that speaks VXI-11. [Claude adds yours with you](bench-file.md#an-instrument-behind-a-network-adapter). The scope has to be set to Talk/Listen, under SHIFT, UTILITY, System, I/O, Port GPIB, Configure. The tools are those on [the scope page](scope.md), but for the digital lines.
 
-**Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's *TDS Family Oscilloscopes Programmer Manual* (070-9876-00, "PM" below), and most of what this page says was measured on one TDS 784C with firmware v5.0e. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until somebody has confirmed it. The [bench sheet](../bench-sheets/scope-tds.md) would do that.
+**This driver is confirmed on a TDS 784C with firmware v5.0e** (2026-12-25). Its commands come from Tektronix's *TDS Family Oscilloscopes Programmer Manual* (070-9876-00, "PM" below). Nobody has tried it on a TDS 540C or 754C, or on another firmware. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for those until somebody has. The [bench sheet](../bench-sheets/scope-tds.md) would do that.
 
 ## If you know the MSO2000
 
@@ -63,7 +63,7 @@ The 784C's were measured, and the others follow from their sample rates (070-987
 
 ## Screenshots and setups
 
-- **The scope has no PNG,** so Beamfind takes its bitmap and makes one. The TDS 540C is black and white, and nobody has seen its picture come through yet.
+- **The scope has no PNG,** so Beamfind takes its bitmap and makes one. While that's read, the scope shows a message that a hard copy is in progress. It isn't in the picture, and nothing is printed. The TDS 540C is black and white, and nobody has seen its picture come through yet.
 - **`scope_setup_restore` sends only the settings that differ,** each by its own command, and leaves the scope stopped. If a setting still differs, it says so. Beamfind has no command for some, such as the inputs' resistance, cursors, math and colors.
 
 ## Not supported

@@ -656,7 +656,10 @@ class SimTekTDS:
         return self.identity
 
     def _opt(self, *_: object) -> str:
-        return "13:Rs232/cent,1M:extended record length,0,2F:math pack,0"
+        return (
+            "13:Rs232/cent,1M:extended record length,0,2F:math pack,0,"
+            "FD:1.44MB floppy drive,0,CD:color display,0,0,0,0"
+        )
 
     def _pud(self, _name: str, _value: str, query: bool) -> str:
         if not query:
