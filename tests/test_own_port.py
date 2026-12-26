@@ -2,17 +2,20 @@
 transport and a pretend port."""
 
 from contextlib import asynccontextmanager
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
-from beamfind import daemon
+from beamfind import daemon, network_setup
 from beamfind.sim.keysight34461a import Sim34461A
 from beamfind.sim.vxi11 import SimGateway
+from beamfind.transports.vxi11 import Vxi11Transport
 from tests.conftest import FakeClock
 from tests.test_adapter_asks import OnTheBus
+from tests.test_app_swap import write_bench
 from tests.test_server import connected, new_session, running, settle
-from tests.test_setup_tools import text
+from tests.test_setup_tools import edit, edited, served, text
 
 pytestmark = pytest.mark.anyio
 
@@ -103,7 +106,9 @@ async def test_between_calls_the_port_is_free_and_the_next_one_finds_it(
         if meanwhile == "off":
             b.server.reachable = False
             b.server.hang_up()
+        began = b.clock.monotonic()
         status = await b.call("meter_status")
+        assert b.clock.monotonic() - began < 15
         said = text(status)
         if meanwhile in ("nothing", "off and on"):
             assert not status.is_error, said
@@ -114,3 +119,62 @@ async def test_between_calls_the_port_is_free_and_the_next_one_finds_it(
             assert status.is_error and not b.meter.heard, said
             tells = "in use" if meanwhile == "locked" else f"menu shows {ADDRESS}"
             assert tells in said and "ncertain" not in said, said
+
+
+DVM = ENTRY.replace("units.meter", "units.dvm")
+BY_USB = DVM.replace(f'address = "{ADDRESS}"', 'usb_serial = "MY1234567"')
+
+
+@pytest.mark.parametrize(
+    ("in_the_file", "says"),
+    [
+        ("", None),
+        (BY_USB, "remove that entry and add it again"),
+        (DVM.replace(ADDRESS, "192.0.2.21"), "Change dvm's address"),
+    ],
+    ids=["new", "there by USB", "moved"],
+)
+async def test_setup_asks_it_once_and_offers_what_the_entry_takes(
+    tmp_path, monkeypatch, in_the_file, says
+):
+    b = on_a_port(FakeClock())
+    monotonic = b.clock.monotonic
+    port = partial(Vxi11Transport, connect=b.server.connect, clock=monotonic)
+    monkeypatch.setattr(network_setup, "Vxi11Transport", port)
+    monkeypatch.setattr(network_setup, "CLOCK", monotonic)
+    path = write_bench(tmp_path)
+    path.write_text(path.read_text() + in_the_file)
+    async with served(path) as (app, client):
+        monkeypatch.setattr(app, "scan_root", tmp_path / "sys")
+        rows = edited(await client.call_tool("bench_scan"))["supported"]
+        ways = {r["connects_by"]: r for r in rows if r["driver"] == "keysight34461a"}
+        call = {name: ways["network"][name] for name in ("sends", "note")}
+        call |= {"address": ADDRESS, "driver": "keysight34461a"}
+        rest = {"wiring_date": "2026-12-26", "current_jack": "none"}
+        rest["wiring"] = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
+        entry = {"driver": "keysight34461a", "address": ADDRESS, **rest}
+        entry |= {"instrument_serial": SERIAL, "unconfirmed": True}
+        unasked = await edit(client, "meter2", after=entry)
+        refusal = (
+            "are the same instrument" if says else "only once it has heard it there"
+        )
+        assert refusal in text(unasked)
+        linked = {**call, "link": "gpib0,1"}
+        for wrong in (linked, {**call, "note": "nothing"}):
+            asked = edited(await client.call_tool("bench_identify_network", wrong))
+            assert asked["outcome"] == "not_asked"
+        assert not b.meter.heard
+        result = await client.call_tool("bench_identify_network", call)
+        asked = edited(result)
+        assert asked["outcome"] == "identified" and b.meter.heard == ["*IDN?"]
+        assert all(s.closed for s in b.server.connections)
+        if says is not None:
+            assert asked["add"] is None and says in text(result), text(result)
+            return
+        assert asked["add"].items() <= entry.items() and len(asked["add"]) == 3
+        assert {*asked["add_also_needs"]} == {*rest, "unconfirmed"}
+        other = {**entry, "instrument_serial": "MY7654321"}
+        refused = text(await edit(client, "meter2", after=other))
+        assert "instrument_serial is 'MY7654321'" in refused, refused
+        edited(await edit(client, "meter2", after=entry))
+        assert b.meter.heard == ["*IDN?"]

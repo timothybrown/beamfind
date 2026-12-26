@@ -386,7 +386,9 @@ class App:
         self.setup_record = SetupRecord(config.state_dir)
         # What setup heard behind a network adapter since this start, by its address and
         # link: the driver's model, and the adapter's *IDN? reply (``network_setup``).
-        self.network_answers: dict[tuple[str, str], tuple[str, str, str | None]] = {}
+        self.network_answers: dict[
+            tuple[str, str | None], tuple[str, str, str | None]
+        ] = {}
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
