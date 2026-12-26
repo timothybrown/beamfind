@@ -2,7 +2,7 @@
 
 These Tektronix scopes are reached over GPIB, through an adapter that speaks VXI-11. [Claude adds yours with you](bench-file.md#an-instrument-behind-a-network-adapter). The scope has to be set to Talk/Listen, under SHIFT, UTILITY, System, I/O, Port GPIB, Configure. The tools are those on [the scope page](scope.md), but for the digital lines.
 
-**This driver is confirmed on a TDS 784C with firmware v5.0e** (2026-12-25). Its commands come from Tektronix's *TDS Family Oscilloscopes Programmer Manual* (070-9876-00, "PM" below). Nobody has tried it on a TDS 540C or 754C, or on another firmware. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for those until somebody has. The [bench sheet](../bench-sheets/scope-tds.md) would do that.
+**This driver is confirmed on a TDS 784C with firmware v5.0e** (2026-12-25). It's a 754C that was upgraded: it calls itself a 784C, and Beamfind goes by that. Its commands come from Tektronix's *TDS Family Oscilloscopes Programmer Manual* (070-9876-00, "PM" below). Nobody has tried it on a TDS 540C or an ordinary 754C, or on another firmware. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for those until somebody has. The [bench sheet](../bench-sheets/scope-tds.md) would do that.
 
 ## If you know the MSO2000
 

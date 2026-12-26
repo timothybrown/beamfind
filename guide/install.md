@@ -19,7 +19,7 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 - **Lingering** (`loginctl enable-linger`), so the service runs while nobody is logged in. It needs no `sudo` on Debian 13 and Ubuntu 26.04. If yours refuses it, use `sudo loginctl enable-linger "$USER"`.
 - **Sleep.** Many desktop systems suspend by themselves after a while, and then no Beamfind timer can turn an output off. Look in the lab machine's power settings, and switch that off.
 
-**Where Claude Code runs:** Claude Code 2.1.246 or newer (tested with 2.1.346), on the lab machine itself or on another computer. We don't know how older versions behave with Beamfind's approval prompts. From another computer it also needs OpenSSH with key-based login to the lab machine; `BatchMode=yes` means ssh never stops to ask for a password.
+**Where Claude Code runs:** Claude Code 2.1.246 or newer (tested with 2.1.358), on the lab machine itself or on another computer. We don't know how older versions behave with Beamfind's approval prompts. From another computer it also needs OpenSSH with key-based login to the lab machine; `BatchMode=yes` means ssh never stops to ask for a password.
 
 The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions. It has been installed on Arch, Ubuntu 26.04 and Debian 13, but only the one on Arch has had instruments connected.
 

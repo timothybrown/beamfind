@@ -131,12 +131,12 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Tested setup
 
 - **Lab machine:** Arch Linux, kernel 7.2, Python 3.14 as a uv-managed interpreter that the deploy fetches.
-- **Claude Code:** 2.1.346, on a Mac, reaching the lab machine over ssh.
-- **Supply** — Keithley 2230-30-1, firmware 1.15-1.03, on a USB 2.0 hub.
+- **Claude Code:** 2.1.358, on a Mac, reaching the lab machine over ssh.
+- **Supply** — Keithley 2230-30-1, firmware 1.15-1.03, on a USB 2.0 hub. CH1 and CH2 in series ran at 60 V and up to 1.5 A. At 1.5 A, which is their limit, the voltage sagged after a few seconds. At 1.45 A it held.
 - **Scope** — Tektronix MSO2024B, firmware v1.56.
 - **Meter** — Tektronix DMM4020, firmware 2.5 D2.0.
 - **Generator** — Tektronix AFG2021, firmware 1.1.9. Beamfind drove it remotely, with nobody at the bench: settings, approved and granted turn-ons, live changes, the timer, turn-offs, limits, a triggered burst and a short waveform upload. It has since played an uploaded waveform of 131,072 points. Its power switch stopped CH1 and Trigger Out (0 V), and Beamfind then reported the output as unknown. Switched back on, the generator came up with CH1 off, and Beamfind reconnected by itself, turned it off and read it off. The rest of the panel and a stuck USB link are still untested.
-- **Load** — OWON OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A. Beamfind set it up, turned it on by prompt in all four modes and twice under a grant, and changed its setting while it was on. The timer, `load_input_off`, `bench_safe` and a stop of the service each turned it off. Limits changes, a panel takeover, a pulled cable and the load's power switch were tried too. High current made it shut itself off. That didn't test higher currents or voltages, a shutoff for voltage or power under Beamfind, or SHORT with the input on.
+- **Load** — OWON OEL1520, firmware V1.5.0, first on a 5 V supply limited to 0.2 A. Beamfind set it up, turned it on by prompt in all four modes and twice under a grant, and changed its setting while it was on. The timer, `load_input_off`, `bench_safe` and a stop of the service each turned it off. Limits changes, a panel takeover, a pulled cable and the load's power switch were tried too. High current made it shut itself off. Later it drew constant current from 60 V, in steps up to 1.5 A, about 90 W. Nobody has tried a higher current or voltage, a shutoff for voltage or power under Beamfind, or SHORT with the input on.
 - **Start-up**, from launching the ssh command to the tool list: about 1 s with the service stopped, 0.3 s with it running.
 
 The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions; the parts that differ between distributions are the groups and lingering (see [Requirements](install.md#requirements)).
