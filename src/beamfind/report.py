@@ -42,6 +42,8 @@ from beamfind.instruments.base import (
     ToolInput,
     ToolResult,
     ToolSpec,
+    check_adapter,
+    fields_in,
 )
 from beamfind.journal import JournalError, LogPart
 from beamfind.transports.base import ReplyKind
@@ -148,8 +150,22 @@ class _Commands:
             reply = record.get("reply")
             if record["command"].upper() == "*IDN?" and reply:
                 self.serials.update(part.strip() for part in reply.split(",")[2:3])
-            if record["unit"] == driver.unit.name:
+            if record["unit"] == driver.unit.name and not self._from_adapter(record):
                 self._add(record, reply)
+
+    def _from_adapter(self, record: dict) -> bool:
+        """Whether the network adapter answered this, and not the instrument behind it, which
+        has an answer of its own."""
+        unit = self._driver.unit
+        if unit.gateway_serial is None or self._driver.first_listen is not None:
+            return False
+        if record["command"].upper() != "*IDN?" or not record.get("reply"):
+            return False
+        try:
+            check_adapter(unit, record["reply"])
+        except ToolError:
+            return False
+        return True
 
     def _parse(self, text: str) -> ParsedCommand | None:
         if text not in self._parsed:
@@ -232,14 +248,14 @@ class _Commands:
         return _left_out(reply)
 
     def _identity(self, reply: str, text: str) -> str:
-        """An ``*IDN?`` reply without its third field, whoever answered. It's evidence
-        only if the driver accepts it."""
+        """The answer to who it is, without the serial number, whoever gave it. It's
+        evidence only if the driver accepts it."""
         try:
             self.identities.append(self._driver.check_identity(reply))
             self.worked.add(text)
         except ToolError:
             self.strangers += 1
-        fields = reply.split(",")
+        fields = fields_in(self._driver, reply)
         if len(fields) != 4:
             return _left_out(reply)
         return f"{_plain(fields[1])}, (serial number left out), {_plain(fields[3])}"

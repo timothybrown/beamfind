@@ -214,6 +214,7 @@ from beamfind.transports.usbtmc import (
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
+    IDN_ENTRY,
     NO_GRANT,
     TAKEN_BACK,
     Authority,
@@ -435,6 +436,7 @@ class App:
                 _check_predicates(cls, catalog)
                 _check_framing(cls, catalog)
                 _check_manual(cls, catalog)
+                _check_question(cls, catalog)
                 catalogs[cls] = catalog
             self.drivers[name] = driver
             self.catalogs[name] = catalog
@@ -1968,6 +1970,18 @@ def _takes_clock(build: Callable[..., object]) -> bool:
         parameter.kind is inspect.Parameter.VAR_KEYWORD
         for parameter in parameters.values()
     )
+
+
+def _check_question(cls: type[Driver], catalog: Catalog) -> None:
+    """The catalog's identity query is the one that the driver declares, which is all that
+    may go to an instrument before anyone knows who it is."""
+    entry = next((e for e in catalog.entries if e.id == IDN_ENTRY), None)
+    wire = None if entry is None or entry.query is None else entry.query.wire
+    if wire is not None and wire != cls.identity_question():
+        raise TypeError(
+            f"{cls.__qualname__} asks an instrument who it is with"
+            f" {cls.identity_question()}, and its catalog's {IDN_ENTRY} is {wire}"
+        )
 
 
 def _check_framing(cls: type[Driver], catalog: Catalog) -> None:

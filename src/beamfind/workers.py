@@ -788,7 +788,8 @@ class SequenceContext:
         identity = (worker._identity_reply or "").encode("latin-1")
         if self._out_of_step is None:
             if reply == identity:
-                why = f"{self.unit.name} answered {text} with its answer to *IDN?"
+                asked = worker._driver.identity_question()
+                why = f"{self.unit.name} answered {text} with its answer to {asked}"
             elif (
                 worker.link_remade
                 and _ERROR_QUERY.fullmatch(text)
@@ -3566,22 +3567,25 @@ class InstrumentWorker:
         probably off."""
         if not getattr(self._transport, "asks_behind", False):
             return
+        from beamfind.instruments.base import ToolError, fields_in
+
         reply = self._refused_reply
-        if self.state.ever_identified and (reply is None or reply.count(",") != 3):
+        driver = type(self._driver)
+        if self.state.ever_identified and (
+            reply is None or len(fields_in(driver, reply)) != 4
+        ):
             return
         lost = _find(error, AmbiguousIO)
         if reply is None and (lost is None or lost.phase != "read"):
             return
-        from beamfind.instruments.base import ToolError
-
         said = "gave no answer that Beamfind could read"
         if reply is not None:
             said = f"answered {reply.strip()[:80]!r}"
         self._asked_in_vain = partial(
             ToolError,
-            f"{self.unit.link} was asked *IDN? once and {said}, so another instrument may be"
-            f" at that address. Beamfind doesn't ask it again by itself. Nothing was sent"
-            " now",
+            f"{self.unit.link} was asked {driver.identity_question()} once and {said}, so"
+            " another instrument may be at that address. Beamfind doesn't ask it again by"
+            " itself. Nothing was sent now",
             unit=self.unit.name,
             next_step="have the user check the GPIB address set on the instrument, and link"
             " in the bench file. Once it's right, or if it was only starting up, ask it"
@@ -3983,7 +3987,7 @@ class InstrumentWorker:
             self._refused_reply = reply
             if self._identified:  # an identify that fails reports itself
                 log.warning(
-                    "%s: *IDN? read %r, which its identity check refuses (%s): the"
+                    "%s: it said that it's %r, which its identity check refuses (%s): the"
                     " connection is unidentified until it passes again",
                     self.unit.name,
                     reply,
@@ -4025,7 +4029,7 @@ class InstrumentWorker:
         latest = "wasn't accepted" if record is None else f"names {record!r}"
         raise Refused(
             f"{self.unit.name}'s identity wasn't confirmed on this connection: its"
-            f" driver's identify gave {identity!r}, but the latest *IDN? reply"
+            f" driver's identify gave {identity!r}, but its latest answer"
             f" {latest}; nothing was written"
         )
 

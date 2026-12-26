@@ -55,7 +55,7 @@ from beamfind.transports.serial import NO_ANSWER, LineSettings, SerialTransport
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import StbMode, _without_class_requests
 from beamfind.transports.vxi11 import Vxi11Transport
-from beamfind.workers import IDN_ENTRY, LISTENED, PREPARE_S
+from beamfind.workers import IDENTITY, IDN_ENTRY, LISTENED, PREPARE_S
 
 log = logging.getLogger(__name__)
 
@@ -317,13 +317,17 @@ def adapter_contact(
 
     try:
         identify = _question(
-            load_catalog(cls.catalog_path()), IDN_ENTRY, Effect.PASSIVE
+            load_catalog(cls.catalog_path()),
+            IDN_ENTRY,
+            Effect.PASSIVE,
+            cls.identity_question(),
         )
         before_each()
         transport.open()
         end = clock() + identify[1].deadline_s
         adapter = _TheAdapter(transport) if listen is None else transport
-        found.reply = _ask(adapter, identify, end, clock, record)
+        # The adapter's question is always the same, and its reply is no longer.
+        found.reply = _ask(adapter, (IDENTITY, identify[1]), end, clock, record)
         _read_adapter(found)
         before_each()
         if listen is None:
@@ -331,7 +335,8 @@ def adapter_contact(
             end = clock() + identify[1].deadline_s
             found.said = _ask(transport, identify, end, clock, record)
             step = "Check the driver, and the GPIB address set on the instrument."
-            said = f"{link} answered *IDN? with {found.said.strip()[:SHOWN_REPLY]!r}."
+            said = f"{link} answered {identify[0]} with"
+            said += f" {found.said.strip()[:SHOWN_REPLY]!r}."
             try:
                 identity = cls.found_identity(found.said)
             except ToolError:
@@ -494,11 +499,11 @@ def _known_to(
 
 
 def _question(
-    catalog: Catalog, entry_id: str, most: Effect
+    catalog: Catalog, entry_id: str, most: Effect, who: str = IDENTITY
 ) -> tuple[str, ReplyContract]:
     """The text of a query with no more than effect ``most``, and the reply it gets.
     ToolError unless the bench has verified it, whatever the catalog asks of a
-    connection's queries, and unless the identity query is ``*IDN?`` itself."""
+    connection's queries, and unless the identity query is ``who``."""
     try:
         form = catalog.entry(entry_id).query
         text = "" if form is None else render(form, {})
@@ -508,7 +513,7 @@ def _question(
             f"Setup can't send {entry_id} from its catalog: {why}."
         ) from error
     identity = entry_id == IDN_ENTRY
-    if form is None or form.effect > most or (identity and text != "*IDN?"):
+    if form is None or form.effect > most or (identity and text != who):
         raise ToolError(f"Setup can't send {entry_id} as its catalog has it: {text!r}")
     checked = catalog.model_copy(update={"queries_require_verification": True})
     # No profile is known before the identity, whose query may come from a manual.
