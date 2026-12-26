@@ -1747,6 +1747,8 @@ def _identify_one(
         )
     entry = asking.entry(device, found)
     problem = _cant_be_added(asking, found, entry)
+    if problem is None:
+        notes += _may_be_filed(app, found, entry)
     if problem is None and identity.unconfirmed:
         notes.append(f"It's {identity.named}. {_ask_about_manual(driver)}")
     return answer(
@@ -1828,6 +1830,33 @@ def _cant_be_added(
             f" plugged in has its USB serial number ({e})."
         )
     return None
+
+
+def _may_be_filed(
+    app: App, found: FirstContact, entry: NewEntry | NewSerialEntry
+) -> list[str]:
+    """For an instrument that only its cable tells from another of its kind: a note on each
+    entry that may be the same one, moved to another port or cable."""
+    known = known_by_cable(found.driver, found.identity.serial)
+    if not (known and isinstance(entry, NewSerialEntry)):
+        return []
+    notes = []
+    for name, filed in app.file_config.units.items():
+        cls = app.driver_classes.get(filed.driver)
+        if cls is not found.driver or not filed.usb_vid:
+            continue  # another's, or one on another link
+        where = f"with the cable whose USB serial is {filed.usb_serial}"
+        step = f"remove `{name}` before you add this one"
+        if filed.usb_port is not None:
+            where = f"at USB port {filed.usb_port}"
+            ids = entry.usb_vid.lower(), entry.usb_pid.lower()
+            if (filed.usb_vid, filed.usb_pid) == ids:
+                step = "change its usb_port instead"
+        what = cls.instrument_label
+        notes.append(
+            f"The bench file has `{name}` {where}. If this is that {what}, {step}."
+        )
+    return notes
 
 
 def _serial_taken(config: BenchConfig, serial: str) -> str | None:

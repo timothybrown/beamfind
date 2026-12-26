@@ -356,6 +356,38 @@ def no_number(sim):
     sim.serial = "0"
 
 
+GPIB_TABLE = """
+[units.gpib]
+driver = "hp34401a"
+address = "192.0.2.10"
+link = "gpib0,22"
+gateway_serial = "1234567"
+wiring_date = 2026-12-26
+wiring = { volts = "nothing", current = "nothing", vm_comp = "nothing" }
+"""
+PORT = 'usb_port = "1-2"'
+# Three more 34401As in the bench file, on other cables, and what setup says of each.
+OTHERS = {
+    "dmma": HP_TABLE.replace(PORT, 'usb_serial = "A1"'),
+    "dmmb": HP_TABLE.replace(PORT, 'usb_serial = "A2"'),
+    "far": HP_TABLE.replace(PORT, 'usb_port = "1-9"').replace("1a86", "0403"),
+}
+FILED = [
+    f"The bench file has `{name}` {where}. If this is that meter, {step}."
+    for name, where, step in (
+        ("dmm", "at USB port 1-2", "change its usb_port instead"),
+        *(
+            (name, where, f"remove `{name}` before you add this one")
+            for name, where in (
+                ("dmma", "with the cable whose USB serial is A1"),
+                ("dmmb", "with the cable whose USB serial is A2"),
+                ("far", "at USB port 1-9"),
+            )
+        ),
+    )
+]
+
+
 @pytest.mark.parametrize(
     ("driver", "change", "outcome", "sent"),
     [
@@ -387,8 +419,11 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         change(sim)
     elif change is not None:
         sim.model = change
-    other = LOAD_TABLE if driver == "owon_oel" else HP_TABLE
-    other = [other.replace("1234567", "0")] if change is no_number else []
+    other = [LOAD_TABLE.replace("1234567", "0")]
+    if driver == "hp34401a":
+        more = [t.replace("units.dmm", f"units.{name}") for name, t in OTHERS.items()]
+        other = [HP_TABLE, *more, GPIB_TABLE]
+    other = other if change is no_number else []
     cables.plug("ttyUSB0", "1-3", sim, **(FTDI if meter else CH340))
     async with served(bench(tmp_path, *other)) as (app, client):
         app.scan_root = cables.root
@@ -426,6 +461,8 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
                 "instrument_serial": sim.serial,
             }
             assert asked["add_also_needs"] == ["wiring", "wiring_date", lacks]
+            filed = [note for note in asked["notes"] if "The bench file has" in note]
+            assert filed == (FILED if driver == "hp34401a" else [])
             # Asked afresh each time, unlike a USB instrument.
             await ask(client, "1-3", driver, **line)
             assert cables.log == [opened, *sent, "close"] * 2
