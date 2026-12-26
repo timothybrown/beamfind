@@ -47,7 +47,7 @@ import typing
 from annotationlib import Format
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import FunctionType
@@ -107,6 +107,7 @@ from beamfind.words import described, listed
 from beamfind.workers import (
     ASKS_EACH_TIME,
     FROM_MANUAL,
+    IDENTITY,
     IDN_ENTRY,
     TURN_OFF_FALLBACK,
     TURN_OFF_UNTESTED,
@@ -150,7 +151,8 @@ USB_ID = re.compile(r"[0-9a-fA-F]{4}")
 CATALOG_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 
 # What an identity refusal gives as the next step. (The base identify reads
-# IDN_ENTRY, IEEE 488.2's *IDN?, in every catalog.)
+# IDN_ENTRY in every catalog, which is IEEE 488.2's *IDN? but for a family that
+# declares another ``IdentitySequence.question``.)
 IDENTITY_NEXT_STEP = (
     "check that the bench file's entry, with its driver and serials, is for the"
     " instrument that's connected there; a model the driver doesn't list is refused"
@@ -419,7 +421,10 @@ class IdentitySequence:
 
     1. what opening the link sends by itself: ``opening``, the text the transport
        reports it by (``opening_clear``), or None for nothing;
-    2. ``*IDN?``, once, and once more only if the reply raised one of ``again_after``,
+    2. ``question``, once, which is ``*IDN?`` but for an instrument behind a network
+       adapter whose manual has another one in its place, such as ``ID?``. The family's
+       catalog has the same as ``common.idn``, and ``identity_fields`` reads the reply.
+       It goes out once more only if the reply raised one of ``again_after``,
        which are replies read to their end, so nothing is left unread, or, with
        ``again_if_silent``, if no whole reply came. Between the two there's only silence,
        so that is for a link whose clear sends nothing (a serial line without a clear
@@ -436,11 +441,20 @@ class IdentitySequence:
     set-up, the family's own read of the error list."""
 
     opening: str | None = None
+    question: str = IDENTITY
     again_after: tuple[type[ContractViolation], ...] = ()
     again_if_silent: bool = False
     twice: bool = False
     error_list: str | None = None
     read_errors: Callable[[Callable[[], str]], Iterable[str]] | None = None
+
+
+def _asks_once(sequence: IdentitySequence | None) -> bool:
+    """Whether its ``question`` goes out once and that's all."""
+    return (
+        sequence is not None
+        and replace(sequence, question=IDENTITY) == IdentitySequence()
+    )
 
 
 class ErrorsRemain(Exception):
@@ -1440,6 +1454,22 @@ class Driver:
         ask = partial(ctx.query, IDN_ENTRY)
         return self.check_identity(ask_identity(self.identity_sequence, ask, quiet))
 
+    @classmethod
+    def identity_question(cls) -> str:
+        """What an instrument of this family is asked to learn who it is."""
+        return (cls.identity_sequence or IdentitySequence()).question
+
+    @classmethod
+    def identity_fields(cls, reply: str) -> list[str]:
+        """The reply to ``identity_question`` as maker, model, serial number and firmware,
+        each stripped. Any other number of fields names nobody. No I/O.
+
+        A family with a question of its own reads its reply here. It gives another maker's
+        fields too, so that a stranger is told from a reply that makes no sense, and
+        "none" for a serial number that the reply doesn't have. The firmware is at most 40
+        printable characters with no comma in them, so it can be shown and confirmed."""
+        return [field.strip(cls.idn_padding) for field in reply.split(",")]
+
     def check_identity(self, reply: str) -> Identity:
         """The identity an ``*IDN?`` reply names, if it is this unit's: four fields,
         each stripped; a row of the table for its maker (case-insensitively) and
@@ -1463,10 +1493,10 @@ class Driver:
         )
         if behind_adapter and shown_name(identity.firmware) != identity.firmware:
             raise ToolError(
-                f"{self.unit.name}'s *IDN? gives a firmware that Beamfind can't show:"
-                f" {identity.firmware[:SHOWN_NAME]!r}",
+                f"{self.unit.name}'s {self.identity_question()} gives a firmware that"
+                f" Beamfind can't show: {identity.firmware[:SHOWN_NAME]!r}",
                 unit=self.unit.name,
-                command="*IDN?",
+                command=self.identity_question(),
                 next_step=IDENTITY_NEXT_STEP,
             )
         return identity
@@ -1736,6 +1766,20 @@ class Driver:
         return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
+def fields_in(driver: Driver | type[Driver], reply: str) -> list[str]:
+    """``identity_fields``, or none if the family's reading of ``reply`` fails or isn't four
+    texts: what can't be read names nobody."""
+    try:
+        fields = driver.identity_fields(reply)
+    except Exception:
+        log.exception("%s couldn't read the identity %r", driver.model, reply)
+        return []
+    if not (isinstance(fields, list) and all(isinstance(f, str) for f in fields)):
+        log.error("%s read the identity %r as %r", driver.model, reply, fields)
+        return []
+    return fields
+
+
 def not_this_unit(unit: str) -> str:
     """How the refusal of an identity that isn't ``unit``'s begins."""
     return f"{unit} isn't the instrument the bench file names"
@@ -1752,13 +1796,17 @@ def _identity_in(
     class, with None. A driver may read a field or find a row its own way, on the
     instance or the class, so each is asked of ``driver``."""
     next_step = None if unit is None else IDENTITY_NEXT_STEP
-    fields = [field.strip(driver.idn_padding) for field in reply.split(",")]
+    fields, question = fields_in(driver, reply), driver.identity_question()
     if len(fields) != 4:
         raise ToolError(
-            f"{unit or 'the instrument'}'s *IDN? read {reply!r}, not the four"
-            " fields maker, model, serial and firmware",
+            f"{unit or 'the instrument'}'s {question} read {reply!r}, "
+            + (
+                "not the four fields maker, model, serial and firmware"
+                if question == IDENTITY
+                else f"which isn't how a {driver.family_label} answers it"
+            ),
             unit=unit,
-            command="*IDN?",
+            command=question,
             next_step=next_step,
         )
     maker, model, serial, field = fields
@@ -1784,7 +1832,7 @@ def _identity_in(
         raise ToolError(
             f"{what}: {'; '.join(wrong)}",
             unit=unit,
-            command="*IDN?",
+            command=question,
             next_step=next_step,
         )
     return Identity(row, serial, firmware)
@@ -1875,7 +1923,8 @@ def _check_framework(cls: type[Driver]) -> None:
         Driver,
         _FRAMEWORK,
         "which drivers don't: tools are declared with @tool, writes are framed by"
-        " begin_write and end_write, and a turn-off tool runs own_stop",
+        " begin_write and end_write, a turn-off tool runs own_stop, and identity_sequence"
+        " has the identity question",
     )
     if missing := sorted(getattr(cls, "__abstractmethods__", ())):
         raise TypeError(f"{name} must implement {', '.join(missing)}")
@@ -1958,7 +2007,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
                 " would only have the user's word for which instrument it turns on"
             )
         # One that answers *IDN? is asked once on each connection, and says its model.
-        asked = declared_sequence(cls) == IdentitySequence()
+        asked = _asks_once(declared_sequence(cls))
         unset = ("vid", "line_framing", "no_class_requests")
         unset = unset if asked else (*unset, "identity_sequence")
         given = [each for each in unset if getattr(cls, each) is not None]
@@ -2030,7 +2079,7 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     sequence = declared_sequence(cls)
     if sequence is None:
         return
-    check_hooks(cls, Driver, ("found_identity", "line_problem"))
+    check_hooks(cls, Driver, ("found_identity", "identity_fields", "line_problem"))
     problems = []
     if cls.line_framing is not None:
         byte = cls.line_framing.clear_byte
@@ -2047,6 +2096,11 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
         problems.append(
             "give again_if_silent only over a serial line with no clear_byte, where"
             " nothing but silence comes between the two questions"
+        )
+    if sequence.question != IDENTITY and kinds_of(cls) != ("vxi11",):
+        problems.append(
+            f"ask {IDENTITY}, not {sequence.question!r}: only an instrument behind a"
+            " network adapter may have another question"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append("use StbMode.NONE: a sequence has no status-byte request")
@@ -2070,9 +2124,9 @@ def _check_from_manual(cls: type[Driver], name: str) -> None:
     problems = []
     # Setup can't ask over a network, and a connection there sends *IDN? alone.
     networked = cls.first_listen is not None
-    alone = IdentitySequence(), IdentitySequence(again_if_silent=True)
-    alone += (dataclasses.replace(alone[1], twice=True),)
-    if not networked and declared_sequence(cls) not in alone:
+    sequence, silent = declared_sequence(cls), IdentitySequence(again_if_silent=True)
+    alone = _asks_once(sequence) or sequence in (silent, replace(silent, twice=True))
+    if not networked and not alone:
         problems.append("declare identity_sequence = IdentitySequence(): *IDN? alone")
     others = {getattr(row, "profile", None) for row in cls.models if row not in rows}
     for row in rows:
@@ -2249,8 +2303,9 @@ def _check_layers(cls: type[Driver]) -> None:
 
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
-# declarations, and every write sequence is framed the one way.
-_FRAMEWORK = ("own_stop", "tool_specs", "write_sequence")
+# declarations, every write sequence is framed the one way, and only identity_sequence
+# says what an instrument is asked before it's known.
+_FRAMEWORK = ("own_stop", "tool_specs", "write_sequence", "identity_question")
 
 
 # What check_driver wants of each class attribute.

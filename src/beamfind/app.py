@@ -214,6 +214,7 @@ from beamfind.transports.usbtmc import (
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
+    IDN_ENTRY,
     NO_GRANT,
     TAKEN_BACK,
     Authority,
@@ -435,6 +436,7 @@ class App:
                 _check_predicates(cls, catalog)
                 _check_framing(cls, catalog)
                 _check_manual(cls, catalog)
+                _check_question(cls, catalog)
                 catalogs[cls] = catalog
             self.drivers[name] = driver
             self.catalogs[name] = catalog
@@ -1970,6 +1972,18 @@ def _takes_clock(build: Callable[..., object]) -> bool:
     )
 
 
+def _check_question(cls: type[Driver], catalog: Catalog) -> None:
+    """The catalog's identity query is the one that the driver declares, which is all that
+    may go to an instrument before anyone knows who it is."""
+    entry = next((e for e in catalog.entries if e.id == IDN_ENTRY), None)
+    wire = None if entry is None or entry.query is None else entry.query.wire
+    if wire is not None and wire != cls.identity_question():
+        raise TypeError(
+            f"{cls.__qualname__} asks an instrument who it is with"
+            f" {cls.identity_question()}, and its catalog's {IDN_ENTRY} is {wire}"
+        )
+
+
 def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
     """A catalog's replies must fit how its driver's transport frames them. On a
     serial line whose every line gets a prompt (``line_framing.prompts``), each
@@ -2039,7 +2053,12 @@ def _check_manual(cls: type[Driver], catalog: Catalog) -> None:
             for kind, form in forms
             if kind == "query" or is_request(kind, form)
             for text in form.manual_by_profile.get(profile, {})
-            if catalog.backing(form, text, profile) != "bench"
+            # A form that answers is cited without its argument, and recorded with it.
+            if text
+            not in {
+                form.cited_as(sent) if kind == "set" else sent
+                for sent in form.verified_by_profile.get(profile, {})
+            }
         ]
         if row.bench_checked and missing:
             problems.append(

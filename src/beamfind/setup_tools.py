@@ -1402,7 +1402,8 @@ def network_words(cls: type[Driver]) -> dict[str, str] | None:
     if "vxi11" not in kinds_of(cls):
         return None
     if (listen := cls.first_listen) is None:
-        then = "*IDN? goes once to the instrument at link. Nothing else."
+        question = cls.identity_question()
+        then = f"{question} goes once to the instrument at link. Nothing else."
     else:
         then = (
             f"Beamfind listens once at link, for up to {listen.wait_s:g} s: the adapter"

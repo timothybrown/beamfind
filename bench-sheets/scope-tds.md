@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** a TDS 540C, 754C or 784C behind a VXI-11 adapter. **Every step here is tried for the first time.** The steps call it `scope`: use the name in the bench file.
+**For:** a TDS 540C, 754C or 784C behind a VXI-11 adapter. **The steps were tried on one TDS 784C** with firmware v5.0e (2026-12-25), all but step 21. On a 540C or 754C they're tried for the first time. The steps call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, records a signal with the right volts and times, never takes an old recording for a new one, and puts the setup back. The signal is the scope's own PROBE COMPENSATION: 1 kHz, 0.5 V high.
 
@@ -31,7 +31,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
 2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
 3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture after 10 to 20 s, in the scope's colors. The channels that are on, their scales, the time a division, and the trigger's source and level are the same in both. A P6205 probe shows `input_ohms` 50. **If `trigger_state` is `instavu`,** send `command_set(instrument="scope", command="DISplay:MODe NORMal")` now. The restore at the end brings InstaVu back.
-4. **At the scope:** "Did a printout start, or did anything change on the screen?" **Expect:** no.
+4. **At the scope:** "Did a printout start, or did anything change on the screen?" **Expect:** no printout. The scope says that a hard copy is in progress while Beamfind reads its screen, and that goes away.
 
 ## Part 2: set it
 
@@ -70,6 +70,8 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 17. `command_set(instrument="scope", command="DISplay:MODe INStavu")`, then a capture. **Expect: refused,** since InstaVu is on. Then `DISplay:MODe NORMal`, and step 5 again, since InstaVu may have changed something.
 18. A capture, then `scope_configure(channels={"CH1": {"volts_per_div": 1}})` and `scope_capture(channels=["CH1"], record="on_screen")`. **Expect:** the same volts in both, and a warning about the settings. Then `volts_per_div` 0.2 again.
 19. `scope_capture(channels=["CH1", "CH2"])`. **Expect:** both, and CH2 among those turned on.
+**For steps 20 to 22:** a hand near the scope can trigger it by static. Then `triggered` is right, though the level lies above the signal. At slow settings the recording doesn't show that spike.
+
 20. **At the scope:** `scope_configure(trigger={"level_v": 1.5})`, then `scope_capture(channels=["CH1"], timeout_s=20)`, and meanwhile the person turns CH1's SCALE knob one step. **Write down** what the result says.
 21. **At the scope:** the same capture, and meanwhile the person presses FORCE TRIG. **Write down** what the result says. Then `level_v` 0.25 again.
 22. **At the scope:** the person takes the probe's tip off. `scope_arm(channels=["CH1"])`. The person touches PROBE COMPENSATION with it, and `scope_fetch()`. **Expect:** `triggered`, the first edge at 0 s, no exact time of the trigger, and a note that nobody watched in between.
