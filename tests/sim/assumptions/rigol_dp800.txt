@@ -316,3 +316,7 @@ Replug: guess: the supply keeps every setting, and its outputs stay on. A wedge 
 unread replies are gone. The timer, delayer and trigger inputs run on meanwhile. A read
 that was waiting when the cable or the power went fails, and leaves nothing behind. Not
 yet settled on the bench.
+
+Its network port: guess: everything is as over USB. Owners report that the port can hang.
+Then it takes nothing and answers nothing, and the outputs stay as they are. Not yet
+settled on the bench.

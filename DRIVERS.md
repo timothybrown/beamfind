@@ -519,6 +519,7 @@ doesn't load:
 | `no_level` | The shutoffs that can be read but have no level of their own, and why, as a `Lacking`. Their `Trip.level` is `None`. The bench file can't ask for them |
 | `unreadable` | The shutoffs that Beamfind can neither set nor read, or that the supply hasn't got, and why. A status and a turn-on's prompt say so, and the bench file can't ask for them |
 | `no_clear` | What a person does about a trip, if Beamfind sends no command that clears one. A trip then blocks a turn-on |
+| `own_port` | What a turn-on's prompt says too, if the supply is reached by its own network port |
 | `trip_reads_on` | Whether the switch can go on reading on after a trip. The trip is then named before anything else, and in the status |
 
 What a family has to keep to:

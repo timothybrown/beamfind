@@ -1023,6 +1023,7 @@ class Driver:
         kind = kind_of(unit, type(self))
         self.untried = link_untried(type(self), kind)
         self.can_fail = CAN_FAIL.get(kind, ("USB",))
+        self.on_own_port = kind == "network"
         self.sleep = sleep
 
     @classmethod

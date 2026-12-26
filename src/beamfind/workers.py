@@ -3790,7 +3790,9 @@ class InstrumentWorker:
     def _by_hand(self) -> str:
         """How to stop an instrument that Beamfind can't."""
         way = "Stop it at its panel, or switch its power off."
-        return f"{way} {self._driver.panel_stop()}".rstrip()
+        if getattr(self._driver, "own_port", None) and self._driver.on_own_port:
+            way = ""  # its panel may be dead too
+        return f"{way} {self._driver.panel_stop()}".strip()
 
     def _may_go(self, item: _Item) -> bool:
         """Whether an instrument whose commands the user hasn't accepted takes this."""

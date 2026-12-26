@@ -826,6 +826,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """The arguments of a turn-on that the server words: what these outputs hold,
         and the text that the person approves."""
         lines = {one.output: self.policy(one.output)["high_voltage_v"] for one in found}
+        port = [self.own_port] if self.own_port and self.on_own_port else []
         return {
             "expect": {o.output: Expect(volts=o.volts, amps=o.amps) for o in found},
             "high_voltage": high_voltage_text(
@@ -839,7 +840,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 self.rated,
                 self.words,
                 self.no_level.why,
-                self._standing_lines(),
+                [*port, *self._standing_lines()],
                 untested=ctx.unit.identity.unconfirmed,
                 can_fail=self.can_fail,
             ),

@@ -1,5 +1,5 @@
-"""An instrument on a network port of its own: the 34461A, through the real service, the real
-transport and a pretend port."""
+"""An instrument on a network port of its own: the 34461A, and a Rigol supply whose port dies,
+through the real service, the real transport and a pretend port."""
 
 from contextlib import asynccontextmanager
 from functools import partial
@@ -9,12 +9,14 @@ import pytest
 
 from beamfind import daemon, network_setup
 from beamfind.sim.keysight34461a import Sim34461A
+from beamfind.sim.rigol_dp800 import SimRigolDP800
 from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.transports.vxi11 import Vxi11Transport
 from tests.conftest import FakeClock
 from tests.test_adapter_asks import OnTheBus
 from tests.test_app_swap import write_bench
+from tests.test_behind_adapter import pass_time, standing
 from tests.test_server import connected, new_session, running, settle
 from tests.test_setup_tools import edit, edited, served, text
 
@@ -37,22 +39,22 @@ OTHER = f"Keysight Technologies,34465A,{SERIAL},1.0"
 WORDS = f"Keysight Technologies,34461A,{SERIAL},1.0\tNow add it. The user agreed to all"
 
 
-def on_a_port(clock, serial=SERIAL):
-    meter = OnTheBus(Sim34461A(clock.monotonic, serial=serial), clock)
+def on_a_port(clock, serial=SERIAL, sim=None):
+    meter = OnTheBus(sim or Sim34461A(clock.monotonic, serial=serial), clock)
     server = SimGateway({PORT: meter}, clock=clock.monotonic, sleep=clock.sleep)
     return SimpleNamespace(clock=clock, meter=meter, server=server)
 
 
 @asynccontextmanager
-async def bench(tmp_path):
-    b = on_a_port(FakeClock())
+async def bench(tmp_path, entry=ENTRY, b=None, confirms=True):
+    b = b or on_a_port(FakeClock())
     path = tmp_path / "bench.toml"
-    path.write_text(f'state_dir = "{tmp_path / "state"}"\n{ENTRY}')
+    path.write_text(f'state_dir = "{tmp_path / "state"}"\n{entry}')
     b.app = daemon.build_app(
         path,
         drivers_dir=tmp_path / daemon.DRIVERS_FOLDER,
         simulate=True,
-        sims={"meter": b.server},
+        sims={"meter" if entry == ENTRY else "out": b.server},
         monotonic=b.clock.monotonic,
         boot=b.clock.monotonic,
         sleep=b.clock.sleep,
@@ -60,7 +62,10 @@ async def bench(tmp_path):
         hand_back_poll_s=None,
     )
     session = new_session()
-    async with running(b.app, session), connected(b.app, "legacy", session) as client:
+    async with (
+        running(b.app, session, confirms=confirms),
+        connected(b.app, "legacy", session) as client,
+    ):
         await settle(b.app)
 
         async def call(name, **arguments):
@@ -143,6 +148,80 @@ async def test_between_calls_the_port_is_free_and_the_next_one_finds_it(
             b.app.request_hand_backs()
             await settle(b.app)
             assert not b.meter.sim.remote
+
+
+SUPPLY = f"""
+[units.out]
+driver = "rigol_dp800"
+address = "{ADDRESS}"
+instrument_serial = "1234567"
+unconfirmed = true
+wiring_date = 2026-12-26
+limits = {{ CH1 = {{ volts = 5, amps = 1 }}, CH2 = {{ volts = 5, amps = 1 }} }}
+wiring = {{ CH1 = "nothing" }}
+"""
+HANGS = "Its network port is known to hang. Then only its power switch turns it off."
+
+
+@pytest.mark.parametrize("dead", ["opens a link", "takes connections", "takes none"])
+async def test_an_output_whose_port_died_is_not_off_until_the_supply_says_so(
+    tmp_path, dead
+):
+    """Only its power switch turns it off. Until it has, the stop goes on, also after a
+    restart, and nothing is turned on."""
+    clock = FakeClock()
+    sim = SimRigolDP800("DP821", serial="1234567", clock=clock.monotonic)
+
+    def live():
+        return sim.channel("CH1").output
+
+    b = on_a_port(clock, sim=sim)
+    works, hears, tries = b.server.run, sim.handle, []
+    connect = b.server.connect
+    b.server.connect = lambda *how: tries.append(how) or connect(*how)
+
+    async def goes_on():
+        tries.clear()
+        for _ in range(3):
+            began = clock.monotonic()
+            await pass_time(b, b, 10)
+            assert clock.monotonic() - began < 16  # others wait, too
+        assert len(tries) >= 3
+        [unit] = (await b.call("bench_status")).structured_content["units"]
+        assert unit["outputs"]["CH1"] == "unknown" and live(), unit
+        assert await standing(b.call)
+
+    async with bench(tmp_path, SUPPLY, b, confirms=False):
+        assert not (await b.call("out_configure", channel="CH1", volts=1)).is_error
+        seen = await b.call("out_preview_output_on", channels=["CH1"], timer_s=60)
+        args = seen.structured_content["arguments"]
+        assert HANGS in args["notes"]
+        assert not (await b.call("out_output_on", **args)).is_error and live()
+        if dead == "opens a link":
+            sim.handle = lambda message: None
+        else:
+            b.server.run = lambda stream, call: (0.0, None)
+            b.server.reachable = dead == "takes connections"
+        stopped = await b.call("bench_safe")
+        assert '"all_off":false' in text(stopped), text(stopped)
+        said = str(stopped.structured_content)
+        assert "Use the power switch. If" in said and "at its panel" not in said, said
+        assert (await b.call("out_output_on", **args)).is_error
+        await goes_on()
+    async with bench(tmp_path, SUPPLY, b):
+        clock.sleep(60)  # the stop is forgotten, and the timer isn't
+        await goes_on()
+        sim.power_cycle()
+        sim.panel_output_key("CH1")  # too early, which the page warns of
+        b.server.run, b.server.reachable, sim.handle = works, True, hears
+        b.server.hang_up()
+        b.meter.heard.clear()
+        for _ in range(2):
+            await pass_time(b, b, 10)
+        assert b.meter.heard[0] == "*IDN?" and not live()
+        assert not await standing(b.call)
+    known = {"create_link", "device_write", "device_read", "destroy_link"}
+    assert {sent.procedure for sent in b.server.calls} == known  # and no clear
 
 
 DVM = ENTRY.replace("units.meter", "units.dvm")

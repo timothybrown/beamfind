@@ -180,10 +180,10 @@ async def open_connection(app: App, info: SessionInfo) -> None:
 
 
 @asynccontextmanager
-async def running(app: App, *sessions: SessionInfo):
+async def running(app: App, *sessions: SessionInfo, confirms: bool = True):
     """Start the App and open each session's connection, as Task 21 does before any
     call (ruling R42); at the end let the workers finish, close the connections and
-    stop it."""
+    stop it. ``confirms`` is whether that reads every timed output off."""
     await app.start()
     try:
         for info in sessions:
@@ -197,7 +197,7 @@ async def running(app: App, *sessions: SessionInfo):
                 app.leases.connection_closed, info.token, info.connection_id
             )
         stopped = await app.stop(DRAIN_S)
-    assert stopped
+    assert stopped is confirms
 
 
 @asynccontextmanager
