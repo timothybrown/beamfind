@@ -282,6 +282,7 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
   approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
   catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example. The `_guard` of its base
   `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and each measurement.
+  `_hp34401a.py`, which isn't offered yet, is on the same base.
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
