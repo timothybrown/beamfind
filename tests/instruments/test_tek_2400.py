@@ -602,6 +602,12 @@ async def test_the_counter_goes_on_and_off_and_comes_back(bench):
             sim.counted = 2.0
             name = (await call("read", what="counter"))["counter"]["name"]
             assert name == (await call("status"))["counter"]
+        # Nor one from between two changes
+        for name in ("frequency", "period", "frequency"):
+            await call("configure", counter=name)
+            sim.counted = 7.0 if name == "period" else sim.counted
+            if name == "frequency":
+                await call("read", fails=True, what="counter")
         # Without that option nothing else of the call goes out.
         show = sim._show
         sim._show = lambda head, only: show(head if head != "CTT" else "?", only)
