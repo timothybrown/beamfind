@@ -8,7 +8,7 @@ import pytest
 from beamfind.catalog.index import load_index
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse, render
-from beamfind.command_tools import _prepared
+from beamfind.command_tools import _by_header, _prepared
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 
@@ -33,18 +33,30 @@ SENT = {
     "DELT MOD:CPERT": "DELTa MODe:CPERTIME",
     "DTI REF:-0.05": "DTIme REFerence:-0.05",
     "VAL? FRE": "VALue? FREQUENCY",
+    "ATR MOD:SGL": "ATRigger MODe:SGLSEQ",
+    "ATR HOL:10": "ATRigger HOLdoff:10",
+    "BTR MOD:TRIGGERA": "BTRigger MODe:TRIGGERABLE",
+    "MSET MINF:HZ10": "MSETup MINFreq:HZ10",
+    "DVO DELT:-8": "DVOlts DELTa:-8",
 }
 REFUSED = {
     "CH1 COUpling:FIFty": "AC, DC, GND",
     "CH3 COUpling:DC": "use 1 to 2",
     "CH3? COUpling": "no manual page",
+    "CH1 VOLts:0": "below the minimum",
+    "HOR ASE:2E-9": "below the minimum",
+    "HOR BSE:0.5": "above the maximum",
+    "HOR POS:6": "above the maximum",
+    "DELA 10": "above the maximum",
+    "INTE SWE:200": "scope_setup_restore",
+    "PATh OFF": "driver",
     "CH2 INVert:ON": "VMOde INVert",
     "DTIme REFerence:2,DELTa:4": "",
     "AUTOSetup": "replaces the user's settings",
     "INIt PANel": "replaces the user's settings",
     "RECall 3": "replaces the user's settings",
-    "SAVe 3": "writes over a setup",
-    "LOAdseq": "writes over a setup",
+    "SAVe 3": "lost for good",
+    "LOAdseq": "lost for good",
     "LLSet?": "scope_setup_snapshot",
     "TESt?": "diagnostic",
     "BALance": "diagnostic",
@@ -75,11 +87,18 @@ def test_the_guides_commands_go_out_with_their_pages(catalog):
                 continue
             assert form.effect in (Effect.PASSIVE, Effect.CONFIGURE)
             assert not form.verified_on_bench and not form.verified_by_profile
-            assert set(form.manual_by_profile[PROFILE].values()) == {
-                f"2465B IG p. {entry.page}"
-            }
+            # On the header's page or just after it
+            for cited in form.manual_by_profile[PROFILE].values():
+                on = int(cited.removeprefix("2465B IG p. 6-"))
+                assert 0 <= on - int(entry.page[2:]) <= 2, (form.wire, cited)
             if form is entry.query and form.effect is Effect.CONFIGURE:
                 asked.add(form.wire)
+    vertical = catalog.entry("channel").query.manual_by_profile[PROFILE]
+    assert vertical["CH1?"][-3:] == "6-1" and vertical["CH2?"][-3:] == "6-2"
+    # The search finds what one entry has for several lines of the index.
+    index = load_index(CATALOGS / "tek_2400.index.json")
+    lines = _by_header(catalog, index)
+    assert lines["VMOde CH3:"].id == "display.channel" and lines["CH4"].id == "channel"
     # A question that takes what it reads, or makes the scope rescale itself
     assert asked == {"EVEnt?", "CTSend?", "VALue?"}
 

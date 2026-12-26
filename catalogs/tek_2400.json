@@ -60,29 +60,29 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "CH1?",
-            "CH2?",
-            "CH3?",
-            "CH4?",
-            "CH1? COUPLING",
-            "CH1? POSITION",
-            "CH1? VARIABLE",
-            "CH1? VOLTS",
-            "CH1? PROBE",
-            "CH2? COUPLING",
-            "CH2? POSITION",
-            "CH2? VARIABLE",
-            "CH2? VOLTS",
-            "CH2? PROBE",
-            "CH2? INVERT",
-            "CH3? POSITION",
-            "CH3? VOLTS",
-            "CH3? PROBE",
-            "CH4? POSITION",
-            "CH4? VOLTS",
-            "CH4? PROBE"
-          ]
+          "tek_2400b": {
+            "CH1?": "2465B IG p. 6-1",
+            "CH2?": "2465B IG p. 6-2",
+            "CH3?": "2465B IG p. 6-2",
+            "CH4?": "2465B IG p. 6-2",
+            "CH1? COUPLING": "2465B IG p. 6-1",
+            "CH1? POSITION": "2465B IG p. 6-1",
+            "CH1? VARIABLE": "2465B IG p. 6-1",
+            "CH1? VOLTS": "2465B IG p. 6-1",
+            "CH1? PROBE": "2465B IG p. 6-1",
+            "CH2? COUPLING": "2465B IG p. 6-2",
+            "CH2? POSITION": "2465B IG p. 6-2",
+            "CH2? VARIABLE": "2465B IG p. 6-2",
+            "CH2? VOLTS": "2465B IG p. 6-2",
+            "CH2? PROBE": "2465B IG p. 6-2",
+            "CH2? INVERT": "2465B IG p. 6-2",
+            "CH3? POSITION": "2465B IG p. 6-2",
+            "CH3? VOLTS": "2465B IG p. 6-2",
+            "CH3? PROBE": "2465B IG p. 6-2",
+            "CH4? POSITION": "2465B IG p. 6-2",
+            "CH4? VOLTS": "2465B IG p. 6-2",
+            "CH4? PROBE": "2465B IG p. 6-2"
+          }
         }
       }
     },
@@ -107,16 +107,18 @@
             "name": "volts_per_div",
             "type": "number",
             "unit": "V",
+            "min": 0.002,
+            "max": 5000,
             "nr3": true
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "CH1 VOLts:",
-            "CH2 VOLts:",
-            "CH3 VOLts:",
-            "CH4 VOLts:"
-          ]
+          "tek_2400b": {
+            "CH1 VOLts:": "2465B IG p. 6-1",
+            "CH2 VOLts:": "2465B IG p. 6-2",
+            "CH3 VOLts:": "2465B IG p. 6-2",
+            "CH4 VOLts:": "2465B IG p. 6-2"
+          }
         }
       }
     },
@@ -146,12 +148,12 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "CH1 POSition:",
-            "CH2 POSition:",
-            "CH3 POSition:",
-            "CH4 POSition:"
-          ]
+          "tek_2400b": {
+            "CH1 POSition:": "2465B IG p. 6-1",
+            "CH2 POSition:": "2465B IG p. 6-2",
+            "CH3 POSition:": "2465B IG p. 6-2",
+            "CH4 POSition:": "2465B IG p. 6-2"
+          }
         }
       }
     },
@@ -183,10 +185,10 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "CH1 COUpling:",
-            "CH2 COUpling:"
-          ]
+          "tek_2400b": {
+            "CH1 COUpling:": "2465B IG p. 6-1",
+            "CH2 COUpling:": "2465B IG p. 6-2"
+          }
         }
       }
     },
@@ -215,10 +217,10 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "CH1 VARiable:",
-            "CH2 VARiable:"
-          ]
+          "tek_2400b": {
+            "CH1 VARiable:": "2465B IG p. 6-1",
+            "CH2 VARiable:": "2465B IG p. 6-2"
+          }
         }
       }
     },
@@ -278,17 +280,17 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "VMOde?",
-            "VMOde? CHOP",
-            "VMOde? CH1",
-            "VMOde? CH2",
-            "VMOde? CH3",
-            "VMOde? CH4",
-            "VMOde? ADD",
-            "VMOde? INVERT",
-            "VMOde? BWLIMIT"
-          ]
+          "tek_2400b": {
+            "VMOde?": "2465B IG p. 6-3",
+            "VMOde? CHOP": "2465B IG p. 6-3",
+            "VMOde? CH1": "2465B IG p. 6-3",
+            "VMOde? CH2": "2465B IG p. 6-3",
+            "VMOde? CH3": "2465B IG p. 6-3",
+            "VMOde? CH4": "2465B IG p. 6-3",
+            "VMOde? ADD": "2465B IG p. 6-3",
+            "VMOde? INVERT": "2465B IG p. 6-3",
+            "VMOde? BWLIMIT": "2465B IG p. 6-3"
+          }
         }
       }
     },
@@ -444,14 +446,14 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "HORizontal?",
-            "HORizontal? ASECDIV",
-            "HORizontal? BSECDIV",
-            "HORizontal? MAGNIFY",
-            "HORizontal? POSITION",
-            "HORizontal? TRACESEP"
-          ]
+          "tek_2400b": {
+            "HORizontal?": "2465B IG p. 6-5",
+            "HORizontal? ASECDIV": "2465B IG p. 6-5",
+            "HORizontal? BSECDIV": "2465B IG p. 6-5",
+            "HORizontal? MAGNIFY": "2465B IG p. 6-5",
+            "HORizontal? POSITION": "2465B IG p. 6-5",
+            "HORizontal? TRACESEP": "2465B IG p. 6-5"
+          }
         }
       }
     },
@@ -537,7 +539,7 @@
       "header": "HORizontal POSition:",
       "page": "6-4",
       "group": "Horizontal",
-      "description": "Where the sweep starts, in divisions.",
+      "description": "Where the sweep starts, in divisions from the left edge of the screen.",
       "pattern": "HORizontal POSition",
       "set": {
         "wire": "HORizontal POSition:",
@@ -645,9 +647,9 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "ATRigger"
-          ]
+          "tek_2400b": {
+            "ATRigger": "2465B IG p. 6-7"
+          }
         }
       },
       "query": {
@@ -677,20 +679,20 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "ATRigger?",
-            "ATRigger? BENDSA",
-            "ATRigger? COUPLING",
-            "ATRigger? HOLDOFF",
-            "ATRigger? LEVEL",
-            "ATRigger? MODE",
-            "ATRigger? SLOPE",
-            "ATRigger? SOURCE",
-            "ATRigger? MAXIMUM",
-            "ATRigger? MINIMUM",
-            "ATRigger? READY",
-            "ATRigger? TRIGD"
-          ]
+          "tek_2400b": {
+            "ATRigger?": "2465B IG p. 6-7",
+            "ATRigger? BENDSA": "2465B IG p. 6-7",
+            "ATRigger? COUPLING": "2465B IG p. 6-7",
+            "ATRigger? HOLDOFF": "2465B IG p. 6-7",
+            "ATRigger? LEVEL": "2465B IG p. 6-7",
+            "ATRigger? MODE": "2465B IG p. 6-7",
+            "ATRigger? SLOPE": "2465B IG p. 6-7",
+            "ATRigger? SOURCE": "2465B IG p. 6-7",
+            "ATRigger? MAXIMUM": "2465B IG p. 6-7",
+            "ATRigger? MINIMUM": "2465B IG p. 6-8",
+            "ATRigger? READY": "2465B IG p. 6-8",
+            "ATRigger? TRIGD": "2465B IG p. 6-8"
+          }
         }
       }
     },
@@ -903,9 +905,9 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "BTRigger"
-          ]
+          "tek_2400b": {
+            "BTRigger": "2465B IG p. 6-9"
+          }
         }
       },
       "query": {
@@ -929,14 +931,14 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "BTRigger?",
-            "BTRigger? COUPLING",
-            "BTRigger? LEVEL",
-            "BTRigger? MODE",
-            "BTRigger? SLOPE",
-            "BTRigger? SOURCE"
-          ]
+          "tek_2400b": {
+            "BTRigger?": "2465B IG p. 6-10",
+            "BTRigger? COUPLING": "2465B IG p. 6-10",
+            "BTRigger? LEVEL": "2465B IG p. 6-10",
+            "BTRigger? MODE": "2465B IG p. 6-10",
+            "BTRigger? SLOPE": "2465B IG p. 6-10",
+            "BTRigger? SOURCE": "2465B IG p. 6-10"
+          }
         }
       }
     },
@@ -1142,11 +1144,11 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "DELTa?",
-            "DELTa? MODE",
-            "DELTa? TRACKING"
-          ]
+          "tek_2400b": {
+            "DELTa?": "2465B IG p. 6-12",
+            "DELTa? MODE": "2465B IG p. 6-12",
+            "DELTa? TRACKING": "2465B IG p. 6-12"
+          }
         }
       }
     },
@@ -1738,9 +1740,9 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
-            "MESsage?"
-          ]
+          "tek_2400b": {
+            "MESsage?": "2465B IG p. 6-20"
+          }
         }
       }
     },
@@ -1770,7 +1772,7 @@
       "header": "VALue?",
       "page": "6-30",
       "group": "Parametric Measurement",
-      "description": "Makes one of the scope's own measurements and gives its numbers. The scope changes its scales for it, and answers nothing else for up to a minute and a half.",
+      "description": "Makes one of the scope's own measurements and gives its numbers. The scope changes its scales for it, and answers nothing else for up to a minute and a half. WIDth gives the high time, its percent, the low time and its percent. The table on p. 6-30 has another order, and this one is a real scope's.",
       "pattern": "VALue",
       "query": {
         "wire": "VALue?",
@@ -1833,14 +1835,14 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
-            "MSETup?",
-            "MSETup? UNITS",
-            "MSETup? AUTOSETUP",
-            "MSETup? MINFREQ",
-            "MSETup? START",
-            "MSETup? STOP"
-          ]
+          "tek_2400b": {
+            "MSETup?": "2465B IG p. 6-29",
+            "MSETup? UNITS": "2465B IG p. 6-29",
+            "MSETup? AUTOSETUP": "2465B IG p. 6-29",
+            "MSETup? MINFREQ": "2465B IG p. 6-29",
+            "MSETup? START": "2465B IG p. 6-29",
+            "MSETup? STOP": "2465B IG p. 6-29"
+          }
         }
       }
     },
@@ -1886,9 +1888,9 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
-            "CTT?"
-          ]
+          "tek_2400b": {
+            "CTT?": "2465B IG p. 6-35"
+          }
         }
       }
     },
@@ -1984,7 +1986,7 @@
       ]
     },
     {
-      "refused": "never sent because it writes over a setup that's kept in the scope. Beamfind keeps its setups on its own machine",
+      "refused": "never sent because the setups kept in the scope are the user's, and one that's sent there is lost for good. Beamfind keeps its setups on its own machine",
       "commands": [
         "SAVe",
         "LOAdseq"
@@ -2004,7 +2006,7 @@
       ]
     },
     {
-      "refused": "never sent because the scope's panel should stay the user's",
+      "refused": "never sent because the scope's panel should stay the user's, locked or not",
       "commands": [
         "LOCk",
         "UNLock"
@@ -2017,7 +2019,7 @@
       ]
     },
     {
-      "refused": "never sent because it writes over the readout. MESsage? reads it",
+      "refused": "never sent because it's the readout's top row in the scope's own code, and sending it writes over that row. MESsage? reads it as text",
       "commands": [
         "LLMessage"
       ]
