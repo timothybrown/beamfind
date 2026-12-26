@@ -3,13 +3,15 @@ every test that uses ``korad_rig``, from a log in its own words (``korad_log``).
 
 import random
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 from korad_log import answer_in_its_words
+from supply_check import KORADS
 
 from beamfind.first_contact import AnswerRefused, NoFullAnswer, first_contact
 from beamfind.instruments._korad_ka import REFUSED, KoradKA, Said, judged
-from beamfind.sim.korad_ka import BadLine, Sides, SimKoradKA
+from beamfind.sim.korad_ka import BadLine, Load, Sides, SimKoradKA
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.line import LineTransport
 from beamfind.transports.serial import LineSettings
@@ -104,22 +106,34 @@ async def test_a_stop_goes_out_at_once_and_twice(
 
 
 @pytest.mark.parametrize("stop", STOPS)
-async def test_a_stop_that_fails_says_why_and_what_helps(tmp_path, monkeypatch, stop):
+@pytest.mark.parametrize("serial", ["1234567", None])
+async def test_a_stop_that_fails_says_why_and_what_helps(
+    tmp_path, monkeypatch, stop, serial
+):
     sides = Sides(volts_while_off="terminals")
-    async with korad_rig(tmp_path, monkeypatch, sides=sides) as r:
+    async with korad_rig(tmp_path, monkeypatch, sides=sides, serial=serial) as r:
         await turned_on(r)
         r.sim.gone = True
         found = await r.call(stop)
         said = f"{found.text} {found.data}"
         assert "unknown" in said and "power button, which always works" in said
+        # Another one at its port gets nothing but the question who it is.
+        name, r.sim.gone = r.sim.name, False
+        r.sim.name = name.replace("1234567", "7654321").replace("V2.0", "V1.3")
+        r.sent.clear()
+        assert "unknown" in str(vars(await r.call(stop)))
+        assert {text for _, text in r.sent} == {"*IDN?"}
         # Any call asks one that's silent at first for its name once more.
-        r.sim.gone, r.clean, r.lose = False, False, ["*IDN?"]
-        assert not (await r.call("psu_status")).error
+        r.sim.name, r.clean, r.lose = name, False, ["*IDN?"]
+        found = await r.call("psu_status")
+        assert not found.error and ("gives no serial" in found.text) is (serial is None)
         r.sim.connect(BATTERY)
         found = await r.call(stop)
         said = f"{found.text} {found.data}"
         assert "'CH1': 'unknown'" in said and HELD in said, said
         assert "power button, which" not in said and "bench_safe" not in found.text
+        r.odd = ["STATUS?"]  # and that isn't the next read's reason
+        assert "battery" not in (await r.call("psu_status")).text
         found = await r.call("psu_preview_output_on", channels=["CH1"])
         assert HELD in (why := found.data["blocked"]) and "only after a turn-on" in why
 
@@ -128,6 +142,60 @@ def test_the_log_keeps_a_garbled_name_as_it_came():
     """Else nobody would notice a driver that takes one for the supply's."""
     name = b"KORAD KA3005P V5.8 SN:1234567\x01" + b"7"
     assert answer_in_its_words("*IDN?", name) == name.decode()
+
+
+async def test_an_answer_that_is_not_one_is_never_a_value(tmp_path, monkeypatch):
+    async with korad_rig(tmp_path, monkeypatch) as r:
+        await turned_on(r)
+        r.sim.connect(Load(20))
+        r.clean = False
+        whole = {"output": "on", "volts_set": 5.0, "amps_set": 0.5, "volts": 5.0}
+        whole |= {"amps": 0.25, "watts": None, "regulation": "CV"}
+        lost = dict.fromkeys(("volts", "amps", "regulation")) | {"output": "unknown"}
+        for odd, gone in (
+            (None, {}),
+            ("STATUS?", lost),
+            ("VOUT1?", lost),
+            ("VSET1?", {"volts_set": None}),
+        ):
+            r.odd = [odd]
+            found = await r.call("psu_status")
+            assert found.data["outputs"]["CH1"] == whole | gone, (odd, found.text)
+            assert (f"answered {odd} with" in found.text) is (odd is not None)
+        # So few volts that they don't speak against an "off".
+        await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=0.3)
+        r.odd = ["STATUS?", "STATUS?"]
+        found = await r.call("psu_status")
+        assert found.data["outputs"]["CH1"]["output"] == "unknown", found.text
+        # Nor do new amps go out while nobody knows if the volts took.
+        await r.call("psu_output_off")
+        r.odd = ["VSET1?"]
+        assert (await r.call("psu_configure", channel="CH1", volts=4, amps=2)).error
+        assert "ISET1:2.000" not in [text for _, text in r.sent]
+        # An answer that never came is a fault, and nothing goes out behind it.
+        r.lose = ["IOUT1?"]
+        assert (await r.call("psu_status")).error and r.sent[-1][1] == "IOUT1?"
+        assert not (await r.call("psu_output_off")).error
+
+
+@pytest.mark.parametrize("tool,held", [("on", "OUT1"), ("live", "VSET1:6.00")])
+async def test_a_stop_in_the_links_pause_holds_back_what_comes_next(
+    tmp_path, monkeypatch, tool, held
+):
+    async with korad_rig(tmp_path, monkeypatch) as r:
+        await turned_on(r)
+        call = partial(r.call, "psu_set_live", **LIVE, timer_s=60.0, volts=6.0)
+        looks = ["ISET1?"]
+        if tool == "on":
+            await r.call("psu_output_off")
+            found = await r.call("psu_preview_output_on", channels=["CH1"])
+            call = partial(r.call, "psu_output_on", **found.data["arguments"])
+            looks *= 2
+        r.sent.clear()
+        asked = r.stop_behind("psu_output_off", *looks, in_pause=True)
+        assert (await call()).error
+        assert not (await asked[0][1]).error
+        assert held not in [text for _, text in r.sent] and not r.sim.on
 
 
 async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
@@ -140,8 +208,13 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
         assert found.error and "It's 12 now" in found.text, found.text
         sent = [text for _, text in r.sent]
         assert sent[-2:] == ["VSET1:5.00", "VSET1?"] and "ISET1:2.000" not in sent
-        found = await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
-        assert not found.error, found.text
+        found = await r.call("psu_configure", channel="CH1", volts=5.009, amps=0.5)
+        assert found.data["volts"] == 5.0, found.text
+        found = await r.call("psu_preview_output_on", channels=["CH1"])
+        said = " ".join(found.data["arguments"]["notes"])
+        for word in ("within reach of its power button", "within about 4 seconds"):
+            assert word in said, said
+        assert "above the set volts" in said and "keys may be dead" in said, said
         for lost in ("OUT1", None):
             r.sent.clear()
             r.lose = [lost] * (lost is not None)
@@ -150,15 +223,6 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
             assert found.data["outputs"] == {"CH1": "off" if lost else "on"}
             assert ("It may have given power" in found.text) is bool(lost), found.text
             assert (CLEARED in found.text) is bool(lost), found.text
-        # A stop in the link's pause between the last look and the ON still holds it back.
-        await r.call("psu_output_off")
-        given = await r.call("psu_preview_output_on", channels=["CH1"], timer_s="none")
-        r.sent.clear()
-        asked = r.stop_behind("psu_output_off", "ISET1?", "ISET1?", in_pause=True)
-        assert (await r.call("psu_output_on", **given.data["arguments"])).error
-        assert not (await asked[0][1]).error
-        assert "OUT1" not in [text for _, text in r.sent] and not r.sim.on
-        assert not (await r.turn_on()).error
         r.sent.clear()
         r.lose = ["ISET1:0.200"]  # down goes first
         found = await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=6.0, amps=0.2)
@@ -220,6 +284,11 @@ def test_who_it_is_and_who_is_refused_by_name(name, serial):
                 ask()
         else:
             assert ask().identity.serial == serial
+    rated = {
+        row.idn_model: KoradKA.rated(SimpleNamespace(row=row), "CH1")
+        for row in KoradKA.models
+    }
+    assert {name: (one.volts, one.amps) for name, one in rated.items()} == KORADS
 
 
 # In 11 a stop ends a call before the supply is done with its last command.
