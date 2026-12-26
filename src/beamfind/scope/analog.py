@@ -467,8 +467,8 @@ class AnalogScope(SetupScope, metaclass=ABCMeta):
         The scope rescales itself for it. Beamfind then puts every setting back, reads them
         all again and says whether they're as before (settings_back). That takes 15 to 30 s in
         all, or up to two minutes with slow. Meanwhile the scope answers nothing else, its
-        screen changes, and everything else on its GPIB bus waits, or with slow may give up,
-        so tell the user before.
+        screen changes, and everything else on its GPIB bus waits, a supply's turn-off too,
+        or with slow may give up, so tell the user before.
         Nobody should touch the panel meanwhile: a knob turned then may be put back too.
         Judge each value by itself: one without a signal or out of range has a problem and no
         value, also beside others that look right."""
