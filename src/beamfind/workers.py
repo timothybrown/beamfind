@@ -656,6 +656,8 @@ class SequenceContext:
         self._reporting = False  # inside report_writes_on_error()
         # The refusal of a write for a stop that ran or waits (``_check_age``).
         self._gave_way: Refused | None = None
+        # Its look for a stop, which a link that waits by itself does again.
+        self._look: Callable[[], None] | None = None
         # How many of its writes had gone out at its commit (not a raise's, which
         # changes the bench file), and whether a stop refused the next one.
         self._writes_at_commit: int | None = None
@@ -1460,8 +1462,9 @@ class SequenceContext:
         a write that takes energy away (``taking_energy_away``). A note says what the
         call had already sent.
 
-        A pause that the link needs before its next message comes first, so that a stop
-        accepted during it still holds the write back."""
+        A link that waits by itself before it sends looks once more after that
+        (``Transport``'s ``last_look``), so a stop accepted meanwhile is in time too."""
+        self._look = None
         exempt = (
             self._cleaning
             or self._recovering
@@ -1471,10 +1474,20 @@ class SequenceContext:
         )
         if exempt or not self._item.stale_after_stop:
             return
-        self._worker._wait_out_pause(self.deadline)
+        self._look_for_stop(text, entry_id, args)
+
+        def look_again() -> None:
+            self._look_for_stop(text, entry_id, args)
+            self._send_wall = self._worker._wall()  # it begins now, after the wait
+
+        self._look = look_again
+
+    def _look_for_stop(self, text: str, entry_id: str, args: Mapping | None) -> None:
+        # The queue first: that takes the lock under which a stop is accepted.
+        waiting = self._worker._turn_off_waiting()
         if self._worker._overtaken(self._item):
             why, then = STOP_RAN, ""
-        elif waiting := self._worker._turn_off_waiting():
+        elif waiting:
             why = f"a turn-off was waiting ({waiting})"
             then = f"; once it has finished, check {self.unit.name}_status first"
         else:
@@ -1898,6 +1911,7 @@ class SequenceContext:
         (ambiguous: it may have run); one the instrument refused (``?>`` or ``!>``:
         InstrumentRefused, not carried out) doesn't count, isn't a fault, and leaves
         the link usable."""
+        look, self._look = self._look, None
         # Keep the bytes out of every diagnostic, including the command in
         # flight, partial-write reports and failures before the send.
         if isinstance(payload, bytes):
@@ -1923,12 +1937,14 @@ class SequenceContext:
             contract = replace(contract, deadline_s=deadline_s)
         if contract is not None and contract.kind is ReplyKind.PROMPT:
             deadline = min(deadline, self._worker._clock() + contract.deadline_s)
-        self._sent = True
+        self._sent, skipped = True, self._skip_errors
         self._skip_errors = False
         # One that never leaves mustn't hide the command that was lost before it on this
         # connection.
         lost, self._in_flight = None if self._reopened else self._in_flight, text
         self._send_wall = self._worker._wall()
+        if look is not None and hasattr(transport, "last_look"):
+            transport.last_look = look  # last, since only ``send`` takes it out
         try:
             send(message, deadline)
             self._sends_returned += 1
@@ -1941,6 +1957,9 @@ class SequenceContext:
             ) from error
         except NotSent:
             self._in_flight = lost
+            raise
+        except Refused:  # from ``last_look``: as if this had never been called
+            self._in_flight, self._skip_errors = lost, skipped
             raise
         except BaseException as e:
             self._note_fault(e)
@@ -2443,13 +2462,6 @@ class InstrumentWorker:
         (``App.begin_safe``, which moves every unit's epoch in one step)."""
         self.state.safe_epoch += 1
         return self.state.safe_epoch
-
-    def _wait_out_pause(self, deadline: float) -> None:
-        """Wait as long as the link still would before its next message, or not at all if
-        the deadline comes first, which the link then says."""
-        pause_s = getattr(self._transport, "pause_s", None)
-        if pause_s is not None and 0 < (left := pause_s()) < deadline - self._clock():
-            self._sleep(left)
 
     def _overtaken(self, item: _Item) -> bool:
         """Whether a stop was accepted since a call that it makes stale was made."""

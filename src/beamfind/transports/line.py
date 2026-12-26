@@ -78,6 +78,7 @@ class LineTransport(Transport):
         self._port: SerialPort | None = None
         self._clock = clock
         self._sleep = sleep
+        self.last_look: Callable[[], None] | None = None  # see ``Transport``
         self._last_byte = self._next_send = 0.0
         self._command = ""  # the last message, named in errors
         self._why = ""  # why it is poisoned
@@ -112,12 +113,9 @@ class LineTransport(Transport):
         spoil its reply."""
         self._hurried = "question" if asks else "stop"
 
-    def pause_s(self) -> float:
-        """What's left of the pause before the next message (``Transport``)."""
-        return max(0.0, self._next_send - self._clock())
-
     def send(self, command: str, deadline: float) -> None:
         hurried, self._hurried = self._hurried, None
+        look, self.last_look = self.last_look, None
         port = self._usable()
         message = _encode_line(command, self._framing)
         due = self._next_send
@@ -127,6 +125,8 @@ class LineTransport(Transport):
             raise DeadlineExceeded("no time for the gap before the next command")
         if (gap := due - self._clock()) > 0:
             self._sleep(gap)
+            if look is not None:  # so that a stop needn't wait for silence too
+                look()
         self._command = command
         self.poison(f"sending {command!r} broke off")
         when = _BEFORE_SEND
@@ -135,6 +135,10 @@ class LineTransport(Transport):
             raise DeadlineExceeded("deadline passed before sending the command")
         try:
             port.write_timeout = max(0.0, deadline - self._clock())
+            if look is not None:
+                self.poisoned = False  # if it raises, nothing was sent
+                look()
+                self.poisoned = True
             when = ""
             try:
                 written = port.write(message)
