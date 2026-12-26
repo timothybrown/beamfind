@@ -1,9 +1,14 @@
 """What a class with outputs has to show before it may say ``over_network``: that a stop gets
-through a GPIB bus that others use, behind an adapter that speaks VXI-11.
+through a GPIB bus that others use, behind an adapter that speaks VXI-11, and through a
+network port of the instrument's own while another program has it.
 
-Each class adds a rig and no test. The first is a made-up supply: the simulated DP800 at the
-end of the bus. The adapter carries out one request at a time, so all others wait. One whose
-own time is over by then is dropped, with error 15."""
+Each class adds rigs and no test. The first is a made-up supply: the simulated DP800 at the
+end of the bus, or on a port of its own. The server carries out one request at a time, so all
+others wait. One whose own time is over by then is dropped, with error 15.
+
+What is only about a bus, ``BUS_RIGS`` runs: another instrument at the same address of a
+connection that stays, and who is there, asked again in each call. A connection to a port of
+its own leads to one instrument, which says once who it is."""
 
 import asyncio
 import struct
@@ -38,8 +43,14 @@ class SupplyOnBus(RigolDP800):
     identity_sequence = IdentitySequence()
 
 
+class SupplyOnPort(SupplyOnBus):
+    reached_by = (Vxi11(),)
+    identity_sequence = IdentitySequence()
+
+
 SUPPLY = SimpleNamespace(
     cls="SupplyOnBus",
+    link=LINK,
     limits="""[units.out.limits]
 CH1 = { volts = 10, amps = 1 }
 CH2 = { volts = 8, amps = 1 }
@@ -66,11 +77,22 @@ CH1 = "nothing"
         model, serial=serial, clock=clock.monotonic
     ),
 )
-RIGS = [pytest.param(SUPPLY, id="supply")]
+
+
+def on_port(rig, cls):
+    return SimpleNamespace(**{**vars(rig), "cls": cls, "link": "inst0"})
+
+
+BUS_RIGS = [pytest.param(SUPPLY, id="supply")]
+RIGS = [
+    *BUS_RIGS,
+    pytest.param(on_port(SUPPLY, "SupplyOnPort"), id="supply-port"),
+]
 
 
 class Bus:
-    """The adapter with the instrument at its end, and what else goes on there."""
+    """The adapter with the instrument at its end, or the instrument's own port, and what
+    else goes on there."""
 
     def __init__(self, rig):
         self.clock, self.rig = FakeClock(), rig
@@ -78,7 +100,7 @@ class Bus:
         self.device = OnTheBus(self.sim, self.clock)
         says = f"ACME,GPIB adapter,{SERIAL},1.0\n".encode()
         self.server = SimGateway(
-            {"inst0": SimAnswerer({b"*IDN?\n": says}), LINK: self.device},
+            {"inst0": SimAnswerer({b"*IDN?\n": says}), rig.link: self.device},
             clock=self.clock.monotonic,
             sleep=self.clock.sleep,
         )
@@ -95,14 +117,14 @@ class Bus:
         for part in [part for part in self.when if part in arguments]:
             self.when.pop(part)()
         now = self.clock.monotonic()
-        name = b"inst0" if self.at_the_adapter else LINK.encode()
+        name = b"inst0" if self.at_the_adapter else self.rig.link.encode()
         ours = procedure != CREATE or name in arguments
         if ours and now < self.in_use.get(procedure, 0):
             return 0.0, struct.pack(">I", 11) + bytes(12)
         if procedure in (WRITE, READ):
             link = stream.links.get(struct.unpack_from(">I", arguments)[0])
             wait = self.free_at - self.clock.monotonic()
-            if link == LINK and wait > 0:
+            if link == self.rig.link and wait > 0:
                 at = ">2I" if procedure == WRITE else ">3I"
                 own = struct.unpack_from(at, arguments)[-1] / 1000
                 if own < wait:
@@ -137,9 +159,12 @@ def bench_fixture(tmp_path):
     @asynccontextmanager
     async def start(bus):
         path = tmp_path / "bench.toml"
+        way = f'link = "{LINK}"\ngateway_serial = "{SERIAL}"'
+        if bus.rig.link != LINK:
+            way = 'instrument_serial = "0"'
         path.write_text(
             f'state_dir = "{tmp_path / "state"}"\n[units.out]\ndriver = "onbus"\n'
-            f'address = "{ADDRESS}"\nlink = "{LINK}"\ngateway_serial = "{SERIAL}"\n'
+            f'address = "{ADDRESS}"\n{way}\n'
             f"unconfirmed = true\nwiring_date = 2026-12-25\n{bus.rig.limits}\n"
         )
         folder = tmp_path / daemon.DRIVERS_FOLDER
@@ -229,6 +254,9 @@ async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
         assert took < 40 and "may be on" not in said, said
         assert call.app.workers["out"].state.generation == connection
         assert not bus.live and len(bus.heard(rig.is_off)) == 1
+        # A port of its own leads to one instrument, which is asked once.
+        asked = len(bus.heard(lambda message: message == "*IDN?"))
+        assert asked == 1 if rig.link != LINK else asked > 1
 
 
 @pytest.mark.parametrize("rig", RIGS)
@@ -301,10 +329,11 @@ async def away(bus, call):
 async def never_asked(bus, call):
     bus.in_use[WRITE] = bus.clock.monotonic() + 3
     assert (await call("status")).is_error
-    # What was read before doesn't let an entry go, or limits be raised.
-    assert live_in(call.app.workers["out"].state.snapshot, "CH1") == "unknown"
     bus.in_use.clear()
-    bus.names = [bus.rig.spoiled]  # which the stop meets only after its OFF
+    if bus.rig.link == LINK:  # on a port of its own it's still the same one
+        # What was read before doesn't let an entry go, or limits be raised.
+        assert live_in(call.app.workers["out"].state.snapshot, "CH1") == "unknown"
+        bus.names = [bus.rig.spoiled]  # which the stop meets only after its OFF
 
 
 async def adapter_in_use(bus, call):
@@ -333,7 +362,7 @@ async def test_a_stop_gets_through_after_trouble(bench, rig, trouble):
         assert not again.is_error, text(again)
 
 
-@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("rig", BUS_RIGS)
 @pytest.mark.parametrize(
     ("replies", "counts"),
     [
@@ -388,14 +417,15 @@ async def test_a_timer_goes_on_until_its_instrument_is_back(bench, rig, there):
         assert not (await call(tool, **args)).is_error and bus.live
         reply = {"garbled": rig.spoiled, "another": rig.another}.get(there)
         said = {} if reply is None else {b"*IDN?\n": f"{reply}\n".encode("latin-1")}
-        real, bus.server.devices[LINK] = bus.server.devices[LINK], SimAnswerer(said)
+        real = bus.server.devices[rig.link]
+        bus.server.devices[rig.link] = SimAnswerer(said)
         call.disconnect()
         for _ in range(12):
             await pass_time(call, bus, 10)
         assert bus.live
         [unit] = (await call("bench_status")).structured_content["units"]
         assert unit["outputs"]["CH1"] == "unknown"
-        bus.server.devices[LINK] = real
+        bus.server.devices[rig.link] = real
         for _ in range(2):
             await pass_time(call, bus, 10)
         assert not bus.live
@@ -434,7 +464,7 @@ async def test_no_turn_on_comes_late(bench, rig, how):
         assert not bus.live and not bus.heard(rig.is_on)
 
 
-@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("rig", BUS_RIGS)
 @pytest.mark.parametrize("what", ["own", "bench_safe", "timer", "turn-on", "status"])
 @pytest.mark.parametrize("which", ["other", "same", "serial"])
 async def test_somebody_put_another_one_there(bench, rig, what, which):
@@ -484,7 +514,7 @@ async def test_somebody_put_another_one_there(bench, rig, what, which):
         await call(rig.stop)
 
 
-@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("rig", BUS_RIGS)
 async def test_a_new_connection_has_proved_nothing(bench, rig):
     """A call finds the old one cut and tries again, and another one is there."""
     bus = Bus(rig)

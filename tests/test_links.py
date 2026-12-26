@@ -220,8 +220,7 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
     [
         ((Usbtmc(), Usbtmc()), "two links of one kind"),
         ((Usbtmc(), Vxi11(behind_adapter=True)), "say over_network"),
-        ((Usbtmc(), Vxi11()), "on a network port of its own"),
-        ((Vxi11(), Vxi11(behind_adapter=True)), "both kinds of network link"),
+        ((Usbtmc(), Vxi11()), "say over_network"),
         ((), "a tuple of links"),
         ((Usbtmc(), "serial"), "a tuple of links"),
         (Usbtmc(), "a tuple of links"),  # a comma forgotten

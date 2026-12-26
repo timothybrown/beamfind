@@ -843,7 +843,7 @@ class Driver:
 
     - ``reached_by``: the links that lead to the instrument (``transports.open``), the
       usual one first: ``Usbtmc()``, ``Serial()``, ``Vxi11(behind_adapter=True)`` or, for
-      a network port of its own, ``Vxi11()``, without outputs so far. Each has the
+      a network port of its own, ``Vxi11()``. Each has the
       family's own transport if its wire isn't the plain one. With several, the fields of
       the entry in the bench file pick one. It opens the instrument for the worker, setup
       and the simulator alike.
@@ -858,8 +858,8 @@ class Driver:
       with outputs needs ``over_network`` for one.
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
-    - ``over_network``: a class with outputs can turn them off behind a network adapter,
-      where a stop may have to wait for the bus. A class may say so once it passes
+    - ``over_network``: a class with outputs can turn them off over a network, where a
+      stop may have to wait for the bus or the port. A class may say so once it passes
       ``tests/test_behind_adapter.py``, with a rig of its own there. There the worker
       takes for a stop only what comes on the route "safe". So a class whose turn-on sends
       an OFF of its own (``taking_energy_away``) needs that counted first;
@@ -1251,10 +1251,10 @@ class Driver:
         return " ".join([after, *self.fixed_outputs().values()])
 
     def stop_asked(self, outputs: list[str]) -> Callable[[list[str]], list[str]]:
-        """Behind a network adapter ``TimerBook.stop_asked``. Else nothing goes on."""
+        """Over a network ``TimerBook.stop_asked``. Else nothing goes on."""
         book = getattr(self, "timer", None)
-        behind = book is not None and self.unit.link is not None
-        return book.stop_asked(outputs) if behind else lambda left: []
+        goes_on = book is not None and self.unit.address is not None
+        return book.stop_asked(outputs) if goes_on else lambda left: []
 
     async def own_stop(
         self,
@@ -2092,13 +2092,6 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
     where = "behind a network adapter"
     if "network" in kinds:
         where = "on a network port of its own"
-        if "adapter" in kinds:
-            raise TypeError(f"{name} can't have both kinds of network link, for now")
-        if cls.output_bearing or cls.limits_model is not None:
-            raise TypeError(
-                f"{name} has outputs, so for now it can't be on a network port of its"
-                " own: nobody has shown that Beamfind can turn them off there"
-            )
     # One that answers *IDN? is asked once on each connection, and says its model. Asking
     # again after silence is for a serial line.
     sequence = declared_sequence(cls)
@@ -2119,7 +2112,7 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
         if not cls.over_network:
             raise TypeError(
                 f"{name} has outputs, and its class doesn't say over_network: nobody"
-                " has shown that it can turn them off behind a network adapter"
+                " has shown that it can turn them off over a network"
             )
     unset = [] if "usbtmc" in kinds else ["vid", "no_class_requests"]
     unset += [] if "serial" in kinds else ["line_framing"]
