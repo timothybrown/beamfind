@@ -282,19 +282,25 @@ async def test_a_record_it_cant_read_right_is_refused(bench, change, why, model)
         assert model[:3] == "TDS" or "HORizontal:VIEW?" not in sim.received
 
 
-async def test_the_screen_is_read_as_it_is_or_not_at_all(bench):
-    def stopped(sim):
-        panel(TRIGger_MAIn_MODe="NORMal")(sim)
-        sim.press_single()
+def took_a_single(**settings):
+    """The scope with a record that somebody took in normal mode with these settings."""
 
-    async with bench(stopped) as (call, sim, app):
-        sim._clock.__self__.sleep(1)
+    def change(sim):
+        panel(TRIGger_MAIn_MODe="NORMal", **settings)(sim)
+        sim.press_single()
+        sim._clock.__self__.sleep(5)
         assert not sim.running
-        out = await call("capture", channels=["CH1"], record="on_screen")
-        assert np.allclose(recorded(app, out, "CH1")[0], sim.records[-1].times())
-        # What's set since isn't the record's, and whether it was inverted it doesn't say.
+
+    return change
+
+
+async def test_a_record_isnt_told_by_what_is_set_now(bench):
+    """Nor does the scope say whether it was inverted."""
+    async with bench(took_a_single()) as (call, sim, app):
         panel(CH1_YUNit='"A"', CH1_SCAle="5")(sim)
         out = await call("capture", channels=["CH1"], record="on_screen")
+        times, volts = recorded(app, out, "CH1")
+        assert np.allclose(times, sim.records[-1].times()) and volts.max() > 1.9
         kept = app.capture_store.get(fields(out, "capture_id")).channels["CH1"]
         assert (kept.settings["unit"], kept.settings["inverted"]) == ("V", None)
         window = await call.client.call_tool(
@@ -304,32 +310,40 @@ async def test_the_screen_is_read_as_it_is_or_not_at_all(bench):
         )
         for said in (out, window):
             assert "doesn't say whether the channel was inverted" in srv.text(said)
-        # A channel that wasn't on has no part in the record.
-        sim.turn("SELect:CH2", "ON")
-        await call("capture", channels=["CH2"], record="on_screen", fails=True)
-        # Scan mode leaves a part that isn't valid, whatever the trigger's mode is later.
-        slow = panel(TRIGger_MAIn_MODe="AUTO", HORizontal_MAIn_SCAle="0.1")
-        slow(sim)
-        sim.turn("ACQuire:STOPAfter", "RUNSTop")
-        sim.press_run_stop()
+
+
+@pytest.mark.parametrize(
+    "made,since,channel,why",
+    [
+        # In amps, though the channel is on volts again
+        ({"CH1_YUNit": '"A"'}, {"CH1_YUNit": '"V"'}, "CH1", "reads volts alone"),
+        ({}, {"SELect_CH2": "ON"}, "CH2", "CH2 is off the scale throughout in it"),
+    ],
+    ids=["amps", "a channel turned on since"],
+)
+async def test_a_screen_it_cant_read_right_is_refused(bench, made, since, channel, why):
+    async with bench(took_a_single(**made)) as (call, sim, app):
+        panel(**since)(sim)
+        said = await call("capture", channels=[channel], record="on_screen", fails=True)
+        assert why in said and not app.capture_store.list()
+
+
+async def test_points_from_scan_mode_are_never_read(bench):
+    """A division of them isn't valid, whatever the trigger's mode is later. A new record
+    has no such part, and can be read again while the scope has its count."""
+
+    def scanned(sim):
+        panel(TRIGger_MAIn_MODe="AUTO", HORizontal_MAIn_SCAle="0.1")(sim)
         sim._clock.__self__.sleep(5)
         sim.press_run_stop()
         sim.turn("TRIGger:MAIn:MODe", "NORMal")
+
+    async with bench(scanned) as (call, _, app):
         why = await call("capture", channels=["CH1"], record="on_screen", fails=True)
         assert "may be from scan mode" in why
-        # A new one has no such part, and can be read again while there's its count.
-        panel(CH1_YUNit='"V"', CH1_SCAle="1")(sim)
         for record in ("new", "on_screen"):
             out = await call("capture", channels=["CH1"], record=record)
             assert np.abs(recorded(app, out, "CH1")[1][1000:1250]).max() > 1.9
-        # One made in amps stays so, though the channel is on volts again.
-        panel(CH1_YUNit='"A"', HORizontal_MAIn_SCAle="1E-3")(sim)
-        sim.press_single()
-        sim._clock.__self__.sleep(5)
-        assert not sim.running
-        sim.turn("CH1:YUNit", '"V"')
-        why = await call("capture", channels=["CH1"], record="on_screen", fails=True)
-        assert "reads volts alone" in why
 
 
 async def test_a_setup_goes_back_with_the_probe_and_what_hangs_on_it(bench):
