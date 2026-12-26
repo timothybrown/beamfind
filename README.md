@@ -38,6 +38,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 |---|---|---|
 | Supply | Keithley 2220-30-1 and 2230-30-1, and their G, J and GJ versions | 2230-30-1, firmware 1.15-1.03 |
 | Supply | [Rigol DP832, DP822 and DP821](guide/rigol-dp800.md), with or without an A, written from Rigol's manuals | None yet. [You could be the first](bench-sheets/rigol-dp800.md) |
+| Supply | [HP and Agilent 6631B to 6634B, 66332A and 6611C to 6614C](guide/hp66xx.md), from their manuals, behind a GPIB adapter that speaks VXI-11 | None yet. [You could be the first](bench-sheets/hp66xx.md) |
 | Oscilloscope | Tektronix MSO/DPO2000 and 2000B, and [TDS 540C, 754C and 784C](guide/tek-tds.md) behind a GPIB adapter that speaks VXI-11. From Tektronix's manuals: the small [TDS1000B, TDS2000B, TDS2000C, TBS1000 and TBS1000B](guide/tek-tds2000.md) over USB, and the analog [2445B, 2455B, 2465B and 2467B](guide/tek-2465b.md) with Option 10, behind the same kind of adapter, without recordings | MSO2024B, firmware v1.56, digital lines included. TDS 784C, firmware v5.0e. Nobody has tried a TDS 540C or 754C, or one of the small ones. A 2465B was measured for its driver, but nobody has tried the driver on one yet |
 | Meter | Tektronix DMM4020, Fluke 8808A and Fluke 45. From their manuals: Keysight 34461A, without current, by USB or its own network port, and behind a GPIB adapter that speaks VXI-11 the [HP 34401A](guide/meter.md#the-hp-34401a-behind-a-network-adapter), also without current, and the [HP 3456A](guide/meter.md#the-hp-3456a-behind-a-network-adapter) | DMM4020, firmware 2.5 D2.0. HP 3456A: DC volts, through our own adapter. Nobody has tried the 34461A or the 34401A |
 | Counter | [HP 5335A](guide/counter.md) with Option 040, from its manual, behind a GPIB adapter that speaks VXI-11 | Nobody has tried it yet |
@@ -49,7 +50,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
 > [!TIP]
-> **Not listed? Your own agent can add it,** if it has a serial port, a USB port that speaks USBTMC, or a network port that speaks VXI-11. So can a meter or a scope on GPIB, behind an adapter that speaks VXI-11. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
+> **Not listed? Your own agent can add it,** if it has a serial port, a USB port that speaks USBTMC, or a network port that speaks VXI-11. So can an instrument on GPIB, behind an adapter that speaks VXI-11. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
 
 ## Try the demo
 

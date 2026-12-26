@@ -1,0 +1,15 @@
+{
+  "alphabetical": 115,
+  "group_tables": 115,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-26",
+  "notes": {
+    "method": "Written by hand from chapter 4 of 5962-8198 (January 2000), pp. 44 to 78, with each command's syntax line as its header. The guide has no alphabetical list.",
+    "scope": "A command that the guide gives with two words for the same thing has one header: BANDwidth for BWIDth, ACQuire for SEQuence2, TRANsient for SEQuence1. TRIGger's two DEFine commands stand in Table 4-1 (p. 42) only and are left out. *TRG stands in Table 4-2 (p. 43) only and is in the index.",
+    "discrepancies": "The guide's heading says CALibrate:PASSword and its syntax CALibrate:PASScode (p. 45), and MEASure:VOLTage's page gives MEASure twice where the second is FETCh (p. 50). SYSTem:LOCal's group are for a serial line only (p. 70)."
+  }
+}

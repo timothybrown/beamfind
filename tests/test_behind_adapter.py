@@ -31,7 +31,6 @@ WRITE, READ, CREATE = 11, 12, 10  # VXI-11's procedures
 
 class SupplyOnBus(RigolDP800):
     model = "onbus"
-    over_network = True
     reached_by = (Vxi11(behind_adapter=True),)
     vid = None
     models = tuple(replace(row, pid=None) for row in RigolDP800.models)

@@ -190,6 +190,29 @@ PGH03109-1110.
   the power switch. Don't use the key for all outputs: it can turn them all on (UG
   p. 1-5).
 
+### HP and Agilent 66xx (`hp66xx`)
+
+It's behind a GPIB adapter: see "Behind a network adapter" for asking it. UB is the user's
+guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
+
+- **Say first that this driver is written from the makers' guides, and that nobody has tried
+  it on a real supply.** Step 5's `unconfirmed` question is about that.
+- **If it doesn't answer, it may speak the older command language.** Many 6631B to 6634B were
+  delivered so. Have the user press **Address** and look at `LANG`, which has to say `SCPI`
+  (UB pp. 19, 37). A supply in the other language wakes up with its output on, at 0 V (P
+  p. 83), so check that nothing is connected.
+- **Ask whether a battery will ever be on it.** If so, leave `supply_volts_cap` out: the
+  supply's over-voltage shutoff shorts what's connected when it trips (UB p. 26), and can
+  act 2.4% and up to 1.2 V early. With option 760 Beamfind never sets it anyway.
+- It has one output, `CH1`. Give `volts` and `amps`. `supply_amps_cap` isn't possible, since
+  the over-current shutoff has no level of its own.
+- **Beamfind runs its timer,** and the way there is an adapter's bus. Tell the user that a
+  turn-off waits while another instrument on that bus measures, and that the output stays on
+  if the computer, the network or the adapter fails.
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise, and only if the
+  display doesn't show **Dis**, press **Local**, then **Output On/Off** once. It toggles (UB
+  pp. 36, 38).
+
 ## Generator
 
 - Have the user trace both outputs, `CH1` and `TRIGGER_OUT`. **Trigger Out can drive 0
@@ -246,9 +269,10 @@ the driver's row in `supported` that connects by network. If nothing comes, foll
 
 ## Behind a network adapter
 
-For now that's an HP 34401A or 3456A meter, an HP 5335A counter or a Tektronix TDS 540C, 754C
-or 784C, or 2445B, 2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11.
-Beamfind never searches the network or the bus, so ask the user for:
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter
+or a Tektronix TDS 540C, 754C or 784C, or 2445B, 2455B, 2465B or 2467B scope on a GPIB
+adapter that speaks VXI-11. Beamfind never searches the network or the bus, so ask the user
+for:
 
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
   It should be a fixed one.
