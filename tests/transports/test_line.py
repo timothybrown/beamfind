@@ -90,12 +90,9 @@ def test_each_message_waits_for_the_one_before_and_a_stop_less():
     link, port, script, clock = opened({b"Q?": [(0.05, b"7")]})
 
     def sent(command, hurried=False):
-        # What the worker waits before its last look for a stop is all there is.
-        due = clock.now + link.pause_s()
         if hurried:
             link.hurry()
         link.send(command, clock.now + 9)
-        assert hurried or clock.now == pytest.approx(due)
         if command == "Q?":
             link.receive(contract(COUNT, 1), clock.now + 9)
 
@@ -138,6 +135,24 @@ def test_nothing_goes_out_while_strays_keep_coming_but_a_stop():
         clock.sleep(0.07)
         with pytest.raises(DeadlineExceeded):
             link.send("Q?", clock.now + 1)
+
+
+def test_the_last_look_for_a_stop_comes_after_every_wait():
+    link, port, script, clock = opened({})
+    script.arrive(b"x", 0.55)  # it waits for silence too, after its pause
+    looks = []
+
+    def look(stop=True):
+        looks.append(clock.now)
+        if stop:
+            raise RuntimeError("a stop")
+
+    link.last_look = look
+    with pytest.raises(RuntimeError):
+        link.send("OUT1", clock.now + 9)
+    assert looks[0] > 0.6 and port.writes == [] and not link.poisoned
+    link.send("OUT0", clock.now + 9)  # it was for the one message
+    assert port.writes == [b"OUT0"] and len(looks) == 1
 
 
 def test_a_link_is_blocked_also_without_a_poison_of_its_own():

@@ -150,10 +150,10 @@ class Transport(Protocol):
     worker only ever opens a new connection. One whose instrument sends readings unasked
     has ``listen(contract, deadline)`` for them (``SequenceContext.listen``).
 
-    One that keeps a pause between messages says how much of it is left in ``pause_s()``, in
-    seconds. The worker waits that long before its last look for a stop, and ``send`` then
-    waits only if something has come in unasked. A stop itself skips that look, so its way is
-    as short as before.
+    One that waits inside ``send``, for a pause between messages or for silence, has
+    ``last_look``. The worker puts its look for a stop there right before a write, and
+    ``send`` takes it out and calls it after all its waits, as the last thing before the
+    first byte. If it raises, nothing was sent and the link is as it was.
 
     A transport whose clear the worker may send through ``SequenceContext.clear``
     also describes it, in two attributes the worker reads with ``getattr`` (they
