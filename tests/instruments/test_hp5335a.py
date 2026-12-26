@@ -270,6 +270,14 @@ async def test_silence_gives_no_number_and_the_next_call_works(tmp_path, firmwar
         assert set(other.heard) == {b"PQ\n"}
 
 
+async def test_a_slow_gate_doesnt_fail_the_first_call(tmp_path):
+    """Asked while it measures, the counter would send the reading and not its settings."""
+    async with bench(tmp_path) as b:
+        b.counter.panel(GA=6.45, FN=1)
+        b.counter.connect("A", Signal(1000, -1, 3.3))
+        assert values(await b.measure(count=1)) == [(1000, "Hz")]
+
+
 async def test_what_may_be_wrong_with_a_number_is_said(tmp_path):
     async with bench(tmp_path) as b:
         for hz, asked, word in (

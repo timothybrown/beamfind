@@ -7,7 +7,11 @@ import pytest
 
 from beamfind import daemon
 from beamfind.config import ConfigError
-from beamfind.instruments.keithley2230 import Keithley2230, _unit_layout
+from beamfind.instruments.keithley2230 import (
+    Keithley2230,
+    _regulation,
+    _unit_layout,
+)
 from beamfind.workers import OWN_ITEM_S, Authority, Health
 from tests.instruments import test_supply_limits_raise as raises
 from tests.instruments.test_keithley2230_base import wait_until
@@ -1376,6 +1380,61 @@ async def test_status_shows_the_combined_output(bench, rows):
         status = await client.call_tool("supply_status", {})
         live = status.structured_content["channels"]
         assert live["V1+V2"]["live"] == "on" and live["CH2"]["live"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "volts,amps,volts_set,amps_set,expected",
+    [
+        (1.99832, 0.196434, 2, 0.5, "CV"),  # from the bench, as is the next
+        (1.997, 0.0998, 2, 0.1, "CV"),
+        (58, 1.5, 60, 1.5, "CC"),
+        (4.92, 0.3, 5, 0.3, "CC"),
+        (0, 0.1, 0.05, 0.1, "CC"),
+        (0, 0, 5, 0.005, None),  # its timer ran out between two readings
+        (6, 0.5, 5, 0.5, None),  # something else drives it
+        (3, None, 5, 0.5, None),
+    ],
+)
+def test_the_readings_say_whether_the_voltage_is_held(
+    volts, amps, volts_set, amps_set, expected
+):
+    read = {"volts": volts, "amps": amps, "volts_set": volts_set, "amps_set": amps_set}
+    assert _regulation({"live": "on", **read}) == expected
+    assert _regulation({"live": "unknown", **read}) is None
+
+
+@pytest.mark.parametrize("mode,output", [("off", "CH1"), ("series", "V1+V2")])
+async def test_an_output_at_its_current_limit_is_said_to_give_less(
+    bench, rows, mode, output
+):
+    """By the turn-on, the status and a live change, each from its own readings."""
+    async with bench(path=rows) as (_, sim, _, client):
+        sim.loads["CH1"] = 10
+        points = {output: {"volts": 5, "amps": 0.3}}
+        await enter(client, mode, points)
+        line = f"{output} is at its current limit, 0.3 A, so its voltage isn't held: "
+        on = await turn_on(client, {output: (5, 0.3)})
+        assert on.structured_content["measured"][output]["regulation"] == "CC"
+        assert f"{line}3 V of 5 V set." in on.structured_content["notes"]
+        seen = (await client.call_tool("supply_status", {})).structured_content
+        assert f"{line}3 V of 5 V set." in seen["notes"]
+        modes = {n: c["regulation"] for n, c in seen["channels"].items()}
+        assert modes == dict.fromkeys(modes) | {output: "CC", "CH1": "CC"}
+        for volts, regulation in ((2, "CV"), (4, "CC")):
+            changed = await client.call_tool(
+                "supply_set_live",
+                {
+                    "channel": output,
+                    "volts": volts,
+                    "expect_before": points[output],
+                    "timer_s": 300,
+                },
+            )
+            points[output]["volts"] = volts
+            result = changed.structured_content
+            assert result["measured"]["regulation"] == regulation
+            told = f"{line}3 V of {volts} V set." in result["notes"]
+            assert told is (regulation == "CC")
 
 
 async def test_bench_status_names_the_live_pair_without_a_timer(bench, rows):

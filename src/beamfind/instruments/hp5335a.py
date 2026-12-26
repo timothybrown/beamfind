@@ -107,8 +107,10 @@ SETTINGS_BYTES = (30, 31)  # the answer to PQ (p. 3-29, add. p. 6)
 
 # Builder's numbers. How long the first reading on a connection may take before the counter
 # is asked for its settings; how long ``read`` waits for each (bench: 6.45 s with the gate
-# knob fully up); what setup waits; and what ``measure`` waits beyond the gate time.
-FIRST_S = 1.0
+# knob fully up); what setup waits; and what ``measure`` waits beyond the gate time. Asked
+# before a slow reading is out, the counter sends that instead (bench 2026-12-26), so the
+# first is longer than any gate of the knob.
+FIRST_S = 8.0
 READ_S = 15.0
 SETUP_S = 8.0
 BEYOND_GATE_S = 5.0
