@@ -183,9 +183,7 @@ def test_who_it_is_by_each_makers_name(maker, model):
 
 
 class Play:
-    """Claude, a person at the bench and the link, each by chance. No name is garbled, which is
-    an open question: a stop then sends its OFF first on a connection that has proved who is
-    there, and S4 of the supply check wants the right name right before it."""
+    """Claude, a person at the bench and the link, each by chance."""
 
     def __init__(self, r, rnd):
         self.r, self.rnd, sim = r, rnd, r.sim
@@ -217,6 +215,7 @@ class Play:
             r.server.locked_by_another.clear: 2,
             lambda: r.lose.append(rnd.choice(["*IDN?", "OUTPut?", "VOLTage?"])): 0.7,
             lambda: r.odd.append(rnd.choice(["OUTPut?", "CURRent?"])): 0.7,
+            lambda: r.odd.append("*IDN?"): 3,
         }
 
     async def go(self, moves=40):
