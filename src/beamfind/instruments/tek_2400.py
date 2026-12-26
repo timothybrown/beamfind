@@ -384,7 +384,8 @@ class Tek2400(AnalogScope):
     absent_next_step = (
         "check that the scope is on and its bus address is the one in the bench file's link."
         " While it makes one of its own measurements it answers nothing, for up to a minute"
-        " and a half. The next call opens the connection again"
+        " and a half. If Beamfind says that it doesn't ask the address again by itself, ask"
+        " it again with bench_identify_network, which the user approves"
     )
 
     @staticmethod
