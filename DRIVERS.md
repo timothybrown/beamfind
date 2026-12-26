@@ -280,8 +280,8 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
   If the bench file has to say where the current lead is, declare `current_jacks` here too. The base has no
   approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
-  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example: its `_guard` asks for
-  the function right before each setting and each measurement.
+  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example. The `_guard` of its base
+  `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and each measurement.
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its

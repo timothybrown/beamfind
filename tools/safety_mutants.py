@@ -3144,8 +3144,8 @@ MUTANTS = (
         None,
         (
             (
-                "src/beamfind/instruments/keysight34461a.py",
-                "        if function in _FUNCTIONS:\n            return function\n",
+                "src/beamfind/instruments/_no_current.py",
+                "        if function in self.functions:\n            return function\n",
                 "        return function\n",
             ),
         ),
