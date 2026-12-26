@@ -312,10 +312,14 @@ class Sim34401A:
         if self.function not in ("FREQ", "PER"):
             group = self.function.removesuffix(":RAT")
             ranges = SETTINGS[f"{group}:RANG"][1]
+            # 20% over the top, but not in the highest of volts and amps (pp. 217, 219).
+            reach = {r: r * 1.2 for r in ranges}
+            if not group.endswith("RES"):
+                reach[ranges[-1]] = ranges[-1]
             if values[f"{group}:RANG:AUTO"]:
-                fits = (r for r in ranges if abs(value) <= 1.2 * r)
+                fits = (r for r in ranges if abs(value) <= reach[r])
                 values[f"{group}:RANG"] = next(fits, ranges[-1])
-            if abs(value) > 1.2 * values[f"{group}:RANG"]:
+            if abs(value) > reach[values[f"{group}:RANG"]]:
                 return OVERLOAD
         return self._math(value) if values["CALC:STAT"] else value
 

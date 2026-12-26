@@ -309,7 +309,8 @@ class NoCurrentMeter(MeterDriver):
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         gates = (0.01, 0.1, 1)  # p. 333. The meter would round another one.
-        if form.wire == "FREQuency:APERture" and args.get("value") not in gates:
+        timed = form.wire in ("FREQuency:APERture", "PERiod:APERture")
+        if timed and args.get("value") not in gates:
             raise ToolError(
                 "The gate time can be 0.01, 0.1 or 1 second", unit=self.unit.name
             )

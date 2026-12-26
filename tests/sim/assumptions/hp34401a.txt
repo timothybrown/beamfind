@@ -50,7 +50,8 @@ Trigger delay: guess: while it's automatic, TRIG:DEL? gives the one in use, whic
 the function, the range, the speed and the filter (p. 81), as the panel shows it (p. 79).
 Nobody has seen what a real one answers then. Not yet settled on the bench.
 
-Overload: 9.9E37 above 120% of a fixed range (p. 61), above 1.2 V in a diode test and above
+Overload: 9.9E37 above 120% of a fixed range (p. 61), but above 750 V AC, 1000 V DC and 3 A
+on those ranges (pp. 217 and 219), above 1.2 V in a diode test and above
 1.2 kohm in continuity (guess: 120% of their fixed ranges there too). Not yet settled on the
 bench.
 

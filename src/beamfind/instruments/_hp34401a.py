@@ -56,7 +56,8 @@ from beamfind.workers import SequenceContext
 MAKER, MODEL = "HEWLETT-PACKARD", "34401A"
 _FIRMWARE = re.compile(r"\d+-\d+-\d+")  # p. 89
 _VERSION = re.compile(r".*(?:19|20)\d\d\.\d", re.DOTALL)  # p. 90, and what's in front
-# Builder's numbers: how many old replies there may be, and how long to listen for one.
+# Chosen here, the manual gives none: how many old replies there may be, and how long to
+# listen for one.
 OLD_MAX = 5
 _OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 
@@ -99,8 +100,9 @@ class HP34401A(NoCurrentMeter):
     absent_next_step = (
         "check that the meter and the adapter are on, that the GPIB cable is in, and that"
         " the meter's I/O MENU has the address in the bench file's link, HP-IB and SCPI."
-        " A measurement that waits for a trigger answers nothing until the meter is"
-        " switched off and on"
+        " A measurement that waits for a trigger answers nothing until that comes, another"
+        " program sends a device clear or the meter is switched off, which resets its"
+        " settings"
     )
     local_key = "LOCAL"
     identity_sequence = IdentitySequence()
@@ -121,12 +123,6 @@ class HP34401A(NoCurrentMeter):
     gives_back = False
     not_given_back = "The meter's panel stays in remote until its LOCAL key is pressed."
     last_reading_step = "status has Beamfind's last reading"
-    zero_step = (
-        "have the user press LOCAL and wait for a reading at the panel, which becomes the"
-        ' stored value. Or send "CALCulate:STATe OFF" with command_set. The stored value'
-        " is 0 now. If that's a real one, it takes nothing off, so switching it off loses"
-        " nothing"
-    )
     # Its range is 1 V (p. 61), and 120% of that shows.
     diode_open = "1.2 V across the diode test, as with many LEDs"
     pulse = "5 V"  # p. 83
@@ -139,6 +135,7 @@ class HP34401A(NoCurrentMeter):
         super().__init__(unit, sleep=sleep)
         self._behind = False  # whether *IDN? got an old reply
         self._math: str | None = None  # what's on: "" for nothing, None for unknown
+        self._against: float | None = None  # dB's stored value in dBm, or dBm's ohms
 
     @staticmethod
     def simulator(
@@ -231,7 +228,8 @@ class HP34401A(NoCurrentMeter):
             return {"scaling": None}
         if self._math not in ("dB", "dBm"):
             return {"scaling": "off"}
-        waits = self._math == "dB" and self._is_0(_number(ctx.query("math.db")))
+        self._against = _number(ctx.query(f"math.{self._math.lower()}"))
+        waits = self._math == "dB" and self._is_0(self._against)
         return {"scaling": self._math, "scaling_waits": waits}
 
     def _null(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
@@ -244,6 +242,29 @@ class HP34401A(NoCurrentMeter):
     def _is_0(value: float | None) -> bool | None:
         """Whether null or dB may still wait for its first reading (pp. 66 and 67)."""
         return None if value is None else value == 0
+
+    @property
+    def zero_step(self) -> str:
+        """What to do about a null or dB that may wait for its first reading."""
+        off = '"CALCulate:STATe OFF" with command_set'
+        if self._math is None:
+            return f"have the user look which math is on at the panel, or send {off}"
+        loses = (
+            "Readings are in volts then"
+            if self._math == "dB"
+            else "If the 0 is a real one, it takes nothing off, so that loses nothing"
+        )
+        return (
+            "have the user press LOCAL and wait for a reading at the panel, which becomes"
+            f" the stored value. It's 0 now. Or send {off}. {loses}"
+        )
+
+    def _settings(self, ctx: SequenceContext) -> Settings:
+        now = super()._settings(ctx)
+        kind = self.functions.get(now.function or "")
+        if now.range == 1000 and kind and kind.takes == _AC_VOLTS:
+            return now.model_copy(update={"range": _TOP_AC})
+        return now
 
     def _amps(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
         return {"amps_terminals": "3A"}  # the only ones
@@ -262,7 +283,13 @@ class HP34401A(NoCurrentMeter):
             waits = " It may still wait for its first one." if now.null_waits else ""
             return [f"Null is on: the meter takes {value} off each reading.{waits}"]
         if now.scaling != "off":
-            return [f"The meter gives readings in {now.scaling}, not in volts."]
+            against = "unknown" if self._against is None else f"{self._against:g}"
+            what = "less a stored value of" if now.scaling == "dB" else "into"
+            unit = "dBm" if now.scaling == "dB" else "ohms"
+            given = (
+                f"The meter gives readings in {now.scaling}, {what} {against} {unit}"
+            )
+            return [f"{given}, not in volts."]
         if self._math:
             what = {"min-max": "Min-max", "limits": "The limit test"}[self._math]
             return [f"{what} is on. It takes in each reading, and changes no number."]
@@ -334,7 +361,10 @@ class HP34401A(NoCurrentMeter):
         Check the wiring first. Resistance, continuity and diode tests pass up to about
         1 mA through the circuit, depending on the range.
         Before hazardous voltages, go through the meter's input limits with the user: at
-        most 1000 V DC or 750 V AC. No range is a permission.
+        most 1000 V DC or 750 V AC from HI to LO, 500 V peak from LO to earth, and on the
+        mains 300 V AC, only at an outlet. No range is a permission.
+        A change of function may disturb a circuit on the amps jack, whatever the meter
+        measures. If something is connected there, ask the user first.
         It never selects current, and refuses every change while the meter is in current:
         then the user chooses another function at the panel first.
         Each function keeps its own range and speed. A change of function switches null, dB

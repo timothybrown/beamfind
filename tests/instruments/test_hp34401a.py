@@ -124,11 +124,12 @@ async def test_which_names_it_takes(tmp_path):
 async def test_each_function_is_the_one_asked_for(
     tmp_path, function, name, limit, nplc, unit, short, top_ac
 ):
-    """With a range and a speed of its own, however the meter names it."""
+    """With a range and a speed of its own, however the meter names it. The slowest filter
+    has AC volts wait 7 s."""
     async with rig_for(tmp_path) as rig:
         sim, own = rig.sim, name.removesuffix(":VOLT")
         sim.short, sim.top_ac, sim.running = short, top_ac, False
-        sim.signal[own] = 0.5
+        sim.signal[own], sim.values["DET:BAND"] = 0.5, 3.0
         before = dict(sim.values)
         asked = {"range": limit, "nplc": nplc}
         asked = {k: v for k, v in asked.items() if v is not None}
@@ -139,9 +140,13 @@ async def test_each_function_is_the_one_asked_for(
         wanted |= {f"{name}:NPLC": nplc} if nplc else {}
         assert changed == wanted
         [reading] = (await rig.read()).readings
-        assert (reading.unit, reading.value) == (unit, 0.5)
+        assert (reading.unit, reading.value, reading.range) == (unit, 0.5, limit)
         if limit is None:
             return
+        if nplc:
+            part = {0.02: 1e-4, 1: 3e-6, 100: 3e-7}[nplc]  # p. 57
+            settled = await rig.read(mode="settled")
+            assert settled.tolerance == pytest.approx(3 * part * limit)
         # Another value than asked for stops the call.
         sim.garbled = {f"{name}:RANG": "+1.00000000E+02"}
         wrong = await configure(rig, range=limit, trigger="immediate")
@@ -156,12 +161,21 @@ ON = {"CALC:STAT": True}
     [
         ("VOLT:DC", {}, 5.0, "ok", 5.0, "V DC", ""),
         ("RES", {}, 5e6, "ok", 5e6, "ohm", ""),  # its range moves, and the delay too
-        ("VOLT:DC", {}, 1500.0, "overload", None, "V DC", "beyond the range"),
+        ("VOLT:DC", {}, 1100.0, "overload", None, "V DC", "beyond the range"),
         ("DIOD", {}, 1.9, "overload", None, "V DC", "many LEDs"),
         ("CONT", {}, 9e9, "overload", None, "ohm", "an open circuit"),
         ("RES", ON | {"CALC:NULL:OFFS": 0.5}, 9.5, "ok", 9, "ohm", "takes 0.5 off"),
-        ("RES", ON, 9.5, None, None, None, "null may be waiting"),
-        ("VOLT:AC", ON | {"CALC:FUNC": "DB"}, 1, None, None, None, "dB scaling may be"),
+        ("RES", ON, 9.5, None, "loses nothing", None, "null may be waiting"),
+        ("RES", ON | {"?": "?"}, 9, None, "which math is on", None, "null may be"),
+        (
+            "VOLT:AC",
+            ON | {"CALC:FUNC": "DB"},
+            1,
+            None,
+            "in volts then",
+            None,
+            "dB scal",
+        ),
         (
             "VOLT:AC",
             ON | {"CALC:FUNC": "DB", "CALC:DB:REF": 2.0},
@@ -169,7 +183,7 @@ ON = {"CALC:STAT": True}
             "ok",
             -2.0,
             "dB",
-            "in dB, not",
+            "less a stored value of 2 dBm, not",
         ),
         (
             "VOLT:DC",
@@ -178,7 +192,7 @@ ON = {"CALC:STAT": True}
             "ok",
             0,
             "dBm",
-            "in dBm, not",
+            "in dBm, into 600 ohms",
         ),
         ("FREQ", ON | {"CALC:FUNC": "AVER"}, 50, "ok", 50, "Hz", "Min-max is on"),
         ("RES", ON | {"CALC:FUNC": "LIM"}, 50, "ok", 50, "ohm", "limit test is on"),
@@ -191,14 +205,15 @@ async def test_what_a_number_means(
         sim, sim_values = rig.sim, rig.sim.values
         await rig.status()
         sim.running, sim.function, sim.signal[function] = False, function, signal
-        sim_values |= values
+        sim_values |= {k: v for k, v in values.items() if k != "?"}
+        sim.garbled = {"CALC:FUNC": "?"} if "?" in values else {}
         rig.driver.forget()  # or it says that somebody chose this
         if validity is None:
             with pytest.raises(ToolError, match=said) as refused:
                 await rig.read()
-            assert "takes nothing off" in refused.value.next_step
+            assert value in refused.value.next_step  # what to do
             waits = "still wait" in notes(await rig.status())
-            assert waits is ("null" in said)
+            assert waits is (value == "loses nothing")
             assert acted(rig.lines) == []
             await rig.set("CALCulate:STATe OFF")
             assert (await rig.read()).readings[0].value == signal
@@ -212,6 +227,8 @@ async def test_what_a_number_means(
 
 async def test_only_the_user_gives_the_panel_back_and_nobody_reads_latest(tmp_path):
     async with rig_for(tmp_path) as rig:
+        # The first question waits for the panel's own measurement, 8 s here.
+        rig.sim.panel(function="FRES", FRES_NPLC=100.0)
         await rig.status()
         status = await rig.status()
         assert "The bench file says of the amps jack: nothing" in notes(status)
@@ -221,6 +238,8 @@ async def test_only_the_user_gives_the_panel_back_and_nobody_reads_latest(tmp_pa
         for result in (status, done, await rig.read(), direct):
             assert notes(result).count(LOCAL) == 1
         count = len(rig.lines)
+        with pytest.raises(ToolError, match="gate time"):
+            await rig.set("PER:APER 0.05")
         with pytest.raises(ToolError, match="nothing was sent") as refused:
             await rig.read(mode="latest")
         assert "meter_status has Beamfind's last reading" in refused.value.next_step
