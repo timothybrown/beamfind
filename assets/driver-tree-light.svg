@@ -48,7 +48,7 @@
 <circle cx="753" cy="329.5" r="4" fill="#087E24" stroke="#087E24" stroke-width="2"/>
 <text x="765" y="334" font-size="13" fill="#087E24">TDS 784C tried on a real bench</text>
 <rect x="734" y="356" width="266" height="72" rx="8" fill="#FFFFFF" stroke="#A9BBAE" stroke-width="1.5"/>
-<text x="748" y="380" font-size="16" fill="#15231C" font-weight="600">Tek TDS1000B/2000B/C and TBS1000/B</text>
+<text x="748" y="380" font-size="16" fill="#15231C" font-weight="600">Tek TDS1000B to TBS1000B</text>
 <text x="748" y="399" font-size="13" fill="#4A5B50">37 models</text>
 <circle cx="753" cy="413.5" r="4" fill="#FFFFFF" stroke="#955800" stroke-width="2"/>
 <text x="765" y="418" font-size="13" fill="#955800">from its manual, not tried yet</text>

@@ -219,7 +219,7 @@ class TekTDS2000(TekTDSScope):
     catalog_file = "tek_tds2000.json"
     transfer_command = "WFMPre?"
     finer_average = False  # PM p. 2-40
-    family_label = "Tek TDS1000B/2000B/C and TBS1000/B"
+    family_label = "Tek TDS1000B to TBS1000B"
     bench_sheet = "scope-tds2000"
     checked_text = None
     untested_sentence = (
