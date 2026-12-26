@@ -741,7 +741,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             if not (left := self.timer.stopping()):
                 return None
             return (
-                f"A stop of {left} hasn't been read off yet, and Beamfind goes on with it, so"
+                f"A stop of {listed(left)} hasn't been read off yet, and Beamfind goes on with it, so"
                 f" no output of {unit} can be turned on or changed live. bench_status says"
                 " when that's over."
             )
@@ -947,7 +947,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         """The frame of a call that the user approved for these outputs."""
         change = ApprovedChange(ctx, self.timer)
         try:
-            if self._timer_problem():
+            if problem := self._timer_problem():
                 ctx.skip_error_collection()
                 raise TimerStopped
             with change, self._changing(ctx, outputs) as errors:
@@ -957,7 +957,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         except TurnOffFirst:
             raise self._gave_way(what) from None
         except TimerStopped:
-            raise ToolError(self._timer_problem(), unit=self.unit.name) from None
+            why = problem or self._timer_problem()
+            raise ToolError(why, unit=self.unit.name) from None
         except TransportError as error:
             if change.op_id is not None:
                 way = f"{self.unit.name}_output_off"
@@ -1424,9 +1425,17 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     def _clean_stop(self, ctx: SequenceContext) -> bool:
         """Turn off what has a timer pending, and with none ask nothing. An output on
         without one was left on by choice, or turned on at the panel."""
-        timed = [o for o in self.unit.limits if self.timer.pending_op(o) is not None]
+        going = self.timer.stopping()  # a stop's own channels, asked for by somebody
+        timed = [
+            o
+            for o in self.unit.limits
+            if o in going or self.timer.pending_op(o) is not None
+        ]
         if timed:
-            self._turn_off(ctx, timed)
+            outputs = self._turn_off(ctx, timed).outputs
+            for output in going:
+                if outputs[output] == "off":
+                    self.timer.stop_over(output)
         else:
             ctx.skip_error_collection()
         return bool(timed)

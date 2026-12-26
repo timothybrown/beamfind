@@ -1379,7 +1379,7 @@ class Driver:
                 for note in getattr(error, "__notes__", ()):
                     raised.add_note(note)
             going = over(whole) if over else []
-            for line in (*(missing if named else ()), self.stop_failed(), *going):
+            for line in (*going, *(missing if named else ()), self.stop_failed()):
                 raised.add_note(line)
             if raised is error:
                 raise

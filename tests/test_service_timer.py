@@ -150,7 +150,7 @@ def test_a_stop_stands_until_it_is_read_off(tmp_path):
     book.begin("op-1", plan)
     going = book.stop_asked(["CH1"])
     book.settle("op-1", "done")
-    assert book.stopping() == "CH1" and not book.claim_due() and not book.notices()
+    assert book.stopping() == ["CH1"] and not book.claim_due() and not book.notices()
     assert "goes on trying to turn off CH1" in going(["CH1"])[0] and book.notices()
     assert [claim.channel for claim in book.claim_due()] == ["CH1"]
     assert book.pending_op("CH1") == "op-1"
@@ -159,6 +159,9 @@ def test_a_stop_stands_until_it_is_read_off(tmp_path):
     assert going([]) == [] and book.earliest("CH1") is None
     assert book.write_end_record() is None
     assert json.loads(book.path.read_text())["ended"][0]["op_id"] == "op-1"
+    book.stop_asked(["CH1"])(["CH1"])
+    assert book.notices() and not book.busy_reasons()  # a dead one blocks no restart
+    book.stop_over("CH1")
     book.stopped()  # then nothing would go on with one
     assert book.stop_asked(["CH1"])(["CH1"]) == []
 

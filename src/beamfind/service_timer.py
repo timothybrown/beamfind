@@ -121,6 +121,11 @@ MIN_TIMER_S = 1.0
 MAX_TIMER_S = 60_000.0
 # The timer's item's deadline: bench_safe's own.
 TIMER_ITEM_S = 30.0
+# What stands for the operation of a stop that goes on, and how long each of its tries has.
+# They come every ``RETRY_S`` for as long as nothing answers, and some adapters take nothing
+# else meanwhile, such as another supply's turn-off.
+STOP = "a stop"
+STOP_TRY_S = 5.0
 # The item's label, and the label of its sessionless stamp.
 TIMER_LABEL = "service timer"
 # The authority the timer's item runs with: the safe route, as bench_safe's
@@ -672,7 +677,7 @@ class TimerBook:
         off. The timer goes on with those, and it says so."""
         due, wall = self.clock() + TIMER_ITEM_S, self.wall()
         own = {
-            n: Obligation("a stop", self.serial, n, -1, due, wall, 0.0)
+            n: Obligation(STOP, self.serial, n, -1, due, wall, 0.0)
             for n in channels
             if n in self._channels and not self.is_stopped()
         }
@@ -689,7 +694,7 @@ class TimerBook:
                 f"Beamfind goes on trying to turn off {names}, every {RETRY_S:.0f} s, until"
                 " it reads off. Until then nothing can be turned on or changed live there. A"
                 " restart of Beamfind ends that."
-                for names in filter(None, [self.stopping()])
+                for names in filter(None, [" and ".join(self.stopping())])
             ]
 
         with self._lock:
@@ -702,10 +707,10 @@ class TimerBook:
             self._channels[channel].stop = None
         self.publish()
 
-    def stopping(self) -> str:
-        """The channels whose stop hasn't been read off yet, or nothing."""
+    def stopping(self) -> list[str]:
+        """The channels whose stop hasn't been read off yet."""
         with self._lock:
-            return " and ".join(n for n, c in self._channels.items() if c.stop)
+            return [n for n, c in self._channels.items() if c.stop is not None]
 
     # Reading
 
@@ -719,7 +724,7 @@ class TimerBook:
         """The channel's obligation that fires first."""
         with self._lock:
             found = self._channels.get(channel)
-            return None if found is None else self._earliest(found)
+            return None if found is None else self._earliest(found.obligations)
 
     def pending_op(self, channel: str) -> str | None:
         """The newest operation whose obligation stands on the channel: a channel
@@ -751,7 +756,7 @@ class TimerBook:
         lines = []
         with self._lock:
             for name, channel in sorted(self._channels.items()):
-                found = self._earliest(channel)
+                found = self._earliest(channel.obligations)
                 off = (
                     f"Use {self.off_tool} or bench_safe and check that"
                     f" {name} reads off."
@@ -831,16 +836,15 @@ class TimerBook:
                         f" {self.off_tool} or"
                         " bench_safe. Only a confirmed stop clears the timer."
                     )
-                found = self._earliest(channel)
-                if found is not None and found is channel.stop:
-                    if found.deadline <= now:
-                        lines.append(
-                            f"{NOTICE_PREFIX} a stop of {self.unit} {name} was asked for at"
-                            f" {_clock_text(found.deadline_wall)}, and it hasn't read off"
-                            f" yet. Beamfind tries again every {RETRY_S:.0f} s. Until then"
-                            f" nothing on {self.unit} can be turned on or changed live."
-                        )
-                elif found is not None and found.deadline <= now:
+                found = self._earliest(channel.obligations)
+                if channel.stop is not None and channel.stop.deadline <= now:
+                    lines.append(
+                        f"{NOTICE_PREFIX} a stop of {self.unit} {name} was asked for at"
+                        f" {_clock_text(channel.stop.deadline_wall)}, and it hasn't read off"
+                        f" yet. Beamfind tries again every {RETRY_S:.0f} s. Until then"
+                        f" nothing on {self.unit} can be turned on or changed live."
+                    )
+                if found is not None and found.deadline <= now:
                     overdue = (
                         f"{NOTICE_PREFIX} {self.unit} {name} was due to turn off at"
                         f" {_clock_text(found.deadline_wall)}."
@@ -955,7 +959,7 @@ class TimerBook:
                 key=lambda item: (not item[1].passed_over, item[0]),
             )
             for name, channel in ordered:
-                found = self._earliest(channel)
+                found = self._next(channel)
                 if found is None or found.deadline > now or channel.in_flight:
                     continue
                 if self._retry_at(channel, found) > now:
@@ -982,7 +986,8 @@ class TimerBook:
     def check(self, channel: str, op_id: str) -> bool:
         """Whether ``op_id`` is still the channel's earliest obligation, and due."""
         now = self.clock()
-        found = self.earliest(channel)
+        with self._lock:
+            found = self._next(self._channels[channel])
         return found is not None and found.op_id == op_id and found.deadline <= now
 
     @property
@@ -1049,7 +1054,7 @@ class TimerBook:
         times = []
         with self._lock:
             for channel in self._channels.values():
-                found = self._earliest(channel)
+                found = self._next(channel)
                 if found is None or channel.in_flight:
                     continue
                 times.append(max(found.deadline, self._retry_at(channel, found)))
@@ -1198,10 +1203,13 @@ class TimerBook:
         return channel.retry[1]
 
     @staticmethod
-    def _earliest(channel: _Channel) -> Obligation | None:
+    def _earliest(obligations: list[Obligation]) -> Obligation | None:
+        return min(obligations, key=lambda o: (o.deadline, o.seq), default=None)
+
+    def _next(self, channel: _Channel) -> Obligation | None:
         """With the lock held: what fires first there, a stop that goes on included."""
-        standing = [*channel.obligations, *filter(None, [channel.stop])]
-        return min(standing, key=lambda o: (o.deadline, o.seq), default=None)
+        stop = [channel.stop] if channel.stop is not None else []
+        return self._earliest([*channel.obligations, *stop])
 
 
 class NewBook(Protocol):
@@ -1428,7 +1436,9 @@ async def run_due(
             label=TIMER_LABEL,
             authority=TIMER_AUTHORITY,
             writes=True,
-            deadline_s=TIMER_ITEM_S,
+            deadline_s=STOP_TRY_S
+            if all(claim.op_id == STOP for claim in claims)
+            else TIMER_ITEM_S,
             priority=Priority.SAFE,
             allow_unhealthy=True,
         )

@@ -208,61 +208,68 @@ async def turned_on(call, bus, timer_s=300):
 @pytest.mark.parametrize("stop", ["own", "bench_safe"])
 @pytest.mark.parametrize(
     "trouble",
-    [
-        "in use",
-        "in use at the link",
-        "in use at the answer",
-        "held",
-        "long",
-        "turned on",
-    ],
+    ["in use", "in use at the link", "in use at the answer", "held"],
 )
 async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
     bus = Bus(rig)
     async with bench(bus) as call:
         assert not (await call("status")).is_error
-        tool, args = await turned_on(call, bus, "none")
         rig.on(bus.sim)
         off = rig.stop if stop == "own" else "bench_safe"
-        refused = text(await call(rig.stop, channels=["CH9"]))
-        assert "Nothing was sent" in refused and "goes on" not in refused
         connection = call.app.workers["out"].state.generation
         now = bus.clock.monotonic()
         if trouble.startswith("in use"):
             step = {"link": CREATE, "answer": READ}.get(trouble.split()[-1], WRITE)
             bus.in_use[step] = now + (1.5 if step == READ else 3)
-        elif trouble == "held":  # at the first question, and once more at the OFF
+        else:  # held at the first question, and once more at the OFF
             bus.hold(25)
             bus.when[rig.off_bytes] = lambda: bus.hold(10)
-        elif trouble == "long":  # longer than another instrument's slow measurement
-            bus.hold(100)
-        else:
-            bus.in_use[WRITE] = now + 1e6
         said = text(await call(off))
         took = bus.clock.monotonic() - now
-        if trouble in ("long", "turned on"):
-            assert bus.live and '"CH1":"off"' not in said, said
-            assert "goes on trying to turn off CH1" in said, said
-            [notice] = await standing(call)
-            assert "a stop of out CH1 was asked for" in notice
-            bus.in_use.clear()
-            if trouble == "turned on":  # while it goes on nothing undoes it
-                refused = text(await call(tool, **args))
-                assert (
-                    "goes on with it, so no output of out can be turned on" in refused
-                )
-            for _ in range(10):
-                await pass_time(call, bus, 10)
-            assert not bus.live and not await standing(call)
-            if trouble == "turned on":  # and once it's over, it undoes nothing
-                assert not (await call(tool, **args)).is_error
-                for _ in range(10):
-                    await pass_time(call, bus, 10)
-                assert bus.live
+        assert took < 40 and "may be on" not in said, said
+        assert call.app.workers["out"].state.generation == connection
+        assert not bus.live and len(bus.heard(rig.is_off)) == 1
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("stop", ["own", "bench_safe"])
+@pytest.mark.parametrize(
+    "then", ["it's free", "in use for long", "a turn-on", "the end"]
+)
+async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then):
+    """Another one keeps the bus for longer than a stop waits. Until the stop is through,
+    nothing undoes it, and after that it undoes nothing."""
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        tool, args = await turned_on(call, bus, "none")
+        rig.on(bus.sim)
+        refused = text(await call(rig.stop, channels=["CH9"]))
+        assert "Nothing was sent" in refused and "goes on" not in refused
+        if then == "it's free":
+            bus.hold(100)
         else:
-            assert took < 40 and "may be on" not in said, said
-            assert call.app.workers["out"].state.generation == connection
-            assert not bus.live and len(bus.heard(rig.is_off)) == 1
+            bus.in_use[WRITE] = 1e9
+        said = text(await call(rig.stop if stop == "own" else "bench_safe"))
+        assert bus.live and ("may be on" in said or then != "it's free"), said
+        assert "goes on trying to turn off CH1" in said, said
+        assert "a stop of out CH1 was asked for" in (await standing(call))[0]
+        began = bus.clock.monotonic()
+        await pass_time(call, bus, 10)
+        assert bus.live and bus.clock.monotonic() - began < 21  # others wait, too
+        bus.in_use.clear()
+        if then == "a turn-on":
+            refused = text(await call(tool, **args))
+            assert "so no output of out can be turned on" in refused, refused
+        for _ in range(0 if then == "the end" else 10):
+            await pass_time(call, bus, 10)
+            assert not (then == "a turn-on" and bus.heard(rig.is_on))
+        if then == "a turn-on":
+            assert not bus.live and not (await call(tool, **args)).is_error
+            for _ in range(3):
+                await pass_time(call, bus, 10)
+            assert bus.live and not await standing(call)
+            return
+    assert not bus.live  # the service sent one more OFF as it stopped
 
 
 async def silent(bus, call):
