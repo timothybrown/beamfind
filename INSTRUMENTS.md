@@ -121,7 +121,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 | `TDS 754C` | 4 | 500 MHz | The same | — |
 | `TDS 784C` | 4 | 1 GHz | The same | v5.0e |
 
-**Tried on one TDS 784C** with firmware v5.0e (2026-12-25): settings, recordings, screenshots and setups, but not Force Trig at the panel, nor yet switching an input to 50 Ω. Nobody has tried a TDS 540C or 754C: their commands come from Tektronix's manual. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and for a model or firmware that nobody has confirmed asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds.md) would confirm another one.
+**Tried on one TDS 784C** with firmware v5.0e (2026-12-25): settings, recordings, screenshots and setups, and an input at 50 Ω (2026-12-26), but not Force Trig at the panel. Nobody has tried a TDS 540C or 754C: their commands come from Tektronix's manual. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and for a model or firmware that nobody has confirmed asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds.md) would confirm another one.
 
 - **The TDS 540C is black and white,** so its screenshot comes in another format. Nobody has seen one come through yet.
 - **An input at 50 Ω takes 5 V rms and no more.** Claude can switch it on, without an approval prompt, and has to give the highest voltage there.
@@ -178,7 +178,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 | `2465B` | 4 | 400 MHz | The same | SYS:FV10 BB:FV02 GPIB:FV04 |
 | `2467B` | 4 | 400 MHz | The same | — |
 
-**Tried on one 2465B** with firmware SYS:FV10 BB:FV02 GPIB:FV04 (2026-12-26): settings, cursors, the counter, its own measurements and setups, but not yet switching the 50 Ω input or the counter from Beamfind. Nobody has tried a 2445B, 2455B or 2467B: their commands come from Tektronix's guide for Option 10. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and for a model or firmware that nobody has confirmed asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-2465b.md) says what to look out for, and the [bench sheet](bench-sheets/scope-2465b.md) would confirm another one.
+**Tried on one 2465B** with firmware SYS:FV10 BB:FV02 GPIB:FV04 (2026-12-26): settings, cursors, the 50 Ω input, the counter, its own measurements and setups. Nobody has tried a 2445B, 2455B or 2467B: their commands come from Tektronix's guide for Option 10. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and for a model or firmware that nobody has confirmed asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-2465b.md) says what to look out for, and the [bench sheet](bench-sheets/scope-2465b.md) would confirm another one.
 
 - **These are analog scopes, with no recording and no screenshot.** Beamfind reads and sets them, reads and places cursors, and has the scope make its own measurements.
 - **An input at 50 Ω takes 5 V rms and no more.** Claude can switch it on, without an approval prompt, and has to give the highest voltage there.
@@ -252,7 +252,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 | HP 5335A with Option 040 | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Frequency, period, totals over a gate time and trigger levels, from its manual | Tried on one. It can't report its firmware |
 | HP 5335A without Option 040 | The same | Only `counter_read` | — |
 
-**Tried on one 5335A** (2026-12-26): frequency, period, totals and trigger levels on input A at 1 MΩ. Nobody has tried 50 Ω, input B, or a count by the MANUAL key. It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. The counter can't say which one it has, so Beamfind treats each as confirmed. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter). [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) tries the rest.
+**Tried on one 5335A** (2026-12-26): frequency on both inputs, period, totals, trigger levels and 50 Ω. Nobody has tried a count by the MANUAL key. It was written from the manual and its addendum for both firmware versions, 1.0 and 1.1. The counter can't say which one it has, so Beamfind treats each as confirmed. Claude [adds yours with you](guide/bench-file.md#an-instrument-behind-a-network-adapter). [The guide](guide/counter.md) says what may be connected to its inputs, and the [bench sheet](bench-sheets/counter5335a.md) tries the rest.
 
 ## Function generators
 

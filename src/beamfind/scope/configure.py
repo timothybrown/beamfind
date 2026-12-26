@@ -578,9 +578,18 @@ def apply_changes(
                 change, volts_per_div=None, probe_ratio=None, impedance=None
             )
             check_offset(driver, ch, change, read)
-        result.channels[ch] = _channel_settings(
-            asked, driver.channel_set(ctx, ch, change)
-        )
+        read = driver.channel_set(ctx, ch, change)
+        result.channels[ch] = _channel_settings(asked, read)
+        if channel.impedance == "50ohm" and channel.volts_per_div is None:
+            now = (
+                "not read"
+                if read.volts_per_div is None
+                else f"{read.volts_per_div:g} V"
+            )
+            result.notes.append(
+                f"{ch}'s volts per division: {now}. At 50 ohms the scope lowers a larger scale"
+                " by itself, and it stays there."
+            )
     if before is not None and before.source in moved and before.level_v is not None:
         level = driver.trigger_get(ctx).level_v
         name, was = f"{before.source}'s trigger level", f"{before.level_v:g} V"

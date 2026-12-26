@@ -283,30 +283,6 @@ def test_what_fails_before_anything_is_sent_says_so():
         transport.open()
     assert clock.monotonic() - start <= 5
     gateway.reachable = True
-    # A portmapper cuts off a third connection. Four of ours take turns, so none is.
-    gateway.portmapper_takes = 1
-
-    def slowly(*to):
-        stream = gateway.connect(*to)
-        time.sleep(0.005)
-        return stream
-
-    at = {"connect": slowly, "clock": clock.monotonic}
-    four = [Vxi11Transport(ADDRESS, "inst0", **at) for _ in range(4)]
-    with ThreadPoolExecutor(4) as pool:
-        list(pool.map(Vxi11Transport.open, four))
-        list(pool.map(Vxi11Transport.close, four))
-    assert not any(stream.cut for stream in gateway.connections)
-    # While another program is there, one of ours tries once more, and no more.
-    gateway.portmapper_takes = 0
-    with pytest.raises(TransportError, match="reset"):
-        Vxi11Transport(ADDRESS, "inst0", sleep=clock.sleep, **at).open()
-    assert [stream.cut for stream in gateway.connections[-3:]] == [False, True, True]
-    go = lambda _: setattr(gateway, "portmapper_takes", 99)
-    late = Vxi11Transport(ADDRESS, "inst0", sleep=go, **at)
-    late.open()
-    late.close()
-    gateway.calls.clear()
     device = gateway.devices.pop("inst0")
     with pytest.raises(TransportError, match="inst0"):
         transport.open()
@@ -358,6 +334,33 @@ def test_what_fails_before_anything_is_sent_says_so():
         behind.open()
         with pytest.raises(NothingHeard):
             behind.listen(LINE, clock.monotonic() + 2)
+
+
+def test_ours_take_turns_at_a_portmapper_that_takes_few():
+    """It cuts off a connection too many. While another program is there, one of ours tries
+    once more, and no more."""
+    _, gateway, clock = make()
+    gateway.portmapper_takes = 1
+
+    def slowly(*to):
+        stream = gateway.connect(*to)
+        time.sleep(0.005)
+        return stream
+
+    at = {"connect": slowly, "clock": clock.monotonic}
+    four = [Vxi11Transport(ADDRESS, "inst0", **at) for _ in range(4)]
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(Vxi11Transport.open, four))
+        list(pool.map(Vxi11Transport.close, four))
+    assert not any(stream.cut for stream in gateway.connections)
+    gateway.portmapper_takes = 0
+    with pytest.raises(TransportError, match="reset"):
+        Vxi11Transport(ADDRESS, "inst0", sleep=clock.sleep, **at).open()
+    assert [stream.cut for stream in gateway.connections[-3:]] == [False, True, True]
+    go = lambda _: setattr(gateway, "portmapper_takes", 99)
+    late = Vxi11Transport(ADDRESS, "inst0", sleep=go, **at)
+    late.open()
+    late.close()
 
 
 def test_over_a_real_socket():

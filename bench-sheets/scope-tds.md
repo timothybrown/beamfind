@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** a TDS 540C, 754C or 784C behind a VXI-11 adapter. **The steps were tried on one TDS 784C** with firmware v5.0e (2026-12-25), all but steps 21 and 23. On a 540C or 754C they're tried for the first time. The steps call it `scope`: use the name in the bench file.
+**For:** a TDS 540C, 754C or 784C behind a VXI-11 adapter. **The steps were tried on one TDS 784C** with firmware v5.0e (2026-12-25 and 2026-12-26), all but step 21. On a 540C or 754C they're tried for the first time. The steps call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, records a signal with the right volts and times, never takes an old recording for a new one, and puts the setup back. The signal is the scope's own PROBE COMPENSATION: 1 kHz, 0.5 V high.
 
@@ -76,7 +76,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 21. **At the scope:** the same capture, and meanwhile the person presses FORCE TRIG. **Write down** what the result says. Then `level_v` 0.25 again.
 22. **At the scope:** the person takes the probe's tip off. `scope_arm(channels=["CH1"])`. The person touches PROBE COMPENSATION with it, and `scope_fetch()`. **Expect:** `triggered`, the first edge at 0 s, no exact time of the trigger, and a note that nobody watched in between.
 
-23. **At the scope, and new:** nothing on CH2. `scope_configure(channels={"CH2": {"enabled": true, "impedance": "50ohm", "max_v": 1}})`, then `scope_screenshot()`. **Expect:** accepted, and the picture shows Ω at CH2's scale. Then `{"impedance": "1Mohm", "volts_per_div": 5}`. **Expect:** both accepted.
+23. **At the scope:** nothing on CH2. `scope_configure(channels={"CH2": {"enabled": true, "impedance": "50ohm", "max_v": 1}})`, then `scope_screenshot()`. **Expect:** accepted, and the picture shows Ω at CH2's scale. Then `{"impedance": "1Mohm", "volts_per_div": 5}`. **Expect:** both accepted. Then 50 Ω again. **Expect:** a note that CH2 has 1 V a division now.
 
 ## Put it back
 

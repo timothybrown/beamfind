@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** a 2445B, 2455B, 2465B or 2467B with Option 10, behind a VXI-11 adapter. **The steps were tried on one 2465B** with firmware SYS:FV10 BB:FV02 GPIB:FV04 (2026-12-26), but for the switching in steps 20 and 21, which is new. On another model they're tried for the first time. The steps call it `scope`: use the name in the bench file.
+**For:** a 2445B, 2455B, 2465B or 2467B with Option 10, behind a VXI-11 adapter. **The steps were tried on one 2465B** with firmware SYS:FV10 BB:FV02 GPIB:FV04 (2026-12-26). On another model they're tried for the first time. The steps call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, never calls a ratio volts or seconds, puts everything back after a measurement, and switches the 50 Ω input only as it should.
 

@@ -131,4 +131,4 @@ communication and video triggers, measurements, zoom, cursors, masks, the limit 
 the extended acquisition length. Not yet settled on the bench.
 
 An input at 50 ohms ends at 1 V a division, and one that was set higher goes there without an
-event (user manual 070-9869-00, p. 3-7). Not yet settled on the bench.
+event (user manual 070-9869-00, p. 3-7). Settled on the bench (2026-12-26).

@@ -118,6 +118,8 @@ class Sim5335A:
         counts = signal is not None
         if signal is not None:
             counts = signal.low < self._level(name, settings, signal) < signal.high
+        if name == "B" and settings["AU"] and not settings["TR"]:
+            counts = counts and signals["A"] is not None
         if not counts:
             empty = function == TOTAL and self.firmware != "1.0"  # add. p. 4
             return [self._say(b"T", 0)] if empty else None

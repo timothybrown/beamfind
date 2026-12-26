@@ -249,6 +249,12 @@ async def test_silence_gives_no_number_and_the_next_call_works(tmp_path, firmwar
         silent = await b.measure()
         assert silent.is_error and "TRIGGER light" in text(silent)
         assert b.counter.written[0] == b"PQ\n"
+        # With auto trigger B hears nothing either, for A's sake (bench).
+        b.counter.connect("B", Signal(1000, -1, 1))
+        silent = await b.measure(input="B")
+        assert silent.is_error and "Give the level in volts" in text(silent)
+        heard = await b.measure(input="B", trigger=0, count=1)
+        assert values(heard) == [(1000, "Hz")]
         total = await b.measure(function="total", count=1)
         if firmware == "1.0":
             assert total.is_error and "no total of 0" in text(total)

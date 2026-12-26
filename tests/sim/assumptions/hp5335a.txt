@@ -63,3 +63,6 @@ the message isn't carried out, and nothing is measured until the next message. N
 settled on the bench.
 
 Over 5 V at 50 ohms damages an input (p. 1-2). Guess: at once. Not yet settled on the bench.
+
+With auto trigger input B gives no reading while nothing is connected to input A. With a level
+in volts it does. Settled on the bench (2026-12-26) for one counter.

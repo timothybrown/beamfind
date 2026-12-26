@@ -218,9 +218,11 @@ async def test_the_50_ohms_go_on_for_a_voltage_that_they_take(bench):
             bad = {"CH1": on | volts}
             assert "max_v" in await call("configure", fails=True, channels=bad)
         assert sim.settings["CH1:IMPedance"] == "MEG"
+        sim.turn("CH1:SCAle", "5")
         out = await call("configure", channels={"CH1": on | {"max_v": 5}})
         assert fields(out, "channels", "CH1")["impedance"]["accepted"] == "50ohm"
         assert "max_v" not in fields(out, "channels", "CH1")
+        assert "CH1's volts per division: 1 V" in fields(out, "notes")[-1]
         await call("configure", channels={"CH1": {"coupling": "dc"}})
         assert sim.settings["CH1:IMPedance"] == "FIFTY"
         off = {"impedance": "1Mohm", "volts_per_div": 5, "offset_v": 60}

@@ -35,6 +35,9 @@ what's right on both (add. pp. 3 to 7):
 **No signal means no reading, for ever.** Then ``ctx.listen`` ends at its time limit, and the
 connection stays good (bench 2026-12-24).
 
+**Auto trigger on input B gives no reading while nothing is on input A** (bench 2026-12-26). The
+manual doesn't say so.
+
 **50 ohms is on only while a call runs.** At 50 ohms the input takes 5 V rms and no more
 (p. 1-2), so ``measure`` needs to know the highest voltage that may come, and puts both inputs
 back to 1 megohm at the end, after a failure too.
@@ -148,6 +151,10 @@ NO_SIGNAL = (
     " too high (p. 3-8). Check the cable and the source too. Auto trigger needs 50 mV rms and"
     " 30 Hz, a level in volts 25 mV rms and about 1 Hz, and x10 ten times the voltage"
 )
+NO_AUTO_ON_B = (
+    "On input B auto trigger gives no reading while nothing is on input A. Give the level in"
+    " volts as trigger, such as 0 for a signal around 0 V. If that isn't it: "
+)
 CHECK_IT = (
     "Have the user check that the counter is on, that its cable is in, and that its address"
     " is the one in the bench file's link"
@@ -211,7 +218,9 @@ class MeasureArgs(ToolInput):
         " levels in use on both inputs, in volts",
     )
     input: Literal["A", "B"] = Field(
-        default="A", description="period and total work on A only"
+        default="A",
+        description="period and total work on A only. On B, trigger auto works only while"
+        " A has a signal too, so give a level in volts, such as 0",
     )
     gate_s: float = Field(
         default=0.1, description="0.01, 0.1 or 1: longer gives more digits (7, 8 or 9)"
@@ -303,7 +312,7 @@ class HP5335A(MeterDriver):
             pid=None,
             name_seen=False,
             # The counter can't say which firmware it has, so this holds for each one. Tried
-            # were frequency, period, totals and levels on input A at 1 megohm (2026-12-26).
+            # was all but a count by the MANUAL key (2026-12-26).
             bench_checked=frozenset({NOT_REPORTED}),
             profile="hp5335a",
             from_manual=True,
@@ -510,6 +519,8 @@ class HP5335A(MeterDriver):
         elif index == 1:
             self._send(ctx, ["RE"])
         hint = NO_SIGNAL
+        if args.input == "B" and args.level is None:
+            hint = NO_AUTO_ON_B + NO_SIGNAL[0].lower() + NO_SIGNAL[1:]
         if args.function == "total":
             hint = f"A counter with firmware 1.0 sends no total of 0. {NO_SIGNAL}"
         expected = _FUNCTIONS[args.function, args.input][1]
