@@ -248,6 +248,12 @@ class UnitConfig(_Model):
             return {"instrument_serial": None, **fields}
         return fields
 
+    @property
+    def known_as(self) -> str:
+        """What a record on disk knows the instrument by: its serial number, or for one
+        behind a network adapter, which has none here, the adapter's and its address."""
+        return self.instrument_serial or f"{self.gateway_serial} {self.link}"
+
     @field_validator("usb_serial", "instrument_serial", mode="before")
     @classmethod
     def _required_serial(cls, value: object) -> object:

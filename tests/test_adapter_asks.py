@@ -301,7 +301,7 @@ async def test_setup_asks_each_once_and_adds_it_without_a_serial_number(
     ("changes", "says"),
     [
         ({"identity_sequence": None}, "one model"),
-        ({"output_bearing": True}, "has outputs, so it can't be behind"),
+        ({"output_bearing": True}, "over_network"),
         ({"vid": "2a8d"}, "None for vid"),
     ],
 )

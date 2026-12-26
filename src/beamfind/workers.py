@@ -261,6 +261,9 @@ CLEANUP_S = 5.0
 # RECOVER_S from when it starts; the worker's own items' sequences (the start-up
 # snapshot, ensure_identified) get OWN_ITEM_S.
 PREPARE_S = 30.0
+# The most that a setting may wait on a network, where its instrument's bus can be busy, for
+# one with outputs. So no turn-on comes on late. A stop has all of its time.
+NETWORK_SET_S = 5.0
 # How long the end of a call waits for a network adapter to close a link (``let_go``).
 LET_GO_S = 1.0
 RECOVER_S = 30.0
@@ -658,6 +661,15 @@ class SequenceContext:
         self._gave_way: Refused | None = None
         # Its look for a stop, which a link that waits by itself does again.
         self._look: Callable[[], None] | None = None
+        # Whether the write that's checked last is one that a stop never holds back.
+        self._takes_time = False
+        # A stop behind an adapter, before it reads anything after its first OFF: whether
+        # that has gone out, whether it has yet to ask who is there, and what to say if
+        # that's another one than before.
+        self._set_sent = self._ask_after = False
+        self._changed = ""
+        # Who is there by this connection, as another call asks that again.
+        self._proven: Identity | None = None
         # How many of its writes had gone out at its commit (not a raise's, which
         # changes the bench file), and whether a stop refused the next one.
         self._writes_at_commit: int | None = None
@@ -1316,9 +1328,13 @@ class SequenceContext:
             return
         contract = _reply(self._worker._catalog.entry(IDN_ENTRY).query)
         deadline = self._io_deadline(IDENTITY)
+        self._tell_if_stop(transport)
         self._sent, self._in_flight = True, IDENTITY
         try:
             reply = transport.ask_adapter(contract, deadline)
+        except NotSent:
+            self._in_flight = None
+            raise
         except BaseException as e:
             self._note_fault(e)
             self._audit(IDENTITY, None, [_describe(e)])
@@ -1472,6 +1488,7 @@ class SequenceContext:
             or self._framing
             or (entry_id in self._taking_away and args and not any(args.values()))
         )
+        self._takes_time = bool(exempt)
         if exempt or not self._item.stale_after_stop:
             return
         self._look_for_stop(text, entry_id, args)
@@ -1911,7 +1928,10 @@ class SequenceContext:
         (ambiguous: it may have run); one the instrument refused (``?>`` or ``!>``:
         InstrumentRefused, not carried out) doesn't count, isn't a fault, and leaves
         the link usable."""
+        if kind == "query" and self._set_sent:
+            self._know_who()
         look, self._look = self._look, None
+        takes_time, self._takes_time = self._takes_time, False
         # Keep the bytes out of every diagnostic, including the command in
         # flight, partial-write reports and failures before the send.
         if isinstance(payload, bytes):
@@ -1932,6 +1952,16 @@ class SequenceContext:
             send = transport.send
             message = payload
         deadline = self._io_deadline(text)
+        if (
+            kind == "set"
+            and isinstance(payload, str)
+            and self._worker._networked
+            and self._worker._output_bearing
+            and not takes_time
+            and self.authority.route != "safe"
+        ):
+            deadline = min(deadline, self._worker._clock() + NETWORK_SET_S)
+        self._tell_if_stop(transport)
         contract = expect
         if contract is not None and deadline_s is not None:
             contract = replace(contract, deadline_s=deadline_s)
@@ -1957,6 +1987,8 @@ class SequenceContext:
             ) from error
         except NotSent:
             self._in_flight = lost
+            if self._optional:  # ``optional_io``'s list is of what went out
+                self._optional.pop()
             raise
         except Refused:  # from ``last_look``: as if this had never been called
             self._in_flight, self._skip_errors = lost, skipped
@@ -1969,6 +2001,7 @@ class SequenceContext:
                 self._count_write(kind, text, uncertain=True)
                 self._audit(text, None, [_describe(e)])
             raise
+        self._set_sent |= kind == "set"
         if contract is None:
             self._count_write(kind, text)
             self._in_flight = None
@@ -1989,6 +2022,33 @@ class SequenceContext:
         self._in_flight = None
         self._audit(text, reply, [])
         return self._in_step(form, text, reply)
+
+    def _tell_if_stop(self, transport: Transport) -> None:
+        """On a shared bus a stop goes on trying while it's in use, and nothing else."""
+        if hasattr(transport, "waits_for_bus"):
+            transport.waits_for_bus = self.authority.route == "safe"
+
+    def _know_who(self) -> None:
+        """In a stop that sent its OFF first: before anything is read, ask who is there. A
+        wrong answer, or none, counts as a lost reply. What another one would read says
+        nothing of the one before, so the stop ends there, and the next one counts."""
+        if self._ask_after:
+            self._ask_after = False
+            try:
+                self._worker._identify(self)
+            except Exception as error:
+                if self._worker._refused_reply is None:
+                    raise
+                self.poison(f"after the stop it didn't say who it is: {error}")
+        if self._changed:
+            from beamfind.instruments.base import ToolError
+
+            what, self._changed = self._changed, ""
+            raise ToolError(
+                f"{what} OFF went to the new one, and nothing was read",
+                unit=self.unit.name,
+                next_step="Stop it once more, to read that it's off.",
+            )
 
     def _count_write(
         self,
@@ -2159,6 +2219,8 @@ class InstrumentWorker:
         # Why the address behind an adapter isn't asked *IDN? again, if it isn't.
         self._asked_in_vain: Callable[[], Exception] | None = None
         self._refused_reply: str | None = None  # the last *IDN? reply not accepted
+        # Whether one with outputs, whose link was let go, has to say again who it is.
+        self._ask_first = False
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -2706,6 +2768,7 @@ class InstrumentWorker:
             and transport is not None
             and not transport.poisoned
             and self._identified
+            and not self._ask_first
             and self._on_connect_done
         )
 
@@ -2977,6 +3040,7 @@ class InstrumentWorker:
             and transport is not None
             and not transport.poisoned
             and self._identified
+            and not self._ask_first
             and self._on_connect_done
         )
 
@@ -3138,6 +3202,8 @@ class InstrumentWorker:
             let_go = getattr(self._transport, "let_go", None)
             if let_go is not None:  # behind a network adapter, whose bus others share
                 let_go(self._clock() + LET_GO_S)
+                # From here on anybody can put another instrument at that address.
+                self._ask_first = self._output_bearing
             with item.lock:
                 if item.state in (_ItemState.RUNNING, _ItemState.COMMITTED):
                     item.state = _ItemState.FINISHED
@@ -3506,6 +3572,13 @@ class InstrumentWorker:
             ctx._identity_delegated = True
         if health is Health.WEDGED and not safe and self._transport is not None:
             self._close()  # a wedged unit gets one reopen attempt per call
+        # A stop on a connection that has proved who is there sends its OFF first. That's of
+        # this connection only: on a second try it may be a new one.
+        asks = self._ask_first and self._identified and not delegated
+        ctx._ask_after = asks and safe
+        ctx._proven = self.state.identity if asks and not safe else None
+        if asks:
+            self._identified = safe
         needed = (
             self._transport is None
             or (not delegated and not self._identified)
@@ -3519,7 +3592,7 @@ class InstrumentWorker:
         if self._transport is None:
             ctx._stage = "open"
             ctx._opened = True
-            self._open()
+            self._open(stop=safe)
             ctx.deadline += self._startup_wait()
         if not delegated:
             if not self._identified:
@@ -3557,7 +3630,7 @@ class InstrumentWorker:
         ctx._window = None
 
     def _identify(self, ctx: SequenceContext) -> None:
-        if self._asked_in_vain is not None:
+        if self._asked_in_vain is not None and ctx.authority.route != "safe":
             raise self._asked_in_vain()
         with ctx._as_worker():
             ctx.prove_adapter()
@@ -3568,6 +3641,8 @@ class InstrumentWorker:
                 self._keep_from_asking(error)
                 raise
         self._confirm_identity(identity)
+        self._ask_first = False
+        self.ask_again()
 
     def _keep_from_asking(self, error: Exception) -> None:
         """On a bus the address alone leads to an instrument, so a wrong one may be there,
@@ -3575,8 +3650,8 @@ class InstrumentWorker:
         another, or nothing, it isn't asked again before a restart of the service or an
         approved ``bench_identify_network`` that knows it (``ask_again``). One that has
         said who it is since the last restart may just be busy, and is asked again until
-        four fields name another. So is one that didn't take the question, since it was
-        probably off."""
+        four fields name another, or always if it has outputs, which it's asked about at
+        each call. So is one that didn't take the question, since it was probably off."""
         if not getattr(self._transport, "asks_behind", False):
             return
         from beamfind.instruments.base import ToolError, fields_in
@@ -3584,7 +3659,7 @@ class InstrumentWorker:
         reply = self._refused_reply
         driver = type(self._driver)
         if self.state.ever_identified and (
-            reply is None or len(fields_in(driver, reply)) != 4
+            self._output_bearing or reply is None or len(fields_in(driver, reply)) != 4
         ):
             return
         lost = _find(error, AmbiguousIO)
@@ -3610,7 +3685,7 @@ class InstrumentWorker:
         return self._asked_in_vain is not None
 
     def ask_again(self) -> None:
-        """Setup has asked it, with the user's approval, and it's the right one."""
+        """It's the right one, as it said itself, or to setup, with the user's approval."""
         self._asked_in_vain = None
 
     def _note_standing_timers(
@@ -3802,7 +3877,7 @@ class InstrumentWorker:
         if text is not None:
             self._edit_notices(lambda notices: [n for n in notices if n != text])
 
-    def _open(self) -> None:
+    def _open(self, *, stop: bool = False) -> None:
         """Open a new connection: whatever ``open_transport`` returns now, never a
         closed transport again (a re-enumerated device has a new node, Task 5).
 
@@ -3813,6 +3888,8 @@ class InstrumentWorker:
         self._node = getattr(transport, "node", None) or self._node
         self._usb_path = getattr(transport, "usb_path", None) or self._usb_path
         self._networked = getattr(transport, "networked", False) is True
+        if hasattr(transport, "waits_for_bus"):
+            transport.waits_for_bus = stop
         if self._networked:
             self._usb_path = None  # an earlier transport's
         try:
@@ -4009,7 +4086,7 @@ class InstrumentWorker:
             raise
         with self._lock:
             self.state.ever_identified = True
-        if (
+        if (changed := self._changed_places(identity)) or (
             identity.unconfirmed
             and not self.unconfirmed
             and self._notes_queued == self.state.generation
@@ -4017,6 +4094,22 @@ class InstrumentWorker:
             self._new_connection()
         self.state.identity = self._last_identity = identity
         self._identity_reply = reply
+        if changed:  # whoever notices it, a timer too
+            start = f"{self.unit.link} now says"
+            self._edit_notices(
+                lambda notices: [
+                    *(notice for notice in notices if not notice.startswith(start)),
+                    changed,
+                ]
+            )
+        if changed and ctx.authority.route == "safe":
+            ctx._changed = changed
+        elif changed and ctx.authority.route != "none":
+            raise Refused(
+                f"{changed} Nothing was sent, as this was approved for that one"
+            )
+        elif changed:
+            ctx.note(changed)
         if ctx._stage != "identify":
             self._identified = True
             self._accepted(identity)
@@ -4025,6 +4118,23 @@ class InstrumentWorker:
             except Refused as e:
                 ctx._ended, ctx._skip_errors = str(e), True
                 raise
+
+    def _changed_places(self, identity: Identity) -> str:
+        """What to say if one with outputs, at an address behind an adapter, is another
+        one of its family than the one that answered last."""
+        last = self._last_identity
+        if (
+            last is None
+            or not self._output_bearing
+            or not getattr(self._transport, "asks_behind", False)
+            or (last.row, last.serial) == (identity.row, identity.serial)
+        ):
+            return ""
+        return (
+            f"{self.unit.link} now says that it's a {identity.row.idn_model}, serial number"
+            f" {identity.serial}, and it was a {last.row.idn_model}, serial number"
+            f" {last.serial}. If the one before was on, it still is. Check it at its panel."
+        )
 
     def _confirm_identity(self, identity: Identity | None) -> None:
         """After the driver's identify: the connection is identified, and the write
@@ -4150,7 +4260,19 @@ class InstrumentWorker:
         elif error is not None and stage == "open":
             tried = f"opened it afresh, which failed: {_describe(error)}"
             self._unreachable(f"couldn't open it for {item.label}: {_describe(error)}")
-        if error is not None and stage in ("open", "identify"):
+        # A wrong name in a call that isn't a stop, or a bus too busy to ask: nothing that
+        # was read or approved counts any more, but the connection stays while it's whole,
+        # so that a stop's OFF still goes first.
+        stands = (
+            error is not None
+            and stage == "identify"
+            and ctx._proven is not None
+            and self._transport is not None
+            and not self._transport.poisoned
+        )
+        if stands:
+            self._new_connection()
+        elif error is not None and stage in ("open", "identify"):
             self._close()  # any failure while opening or identifying closes it
             if stage == "identify" and gone is None and ctx._gone is None:
                 from beamfind.instruments.base import ToolError
@@ -4172,6 +4294,9 @@ class InstrumentWorker:
             failed = getattr(self._driver, "on_link_failure", None)
             if failed is not None:
                 failed(ctx)
+        if stands:
+            self.state.identity, self._identified = ctx._proven, True
+            self._accepted(ctx._proven)
         if tried is not None and self._recovery is not None:
             with self._lock:
                 begins = (

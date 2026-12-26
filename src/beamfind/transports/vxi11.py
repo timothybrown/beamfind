@@ -110,6 +110,8 @@ _ERRORS = {
 # Builder's numbers. How long opening may take, in all and for each connection; how much
 # sooner than Beamfind the server gives up; what an idle connection's keepalive asks.
 OPEN_S = 5.0
+BUS_POLL_S = 0.2  # between a stop's tries at a bus that's in use
+BUS_WAIT_S = 20.0  # how long one tries at an adapter's own link as it connects
 CONNECT_S = 3.0
 SERVER_MARGIN_S = 0.5
 KEEPALIVE_S = 10
@@ -187,6 +189,10 @@ def tcp_connect(address: str, port: int, timeout_s: float) -> Stream:
         sock.close()
         raise
     return _TcpStream(sock)
+
+
+class InUse(NotSent):
+    """Error 11: another program has it, or its bus is taken. Nothing was taken."""
 
 
 class _Untrusted(Exception):
@@ -312,8 +318,12 @@ class Vxi11Transport(Transport):
         late_s: float = 0.0,
         connect: Callable[[str, int, float], Stream] = tcp_connect,
         clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.address, self.link = address, link
+        # Set by the worker for a stop: go on trying while the server says error 11.
+        self.waits_for_bus = False
+        self._sleep = sleep
         self._door = adapter or link  # the link that opens with the connection
         self._asked = link if answers else self._door  # the one that *IDN? goes to
         self._late_s = late_s
@@ -345,7 +355,14 @@ class Vxi11Transport(Transport):
             raise self._unreachable(error) from error
         core = _Program(stream, _CORE, 1, self._clock)
         try:
-            if refused := self._create_link(core, self._door, end):
+            until = self._clock() + BUS_WAIT_S if self.waits_for_bus else 0.0
+            while (error := self._create_link(core, self._door, end)) == _LOCKED:
+                if self._clock() >= until:
+                    break
+                self._sleep(BUS_POLL_S)
+                end = self._clock() + OPEN_S
+            if error:
+                refused = self._refused(self._door, error)
                 if self._door != self.link:
                     refused += ". Beamfind needs an adapter that answers *IDN? there"
                 raise TransportError(refused)
@@ -377,8 +394,8 @@ class Vxi11Transport(Transport):
             raise _Untrusted("there's no VXI-11 server")
         return port
 
-    def _create_link(self, core: _Program, name: str, end: float) -> str | None:
-        """Open a link, or say why the server didn't. The device's own takes the lock if
+    def _create_link(self, core: _Program, name: str, end: float) -> int:
+        """Open a link, or give the server's error. The device's own takes the lock if
         there is one. An adapter's never does, since other programs ask it too."""
         for lock in (True, False) if name == self.link else (False,):
             arguments = struct.pack(">3I", 0, lock, 0) + _opaque(name.encode("ascii"))
@@ -386,15 +403,18 @@ class Vxi11Transport(Transport):
             error, link_id, _, piece_max = _words(results, 4)
             if not (lock and error in (_NOT_SUPPORTED, _LOCKED)):
                 break
-        if error:
-            why = _ERRORS.get(error, f"error {error}")
-            if error == _LOCKED:
-                why += ". Close the other program or wait, then call again"
-            return f"{self.address} didn't open {name}: {why}"
-        self._links[name] = link_id, piece_max or _ANSWER_MAX  # B.6.3: at least 1024
-        if name == self.link:
-            self.locked = lock
-        return None
+        if not error:
+            # B.6.3: at least 1024
+            self._links[name] = link_id, piece_max or _ANSWER_MAX
+            if name == self.link:
+                self.locked = lock
+        return error
+
+    def _refused(self, name: str, error: int) -> str:
+        why = _ERRORS.get(error, f"error {error}")
+        if error == _LOCKED:
+            why += ". Close the other program or wait, then call again"
+        return f"{self.address} didn't open {name}: {why}"
 
     def _unreachable(self, error: Exception) -> TransportError:
         return TransportError(
@@ -425,6 +445,17 @@ class Vxi11Transport(Transport):
             )
         self._write(core, link, message, deadline)
 
+    def _when_free(self, act: Callable[[], None], deadline: float) -> None:
+        """For a stop, again and again while the server says that it's in use, until its
+        time is over. Every try comes to nothing or is the last one."""
+        while True:
+            try:
+                return act()
+            except InUse:
+                if not self.waits_for_bus or self._clock() + BUS_POLL_S >= deadline:
+                    raise
+                self._sleep(BUS_POLL_S)
+
     @property
     def asks_behind(self) -> bool:
         """Whether ``*IDN?`` goes past the adapter, to whatever has the link's address."""
@@ -447,7 +478,15 @@ class Vxi11Transport(Transport):
     ) -> None:
         """Send one message to ``link``, which owes any reply from then on."""
         self._owes = link
+        self._when_free(
+            lambda: self._write_once(core, link, message, deadline), deadline
+        )
+
+    def _write_once(
+        self, core: _Program, link: str, message: bytes, deadline: float
+    ) -> None:
         link_id, piece_max = self._links[link]
+        began = self._clock()
         for start in range(0, len(message), piece_max):
             piece = message[start : start + piece_max]
             last = start + len(piece) == len(message)
@@ -465,6 +504,11 @@ class Vxi11Transport(Transport):
                 detail = (
                     _ERRORS.get(error, f"error {error}") if error else "short write"
                 )
+                if error == _TIMED_OUT:
+                    detail = (
+                        f"not taken in {max(1.0, self._clock() - began):.0f} s, because"
+                        " the bus was busy or the instrument doesn't listen"
+                    )
                 detail += f", after {start + written} of {len(message)} bytes"
                 raise self._ambiguous("write", detail)
 
@@ -492,16 +536,20 @@ class Vxi11Transport(Transport):
         self, core: _Program, phase: Literal["write", "read"], end: float
     ) -> None:
         """Open the link of the instrument behind the adapter. NotSent if it's refused."""
-        try:
-            refused = self._create_link(core, self.link, end)
-        except (OSError, _Untrusted) as e:
-            detail = f"opening {self.link}: {_described(e)}"
-            raise self._ambiguous(phase, detail) from e
-        if refused:
-            raise NotSent(
-                f"{refused}. Nothing reached the instrument. Check that it's on, and that"
-                " this link is the right one"
-            )
+
+        def once() -> None:
+            try:
+                error = self._create_link(core, self.link, end)
+            except (OSError, _Untrusted) as e:
+                detail = f"opening {self.link}: {_described(e)}"
+                raise self._ambiguous(phase, detail) from e
+            if error:
+                raise (InUse if error == _LOCKED else NotSent)(
+                    f"{self._refused(self.link, error)}. Nothing reached the instrument."
+                    " Check that it's on, and that this link is the right one"
+                )
+
+        self._when_free(once, end)
 
     def let_go(self, deadline: float) -> None:
         """At the end of a call: close the link of an instrument behind an adapter, so that
@@ -538,6 +586,10 @@ class Vxi11Transport(Transport):
             got = len(data)
             error, reason, piece = self._read_piece(core, link, contract, got, end)
             data += piece
+            again = self.waits_for_bus and self._clock() + BUS_POLL_S < end
+            if error == _LOCKED and not data and again:
+                self._sleep(BUS_POLL_S)
+                continue
             if unasked and error == _LOCKED and not data:
                 raise self._in_use(link)
             if unasked and error == _TIMED_OUT and not data:
@@ -621,7 +673,7 @@ class Vxi11Transport(Transport):
         return max(1, int(1000 * (left - min(SERVER_MARGIN_S, left / 4))))
 
     def _in_use(self, link: str) -> NotSent:
-        return NotSent(
+        return InUse(
             f"{link} at {self.address}: {_ERRORS[_LOCKED]}. So {self._command!r} was"
             " refused, and none of it reached the instrument. Close the other program or"
             " wait, then call again"

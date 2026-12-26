@@ -222,6 +222,11 @@ SERIALS_REFUSAL = (
     "to change an instrument's USB serial or driver, remove it and add it again"
 )
 CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
+LINK_REFUSAL = (
+    "Another link leads to another instrument, and this one's outputs and timers go by it."
+    " So remove the entry, which needs every output read off, and add it again with"
+    " bench_identify_network."
+)
 ADAPTER_REFUSAL = (
     "to change an instrument's network adapter, remove it and add it again"
 )
@@ -1936,16 +1941,23 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
     # exists just to construct the driver and never reaches the bench file.
     usual = kinds_of(cls)[0]
     by_port = usual == "serial" and cls.allow_usb_port
-    connection: dict[str, Any] = (
-        {"usb_port": "1-1"} if by_port else {"usb_serial": "1234567"}
-    )
+    connection: dict[str, Any] = {"instrument_serial": "1234567"}
+    if usual == "vxi11":
+        connection = {
+            "address": "192.0.2.1",
+            "link": "gpib0,1",
+            "gateway_serial": "1234567",
+        }
+    elif by_port:
+        connection["usb_port"] = "1-1"
+    else:
+        connection["usb_serial"] = "1234567"
     if usual == "serial" and cls.serial_preview_settings is not None:
         connection.update(cls.serial_preview_settings)
     config = UnitConfig(
         name="proposed",
         driver=proposed.driver,
         limits=proposed.limits,
-        instrument_serial="1234567",
         wiring_date=date.min,
         wiring={key: "" for key in cls.wiring_keys or ()},
         **connection,
@@ -2324,6 +2336,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError(CABLE_REFUSAL)
     if "gateway_serial" in named:
         raise ToolError(ADAPTER_REFUSAL)
+    if "link" in named and _has_outputs(app, unit):
+        raise ToolError(LINK_REFUSAL)
     if before.keys() != after.keys():
         raise ToolError(
             "before and after must name the same fields: before names"
@@ -2726,7 +2740,7 @@ def _operated(app: App, plan: _Plan) -> str | None:
 
     def entered(name: str) -> list[str | None]:
         entries = (app.config.units.get(name), app.file_config.units.get(name))
-        return [None if e is None else e.instrument_serial for e in entries]
+        return [None if e is None else e.known_as for e in entries]
 
     unit = plan.unit
     serials = {*entered(unit), plan.after.get("instrument_serial")}

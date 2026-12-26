@@ -2092,7 +2092,7 @@ def _sim_opener(
     if isinstance(sim, SimGateway):
         link = link_of(cls, unit)
         assert isinstance(link, Vxi11)
-        return partial(link.to_unit, cls, unit, connect=sim.connect, **how)
+        return partial(link.to_unit, cls, unit, connect=sim.connect, sleep=sleep, **how)
     link = link_of(cls, unit)
     how |= {"sleep": sleep, "usb_path": usb_path}
     if isinstance(link, Serial):

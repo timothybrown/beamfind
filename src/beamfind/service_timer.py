@@ -98,7 +98,7 @@ import anyio.to_thread
 from beamfind.arming import NO_TIMER
 from beamfind.journal import INTENTS, Journal
 from beamfind.stores import write_json_atomic
-from beamfind.transports.base import DeadlineExceeded, DeviceGone
+from beamfind.transports.base import DeviceGone, NotSent
 from beamfind.workers import Authority, Priority
 
 if TYPE_CHECKING:
@@ -1263,8 +1263,8 @@ class TimerItem:
                     sent_wall = book.wall()
                     try:
                         yield
-                    except (DeadlineExceeded, DeviceGone, OSError) as error:
-                        if isinstance(error, DeadlineExceeded) or getattr(
+                    except (NotSent, DeviceGone, OSError) as error:
+                        if isinstance(error, NotSent) or getattr(
                             error, "write_not_started", False
                         ):
                             # This OFF never went out. Keep any earlier stamp.

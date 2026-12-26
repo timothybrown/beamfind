@@ -1143,7 +1143,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         obligations change."""
         self.timer = TimerBook(
             unit,
-            self.unit.instrument_serial,
+            self.unit.known_as,
             self.unit.limits,
             state_dir,
             clock=clock,
@@ -1875,7 +1875,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 "load": loads,
                 "expect": expect,
                 "timer_s": args.timer_s,
-                "serial": identity.serial,
+                "serial": self.unit.known_as,
             }
             values = {
                 ch: LevelRange(high=e.high, low=e.low) for ch, e in envelopes.items()
@@ -2344,7 +2344,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     "envelope": {channel: {"high": envelope.high, "low": envelope.low}},
                     "load": {channel: load},
                     "timer_s": args.timer_s,
-                    "serial": identity.serial,
+                    "serial": self.unit.known_as,
                 }
                 values = {channel: LevelRange(high=envelope.high, low=envelope.low)}
                 approved.commit(plan, detail, values)
