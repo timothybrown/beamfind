@@ -20,6 +20,7 @@ pytestmark = pytest.mark.anyio
 STOPS = ["psu_output_off", "bench_safe"]
 BATTERY = Load(0.5, 12.1)
 LIVE = {"channel": "CH1", "expect_before": {"volts": 5.0, "amps": 0.5}}
+CLEARED = "Clearing a trip at its key may bring the power back."
 HELD = "something holds its terminals at 12.10 V, such as a battery"
 
 
@@ -33,7 +34,7 @@ HELD = "something holds its terminals at 12.10 V, such as a battery"
         ((0x51, 5.0, 0.5, 0x50), "on", None),  # it just reached its current limit
         ((0x51, 0.0, 0.0, 0x51), "on", None),  # set to 0 V
         ((0xFF, 0.0, 0.0, 0xFF), "unknown", "OVP or OCP had tripped"),
-        ((0x11, 0.0, 0.0, 0xFF), "unknown", "OVP or OCP had tripped"),
+        ((0x11, 0.0, 0.0, 0xFF), "unknown", CLEARED),
         ((0x1D, 0.0, 0.0, 0x1D), "unknown", "one output can't"),
         ((0x11, 12.1, 0.0, 0x11), "unknown", HELD),
         ((0x11, 0.5, 0.0, 0x11), "unknown", "0.50 V, such as a battery"),
@@ -148,6 +149,7 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
         await r.call("psu_output_off")
         given = await r.call("psu_preview_output_on", channels=["CH1"], timer_s="none")
         r.sent.clear()
+            assert (CLEARED in found.text) is bool(lost), found.text
         asked = r.stop_behind("psu_output_off", "ISET1?", "ISET1?", in_pause=True)
         assert (await r.call("psu_output_on", **given.data["arguments"])).error
         assert not (await asked[0][1]).error

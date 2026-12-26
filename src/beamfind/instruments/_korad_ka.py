@@ -64,6 +64,7 @@ BY_HAND: Final = (
     "Use its power button, which always works. Its other keys can be locked while Beamfind"
     " uses it."
 )
+CLEARED: Final = "Clearing a trip at its key may bring the power back."
 HELD: Final = (
     "Take that off, or check that the OUT light on its front is out. Connect it only after"
     " a turn-on."
@@ -88,7 +89,7 @@ def judged(said: Said) -> tuple[OutputState, tuple[str, str] | None]:
     if _TRIPPED in both:
         why = (
             f"It answered {codes}, as one did after its OVP or OCP had tripped, and that"
-            " says nothing about its output."
+            f" says nothing about its output. {CLEARED}"
         )
     elif any(status & _MODES == _MODES for status in both):
         why = f"It answered {codes}, which a supply with one output can't."
@@ -194,7 +195,7 @@ class KoradKA(SeparateSwitchSupply):
         raise_any="see its own guide",
         stays_off=(
             "It may have given power for a moment. After a trip of its OVP or OCP it can"
-            " read the same."
+            f" read the same. {CLEARED}"
         ),
         within_reach="power button",
     )
