@@ -264,14 +264,16 @@ def describe(
     return f"{', '.join(parts)}: peaks {format_range(row, None, nominal, load)}"
 
 
-def timer_note(channel: str, timer_s: float | str, *, change: bool = False) -> str:
+def timer_note(
+    channel: str, timer_s: float | str, *, change: bool = False, link: str = "USB"
+) -> str:
     if timer_s == "none":
         return f"Beamfind won't turn {channel} off by itself."
     after = f"changing {channel}" if change else f"turning {channel} on"
     return (
         f"Beamfind starts the {seconds_text(timer_s)} timer before {after}."
         f" At the deadline it tries to turn {channel} off, even after panel changes."
-        " This needs Beamfind running, the computer awake and USB connected."
+        f" This needs Beamfind running, the computer awake and {link} connected."
         f" {channel} can stay on past the deadline."
     )
 
@@ -293,12 +295,14 @@ def approval_notes(
     always_live: Iterable[str],
     *,
     change: bool = False,
+    link: str = "USB",
 ) -> list[str]:
     """The consequence lines a turn-on or a live change is approved with: each
-    channel's timer and envelope, then each output that is always live."""
+    channel's timer and envelope, then each output that is always live. ``link`` is what
+    lies between them and the computer."""
     lines = []
     for channel, envelope in envelopes.items():
-        lines.append(timer_note(channel, timer_s, change=change))
+        lines.append(timer_note(channel, timer_s, change=change, link=link))
         lines.append(envelope_note(row, channel, envelope, loads[channel]))
     lines.extend(f"{line}." for line in always_live)
     return lines

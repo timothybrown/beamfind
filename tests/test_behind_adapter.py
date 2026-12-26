@@ -66,6 +66,7 @@ async def generator_to_042(call):
 SUPPLY = SimpleNamespace(
     cls="SupplyOnBus",
     link=LINK,
+    needs="if Beamfind, the computer, the network or the GPIB adapter fails.",
     limits="""[units.out.limits]
 CH1 = { volts = 10, amps = 1 }
 CH2 = { volts = 8, amps = 1 }
@@ -131,6 +132,7 @@ class SimOnNetwork(SimAFG3021B):
 GENERATOR = SimpleNamespace(
     cls="GeneratorOnBus",
     link=LINK,
+    needs="the computer awake and the network and the GPIB adapter connected.",
     limits="""[units.out.limits]
 CH1 = { high = 5, low = -5, load = 50 }
 [units.out.wiring]
@@ -161,8 +163,9 @@ CH1 = "nothing"
 )
 
 
-def on_port(rig, cls):
-    return SimpleNamespace(**{**vars(rig), "cls": cls, "link": "inst0"})
+def on_port(rig, cls, needs):
+    own = {"cls": cls, "link": "inst0", "needs": needs}
+    return SimpleNamespace(**{**vars(rig), **own})
 
 
 BUS_RIGS = [
@@ -171,8 +174,18 @@ BUS_RIGS = [
 ]
 RIGS = [
     *BUS_RIGS,
-    pytest.param(on_port(SUPPLY, "SupplyOnPort"), id="supply-port"),
-    pytest.param(on_port(GENERATOR, "GeneratorOnPort"), id="generator-port"),
+    pytest.param(
+        on_port(
+            SUPPLY, "SupplyOnPort", "if Beamfind, the computer or the network fails."
+        ),
+        id="supply-port",
+    ),
+    pytest.param(
+        on_port(
+            GENERATOR, "GeneratorOnPort", "computer awake and the network connected."
+        ),
+        id="generator-port",
+    ),
 ]
 
 
@@ -312,6 +325,8 @@ async def turned_on(call, bus, timer_s=300):
     assert not done.is_error, text(done)
     tool, args = bus.rig.turn_on
     seen = await call(f"preview_{tool}", timer_s=timer_s, **args)
+    notes = " ".join(seen.structured_content["arguments"]["notes"])
+    assert (bus.rig.needs in notes) is (timer_s != "none") and "USB" not in notes, notes
     return tool, seen.structured_content["arguments"]
 
 

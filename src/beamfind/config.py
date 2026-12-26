@@ -106,6 +106,11 @@ ENTRY_KINDS = {
 }
 
 Kind = Literal["usbtmc", "serial", "network", "adapter"]
+# What a prompt says can fail between Beamfind and an instrument. Any other link is USB.
+CAN_FAIL = {
+    "network": ("the network",),
+    "adapter": ("the network", "the GPIB adapter"),
+}
 
 
 def entry_kind(given: Iterable[str]) -> Kind:

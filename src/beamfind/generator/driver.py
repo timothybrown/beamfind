@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from decimal import Decimal
 from pathlib import Path
-from typing import ClassVar, NoReturn
+from typing import Any, ClassVar, NoReturn
 
 import anyio.to_thread
 
@@ -123,7 +123,7 @@ TIMER_GONE = ("the timer's deadline passed", "the service timer stopped")
 # turn-off depends on, kept short.
 GRANT_TIMER_NOTE = (
     "Each armed turn-on or live change sets a timer due by the grant's"
-    " expiry. Turning off needs Beamfind running, the computer awake and USB connected."
+    " expiry. Turning off needs Beamfind running, the computer awake and {} connected."
 )
 
 
@@ -285,8 +285,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return [
             *(f"{unit} {line}" for line in self.limit_lines(ranges=ranges)),
             *(f"{unit}: {line}" for line in self.always_live()),
-            f"{unit}: {GRANT_TIMER_NOTE}",
+            f"{unit}: {GRANT_TIMER_NOTE.format(listed(self.can_fail))}",
         ]
+
+    def _notes(self, *terms: Any, change: bool = False) -> list[str]:
+        """``approval_notes`` of this generator, by the link that it has."""
+        link = listed(self.can_fail)
+        return approval_notes(*terms, self.always_live(), change=change, link=link)
 
     def on_connect(self, ctx: SequenceContext) -> None:
         # The worker has already confirmed the identity on this connection.
@@ -1771,7 +1776,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 envelope=envelopes,
                 timer_s=timer_s,
                 expect=expect,
-                notes=approval_notes(row, levels, loads, timer_s, self.always_live()),
+                notes=self._notes(row, levels, loads, timer_s),
             )
         return PreviewOnResult(
             arguments=arguments, blocked=blocked, peaks=shown, notes=notes
@@ -1904,9 +1909,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 "expect",
                 "preview_output_on",
             )
-            notes = approval_notes(
-                row, envelopes, loads, args.timer_s, self.always_live()
-            )
+            notes = self._notes(row, envelopes, loads, args.timer_s)
             self._check_copied(args.notes, notes, "notes", "preview_output_on")
             identity = ctx.unit.identity
             assert identity is not None
@@ -2374,13 +2377,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         next_step=f"{unit}_preview_set_live prepares it again.",
                     )
                 envelope = Levels(args.envelope.low, args.envelope.high)
-                notes = approval_notes(
-                    row,
-                    {channel: envelope},
-                    {channel: load},
-                    args.timer_s,
-                    self.always_live(),
-                    change=True,
+                notes = self._notes(
+                    row, {channel: envelope}, {channel: load}, args.timer_s, change=True
                 )
                 self._check_copied(args.notes, notes, "notes", "preview_set_live")
                 grant = (
@@ -2568,13 +2566,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     before=describe(row, current.settings, current.nominal_peaks, load),
                     envelope=LevelRange(high=envelope.high, low=envelope.low),
                     timer_s=timer_s,
-                    notes=approval_notes(
-                        row,
-                        {channel: envelope},
-                        {channel: load},
-                        timer_s,
-                        self.always_live(),
-                        change=True,
+                    notes=self._notes(
+                        row, {channel: envelope}, {channel: load}, timer_s, change=True
                     ),
                 )
         return PreviewSetLiveResult(

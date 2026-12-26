@@ -64,6 +64,7 @@ from beamfind.catalog.model import PROFILE_NAME, Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
     BAUD_RATES,
+    CAN_FAIL,
     ENTRY_KINDS,
     IDN_FIELD,
     OPTIONAL_FIELDS,
@@ -1020,7 +1021,9 @@ class Driver:
         _check_unit(type(self), unit)
         self.validate_unit(unit)
         self.unit = unit
-        self.untried = link_untried(type(self), kind_of(unit, type(self)))
+        kind = kind_of(unit, type(self))
+        self.untried = link_untried(type(self), kind)
+        self.can_fail = CAN_FAIL.get(kind, ("USB",))
         self.sleep = sleep
 
     @classmethod
