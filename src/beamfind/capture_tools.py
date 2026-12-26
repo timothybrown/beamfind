@@ -16,6 +16,7 @@ from pydantic import MISSING, BaseModel, Field, FiniteFloat, PrivateAttr
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolInput, ToolResult, ToolSpec
 from beamfind.scope.captures import (
+    SIGN_UNKNOWN,
     CaptureChannel,
     CaptureRecord,
     CaptureRefused,
@@ -225,6 +226,8 @@ def _described(result: CaptureWindowResult, settings: dict) -> CaptureWindowResu
             f"The scope inverted {result.channel}, so its values have the opposite sign"
             " of the signal."
         )
+    elif "inverted" in settings and settings["inverted"] is None:
+        result.notes.append(f"{result.channel}'s recording {SIGN_UNKNOWN}")
     if settings.get("points") == "screen":
         if result.mode == "raw":
             result.mode = "screen"

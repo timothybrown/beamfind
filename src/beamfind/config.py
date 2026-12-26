@@ -47,7 +47,8 @@ SERIAL_FIELDS = (
 )
 # Those that must match the instrument's own.
 LINE_FIELDS = SERIAL_FIELDS[2:]
-# An instrument behind a network adapter needs these, and no other cable or serial.
+# An instrument behind a network adapter needs these, and no other cable or serial. One on
+# a network port of its own has only the first, and its own serial number.
 NETWORK_FIELDS = ("address", "link", "gateway_serial")
 # The fields that are None unless the unit's driver uses them. None is never written
 # into a unit's table, nor shown as a value.
@@ -88,7 +89,14 @@ ENTRY_KINDS = {
         may=("usb_port", "current_jack"),
         fixed=("usb_serial", "usb_vid", "usb_pid"),
     ),
-    "vxi11": EntryKind(
+    "network": EntryKind(
+        "network",
+        "by its own network port",
+        needs=("address", "instrument_serial"),
+        may=("current_jack",),
+        fixed=(),
+    ),
+    "adapter": EntryKind(
         "network",
         "through a network adapter",
         needs=NETWORK_FIELDS,
@@ -97,14 +105,16 @@ ENTRY_KINDS = {
     ),
 }
 
-Kind = Literal["usbtmc", "serial", "vxi11"]
+Kind = Literal["usbtmc", "serial", "network", "adapter"]
 
 
 def entry_kind(given: Iterable[str]) -> Kind:
     """The kind of link that an entry with these fields is for."""
     names = set(given)
-    if names & {*NETWORK_FIELDS}:
-        return "vxi11"
+    if names & {"link", "gateway_serial"}:
+        return "adapter"
+    if "address" in names:
+        return "network"
     return "serial" if names & {"usb_port", *SERIAL_FIELDS} else "usbtmc"
 
 
@@ -248,6 +258,12 @@ class UnitConfig(_Model):
             return {"instrument_serial": None, **fields}
         return fields
 
+    @property
+    def known_as(self) -> str:
+        """What a record on disk knows the instrument by: its serial number, or for one
+        behind a network adapter, which has none here, the adapter's and its address."""
+        return self.instrument_serial or f"{self.gateway_serial} {self.link}"
+
     @field_validator("usb_serial", "instrument_serial", mode="before")
     @classmethod
     def _required_serial(cls, value: object) -> object:
@@ -304,7 +320,8 @@ class BenchConfig(_Model):
         links = [(u.address, u.link) for u in self.units.values() if u.address]
         for (address, link), entries in Counter(links).items():
             if entries > 1:
-                raise ValueError(f"two instruments have address {address}, link {link}")
+                at = address if link is None else f"{address}, link {link}"
+                raise ValueError(f"two instruments have address {at}")
         return self
 
 

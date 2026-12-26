@@ -29,7 +29,7 @@ from beamfind.transports.base import Transport, TransportError, checked_open
 from beamfind.transports.discovery import DeviceNode, open_usbtmc, usbtmc_transport
 from beamfind.transports.serial import LineSettings, SerialTransport, open_serial_port
 from beamfind.transports.usbtmc import UsbtmcTransport
-from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
+from beamfind.transports.vxi11 import ADAPTER, OWN_PORT, Vxi11Transport
 
 if TYPE_CHECKING:
     from beamfind.instruments.base import Driver
@@ -153,16 +153,22 @@ class Serial:
 
 @dataclass(frozen=True)
 class Vxi11:
-    """A network, by the address in the entry. So far that's an adapter which says who it
-    is, with the instrument behind it (``behind_adapter``). ``late_s`` is how much later
-    than asked it may give a read up (``Vxi11Transport``)."""
+    """A network, by the address in the entry: the instrument's own port or, with
+    ``behind_adapter``, an adapter which says who it is, with the instrument behind it.
+    ``late_s`` is how much later than asked it may give a read up (``Vxi11Transport``)."""
 
     behind_adapter: bool = False
     late_s: float = 0.0
-    kind: ClassVar[Literal["vxi11"]] = "vxi11"
+
+    @property
+    def kind(self) -> Literal["network", "adapter"]:
+        return "adapter" if self.behind_adapter else "network"
 
     def to_unit(self, cls: type[Driver], unit: UnitConfig, **how: Any) -> Transport:
-        assert unit.address is not None and unit.link is not None
+        assert unit.address is not None
+        if not self.behind_adapter:
+            return Vxi11Transport(unit.address, OWN_PORT, late_s=self.late_s, **how)
+        assert unit.link is not None
         answers = cls.first_listen is None
         return Vxi11Transport(
             unit.address,
@@ -177,9 +183,9 @@ class Vxi11:
 Link = Usbtmc | Serial | Vxi11
 
 
-def usb_link(cls: type[Driver]) -> Link | None:
-    """The link to ``cls``' instrument by USB, if there is one."""
-    return next((link for link in cls.reached_by if link.kind == "usbtmc"), None)
+def link_by(cls: type[Driver], kind: Kind) -> Link | None:
+    """The link of this kind to ``cls``' instrument, if there is one."""
+    return next((link for link in cls.reached_by if link.kind == kind), None)
 
 
 def kinds_of(cls: type[Driver]) -> tuple[Kind, ...]:
@@ -211,5 +217,6 @@ def kind_of(unit: UnitConfig, cls: type[Driver]) -> Kind:
 
 def link_of(cls: type[Driver], unit: UnitConfig) -> Link:
     """The one of ``cls``' links that the entry ``unit`` picks."""
-    kind = kind_of(unit, cls)
-    return next(link for link in cls.reached_by if link.kind == kind)
+    link = link_by(cls, kind_of(unit, cls))
+    assert link is not None
+    return link

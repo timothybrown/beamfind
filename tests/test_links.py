@@ -1,22 +1,30 @@
 """A driver that more than one link leads to: the entry in the bench file picks one."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from beamfind import daemon
-from beamfind.config import ConfigError, load_bench_bytes
+from beamfind.config import ConfigError, UnitConfig, load_bench_bytes
 from beamfind.instruments.base import IdentitySequence, check_driver
+from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.transports import discovery
+from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.line import LineTransport
 from beamfind.transports.open import Serial, Usbtmc, Vxi11, kind_of
 from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport, _without_class_requests
+from tests.conftest import FakeClock
 from tests.instruments.test_rigol_dp import BENCH
+from tests.test_adapter_asks import Answers, behind_one, reachable
+from tests.test_adapter_asks import installed as by_adapter
 from tests.test_app_swap import write_bench
+from tests.test_identify_port import FTDI, ask, cables  # noqa: F401
 from tests.test_setup_tools import edit, edited, served, text
 
 pytestmark = pytest.mark.anyio
@@ -40,6 +48,23 @@ class TwoWays(RigolDP800):
     model = "twoways"
     reached_by = (Usbtmc(), Serial(LineTransport))
     line_framing = LF_LINES
+    identity_sequence = IdentitySequence()
+    over_network = False  # as in a class that hasn't shown it
+
+
+class LineOrBus(Answers):
+    """A meter by its RS-232 port, or behind an adapter."""
+
+    reached_by = (Serial(LineTransport), Vxi11(behind_adapter=True, late_s=7))
+    line_framing = LF_LINES
+    identity_sequence = IdentitySequence(again_if_silent=True)
+
+
+class UsbOrPort(Keysight34461A):
+    """The same by USB, or by its own network port."""
+
+    model = "answers"
+    reached_by = (Usbtmc(), Vxi11(late_s=7))
     identity_sequence = IdentitySequence()
 
 
@@ -120,11 +145,83 @@ async def test_an_entry_that_fits_no_link_is_refused_by_what_it_is_for(
         assert expected.get(next(iter(more)), "usb_port") in refused
 
 
+OWN = {"address": "192.0.2.10", "instrument_serial": "MY1234567"}
+OWN |= {"current_jack": "none"}
+
+
+@pytest.mark.parametrize(
+    ("cls", "entry", "opens", "lacks"),
+    [
+        (LineOrBus, NETWORK, "192.0.2.10 gpib0,1", "gateway_serial"),
+        (UsbOrPort, OWN, "192.0.2.10 inst0", "instrument_serial"),
+    ],
+)
+def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
+    check_driver(cls)
+    given = {"name": "meter", "driver": "answers", "wiring_date": "2026-12-26"}
+    wiring = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
+    unit = UnitConfig(**given, wiring=wiring, **entry)
+    transport = cls.open_transport(unit)
+    assert (transport.node, transport._late_s) == (opens, 7)
+    assert transport.adapter_due is (cls is LineOrBus)
+    asked = []
+
+    def silent(entry):
+        asked.append(entry)
+        raise AmbiguousIO("read", "*IDN?", "nothing came")
+
+    with pytest.raises(
+        AmbiguousIO
+    ):  # and only on a serial line would it be asked again
+        cls(unit).identify(SimpleNamespace(query=silent, clear=lambda: None))
+    assert len(asked) == 1
+    with pytest.raises((ConfigError, ValidationError), match=f"{lacks}|link"):
+        cls(UnitConfig(**given, wiring=wiring, **{**entry, lacks: None}))
+    other = {**entry, "usb_serial": "MY1234567"}
+    with pytest.raises(ConfigError, match="can't give usb_serial"):
+        cls(UnitConfig(**given, wiring=wiring, **other))
+
+
+async def test_setup_asks_at_the_link_that_the_tool_is_for(
+    tmp_path,
+    monkeypatch,
+    cables,  # noqa: F811
+):
+    """Nobody answers, and only a serial line is asked again for that."""
+    silent = SimpleNamespace(
+        gone=False,
+        receive_bytes=lambda data, now: None,
+        output=lambda now, settings: b"",
+        line_settings_match=lambda settings: True,
+    )
+    cables.plug("ttyUSB0", "1-3", silent, **FTDI)
+    b = behind_one(FakeClock())
+    b.meter.sim.handle = lambda message: None
+    path = by_adapter(write_bench(tmp_path), "LineOrBus", "tests.test_links")
+    async with served(path) as (app, client):
+        call = await reachable(monkeypatch, b, app)(client.call_tool)
+        asked = edited(await client.call_tool("bench_identify_network", call))
+        assert (asked["outcome"], b.meter.heard) == ("no_answer", ["*IDN?"])
+        app.scan_root = cables.root
+        rows = edited(await client.call_tool("bench_scan"))["supported"]
+        [row] = [
+            row
+            for row in rows
+            if (row["driver"], row["connects_by"]) == ("answers", "serial cable")
+        ]
+        words = {name: row[name] for name in ("sends", "note")}
+        asked = await ask(client, "1-3", "answers", **words)
+        assert asked["outcome"] == "no_answer", asked
+        assert cables.log == ["open, raised", b"*IDN?\n", b"*IDN?\n", "close"]
+
+
 @pytest.mark.parametrize(
     ("links", "says"),
     [
         ((Usbtmc(), Usbtmc()), "two links of one kind"),
-        ((Usbtmc(), Vxi11(behind_adapter=True)), "nothing else can lead to it"),
+        ((Usbtmc(), Vxi11(behind_adapter=True)), "say over_network"),
+        ((Usbtmc(), Vxi11()), "on a network port of its own"),
+        ((Vxi11(), Vxi11(behind_adapter=True)), "both kinds of network link"),
         ((), "a tuple of links"),
         ((Usbtmc(), "serial"), "a tuple of links"),
         (Usbtmc(), "a tuple of links"),  # a comma forgotten
@@ -136,6 +233,7 @@ async def test_an_entry_that_fits_no_link_is_refused_by_what_it_is_for(
 )
 def test_links_that_do_not_go_together_are_refused(links, says):
     check_driver(TwoWays)
-    wrong = type("Wrong", (TwoWays,), {"model": "wrong", "reached_by": links})
+    own = {"identity_sequence": IdentitySequence()}
+    wrong = type("Wrong", (TwoWays,), {"model": "wrong", "reached_by": links, **own})
     with pytest.raises(TypeError, match=says):
         check_driver(wrong)

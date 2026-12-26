@@ -43,6 +43,12 @@ _LINES = frozenset(f"D{i}" for i in range(16))
 _CHANGE_PIECE = 65_536
 MAX_CHANGE_ROWS = 250_000
 
+# Of a channel whose ``inverted`` is there and null.
+SIGN_UNKNOWN = (
+    "doesn't say whether the channel was inverted. If it was, its values have the signal's"
+    " opposite sign."
+)
+
 
 class CaptureRefused(StoreRefused):
     """A capture cannot be saved or read."""

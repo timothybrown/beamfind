@@ -190,9 +190,13 @@ For other names the bench file can use, declare a tuple of unique driver names i
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/rigol_dp800.py` defines `RigolDP800(SeparateSwitchSupply)`, model
   `rigol_dp800`, written from Rigol's manuals. The class owns the tools, and the family the commands.
+  `hp66xx.py` beside it defines `HP66xx`, model `hp66xx`, for supplies behind a network adapter.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
-  `tek_mso2000`, and `tek_tds.py` beside it `TekTDS(TekScope)`, model `tek_tds`, for a scope behind a
-  network adapter. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what both speak alike.
+  `tek_mso2000`. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what Tektronix's scopes
+  speak alike. `tek_tds.py` beside it defines `TekTDS(TekTDSScope)`, model `tek_tds`, for a scope
+  behind a network adapter, and `tek_tds2000.py` defines `TekTDS2000(TekTDSScope)`, model
+  `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
+  what they are, bitmaps as pictures and setups that go back setting by setting.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).
@@ -280,8 +284,9 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
   `_submit`. If you override `validate_unit`, call `super().validate_unit(unit)` first: it refuses `limits`.
   If the bench file has to say where the current lead is, declare `current_jacks` here too. The base has no
   approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
-  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example: its `_guard` asks for
-  the function right before each setting and each measurement.
+  catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example. The `_guard` of its base
+  `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and each measurement.
+  `hp34401a.py` is on the same base.
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
@@ -501,6 +506,7 @@ default, for a supply that says what it lacks, has nothing that restarts an outp
 | `panel_stop`, `fixed_outputs` | How a person stops it, and what no turn-off reaches. No I/O |
 | `read_trips`, `write_trip`, `clear_trip` | The supply's own shutoffs. One that can't be switched off reads as on. Clear one only by a command that leaves the output off |
 | `restarters` | Those of the `movers` that can turn an output on again after an OFF |
+| `refuses` | Why an output may not be set, or go on or up to these volts, beyond what the class checks, and what a person does then. For harm that this family's own shutoff can do, as `hp66xx.py`'s does to a battery |
 | `why_unknown` | Why the last read of an output came out unknown, if the family can tell, and what a person does then. A refusal, a stop and the status show it. No I/O |
 
 Say what holds for your family alone in these class attributes. A family that forgets one it needs
@@ -539,8 +545,9 @@ than that. `tests/supply/made_up.py` has supplies that lack each of these things
 one of them. What a family lacks goes into the adapter's `lacks`, and those checks are skipped.
 
 **A supply with one output isn't run through the conformance suite yet,** since most of its checks
-name three. For `_korad_ka.py` the supply check judges every test and a random play over all tools
-instead, from a log that writes the serial line down in the check's words (`tests/korad_log.py`).
+name three. For `_korad_ka.py` and `hp66xx.py` the supply check judges every test and a random play
+over all tools instead, from a log that writes what went over the line down in the check's words
+(`tests/korad_log.py`, `tests/hp66xx_log.py`).
 
 ### Share what the output classes share
 
@@ -681,6 +688,7 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 | `Serial(LineTransport)` | a serial line with plain replies, through a USB-serial cable or the instrument's own USB port |
 | `Serial()` | the same for the Fluke 45 family, which answers each line with a prompt |
 | `Vxi11(behind_adapter=True)` | an instrument on a GPIB bus, behind a network adapter |
+| `Vxi11()` | an instrument without outputs on a network port of its own that speaks VXI-11, found by the entry's `address` |
 
 - **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
   `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
@@ -703,9 +711,11 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 - **If it's found in another way,** derive a link from `Usbtmc` or `Serial`, with a `to_unit` of its own for the
   entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an
   `open_transport` or a `transport_to` of its own is refused.
-- **With USB and a serial line** the entry in the bench file picks one, by its fields: line settings mean a
-  cable, and otherwise it's USB. A network link can't stand beside another yet. The simulator then needs the
-  methods of both `SimDevice` and `SimLineDevice`, for whichever link an entry picks.
+- **With several links** the entry in the bench file picks one, by its fields: line settings mean a cable, `link` an
+  adapter, `address` alone the instrument's own network port, and otherwise it's USB. The driver keeps the rules of each. So beside a network link it declares
+  `identity_sequence = IdentitySequence()`, and `again_if_silent` in it counts on the serial line only. A driver with
+  USB can't have that. With USB and a serial line the simulator needs the methods of both `SimDevice` and
+  `SimLineDevice`, for whichever link an entry picks.
 - **On a plain serial line** a query's `reply` in the catalog says how its answer ends: `line` at a line feed,
   `count` after exactly `max_bytes` bytes and then silence, `quiet` by silence alone. `line_framing` has the line
   end that you send, `after_reply_s`, `after_set_s` and `quiet_s`. Before a stop, call the transport's `hurry()`, which
@@ -788,17 +798,19 @@ is asked only once. The adapter still gets `*IDN?`, and the instrument never doe
 - **For the simulator,** put your device behind a `SimGateway` (`src/beamfind/sim/vxi11.py`), as
   `sim_adapter` in `src/beamfind/sim/hp3456a.py` does.
 
-**`check_driver` refuses one with outputs.** Before that can change, solve these first:
+**One with outputs has two conditions,** and `check_driver` refuses it without them:
 
-- **A cut connection doesn't stop a call.** The server may still carry out what it already had, even after
-  the off that a newer connection sent. So after a write that may have arrived, one reading of off on a
-  new connection doesn't prove that the output stays off.
-- **A lock can refuse a stop.** An earlier connection of Beamfind's own can hold the lock until the server
-  lets go of it. So a stop has to try again within its time.
-- **`NotSent` isn't handled everywhere.** `NOT_SENT` in `src/beamfind/supply/driver.py`, the timer in
-  `src/beamfind/service_timer.py` and `src/beamfind/load/driver.py` name only `DeadlineExceeded`. So they'd
-  judge a turn-on that a lock refused as one that may have arrived.
-- **Whose output is it?** The adapter's serial number doesn't say which instrument is behind it.
+- **It says who it is.** Beamfind asks it in each call, since the adapter stays connected when somebody puts another
+  instrument at that address. An ordinary call asks first. A stop sends its OFF first and asks right after, and what
+  it reads counts only if the answer fits. The worker does that, so your driver needs nothing for it.
+- **Its class says `over_network = True`,** which it may once it passes `tests/test_behind_adapter.py`.
+
+**To add a class there,** write a rig like `SUPPLY` and put it in `RIGS`. The tests stay as they are. A rig names a
+driver of the class, its limits, its simulator, the calls that set it up, turn it on and stop it, how its ON and OFF look
+on the wire, and the names of others that could sit at its address. The tests then hold the bus, refuse it, lose replies
+and swap instruments. For a family of a class that says it already, add a rig only if its commands work in another way.
+
+An ON that was lost with its connection can still arrive within 5 s, also after the OFF. We accept that.
 
 ### Declare the identity sequence
 
@@ -1173,7 +1185,8 @@ fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must neve
 hardware or use real bench state.
 
 - Run the equipment class's conformance suite first. A meter on USBTMC runs its `USBTMC_CHECKS`, as
-  `tests/instruments/test_keysight34461a.py` does. For a `CurrentPathMeter`, follow
+  `tests/instruments/test_keysight34461a.py` does, and one behind a network adapter that answers `*IDN?` its
+  `NETWORK_CHECKS`, as `test_hp34401a.py` beside it does. For a `CurrentPathMeter`, follow
   `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
   and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
   Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`

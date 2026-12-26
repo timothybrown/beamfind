@@ -132,8 +132,10 @@ def turn_on_notes(
     standing: Sequence[str],
     *,
     untested: bool,
+    shared: bool = False,
 ) -> list[str]:
-    """The lines a turn-on of these outputs, in this order, is approved with."""
+    """The lines a turn-on of these outputs, in this order, is approved with. ``shared``:
+    the way there is an adapter's bus, which others use too."""
     names, many = listed(one.output for one in found), len(found) > 1
     notes = [words.comes_on]
     if untested:
@@ -145,7 +147,13 @@ def turn_on_notes(
         notes.append(
             f"Beamfind tries to turn {names} off within {shown(timer_s)} s of switching"
             f" {'them' if many else 'it'} on. {names} {'stay' if many else 'stays'} on if"
-            " Beamfind, the computer or USB fails."
+            f" Beamfind, the computer{', the network or the GPIB adapter' if shared else ' or USB'}"
+            " fails."
+        )
+    if shared:
+        notes.append(
+            "A turn-off has to wait while another instrument uses that adapter. The"
+            " supply's own power switch doesn't."
         )
     notes.extend(standing)
     at_once, tripped = [], []

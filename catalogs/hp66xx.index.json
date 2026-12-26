@@ -1,0 +1,577 @@
+[
+  {
+    "header": "*CLS",
+    "group": "Status Commands",
+    "page": "64"
+  },
+  {
+    "header": "*ESE",
+    "group": "Status Commands",
+    "page": "65"
+  },
+  {
+    "header": "*ESR?",
+    "group": "Status Commands",
+    "page": "65"
+  },
+  {
+    "header": "*IDN?",
+    "group": "System Commands",
+    "page": "70"
+  },
+  {
+    "header": "*OPC",
+    "group": "Status Commands",
+    "page": "65"
+  },
+  {
+    "header": "*OPT?",
+    "group": "System Commands",
+    "page": "71"
+  },
+  {
+    "header": "*PSC",
+    "group": "Status Commands",
+    "page": "66"
+  },
+  {
+    "header": "*RCL",
+    "group": "System Commands",
+    "page": "71"
+  },
+  {
+    "header": "*RST",
+    "group": "System Commands",
+    "page": "71"
+  },
+  {
+    "header": "*SAV",
+    "group": "System Commands",
+    "page": "72"
+  },
+  {
+    "header": "*SRE",
+    "group": "Status Commands",
+    "page": "66"
+  },
+  {
+    "header": "*STB?",
+    "group": "Status Commands",
+    "page": "67"
+  },
+  {
+    "header": "*TRG",
+    "group": "Trigger Commands",
+    "page": "43"
+  },
+  {
+    "header": "*TST?",
+    "group": "System Commands",
+    "page": "72"
+  },
+  {
+    "header": "*WAI",
+    "group": "Status Commands",
+    "page": "67"
+  },
+  {
+    "header": "ABORt",
+    "group": "Trigger Commands",
+    "page": "73"
+  },
+  {
+    "header": "CALibrate:CURRent:MEASure:AC",
+    "group": "Calibration Commands",
+    "page": "44"
+  },
+  {
+    "header": "CALibrate:CURRent:MEASure[:DC]:LOWRange",
+    "group": "Calibration Commands",
+    "page": "44"
+  },
+  {
+    "header": "CALibrate:CURRent[:SOURce][:DC]:NEGative",
+    "group": "Calibration Commands",
+    "page": "44"
+  },
+  {
+    "header": "CALibrate:CURRent[:SOURce][:DC][:POSitive]",
+    "group": "Calibration Commands",
+    "page": "44"
+  },
+  {
+    "header": "CALibrate:DATA",
+    "group": "Calibration Commands",
+    "page": "45"
+  },
+  {
+    "header": "CALibrate:LEVel",
+    "group": "Calibration Commands",
+    "page": "45"
+  },
+  {
+    "header": "CALibrate:PASScode",
+    "group": "Calibration Commands",
+    "page": "45"
+  },
+  {
+    "header": "CALibrate:SAVE",
+    "group": "Calibration Commands",
+    "page": "45"
+  },
+  {
+    "header": "CALibrate:STATe",
+    "group": "Calibration Commands",
+    "page": "46"
+  },
+  {
+    "header": "CALibrate:VOLTage:PROTection",
+    "group": "Calibration Commands",
+    "page": "46"
+  },
+  {
+    "header": "CALibrate:VOLTage[:DC]",
+    "group": "Calibration Commands",
+    "page": "46"
+  },
+  {
+    "header": "DISPlay[:WINDow]:MODE",
+    "group": "System Commands",
+    "page": "68"
+  },
+  {
+    "header": "DISPlay[:WINDow]:TEXT[:DATA]",
+    "group": "System Commands",
+    "page": "68"
+  },
+  {
+    "header": "DISPlay[:WINDow][:STATe]",
+    "group": "System Commands",
+    "page": "68"
+  },
+  {
+    "header": "FETCh:ARRay:CURRent[:DC]?",
+    "group": "Measurement Commands",
+    "page": "47"
+  },
+  {
+    "header": "FETCh:ARRay:VOLTage[:DC]?",
+    "group": "Measurement Commands",
+    "page": "47"
+  },
+  {
+    "header": "FETCh[:SCALar]:CURRent:ACDC?",
+    "group": "Measurement Commands",
+    "page": "48"
+  },
+  {
+    "header": "FETCh[:SCALar]:CURRent:HIGH?",
+    "group": "Measurement Commands",
+    "page": "48"
+  },
+  {
+    "header": "FETCh[:SCALar]:CURRent:LOW?",
+    "group": "Measurement Commands",
+    "page": "49"
+  },
+  {
+    "header": "FETCh[:SCALar]:CURRent:MAXimum?",
+    "group": "Measurement Commands",
+    "page": "49"
+  },
+  {
+    "header": "FETCh[:SCALar]:CURRent:MINimum?",
+    "group": "Measurement Commands",
+    "page": "49"
+  },
+  {
+    "header": "FETCh[:SCALar]:CURRent[:DC]?",
+    "group": "Measurement Commands",
+    "page": "48"
+  },
+  {
+    "header": "FETCh[:SCALar]:VOLTage:ACDC?",
+    "group": "Measurement Commands",
+    "page": "50"
+  },
+  {
+    "header": "FETCh[:SCALar]:VOLTage:HIGH?",
+    "group": "Measurement Commands",
+    "page": "50"
+  },
+  {
+    "header": "FETCh[:SCALar]:VOLTage:LOW?",
+    "group": "Measurement Commands",
+    "page": "51"
+  },
+  {
+    "header": "FETCh[:SCALar]:VOLTage:MAXimum?",
+    "group": "Measurement Commands",
+    "page": "51"
+  },
+  {
+    "header": "FETCh[:SCALar]:VOLTage:MINimum?",
+    "group": "Measurement Commands",
+    "page": "51"
+  },
+  {
+    "header": "FETCh[:SCALar]:VOLTage[:DC]?",
+    "group": "Measurement Commands",
+    "page": "50"
+  },
+  {
+    "header": "INITiate:CONTinuous:NAME",
+    "group": "Trigger Commands",
+    "page": "73"
+  },
+  {
+    "header": "INITiate:CONTinuous:SEQuence<n>",
+    "group": "Trigger Commands",
+    "page": "73"
+  },
+  {
+    "header": "INITiate[:IMMediate]:NAME",
+    "group": "Trigger Commands",
+    "page": "73"
+  },
+  {
+    "header": "INITiate[:IMMediate]:SEQuence<n>",
+    "group": "Trigger Commands",
+    "page": "73"
+  },
+  {
+    "header": "MEASure:ARRay:CURRent[:DC]?",
+    "group": "Measurement Commands",
+    "page": "47"
+  },
+  {
+    "header": "MEASure:ARRay:VOLTage[:DC]?",
+    "group": "Measurement Commands",
+    "page": "47"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent:ACDC?",
+    "group": "Measurement Commands",
+    "page": "48"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent:HIGH?",
+    "group": "Measurement Commands",
+    "page": "48"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent:LOW?",
+    "group": "Measurement Commands",
+    "page": "49"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent:MAXimum?",
+    "group": "Measurement Commands",
+    "page": "49"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent:MINimum?",
+    "group": "Measurement Commands",
+    "page": "49"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent[:DC]?",
+    "group": "Measurement Commands",
+    "page": "48"
+  },
+  {
+    "header": "MEASure[:SCALar]:VOLTage:ACDC?",
+    "group": "Measurement Commands",
+    "page": "50"
+  },
+  {
+    "header": "MEASure[:SCALar]:VOLTage:HIGH?",
+    "group": "Measurement Commands",
+    "page": "50"
+  },
+  {
+    "header": "MEASure[:SCALar]:VOLTage:LOW?",
+    "group": "Measurement Commands",
+    "page": "51"
+  },
+  {
+    "header": "MEASure[:SCALar]:VOLTage:MAXimum?",
+    "group": "Measurement Commands",
+    "page": "51"
+  },
+  {
+    "header": "MEASure[:SCALar]:VOLTage:MINimum?",
+    "group": "Measurement Commands",
+    "page": "51"
+  },
+  {
+    "header": "MEASure[:SCALar]:VOLTage[:DC]?",
+    "group": "Measurement Commands",
+    "page": "50"
+  },
+  {
+    "header": "OUTPut:DFI:SOURce",
+    "group": "Output Commands",
+    "page": "55"
+  },
+  {
+    "header": "OUTPut:DFI[:STATe]",
+    "group": "Output Commands",
+    "page": "55"
+  },
+  {
+    "header": "OUTPut:PON:STATe",
+    "group": "Output Commands",
+    "page": "56"
+  },
+  {
+    "header": "OUTPut:PROTection:CLEar",
+    "group": "Output Commands",
+    "page": "56"
+  },
+  {
+    "header": "OUTPut:PROTection:DELay",
+    "group": "Output Commands",
+    "page": "56"
+  },
+  {
+    "header": "OUTPut:RELay:POLarity",
+    "group": "Output Commands",
+    "page": "57"
+  },
+  {
+    "header": "OUTPut:RELay[:STATe]",
+    "group": "Output Commands",
+    "page": "57"
+  },
+  {
+    "header": "OUTPut:RI:MODE",
+    "group": "Output Commands",
+    "page": "57"
+  },
+  {
+    "header": "OUTPut[:STATe]",
+    "group": "Output Commands",
+    "page": "55"
+  },
+  {
+    "header": "SENSe:CURRent:DETector",
+    "group": "Measurement Commands",
+    "page": "52"
+  },
+  {
+    "header": "SENSe:CURRent[:DC]:RANGe[:UPPer]",
+    "group": "Measurement Commands",
+    "page": "52"
+  },
+  {
+    "header": "SENSe:FUNCtion",
+    "group": "Measurement Commands",
+    "page": "53"
+  },
+  {
+    "header": "SENSe:SWEep:OFFSet:POINts",
+    "group": "Measurement Commands",
+    "page": "53"
+  },
+  {
+    "header": "SENSe:SWEep:POINts",
+    "group": "Measurement Commands",
+    "page": "53"
+  },
+  {
+    "header": "SENSe:SWEep:TINTerval",
+    "group": "Measurement Commands",
+    "page": "53"
+  },
+  {
+    "header": "SENSe:WINDow[:TYPE]",
+    "group": "Measurement Commands",
+    "page": "54"
+  },
+  {
+    "header": "STATus:OPERation:CONDition?",
+    "group": "Status Commands",
+    "page": "61"
+  },
+  {
+    "header": "STATus:OPERation:ENABle",
+    "group": "Status Commands",
+    "page": "62"
+  },
+  {
+    "header": "STATus:OPERation:NTRansition",
+    "group": "Status Commands",
+    "page": "62"
+  },
+  {
+    "header": "STATus:OPERation:PTRansition",
+    "group": "Status Commands",
+    "page": "62"
+  },
+  {
+    "header": "STATus:OPERation[:EVENt]?",
+    "group": "Status Commands",
+    "page": "61"
+  },
+  {
+    "header": "STATus:PRESet",
+    "group": "Status Commands",
+    "page": "61"
+  },
+  {
+    "header": "STATus:QUEStionable:CONDition?",
+    "group": "Status Commands",
+    "page": "63"
+  },
+  {
+    "header": "STATus:QUEStionable:ENABle",
+    "group": "Status Commands",
+    "page": "63"
+  },
+  {
+    "header": "STATus:QUEStionable:NTRansition",
+    "group": "Status Commands",
+    "page": "64"
+  },
+  {
+    "header": "STATus:QUEStionable:PTRansition",
+    "group": "Status Commands",
+    "page": "64"
+  },
+  {
+    "header": "STATus:QUEStionable[:EVENt]?",
+    "group": "Status Commands",
+    "page": "63"
+  },
+  {
+    "header": "SYSTem:ERRor?",
+    "group": "System Commands",
+    "page": "69"
+  },
+  {
+    "header": "SYSTem:LANGuage",
+    "group": "System Commands",
+    "page": "69"
+  },
+  {
+    "header": "SYSTem:LOCal",
+    "group": "System Commands",
+    "page": "70"
+  },
+  {
+    "header": "SYSTem:REMote",
+    "group": "System Commands",
+    "page": "70"
+  },
+  {
+    "header": "SYSTem:RWLock",
+    "group": "System Commands",
+    "page": "70"
+  },
+  {
+    "header": "SYSTem:VERSion?",
+    "group": "System Commands",
+    "page": "69"
+  },
+  {
+    "header": "TRIGger:ACQuire:COUNt:CURRent",
+    "group": "Trigger Commands",
+    "page": "75"
+  },
+  {
+    "header": "TRIGger:ACQuire:COUNt:VOLTage",
+    "group": "Trigger Commands",
+    "page": "75"
+  },
+  {
+    "header": "TRIGger:ACQuire:HYSTeresis:CURRent",
+    "group": "Trigger Commands",
+    "page": "76"
+  },
+  {
+    "header": "TRIGger:ACQuire:HYSTeresis:VOLTage",
+    "group": "Trigger Commands",
+    "page": "76"
+  },
+  {
+    "header": "TRIGger:ACQuire:LEVel:CURRent",
+    "group": "Trigger Commands",
+    "page": "77"
+  },
+  {
+    "header": "TRIGger:ACQuire:LEVel:VOLTage",
+    "group": "Trigger Commands",
+    "page": "77"
+  },
+  {
+    "header": "TRIGger:ACQuire:SLOPe:CURRent",
+    "group": "Trigger Commands",
+    "page": "78"
+  },
+  {
+    "header": "TRIGger:ACQuire:SLOPe:VOLTage",
+    "group": "Trigger Commands",
+    "page": "78"
+  },
+  {
+    "header": "TRIGger:ACQuire[:IMMediate]",
+    "group": "Trigger Commands",
+    "page": "74"
+  },
+  {
+    "header": "TRIGger[:TRANsient]:SOURce",
+    "group": "Trigger Commands",
+    "page": "74"
+  },
+  {
+    "header": "TRIGger[:TRANsient][:IMMediate]",
+    "group": "Trigger Commands",
+    "page": "74"
+  },
+  {
+    "header": "[SOURce:]CURRent:PROTection:STATe",
+    "group": "Output Commands",
+    "page": "58"
+  },
+  {
+    "header": "[SOURce:]CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+    "group": "Output Commands",
+    "page": "58"
+  },
+  {
+    "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Output Commands",
+    "page": "58"
+  },
+  {
+    "header": "[SOURce:]DIGital:DATA[:VALue]",
+    "group": "Output Commands",
+    "page": "59"
+  },
+  {
+    "header": "[SOURce:]DIGital:FUNCtion",
+    "group": "Output Commands",
+    "page": "59"
+  },
+  {
+    "header": "[SOURce:]VOLTage:ALC:BANDwidth?",
+    "group": "Output Commands",
+    "page": "60"
+  },
+  {
+    "header": "[SOURce:]VOLTage:PROTection[:LEVel]",
+    "group": "Output Commands",
+    "page": "60"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+    "group": "Output Commands",
+    "page": "60"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Output Commands",
+    "page": "59"
+  }
+]

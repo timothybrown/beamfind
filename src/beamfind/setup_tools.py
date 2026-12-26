@@ -222,6 +222,11 @@ SERIALS_REFUSAL = (
     "to change an instrument's USB serial or driver, remove it and add it again"
 )
 CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
+LINK_REFUSAL = (
+    "Another link leads to another instrument, and this one's outputs and timers go by it."
+    " So remove the entry, which needs every output read off, and add it again with"
+    " bench_identify_network."
+)
 ADAPTER_REFUSAL = (
     "to change an instrument's network adapter, remove it and add it again"
 )
@@ -269,7 +274,6 @@ _IDENTITY = ("driver", "usb_serial")
 # changing the line settings takes effect at the next restart.
 _CABLE = ("usb_vid", "usb_pid")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
-_TO_ADD_ON_NETWORK = ("driver", *NETWORK_FIELDS, "wiring_date", "wiring")
 # The effects, by name, of a journaled operation that surely energizes nothing. One
 # that is DESTRUCTIVE may: that class is the stricter of the two.
 _NOT_ENERGIZING = (Effect.PASSIVE.name, Effect.CONFIGURE.name)
@@ -304,7 +308,7 @@ def _one_line(text: str) -> str:
 # bench_scan
 
 NOT_SEARCHED = (
-    "bench_scan doesn't search the network. For an instrument behind a network adapter,"
+    "bench_scan doesn't search the network. For an instrument on it, or behind an adapter,"
     " call bench_identify_network with the address that the user gives."
 )
 
@@ -1263,12 +1267,13 @@ class _OnPort:
                 " drivers under supported. One that was put in place since Beamfind"
                 " started needs bench_restart first."
             )
-        if "vxi11" in kinds_of(cls):
+        kinds = kinds_of(cls)
+        if "serial" not in kinds and "adapter" in kinds:
             raise NothingSent(
                 f"The {args.driver} driver reaches its instrument through a network"
                 " adapter. Ask it with bench_identify_network."
             )
-        if "serial" not in kinds_of(cls):
+        if "serial" not in kinds:
             raise NothingSent(
                 f"The {args.driver} driver reaches its instrument by USB, not through a"
                 " serial port. Ask it with bench_identify."
@@ -1393,13 +1398,25 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
     USB, which asks nobody."""
     if kind == "serial":
         return _port_words(cls, driver)
-    return network_words(cls) if kind == "vxi11" else None
+    return None if kind == "usbtmc" else network_words(cls)
 
 
 def network_words(cls: type[Driver]) -> dict[str, str] | None:
-    """The same in a prompt to contact an instrument behind a network adapter, or None if
-    ``cls`` isn't for one."""
-    if "vxi11" not in kinds_of(cls):
+    """The same in a prompt to contact an instrument over a network, or None if ``cls``
+    isn't for one."""
+    if "network" in kinds_of(cls):
+        return {
+            "sends": (
+                "*IDN? once, to whatever answers at this address, which should be the"
+                " instrument. Nothing else."
+            ),
+            "note": (
+                "Beamfind connects to this address on your network, whatever is there. If"
+                " another program is using the instrument, this can disturb it. The"
+                " question can put its panel in remote, which its Local key ends."
+            ),
+        }
+    if "adapter" not in kinds_of(cls):
         return None
     if (listen := cls.first_listen) is None:
         question = cls.identity_question()
@@ -1936,16 +1953,23 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
     # exists just to construct the driver and never reaches the bench file.
     usual = kinds_of(cls)[0]
     by_port = usual == "serial" and cls.allow_usb_port
-    connection: dict[str, Any] = (
-        {"usb_port": "1-1"} if by_port else {"usb_serial": "1234567"}
-    )
+    connection: dict[str, Any] = {"instrument_serial": "1234567"}
+    if usual == "adapter":
+        connection = {
+            "address": "192.0.2.1",
+            "link": "gpib0,1",
+            "gateway_serial": "1234567",
+        }
+    elif by_port:
+        connection["usb_port"] = "1-1"
+    else:
+        connection["usb_serial"] = "1234567"
     if usual == "serial" and cls.serial_preview_settings is not None:
         connection.update(cls.serial_preview_settings)
     config = UnitConfig(
         name="proposed",
         driver=proposed.driver,
         limits=proposed.limits,
-        instrument_serial="1234567",
         wiring_date=date.min,
         wiring={key: "" for key in cls.wiring_keys or ()},
         **connection,
@@ -2030,7 +2054,9 @@ class UnitFields(ToolInput):
     stop_bits: StopBits | None = None
     flow_control: FlowControl | None = None
     address: Annotated[StrictStr, AfterValidator(ipv4)] | None = Field(
-        None, description="A network adapter's own IPv4 address"
+        None,
+        description="The IPv4 address of a network adapter, or of an instrument with a"
+        " network port of its own",
     )
     link: GpibLink | None = Field(
         None, description="An instrument's link behind that adapter, such as gpib0,1"
@@ -2257,10 +2283,12 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         except ConfigError as error:
             raise ToolError(f"to add {unit}: {error}") from None
         kind = None if picked is None else ENTRY_KINDS[picked]
-        networked = picked == "vxi11"
-        needed = _TO_ADD_ON_NETWORK if networked else _TO_ADD
+        networked = picked in ("network", "adapter")
+        needed = (
+            ("driver", *kind.needs, "wiring_date", "wiring") if networked else _TO_ADD
+        )
         missing = [name for name in needed if name not in after]
-        if networked and (extra := ENTRY_KINDS["vxi11"].not_its(after)):
+        if networked and (extra := kind.not_its(after)):
             raise ToolError(
                 f"the {driver.model} driver reaches its instrument {kind.how}, so after"
                 f" can't give {', '.join(extra)}"
@@ -2288,7 +2316,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
             unwired = "current_jack" in after and not getattr(
                 driver, "current_jacks", None
             )
-            if unwired and picked == "usbtmc":
+            if unwired and picked in ("usbtmc", "network"):
                 extra.append("current_jack")
             if extra:
                 raise ToolError(
@@ -2324,6 +2352,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError(CABLE_REFUSAL)
     if "gateway_serial" in named:
         raise ToolError(ADAPTER_REFUSAL)
+    if "link" in named and _has_outputs(app, unit):
+        raise ToolError(LINK_REFUSAL)
     if before.keys() != after.keys():
         raise ToolError(
             "before and after must name the same fields: before names"
@@ -2410,7 +2440,7 @@ def _check_against_instrument(
             return [f"{UNCHECKED} {not_alike([cls])}"]
         identity = _check_port(app, driver, root)
         return _check_accepted(driver, identity) if adding else []
-    if kind == "vxi11":
+    if kind in ("network", "adapter"):
         identity = _check_network(app, driver)
         return _check_accepted(driver, identity) if adding else []
 
@@ -2526,32 +2556,35 @@ def _check_port(app: App, driver: Driver, root: Path) -> Identity:
 
 
 def _check_network(app: App, driver: Driver) -> Identity:
-    """Refuse the entry of an instrument behind a network adapter unless setup has heard
-    it there, through its driver, since Beamfind started, and the adapter gave the serial
+    """Refuse the entry of an instrument on a network unless setup has heard it there,
+    through its driver, since Beamfind started, and it, or its adapter, gave the serial
     number that the entry names. It opens nothing."""
     entry = driver.unit
-    assert entry.address is not None and entry.link is not None
+    assert entry.address is not None
     said = app.network_answers.get((entry.address, entry.link))
     if said is None or said[0] != type(driver).model:
         raise ToolError(
-            f"{UNCHANGED} Beamfind adds an instrument behind a network adapter, or moves"
-            " it to another address or link, only once it has heard it there. It hasn't"
-            f" heard {entry.link} at {entry.address} through the {entry.driver} driver"
+            f"{UNCHANGED} Beamfind adds an instrument on a network, or moves it to"
+            " another address or link, only once it has heard it there. It hasn't"
+            f" heard {entry.link or 'it'} at {entry.address} through the {entry.driver} driver"
             " since it started, or the last try there failed.",
             next_step="call bench_identify_network with this address, link and driver,"
             " then try again",
         )
     _, adapter, instrument = said
+    name, who = "gateway_serial", "adapter"
+    if entry.link is None:
+        name, who = "instrument_serial", "instrument"
     try:
         if instrument is not None:
             check_adapter(entry, adapter)
         return driver.check_identity(adapter if instrument is None else instrument)
     except ToolError as e:
         raise ToolError(
-            f"{UNCHANGED} The entry's gateway_serial is {entry.gateway_serial!r}, and the"
-            f" adapter at {entry.address} answered {said[1].strip()!r}.",
-            next_step="copy gateway_serial from add in bench_identify_network's result."
-            " For another adapter, remove the instrument and add it again",
+            f"{UNCHANGED} The entry's {name} is {getattr(entry, name)!r}, and the"
+            f" {who} at {entry.address} answered {said[1].strip()!r}.",
+            next_step=f"copy {name} from add in bench_identify_network's result."
+            f" For another {who}, remove the instrument and add it again",
         ) from e
 
 
@@ -2726,7 +2759,7 @@ def _operated(app: App, plan: _Plan) -> str | None:
 
     def entered(name: str) -> list[str | None]:
         entries = (app.config.units.get(name), app.file_config.units.get(name))
-        return [None if e is None else e.instrument_serial for e in entries]
+        return [None if e is None else e.known_as for e in entries]
 
     unit = plan.unit
     serials = {*entered(unit), plan.after.get("instrument_serial")}
@@ -3456,8 +3489,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " instrument must be plugged in: its entry is refused if it isn't what the"
                 " instrument says it is. If it hasn't said so since it was plugged in, the"
                 " add asks it once, as bench_identify does. An instrument on a serial"
-                " cable must have answered bench_identify_port first, and one behind a"
-                " network adapter bench_identify_network. To remove"
+                " cable must have answered bench_identify_port first, and one on the"
+                " network, or behind an adapter there, bench_identify_network. To remove"
                 " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"

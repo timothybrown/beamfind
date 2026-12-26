@@ -12,7 +12,7 @@ from beamfind import daemon, network_setup
 from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.sim.keysight34461a import Sim34461A
-from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+from beamfind.sim.vxi11 import SimAnswerer, SimGateway, SimOnLink
 from beamfind.transports.open import Vxi11
 from beamfind.transports.vxi11 import Vxi11Transport
 from tests.conftest import FakeClock
@@ -45,27 +45,12 @@ class Answers(Keysight34461A):
     identity_sequence = IdentitySequence()
 
 
-class OnTheBus:
+class OnTheBus(SimOnLink):
     """The pretend meter at the end of a GPIB link."""
 
     def __init__(self, sim, clock):
-        self.sim, self.clock, self.heard, self._message = sim, clock, [], b""
-
-    def hear(self, data, end):
-        self._message += data
-        if end:
-            message, self._message = self._message, b""
-            self.heard.append(message.decode().strip())
-            self.sim.handle(message)
-        return 0
-
-    def say(self, size, wait_s):
-        until = self.clock.monotonic() + wait_s
-        while (part := self.sim.next_transfer(size)) is None:
-            if self.clock.monotonic() >= until:
-                return None
-            self.clock.sleep(0.01)
-        return 0.0, *part
+        super().__init__(sim, clock=clock.monotonic, sleep=clock.sleep)
+        self.clock = clock
 
 
 def behind_one(clock):
@@ -77,13 +62,13 @@ def behind_one(clock):
     return SimpleNamespace(clock=clock, meter=meter, adapter=adapter, server=server)
 
 
-def installed(path):
+def installed(path, cls="Answers", module="tests.test_adapter_asks"):
     folder = path.parent / daemon.DRIVERS_FOLDER
     folder.mkdir(exist_ok=True)
     (folder / "answers.py").write_text(
-        "from tests.test_adapter_asks import Answers\n\n"
-        'class DropIn(Answers):\n    model = "answers"\n'
-        "    identity_sequence = Answers.identity_sequence\n"
+        f"from {module} import {cls}\n\n"
+        f'class DropIn({cls}):\n    model = "answers"\n'
+        f"    identity_sequence = {cls}.identity_sequence\n"
     )
     return path
 
@@ -235,8 +220,8 @@ def reachable(monkeypatch, b, app):
 
     async def arguments(call_tool):
         supported = edited(await call_tool("bench_scan"))["supported"]
-        [row] = [row for row in supported if row["driver"] == "answers"]
-        assert row["connects_by"] == "network"
+        ways = {r["connects_by"]: r for r in supported if r["driver"] == "answers"}
+        row = ways["network"]
         call = {"address": ADDRESS, "link": LINK, "driver": "answers"}
         return call | {name: row[name] for name in ("sends", "note")}
 
@@ -301,7 +286,7 @@ async def test_setup_asks_each_once_and_adds_it_without_a_serial_number(
     ("changes", "says"),
     [
         ({"identity_sequence": None}, "one model"),
-        ({"output_bearing": True}, "has outputs, so it can't be behind"),
+        ({"output_bearing": True}, "over_network"),
         ({"vid": "2a8d"}, "None for vid"),
     ],
 )

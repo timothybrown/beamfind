@@ -1,0 +1,800 @@
+{
+ "model": "hp66xx",
+ "dialect": "scpi",
+ "queries_require_verification": true,
+ "guide": "5962-8198",
+ "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. There's one output. The commands are from HP's and Agilent's guide, and none has been tried on a real supply.",
+ "entries": [
+  {
+   "id": "common.idn",
+   "header": "*IDN?",
+   "page": "70",
+   "group": "System Commands",
+   "description": "Reads four fields: the maker, the model, the serial number or 0, and the firmware. In the older command language, which many of these were delivered in, nobody has written down what it answers.",
+   "pattern": "*IDN",
+   "query": {
+    "wire": "*IDN?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "*IDN?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "common.opt",
+   "header": "*OPT?",
+   "page": "71",
+   "group": "System Commands",
+   "description": "Reads the options that are fitted, by number, or 0. Option 760 is the relays at the output.",
+   "pattern": "*OPT",
+   "query": {
+    "wire": "*OPT?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "*OPT?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.error",
+   "header": "SYSTem:ERRor?",
+   "page": "69",
+   "group": "System Commands",
+   "description": "Reads a number and a text from the error queue and takes that error off it. 0 means that it's empty. It keeps nine (p. 90).",
+   "pattern": "SYSTem:ERRor",
+   "query": {
+    "wire": "SYSTem:ERRor?",
+    "effect": "CONFIGURE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "internal": "reading takes the error off the queue, so only Beamfind reads it: use <unit>_status",
+    "manual_by_profile": {
+     "b, c": [
+      "SYSTem:ERRor?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.state",
+   "header": "OUTPut[:STATe]",
+   "page": "55",
+   "group": "Output Commands",
+   "description": "Turns the output on or off, and tells which it is. Off means zero volts and a small current. On a 66332A or a B model with option 760 it also opens the relays (p. 55). After a trip the output is off while this may still say on (p. 56).",
+   "pattern": "OUTPut[:STATe]",
+   "set": {
+    "wire": "OUTPut",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "state",
+      "type": "bool"
+     }
+    ],
+    "internal": "to turn off, use <unit>_output_off, or bench_safe for the whole bench. To turn on, use <unit>_output_on",
+    "manual_by_profile": {
+     "b, c": [
+      "OUTPut"
+     ]
+    }
+   },
+   "query": {
+    "wire": "OUTPut?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "OUTPut?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.voltage",
+   "header": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+   "page": "59",
+   "group": "Output Commands",
+   "description": "The voltage setpoint in volts. No model here takes more than 102.38 V (p. 43).",
+   "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+   "set": {
+    "wire": "VOLTage",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "volts",
+      "type": "number",
+      "unit": "V",
+      "min": 0,
+      "max": 102.38,
+      "safety": true
+     }
+    ],
+    "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+    "manual_by_profile": {
+     "b, c": [
+      "VOLTage"
+     ]
+    }
+   },
+   "query": {
+    "wire": "VOLTage?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "VOLTage?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.current",
+   "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+   "page": "58",
+   "group": "Output Commands",
+   "description": "The current limit in amps. No model here takes more than 10.237 A (p. 43).",
+   "pattern": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+   "set": {
+    "wire": "CURRent",
+    "effect": "CONFIGURE",
+    "args": [
+     {
+      "name": "amps",
+      "type": "number",
+      "unit": "A",
+      "min": 0,
+      "max": 10.237,
+      "safety": true
+     }
+    ],
+    "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+    "manual_by_profile": {
+     "b, c": [
+      "CURRent"
+     ]
+    }
+   },
+   "query": {
+    "wire": "CURRent?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "CURRent?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.ovp.level",
+   "header": "[SOURce:]VOLTage:PROTection[:LEVel]",
+   "page": "60",
+   "group": "Output Commands",
+   "description": "The over-voltage shutoff's level in volts. It can't be switched off, and is at its maximum after power-on, unless the supply wakes up as saved (pp. 43, 56, 60). A trip puts a short across the output, a connected battery's too, so a level below what's there does harm.",
+   "pattern": "[SOURce:]VOLTage:PROTection[:LEVel]",
+   "set": {
+    "wire": "VOLTage:PROTection",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "volts",
+      "type": "number",
+      "unit": "V",
+      "min": 0,
+      "max": 110,
+      "safety": true
+     }
+    ],
+    "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
+    "manual_by_profile": {
+     "b, c": [
+      "VOLTage:PROTection"
+     ]
+    }
+   },
+   "query": {
+    "wire": "VOLTage:PROTection?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "VOLTage:PROTection?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.ocp.state",
+   "header": "[SOURce:]CURRent:PROTection:STATe",
+   "page": "58",
+   "group": "Output Commands",
+   "description": "Whether the output shuts off when it reaches the current limit. It has no level of its own (p. 58).",
+   "pattern": "[SOURce:]CURRent:PROTection:STATe",
+   "set": {
+    "wire": "CURRent:PROTection:STATe",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "state",
+      "type": "bool"
+     }
+    ],
+    "internal": "Beamfind sets a trip only as part of <unit>_output_on, where the bench file asks for it. Otherwise set it at the panel",
+    "manual_by_profile": {
+     "b, c": [
+      "CURRent:PROTection:STATe"
+     ]
+    }
+   },
+   "query": {
+    "wire": "CURRent:PROTection:STATe?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "CURRent:PROTection:STATe?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.protection.delay",
+   "header": "OUTPut:PROTection:DELay",
+   "page": "56",
+   "group": "Output Commands",
+   "description": "How long after a change the over-current shutoff waits, in seconds: 0.08 s after a reset (p. 56).",
+   "pattern": "OUTPut:PROTection:DELay",
+   "set": {
+    "wire": "OUTPut:PROTection:DELay",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "seconds",
+      "type": "number",
+      "unit": "s",
+      "min": 0,
+      "max": 2147483.647
+     }
+    ],
+    "refused": "never sent because it changes when the over-current shutoff acts. Set it at the panel"
+   },
+   "query": {
+    "wire": "OUTPut:PROTection:DELay?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "OUTPut:PROTection:DELay?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "status.operation",
+   "header": "STATus:OPERation:CONDition?",
+   "page": "61",
+   "group": "Status Commands",
+   "description": "Reads what the output is doing, as a sum: 256 constant voltage, 1024 constant current, 2048 the same while it takes current in, 32 an armed trigger, 1 a calibration (p. 61).",
+   "pattern": "STATus:OPERation:CONDition",
+   "query": {
+    "wire": "STATus:OPERation:CONDition?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "STATus:OPERation:CONDition?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "status.questionable",
+   "header": "STATus:QUEStionable:CONDition?",
+   "page": "63",
+   "group": "Status Commands",
+   "description": "Reads what's wrong, as a sum: 1 the over-voltage shutoff tripped, 2 the over-current one, 4 a blown fuse, 16 too hot, 512 the inhibit input, 1024 not regulated, 16384 the current reading is out of its range (p. 33).",
+   "pattern": "STATus:QUEStionable:CONDition",
+   "query": {
+    "wire": "STATus:QUEStionable:CONDition?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "STATus:QUEStionable:CONDition?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "measure.voltage",
+   "header": "MEASure[:SCALar]:VOLTage[:DC]?",
+   "page": "50",
+   "group": "Measurement Commands",
+   "description": "Measures the volts at the output or at its sense wires.",
+   "pattern": "MEASure[:SCALar]:VOLTage[:DC]",
+   "query": {
+    "wire": "MEASure:VOLTage?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 5.0,
+    "manual_by_profile": {
+     "b, c": [
+      "MEASure:VOLTage?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "measure.current",
+   "header": "MEASure[:SCALar]:CURRent[:DC]?",
+   "page": "48",
+   "group": "Measurement Commands",
+   "description": "Measures the amps. A negative number is current that flows into the supply.",
+   "pattern": "MEASure[:SCALar]:CURRent[:DC]",
+   "query": {
+    "wire": "MEASure:CURRent?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 5.0,
+    "manual_by_profile": {
+     "b, c": [
+      "MEASure:CURRent?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.poweron",
+   "header": "OUTPut:PON:STATe",
+   "page": "56",
+   "group": "Output Commands",
+   "description": "How the supply wakes up: RST with the output off, or RCL0 as saved in place 0, which can be with the output on and a lower over-voltage level (pp. 56, 71).",
+   "pattern": "OUTPut:PON:STATe",
+   "set": {
+    "wire": "OUTPut:PON:STATe",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "state",
+      "type": "enum",
+      "values": [
+       "RST",
+       "RCL0"
+      ]
+     }
+    ],
+    "refused": "never sent because it decides whether the supply may wake up with its output on. Set it at the panel"
+   },
+   "query": {
+    "wire": "OUTPut:PON:STATe?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "OUTPut:PON:STATe?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.inhibit",
+   "header": "OUTPut:RI:MODE",
+   "page": "57",
+   "group": "Output Commands",
+   "description": "What the inhibit input at the back does: OFF, LATC for off until it's cleared, or LIVE, where the output follows the input and so can come on by it (p. 57).",
+   "pattern": "OUTPut:RI:MODE",
+   "set": {
+    "wire": "OUTPut:RI:MODE",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "mode",
+      "type": "enum",
+      "values": [
+       "LATChing",
+       "LIVE",
+       "OFF"
+      ]
+     }
+    ],
+    "refused": "never sent because the input at the back can then switch the output. Set it at the panel"
+   },
+   "query": {
+    "wire": "OUTPut:RI:MODE?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "OUTPut:RI:MODE?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.relay.polarity",
+   "header": "OUTPut:RELay:POLarity",
+   "page": "57",
+   "group": "Output Commands",
+   "description": "Whether the relays of option 760 swap plus and minus. Without that option it's an error, and a 6631B hasn't got it (p. 57).",
+   "pattern": "OUTPut:RELay:POLarity",
+   "set": {
+    "wire": "OUTPut:RELay:POLarity",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "polarity",
+      "type": "enum",
+      "values": [
+       "NORMal",
+       "REVerse"
+      ]
+     }
+    ],
+    "refused": "never sent because it swaps plus and minus at the output. Set it at the panel"
+   },
+   "query": {
+    "wire": "OUTPut:RELay:POLarity?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "OUTPut:RELay:POLarity?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.voltage.mode",
+   "header": "[SOURce:]VOLTage:ALC:BANDwidth?",
+   "page": "60",
+   "group": "Output Commands",
+   "description": "Reads the switch at the back for the output's capacitor: 15000 with it, 60000 without (p. 60).",
+   "pattern": "[SOURce:]VOLTage:ALC:BANDwidth",
+   "query": {
+    "wire": "VOLTage:ALC:BANDwidth?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b": [
+      "VOLTage:ALC:BANDwidth?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.voltage.triggered",
+   "header": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+   "page": "60",
+   "group": "Output Commands",
+   "description": "The volts that a trigger would set.",
+   "pattern": "[SOURce:]VOLTage[:LEVel]:TRIGgered[:AMPLitude]",
+   "set": {
+    "wire": "VOLTage:TRIGgered",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "volts",
+      "type": "number",
+      "unit": "V",
+      "min": 0,
+      "max": 102.38,
+      "safety": true
+     }
+    ],
+    "refused": "never sent because a trigger changes the output by itself. To set volts, use <unit>_configure or <unit>_set_live"
+   },
+   "query": {
+    "wire": "VOLTage:TRIGgered?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "VOLTage:TRIGgered?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "source.current.triggered",
+   "header": "[SOURce:]CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+   "page": "58",
+   "group": "Output Commands",
+   "description": "The amps that a trigger would set.",
+   "pattern": "[SOURce:]CURRent[:LEVel]:TRIGgered[:AMPLitude]",
+   "set": {
+    "wire": "CURRent:TRIGgered",
+    "effect": "ENERGIZE",
+    "args": [
+     {
+      "name": "amps",
+      "type": "number",
+      "unit": "A",
+      "min": 0,
+      "max": 10.237,
+      "safety": true
+     }
+    ],
+    "refused": "never sent because a trigger changes the output by itself. To set amps, use <unit>_configure or <unit>_set_live"
+   },
+   "query": {
+    "wire": "CURRent:TRIGgered?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "CURRent:TRIGgered?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.language",
+   "header": "SYSTem:LANGuage",
+   "page": "69",
+   "group": "System Commands",
+   "description": "Which command language the supply speaks: SCPI, or COMP for that of the older 6632A.",
+   "pattern": "SYSTem:LANGuage",
+   "set": {
+    "wire": "SYSTem:LANGuage",
+    "effect": "FORBIDDEN",
+    "args": [
+     {
+      "name": "language",
+      "type": "enum",
+      "values": [
+       "SCPI",
+       "COMPatibility"
+      ]
+     }
+    ],
+    "refused": "never sent because it resets the supply, and Beamfind doesn't speak the other language, in which the output wakes up on. Set it under the panel's Address key"
+   },
+   "query": {
+    "wire": "SYSTem:LANGuage?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "SYSTem:LANGuage?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "system.version",
+   "header": "SYSTem:VERSion?",
+   "page": "69",
+   "group": "System Commands",
+   "description": "Reads the version of the SCPI standard that the commands follow.",
+   "pattern": "SYSTem:VERSion",
+   "query": {
+    "wire": "SYSTem:VERSion?",
+    "effect": "PASSIVE",
+    "reply": "line",
+    "max_bytes": 256,
+    "deadline_s": 2.0,
+    "manual_by_profile": {
+     "b, c": [
+      "SYSTem:VERSion?"
+     ]
+    }
+   }
+  },
+  {
+   "id": "output.protection.clear",
+   "header": "OUTPut:PROTection:CLEar",
+   "page": "56",
+   "group": "Output Commands",
+   "description": "Clears a trip, and gives the output back as it was before, so power can come on (p. 56).",
+   "pattern": "OUTPut:PROTection:CLEar",
+   "set": {
+    "wire": "OUTPut:PROTection:CLEar",
+    "effect": "ENERGIZE"
+   },
+   "refused": "never sent because it can turn the output on. Turn it off first, take the cause away, then clear it at the panel"
+  },
+  {
+   "id": "common.rst",
+   "header": "*RST",
+   "page": "71",
+   "group": "System Commands",
+   "description": "Puts back the factory settings with the output off, the over-voltage shutoff at its maximum and the over-current one off (p. 72).",
+   "pattern": "*RST",
+   "set": {
+    "wire": "*RST",
+    "effect": "ENERGIZE"
+   },
+   "refused": "never sent because it puts back the factory settings, shutoffs included. To turn off, use <unit>_output_off, or bench_safe for the whole bench. To set levels, use <unit>_configure"
+  },
+  {
+   "refused": "never sent because a trigger changes the output by itself. To set levels, use <unit>_configure or <unit>_set_live",
+   "commands": [
+    "ABORt",
+    "INITiate[:IMMediate]:SEQuence<n>",
+    "INITiate[:IMMediate]:NAME",
+    "INITiate:CONTinuous:SEQuence<n>",
+    "INITiate:CONTinuous:NAME",
+    "TRIGger[:TRANsient][:IMMediate]",
+    "TRIGger[:TRANsient]:SOURce",
+    "*TRG"
+   ]
+  },
+  {
+   "refused": "never sent because it's for recorded measurements, and Beamfind only reads volts and amps",
+   "commands": [
+    "TRIGger:ACQuire[:IMMediate]",
+    "TRIGger:ACQuire:COUNt:CURRent",
+    "TRIGger:ACQuire:COUNt:VOLTage",
+    "TRIGger:ACQuire:HYSTeresis:CURRent",
+    "TRIGger:ACQuire:HYSTeresis:VOLTage",
+    "TRIGger:ACQuire:LEVel:CURRent",
+    "TRIGger:ACQuire:LEVel:VOLTage",
+    "TRIGger:ACQuire:SLOPe:CURRent",
+    "TRIGger:ACQuire:SLOPe:VOLTage"
+   ]
+  },
+  {
+   "refused": "never sent because a saved state replaces the settings, and can turn the output on. To set levels, use <unit>_configure",
+   "commands": [
+    "*RCL"
+   ]
+  },
+  {
+   "refused": "never sent because it writes over a saved state, which the supply may wake up with",
+   "commands": [
+    "*SAV"
+   ]
+  },
+  {
+   "refused": "never sent because it changes the calibration",
+   "commands": [
+    "CALibrate:CURRent[:SOURce][:DC][:POSitive]",
+    "CALibrate:CURRent[:SOURce][:DC]:NEGative",
+    "CALibrate:CURRent:MEASure[:DC]:LOWRange",
+    "CALibrate:CURRent:MEASure:AC",
+    "CALibrate:DATA",
+    "CALibrate:LEVel",
+    "CALibrate:PASScode",
+    "CALibrate:SAVE",
+    "CALibrate:STATe",
+    "CALibrate:VOLTage[:DC]",
+    "CALibrate:VOLTage:PROTection"
+   ]
+  },
+  {
+   "refused": "never sent because it moves the relays or the inputs and outputs at the back. Set them at the panel",
+   "commands": [
+    "OUTPut:DFI[:STATe]",
+    "OUTPut:DFI:SOURce",
+    "OUTPut:RELay[:STATe]",
+    "[SOURce:]DIGital:DATA[:VALue]",
+    "[SOURce:]DIGital:FUNCtion"
+   ]
+  },
+  {
+   "refused": "never sent because it reads a recorded waveform, or changes how the supply measures, and Beamfind only reads volts and amps",
+   "commands": [
+    "MEASure:ARRay:CURRent[:DC]?",
+    "FETCh:ARRay:CURRent[:DC]?",
+    "MEASure:ARRay:VOLTage[:DC]?",
+    "FETCh:ARRay:VOLTage[:DC]?",
+    "FETCh[:SCALar]:CURRent[:DC]?",
+    "MEASure[:SCALar]:CURRent:ACDC?",
+    "FETCh[:SCALar]:CURRent:ACDC?",
+    "MEASure[:SCALar]:CURRent:HIGH?",
+    "FETCh[:SCALar]:CURRent:HIGH?",
+    "MEASure[:SCALar]:CURRent:LOW?",
+    "FETCh[:SCALar]:CURRent:LOW?",
+    "MEASure[:SCALar]:CURRent:MAXimum?",
+    "FETCh[:SCALar]:CURRent:MAXimum?",
+    "MEASure[:SCALar]:CURRent:MINimum?",
+    "FETCh[:SCALar]:CURRent:MINimum?",
+    "FETCh[:SCALar]:VOLTage[:DC]?",
+    "MEASure[:SCALar]:VOLTage:ACDC?",
+    "FETCh[:SCALar]:VOLTage:ACDC?",
+    "MEASure[:SCALar]:VOLTage:HIGH?",
+    "FETCh[:SCALar]:VOLTage:HIGH?",
+    "MEASure[:SCALar]:VOLTage:LOW?",
+    "FETCh[:SCALar]:VOLTage:LOW?",
+    "MEASure[:SCALar]:VOLTage:MAXimum?",
+    "FETCh[:SCALar]:VOLTage:MAXimum?",
+    "MEASure[:SCALar]:VOLTage:MINimum?",
+    "FETCh[:SCALar]:VOLTage:MINimum?",
+    "SENSe:CURRent[:DC]:RANGe[:UPPer]",
+    "SENSe:CURRent:DETector",
+    "SENSe:FUNCtion",
+    "SENSe:SWEep:OFFSet:POINts",
+    "SENSe:SWEep:POINts",
+    "SENSe:SWEep:TINTerval",
+    "SENSe:WINDow[:TYPE]"
+   ]
+  },
+  {
+   "refused": "never sent because it's for a serial line only, and here it's an error (pp. 70, 91). Press Local at the panel",
+   "commands": [
+    "SYSTem:LOCal",
+    "SYSTem:REMote",
+    "SYSTem:RWLock"
+   ]
+  },
+  {
+   "refused": "never sent because the display is for the person at the panel",
+   "commands": [
+    "DISPlay[:WINDow][:STATe]",
+    "DISPlay[:WINDow]:MODE",
+    "DISPlay[:WINDow]:TEXT[:DATA]"
+   ]
+  },
+  {
+   "refused": "never sent because nothing here needs it, and some of these empty a register. Use <unit>_status",
+   "commands": [
+    "STATus:PRESet",
+    "STATus:OPERation[:EVENt]?",
+    "STATus:OPERation:ENABle",
+    "STATus:OPERation:NTRansition",
+    "STATus:OPERation:PTRansition",
+    "STATus:QUEStionable[:EVENt]?",
+    "STATus:QUEStionable:ENABle",
+    "STATus:QUEStionable:NTRansition",
+    "STATus:QUEStionable:PTRansition",
+    "*CLS",
+    "*ESE",
+    "*ESR?",
+    "*OPC",
+    "*PSC",
+    "*SRE",
+    "*STB?",
+    "*WAI"
+   ]
+  },
+  {
+   "refused": "never sent because a self-test can move the output, and the guide doesn't say that it doesn't",
+   "commands": [
+    "*TST?"
+   ]
+  }
+ ]
+}

@@ -1,6 +1,6 @@
 # Using the meter
 
-This page is about the Fluke 45 family on a serial cable. The [Keysight 34461A](#the-keysight-34461a) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own.
+This page is about the Fluke 45 family on a serial cable. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a-behind-a-network-adapter) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own.
 
 **Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings, fuses and the effect of opening or closing the circuit. Isolate and discharge the circuit before resistance, continuity or diode tests. These settings pass measuring current without needing marked approval.
 
@@ -23,7 +23,7 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 ## The Keysight 34461A
 
-**Nobody has confirmed this driver on a real 34461A yet.** It was written from Keysight's manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The pages here are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13). The meter connects by USB. The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
+**Nobody has confirmed this driver on a real 34461A yet.** It was written from Keysight's manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The pages here are those of the *Truevolt Series Operating and Service Guide* (34460-90901, Edition 13). The meter connects by USB or by [its own network port](bench-file.md#an-instrument-on-its-own-network-port). The network way is from the manual too (p. 403). VXI-11 is on when the meter leaves the factory. If you switched it off, a change there counts only after you've switched the meter off and on (p. 145). The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
 
 **Beamfind has no command that selects current on this meter, and it doesn't measure in it.** The manual doesn't say whether a circuit in an amps jack stays closed when the function, the range or the control changes. So if the meter is in current, or its function can't be read, `meter_status` and `meter_read` with `{"mode":"latest"}` still work, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it. The amps jacks sit at about LO's voltage unless a fuse is open (p. 18), so a lead there may conduct whatever the meter shows.
 
@@ -42,6 +42,56 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 - **Every measurement gives a 3.3 V pulse at the rear VM Comp connector** (p. 457), the panel's own ones too, and no command stops that. Say in the bench file's `vm_comp` what's connected there.
 - **The panel.** Any call may put the meter in remote and end readings running at the panel. Beamfind gives the panel back after each call unless a session holds the meter, and that clears the stored readings (p. 99). In current it doesn't, since the panel might then start measuring by itself. Press **Local** when the circuit can take it. After Beamfind has connected by itself, press **Local** too if the panel doesn't react.
 - **Beamfind notices that somebody used the panel only if a setting changed.** Never use the panel, or another program on the meter's network port, during a call. Beamfind asks for the function right before each setting and each measurement, but nothing stops a change to current just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed.
+
+## The HP 34401A, behind a network adapter
+
+**Nobody has tried this driver on a real 34401A yet.** It was written from the manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10). It also fits a 34401A with Agilent's or Keysight's name on it, if the meter still calls itself `HEWLETT-PACKARD,34401A` (p. 89). For now Beamfind reaches it only over GPIB, through an adapter that speaks VXI-11. **Its RS-232 port isn't supported yet.** [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
+
+**Beamfind has no command that selects current on this meter, and it doesn't measure in it.** If the meter is in current, or its function can't be read, `meter_status` still works, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it.
+
+**Ask yourself before each change whether something is connected to the amps jack (I),** and tell Claude. By the circuit in HP's service guide, that jack probably conducts to LO in every function, whatever the meter shows. Nobody has measured it. Another function or range may also change what's in that path: in current the shunt is 0.1 Ω on the 1 A and 3 A ranges, and 5 Ω on the 10 mA and 100 mA ranges (pp. 217 and 219). **So a lead left in it may short a source through LO, also while the meter is in volts. Take it out, front and rear, before you measure voltage.** The jack sits at about LO's voltage (p. iv).
+
+**For a first reading,** with the leads set up for a DC voltage, ask Claude for `meter_configure` with `{"function":"dc_volts","range":"auto"}`, then `meter_read`. Compare the number with another meter.
+
+- **What it can set:** `meter_configure` takes `function` (`dc_volts`, `ac_volts`, `ohms_2w`, `ohms_4w`, `frequency`, `continuity` or `diode`), `range` in volts or ohms or `"auto"`, `nplc` (0.02, 0.2, 1, 10 or 100 power line cycles, for DC volts and ohms) and `trigger`. Period and ratio can be read once you've chosen them at the panel.
+- **The input's limits** (pp. iii to v). No range is a permission to go up to them, and your leads may allow less:
+  - HI to LO: 1000 V DC, or 750 V AC rms with at most 1000 V peak. A sine reaches that peak at 707 V rms.
+  - LO to earth: 500 V peak. HI to earth: 1500 V peak.
+  - Between the sense inputs, or from one of them to LO: 200 V peak. In ratio they take the reference, and much less can be measured there: 12 V, with sense LO within 2 V of LO (p. 44).
+  - The amps jack: 3 A rms. Its two fuses, 3 A at the back and 7 A inside, are rated 250 V (pp. 100 and 217). Replace them only with the same type (p. iii).
+  - **On the mains, only HI and LO:** 300 V AC, and only at an outlet or something plugged in to one (CAT II), never in a distribution panel or fixed wiring. **Never the sense inputs or the amps jack:** the manual allows the mains only on HI and LO (pp. iv and v). Above 300 V AC, only circuits isolated from the mains, and none where spikes could pass 2500 V peak.
+  - On the 750 V AC range: at most 100 kHz, and at most 8 × 10⁷ V·Hz (p. 219).
+- **AC volts doesn't show DC.** It measures only the AC part (p. 219). So a reading near 0 doesn't mean that nothing is there: look in DC volts too. With more than 400 V DC under it, don't use AC volts.
+- **Never move the Front/Rear switch with a signal on either side** (p. iii).
+- **Ohms, continuity and diode tests** pass up to 1 mA through the circuit: 1 mA on the 100 Ω and 1 kΩ ranges and in both tests, less on the others (p. 216). Switch the circuit off and discharge it first.
+- **The diode test stops at about 1.2 V,** 20% above its fixed 1 V range (pp. 61 and 217). Many LEDs need more, so a good one reads as open.
+- **How long it takes:** at 100 power line cycles about 4 s for each reading at 50 Hz, half of that for the meter's own zero (pp. 59 and 217). AC volts waits 1 s for each, and 7 s with the 3 Hz filter (p. 81).
+
+**The display stands still after any call.** Each one should put the meter in remote (`Rmt` lights, p. 4), where it measures only when Beamfind asks. **So the display can show an old value, 0 V too, while the input is live. Never take it, or one reading by Beamfind, as proof that a circuit is dead.** Beamfind reads only the side that the Front/Rear switch shows (p. 58). That includes the question who it is, which Beamfind asks when it starts and connects. **Only the LOCAL key gives the panel back,** the one marked Shift (p. 2): over GPIB no command does (p. 178). It stays in remote even after the session that held the meter has released it.
+
+- **Before you use the panel, have Claude call `bench_release`,** then press LOCAL. After a setting, Beamfind keeps the meter for the session for three minutes. A change at the panel meanwhile counts as somebody taking the meter back, and settings then wait until you approve `bench_reclaim`.
+- **Never use the panel during a call.** Beamfind asks for the function right before each setting and each measurement, but nothing stops a change to current just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed. It notices that somebody used the panel only if a setting changed.
+
+**What a reading can and can't say:**
+
+- **`latest` is refused.** The meter can't be asked for its last reading, and what Beamfind orders isn't stored in it (p. 114). `meter_status` has the last one that Beamfind took.
+- **`settled` works only in DC volts and ohms,** and not with dB or dBm. In the other functions take a `burst` and compare its readings.
+- **Null, dB and dBm change the number.** The result says when one is on, with null's stored value, dB's stored value or dBm's resistance. Only one of the meter's math operations is on at a time, and min-max and limits change no number (pp. 63, 64 and 69). A change of function switches them off (p. 63).
+- **A fresh reading is refused while null or dB may be waiting for its first one,** which would become the stored value (pp. 66 and 67). Beamfind takes a stored 0 for that. Have Claude call `bench_release`, press LOCAL and wait for a reading. Or have Claude switch math off.
+- **The meter's 9.9E37 is never given as a number.** The result says whether it's an overload or an open circuit. A frequency or period of 0 can mean no signal (p. 61).
+- **Every measurement gives a pulse at the rear VM Comp connector,** from 5 V down to 0 for about 2 µs (p. 83), the panel's own ones too. No command stops that. Say in the bench file's `vm_comp` what's connected there.
+
+**If it doesn't answer or won't measure:**
+
+- **A fresh reading is refused if it might never come:** with an external or bus trigger, more than one reading for each call, or a delay of more than 1 s that somebody set. `{"trigger":"immediate"}` puts that right.
+- **If another program left it waiting for a trigger, the meter probably answers nothing at all.** It helps to give the trigger, to have that program send a device clear (p. 160), or to switch the meter off and on. The last resets its settings: DC volts, autorange, math off, and trigger and filter as from the factory (p. 101).
+- **Interface firmware 2, 3 or 4** may lose replies: a service note of HP's, 34401A-08, is said to name a GPIB fault in them. We haven't seen the note. It's the middle one of the three numbers under REVISION in the SYS MENU (pp. 3 and 89), and `meter_status` says so too.
+- **A 34461A that calls itself a 34401A is refused.** It can be set to give that name. Choose 34461A as its SCPI ID at its panel, connect it by USB, and use [its own driver](#the-keysight-34461a).
+
+**Other programs on the bus:**
+
+- **Between calls they may use the meter.** One that asks something and never reads the answer leaves it in the meter, where it can come out in front of the next one (pp. 115 and 157). So at the start of each call Beamfind asks for the SCPI version and drops whatever comes before it. If a program changed a setting, the result says so, and during a session's hold it counts as somebody at the panel.
+- **During a call, none may talk to the meter.** It could take an answer meant for Beamfind or leave one of its own, and then a reading or an answer could be wrong with nothing to show it. Beamfind asks for the adapter's lock, but that keeps out only other VXI-11 programs, and only if the adapter has one.
 
 ## Take a reading
 

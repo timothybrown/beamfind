@@ -16,8 +16,9 @@ from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.capture_tools import _load_waveform
 from beamfind.config import BenchConfig, UnitConfig
+from beamfind.instruments._tek_tds import png_of
 from beamfind.instruments.loader import load_drivers
-from beamfind.instruments.tek_tds import TekTDS, png_of
+from beamfind.instruments.tek_tds import TekTDS
 from beamfind.sim.tek_tds import Signal, SimTekTDS
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 

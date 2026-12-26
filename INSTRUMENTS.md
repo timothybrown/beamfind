@@ -51,6 +51,21 @@ The ratings come from Rigol's *DP800 Programming Guide* (PGH03109-1110, p. III).
 - **The DP831, DP813 and DP811 aren't supported,** with or without an A. Beamfind recognises them and refuses to add them. The DP831 has a negative output, and the other two have one output with two ranges.
 - **Not supported:** tracking, on/off sync, the supply's own timer and delayer, triggers, and recalling saved settings. Beamfind changes no output that one of them could move.
 
+### HP and Agilent 66xx (`hp66xx` driver)
+
+**This driver is written from the makers' guides, and nobody has tried it on a real supply yet.** It needs [a GPIB adapter that speaks VXI-11](guide/bench-file.md#an-instrument-behind-a-network-adapter). [Its page](guide/hp66xx.md) says how to use it, and what to watch with a battery.
+
+| Model | Output | Commands | Bench-checked firmware |
+|---|---|---|---|
+| `6631B`, `6632B`, `6633B`, `6634B` | 8 V 10 A, 20 V 5 A, 50 V 2 A, 100 V 1 A | From its manual | — |
+| `66332A` | 20 V, 5 A | From its manual | — |
+| `6611C`, `6612C`, `6613C`, `6614C` | 8 V 5 A, 20 V 2 A, 50 V 1 A, 100 V 0.5 A | From its manual | — |
+
+The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Under the Address key, `LANG` has to say `SCPI`. **Not supported:** the 66312A, the older 6632A to 6634A, the 664xA and 665xA, and the serial port of any of them.
+
+- **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
+- **To help confirm yours,** run its [bench sheet](bench-sheets/hp66xx.md) with Claude.
+
 ## Oscilloscopes
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
@@ -112,6 +127,48 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 - **An input at 50 Ω is shown and never switched.** It takes 5 V rms and no more.
 - **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model.
 
+### Tektronix TDS1000B to TBS1000B (`tek_tds2000` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `TDS 1001B` | 2 | 40 MHz | `0699:0362` | — |
+| `TDS 1002B` | 2 | 60 MHz | `0699:0363` | — |
+| `TDS 1012B` | 2 | 100 MHz | Not known | — |
+| `TDS 2002B` | 2 | 60 MHz | Not known | — |
+| `TDS 2004B` | 4 | 60 MHz | `0699:0365` | — |
+| `TDS 2012B` | 2 | 100 MHz | Not known | — |
+| `TDS 2014B` | 4 | 100 MHz | `0699:0368` | — |
+| `TDS 2022B` | 2 | 200 MHz | `0699:0369` | — |
+| `TDS 2024B` | 4 | 200 MHz | `0699:036a` | — |
+| `TDS 1001C-EDU` | 2 | 40 MHz | `0699:03aa` | — |
+| `TDS 1002C-EDU` | 2 | 60 MHz | Not known | — |
+| `TDS 1012C-EDU` | 2 | 100 MHz | Not known | — |
+| `TDS 2001C` | 2 | 50 MHz | Not known | — |
+| `TDS 2002C` | 2 | 70 MHz | Not known | — |
+| `TDS 2004C` | 4 | 70 MHz | Not known | — |
+| `TDS 2012C` | 2 | 100 MHz | Not known | — |
+| `TDS 2014C` | 4 | 100 MHz | Not known | — |
+| `TDS 2022C` | 2 | 200 MHz | Not known | — |
+| `TDS 2024C` | 4 | 200 MHz | `0699:03a6` | — |
+| `TBS 1022` | 2 | 25 MHz | Not known | — |
+| `TBS 1042` | 2 | 40 MHz | Not known | — |
+| `TBS 1062` | 2 | 60 MHz | Not known | — |
+| `TBS 1064` | 4 | 60 MHz | Not known | — |
+| `TBS 1102` | 2 | 100 MHz | Not known | — |
+| `TBS 1104` | 4 | 100 MHz | Not known | — |
+| `TBS 1152` | 2 | 150 MHz | Not known | — |
+| `TBS 1154` | 4 | 150 MHz | Not known | — |
+| `TBS 1052B` and `TBS 1052B-EDU` | 2 | 50 MHz | `0699:0368` | — |
+| `TBS 1072B` and `TBS 1072B-EDU` | 2 | 70 MHz | `0699:0368` | — |
+| `TBS 1102B` and `TBS 1102B-EDU` | 2 | 100 MHz | `0699:0368` | — |
+| `TBS 1152B` and `TBS 1152B-EDU` | 2 | 150 MHz | `0699:0368` | — |
+| `TBS 1202B` and `TBS 1202B-EDU` | 2 | 200 MHz | `0699:0368` | — |
+
+**Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's manual. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-tds2000.md) says what's different from the MSO2000, and the [bench sheet](bench-sheets/scope-tds2000.md) would confirm it.
+
+- **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes).
+- **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
+
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 
 | Model | Analog channels | Bandwidth | Connects by | Bench-checked firmware |
@@ -153,7 +210,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| Keysight or Agilent 34461A | USB, ID `2a8d:1301` | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| Keysight or Agilent 34461A | USB, ID `2a8d:1301`, or its own network port (VXI-11) | Volts, ohms, frequency, continuity and diodes, from its manual | — |
 | 34460A, 34465A, 34470A | | No | — |
 
 **Nobody has tried this driver on a real 34461A.** It was written from Keysight's manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. To help get it confirmed, run its [bench sheet](bench-sheets/meter34461a.md).
@@ -162,6 +219,20 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **Its USB ID is inferred.** The manual doesn't give it. Several projects on GitHub use this one. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use.
 - **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
+
+### HP 34401A (`hp34401a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| HP 34401A, Agilent's and Keysight's too if it calls itself `HEWLETT-PACKARD` | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| The same over RS-232 | | Not yet | — |
+
+**Nobody has tried this driver on a real 34401A.** It was written from the manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter). To help get it confirmed, run its [bench sheet](bench-sheets/meter34401a.md).
+
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. [The guide](guide/meter.md#the-hp-34401a-behind-a-network-adapter) says why, and has the input's limits.
+- **Its display stands still after any call, so it can show an old value.** Only its LOCAL key gives the panel back.
+- **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and connect it by USB.
+- **Each measurement gives a 5 V pulse at the rear VM Comp connector.** No command stops that.
 
 ### HP 3456A (`hp3456a` driver)
 

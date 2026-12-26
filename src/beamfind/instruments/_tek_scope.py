@@ -324,6 +324,8 @@ class TekScope(CountingScope):
     # The scope's words for the kinds of trigger, and the catalog's value for edge.
     trigger_types: ClassVar[Mapping[str, str]]
     set_edge: ClassVar[str] = "EDGE"
+    # And for the power line as its source.
+    set_line: ClassVar[str] = "LINE"
     # And for its acquisition modes, those that Beamfind only reads included.
     acquisition_modes: ClassVar[Mapping[str, str]] = _ACQ_MODES
 
@@ -572,6 +574,9 @@ class TekScope(CountingScope):
             **self._channel_rest(ctx, n),
         )
 
+    def _probe_set(self, ctx: SequenceContext, n: int, ratio: float) -> None:
+        ctx.send("channel.gain", {"x": n, "gain": 1.0 / ratio})
+
     def channel_set(
         self, ctx: SequenceContext, ch: str, change: ChannelChange
     ) -> ChannelSettings:
@@ -597,7 +602,7 @@ class TekScope(CountingScope):
             self.require_probe_ratio(ctx, ch)
         # The probe first: the scale and offset are at the probe tip.
         if change.probe_ratio is not None:
-            ctx.send("channel.gain", {"x": n, "gain": 1.0 / change.probe_ratio})
+            self._probe_set(ctx, n, change.probe_ratio)
         if change.volts_per_div is not None:
             ctx.send("channel.scale", {"x": n, "volts_per_div": change.volts_per_div})
         if change.offset_v is not None:
@@ -629,7 +634,7 @@ class TekScope(CountingScope):
         # Even under a panel trigger such as video, the stored edge source
         # decides which level to set when switching back to edge.
         source = self._source(ctx, ctx.query("trigger.source"))
-        if source in (None, "line", "aux"):
+        if source in (None, "line", "aux", "ext", "ext5"):
             raise ToolError(
                 f"the trigger level needs a channel source. The source is"
                 f" {source or 'not read'}",
@@ -709,7 +714,8 @@ class TekScope(CountingScope):
         if change.mode is not None:
             ctx.send("trigger.mode", {"mode": _SET_TRIGGER_MODE[change.mode]})
         if source is not None:
-            ctx.send("trigger.source", {"source": source.upper()})
+            word = self.set_line if source == "line" else source.upper()
+            ctx.send("trigger.source", {"source": word})
         if change.slope is not None:
             ctx.send("trigger.slope", {"slope": _SET_SLOPE[change.slope]})
         if level_channel is not None:

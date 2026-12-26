@@ -1,0 +1,74 @@
+# What the simulator in src/beamfind/sim/tek_tds2000.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. Nobody on the project has one of these
+# scopes. The pages are those of Tektronix's programmer manual 077-0444-03, and "user manual"
+# is 071-1817-02, for the TDS1000B and 2000B. What neither says is marked as a guess, and is
+# then often what the bench's TDS 784C did.
+
+Identity: *IDN? gives TEKTRONIX, the model with a space in it, such as TDS 2024B, the serial
+number and the firmware (p. 2-116). A TBS has the same form, a guess. Not yet settled on the
+bench.
+
+Replies: numbers read like 5.0E-4, as in the manual's examples, and words are spelled out. A
+channel's bandwidth limit and inversion read ON or OFF (pp. 2-55 and B-1), and every other
+switch 1 or 0. SET? gives every setting with its header (p. 2-172), in the order of the
+factory setup and with a probe's ratio like 1.0E1 (p. B-1). It starts with a colon there and
+without one on p. 2-173, and tests can choose. The simulator knows about seventy settings. It takes 2.2 s, a guess
+from the TDS 784C. Not yet settled on the bench.
+
+Events wait until *ESR? is asked, and only then does ALLEv? give them (p. 2-43). A word that
+isn't known gets event 113 and ends its message, a guess from the TDS 784C. Not yet settled on
+the bench.
+
+The acquisition count is 0 after a RUN (p. 2-42), and a new position, scale, time base or
+trigger setting sets it to 0 (p. 2-41), here also while the scope is stopped, which the
+manual doesn't say. The same value written again doesn't, the stricter guess. A new trigger
+level or holdoff leaves it as it is, but in Average (p. 2-41), and so does a stop setting. In auto
+at 10 ms a division or slower a new position does too (p. 2-41). Tests can also make it react to every
+write, or to none. Not yet settled on the bench.
+
+A Single stops after one trigger, or after the average's number of them (p. 2-43). The count
+comes 0.1 s after the last one, ACQuire:STATE 0 after 0.2 s, and BUSY? 0 after 0.5 s. That's a
+guess, the first two from the TDS 784C. The manual only says that STATE isn't the best sign of
+the end (p. 2-42). Until BUSY? is 0 a transfer still sends the record before, the stricter
+guess. Not yet settled on the bench.
+
+Scan mode is auto at 100 ms a division or slower (p. 2-197). TRIGger:STATE? then says SCAN
+(p. 2-205) and the count stays 0 (p. 2-41), here also once it's stopped. One division of its
+record is invalid (p. 2-68): here it's the fifth, and reads 0, a guess. Not yet settled on the bench.
+
+A record has 2,500 points over ten divisions. Its middle is HORizontal:MAIn:POSition after the
+trigger (p. 2-112), and XZERO is the first point's time (p. 2-217) with PT_OFF 0 (p. 2-214).
+The position goes in steps of 1/25 of a division, from 4 divisions before the trigger to 20 ms,
+50 ms or 50 s after it (user manual p. 110). Not yet settled on the bench.
+
+25 codes are a division, and the low byte of a two-byte point is 0, in an average too (p. 2-40): the codes end one division above and below the screen (p. 2-71). The
+signal's 0 V is at YOFF, which is the position times 25, and YZERO is 0, a guess from the TDS
+784C. An inverted channel has its samples inverted, a guess. Not yet settled on the bench.
+
+A channel that's off gives no points, no reply, and events 2244 and 420 (p. 2-68), and
+WFMPre? then gives its first five fields alone (p. 2-208). One that was turned on after the
+recording has the lowest code throughout, a guess from the TDS 784C. Not yet settled on the
+bench.
+
+A new probe ratio keeps the input's scale, so that the volts a division, and the trigger's
+level on that channel, go along. A guess. The input takes 2 mV to 5 V a division, and
+positions of 2 V up to 200 mV a division and 50 V above (user manual p. 108). Not yet settled on
+the bench.
+
+The power line as the trigger's source is ACLINE, as in the list of the scope's words (p. C-1).
+The command's own page has a space in it (p. 2-195). It has no level: setting one gets event 221,
+and asking gives 0 (p. 2-197). Not yet settled on the bench.
+
+A TBS1000B doesn't know HORizontal:VIEW and HORizontal:DELay (pp. 2-110 to 2-114), and here
+each gets event 113, a guess. Not yet settled on the bench.
+
+The screen comes as a bitmap of 320 by 240 points with 256 colors, a guess for its form, after
+3 s, a guess too, and only with the format BMP. For a TBS1000B the
+manual says both that it takes BMP (p. 2-98) and that it doesn't (p. 2-99), and here it does. The port is always USB (p. 2-96). Not yet
+settled on the bench.
+
+USB: a reply is one USBTMC message with its end marked (p. 2-7). Nobody has said what a clear
+or a status-byte request does, and Beamfind sends neither. An early TDS1000B or 2000B wasn't
+fully compliant (Tektronix's note 063-3967), which isn't simulated. Not yet settled on the
+bench.

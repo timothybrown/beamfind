@@ -1138,6 +1138,7 @@ def test_types_default_to_not_read():
         "saved",
         "instavu",
         "fastframe",
+        "scan",
         "unknown",
     )
 
@@ -1267,7 +1268,6 @@ def test_scope_rows_are_checked():
         ("probe_convention", "ratio"),
         ("sentinels", {math.nan: "not a number"}),
         ("sentinels", {9.9e37: ""}),
-        ("offset_ranges", ()),
         ("offset_ranges", ((1.0, 25.0), (0.2, 1.0))),
         ("offset_ranges", ((0.2, -1.0),)),
         ("offset_ranges", ((0.2, math.inf),)),

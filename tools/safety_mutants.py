@@ -3144,8 +3144,8 @@ MUTANTS = (
         None,
         (
             (
-                "src/beamfind/instruments/keysight34461a.py",
-                "        if function in _FUNCTIONS:\n            return function\n",
+                "src/beamfind/instruments/_no_current.py",
+                "        if function in self.functions:\n            return function\n",
                 "        return function\n",
             ),
         ),
@@ -3963,6 +3963,66 @@ MUTANTS = (
         ),
         _supply_check("high_volts_need_their_own_line"),
         _SUPPLY_FINDS,
+    ),
+    Mutant(
+        name="STOP_NEVER_ASKS_A_SILENT_ONE",
+        breaks="a stop asks an instrument behind an adapter that gave no answer before",
+        machine=None,
+        edits=(
+            (
+                "src/beamfind/workers.py",
+                (
+                    "        if self._asked_in_vain is not None and ctx.authority.route"
+                    ' != "safe":\n'
+                ),
+                "        if self._asked_in_vain is not None:\n",
+            ),
+        ),
+        tests=(
+            (
+                "tests/test_behind_adapter.py::test_a_stop_gets_through_after_trouble"
+                "[silent-supply]"
+            ),
+        ),
+        expect="assert not bus.live, said",
+    ),
+    Mutant(
+        name="STOP_GIVES_UP_ON_A_BUSY_BUS",
+        breaks="a stop tries again while the adapter says that its bus is in use",
+        machine=None,
+        edits=(
+            (
+                "src/beamfind/workers.py",
+                (
+                    "            transport.waits_for_bus = self.authority.route =="
+                    ' "safe"\n'
+                ),
+                "            transport.waits_for_bus = False\n",
+            ),
+        ),
+        tests=(
+            (
+                "tests/test_behind_adapter.py::test_a_stop_gets_through_a_busy_bus"
+                "[in use-own-supply]"
+            ),
+        ),
+        expect="assert not bus.live and len(bus.heard(rig.is_off)) == 1",
+    ),
+    Mutant(
+        name="TURN_ON_WAITS_FOR_THE_BUS",
+        breaks="a turn-on waits 5 s for a bus that others use, and no longer",
+        machine=None,
+        edits=(
+            (
+                "src/beamfind/workers.py",
+                "NETWORK_SET_S = 5.0\n",
+                "NETWORK_SET_S = 60.0\n",
+            ),
+        ),
+        tests=(
+            "tests/test_behind_adapter.py::test_no_turn_on_comes_late[held-supply]",
+        ),
+        expect='assert now() - began < (35 if how == "held before" else 15)',
     ),
 )
 

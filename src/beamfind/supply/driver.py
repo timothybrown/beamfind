@@ -102,7 +102,7 @@ from beamfind.supply.types import (
     Trip,
 )
 from beamfind.supply.voltage import voltage_line, voltage_unread
-from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
+from beamfind.transports.base import AmbiguousIO, NotSent, TransportError
 from beamfind.transports.open import kinds_of
 from beamfind.words import listed
 from beamfind.workers import (
@@ -120,7 +120,7 @@ ERRORS_MAX = 25  # the most that a call takes from a supply's list
 # Why no ON and no live change goes out any more (``ApprovedChange.stop_line``).
 TIMER_GONE = "The timer's deadline passed.", "The service timer stopped."
 # Raised before the command they stopped went out.
-NOT_SENT = (TurnOffFirst, ToolError, Refused, DeadlineExceeded)
+NOT_SENT = (TurnOffFirst, ToolError, Refused, NotSent)
 MOVES = {"on": "is on", "unknown": "couldn't be read"}
 TURNS_ON = {"on": "is on and", "unknown": "couldn't be read. If it's on, it"}
 
@@ -163,6 +163,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     switches = "separate"
     limits_model = SUPPLY_LIMITS
     reopens_after_lost_reply = True  # on any link, and for a confirmed model too
+    over_network = True  # shown by tests/test_behind_adapter.py
 
     timer: TimerBook | None = None
     # The model identified last. It outlives the connection: the limits go by it.
@@ -191,6 +192,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if inherits(cls, Driver, "check_wire"):
             raise TypeError("implement check_wire, to refuse what a model lacks")
         optional = "restarters", "read_trips", "write_trip", "clear_trip", "why_unknown"
+        optional += ("refuses",)
         check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, *optional))
         check_kept(
             cls,
@@ -401,15 +403,32 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 unit=unit,
                 next_step=way,
             )
+        for output in outputs:
+            self._heed(ctx, output)
+
+    def _heed(
+        self, ctx: SequenceContext, output: str, volts: float | None = None
+    ) -> None:
+        """Refuse what the family does (``refuses``)."""
+        if found := self.refuses(ctx, output, volts):
+            why, way = found
+            what = f"Nothing was changed. {why}"
+            raise ToolError(what, unit=self.unit.name, next_step=way)
 
     def end_write(self, ctx: SequenceContext) -> None:
         """Read the errors, but before a turn-off that waits, or after a turn-off, ask
-        nothing: a stop ends with its outputs."""
-        if ctx.authority.route != "safe":
-            with suppress(TurnOffFirst), ctx.optional_io([]):
-                for text in [*self.collect_errors(ctx), *self._doubt()]:
-                    ctx.note(text)
-        self._give_back(ctx)
+        nothing: a stop ends with its outputs. On a bus that others use, either step can be
+        refused, which mustn't hide what the call did."""
+        try:
+            if ctx.authority.route != "safe":
+                with suppress(TurnOffFirst), ctx.optional_io([]):
+                    for text in [*self.collect_errors(ctx), *self._doubt()]:
+                        ctx.note(text)
+            self._give_back(ctx)
+        except NotSent as error:
+            if self.unit.address is None:
+                raise
+            ctx.note(f"Beamfind couldn't finish with {self.unit.name}: {error}")
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         found = []
@@ -777,6 +796,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if self.no_clear is not None:
             self._refuse_tripped(output, one.trips, live)
         self._check_settings(one)
+        self._heed(ctx, output, one.volts)
         return one
 
     def _refuse_tripped(
@@ -815,6 +835,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 self.no_level.why,
                 self._standing_lines(),
                 untested=ctx.unit.identity.unconfirmed,
+                shared=self.unit.link is not None,
             ),
         }
 
@@ -903,7 +924,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             detail = {
                 **args.model_dump(exclude={"notes"}),
                 "shutoffs": {one.output: one.after for one in found},
-                "serial": ctx.unit.identity.serial,
+                "serial": self.unit.known_as,
             }
             values = {
                 one.output: ChannelLimit(volts=one.volts, amps=one.amps)
@@ -983,7 +1004,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if any(one.after != one.trips for one in found):
             what += " The supply's own shutoffs may be set by now."
         readings = {}
-        with suppress(TurnOffFirst):
+        with suppress(TurnOffFirst, NotSent):  # the bus may still be in use
             # Unknown since the commit, and bench_status would go on saying so.
             readings = {} if self._odd else self._read_outputs(ctx)
         seen = {"reason": stopped, "outputs": readings}
@@ -1045,10 +1066,13 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                         f"{output} isn't as you approved it. It {listed(now)}."
                         f" {unit}_output_off turns it off."
                     )
-        except TurnOffFirst:
+        except (TurnOffFirst, NotSent) as error:
             went = outputs[:sent] if stopped else outputs
-            seen["reason"] = f"{self._went_first()}, so it wasn't checked to the end."
+            why = self._why(error).rstrip(".")
+            seen["reason"] = f"{why}, so it wasn't checked to the end."
             what = f"{listed(went)} may be on. {seen['reason']}"
+            if stopped and len(went) < len(outputs):
+                what += f" No ON was sent for {listed(outputs[len(went) :])}: {stopped}"
             way = f"Once it has finished, call {unit}_status."
             return FailedRaise(ToolError(what, unit=unit, next_step=way))
         on = [output for output in outputs if readings[output] == "on"]
@@ -1166,10 +1190,11 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             targets = {q: self._target(output, q, v, notes) for q, v in wanted.items()}
             after = replace(before, **{q: float(v) for q, v in targets.items()})
             self._check_settings(after)
+            self._heed(ctx, output, after.volts)
             line = self._approval(ctx, [after], args.timer_s)["high_voltage"]
             if problem := high_voltage_refusal(line, args.high_voltage, armed=False):
                 raise ToolError(f"Nothing was changed. {problem}", unit=unit)
-            detail = {**args.model_dump(), "serial": ctx.unit.identity.serial}
+            detail = {**args.model_dump(), "serial": self.unit.known_as}
             values = {output: ChannelLimit(volts=after.volts, amps=after.amps)}
             change.commit(self.timer.plan([output], args.timer_s), detail, values)
             try:
@@ -1367,7 +1392,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         every book alike."""
         self.timer = TimerBook(
             unit,
-            self.unit.instrument_serial,
+            self.unit.known_as,
             self.unit.limits,
             state_dir,
             instrument=self.instrument_label,

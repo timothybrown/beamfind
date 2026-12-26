@@ -549,10 +549,19 @@ def test_the_bench_file_names_one_meter_behind_one_adapter(tmp_path, right):
 def test_a_driver_with_outputs_cant_be_known_by_its_adapter():
     [row] = HP3456A.models
     for base, attributes, says in (
-        (Framed, {"models": (row,), "vid": None, "checked_text": None}, "has outputs"),
+        (
+            Framed,
+            {"models": (row,), "vid": None, "checked_text": None},
+            "can't say who it is",
+        ),
         (HP3456A, {"models": (row, replace(row, idn_model="B"))}, "one model"),
         (HP3456A, {"identity_sequence": IdentitySequence()}, "not both"),
         (HP3456A, {}, "must declare first_listen"),
+        (
+            HP3456A,
+            {"first_listen": HP3456A.first_listen, "reached_by": (Vxi11(),)},
+            "on a network port of its own, so it must declare identity_sequence",
+        ),
     ):
         links = (Vxi11(behind_adapter=True),)
         attributes = {"model": "bad", "reached_by": links, **attributes}

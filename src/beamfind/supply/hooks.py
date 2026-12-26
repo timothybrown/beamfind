@@ -75,6 +75,14 @@ class SupplyHooks(ABC):
         if the family can tell. No I/O."""
         return None
 
+    def refuses(
+        self, ctx: SequenceContext, output: str, volts: float | None
+    ) -> tuple[str, str] | None:
+        """Why this output may not be set, or with ``volts`` not go on or up to these, beyond
+        what the class checks, and what a person does then. The preview asks it, and every
+        write but a turn-off before it sends anything."""
+        return None
+
     @abstractmethod
     def send_off(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
         """Send OFF for all of these outputs, and nothing else."""

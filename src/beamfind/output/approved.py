@@ -5,7 +5,7 @@ from typing import Self
 from beamfind.cover import Cover
 from beamfind.effects import Effect
 from beamfind.service_timer import TimerBook, TimerPlan
-from beamfind.workers import SequenceContext, Status
+from beamfind.workers import APPROVED_WAIT_S, SequenceContext, Status
 
 
 class ApprovedChange:
@@ -42,7 +42,14 @@ class ApprovedChange:
 
     def stop_line(self, passed: str, stopped: str, wait_s: float = 0.0) -> str:
         """Asked right before each ON or live write: ``passed`` if the deadline is no more
-        than ``wait_s`` away, ``stopped`` if the timer loop has, else empty."""
+        than ``wait_s`` away, ``stopped`` if the timer loop has, that it's too late if a
+        busy bus has held the call up on a network, else empty."""
+        networked = getattr(self.ctx.transport, "networked", False)
+        if networked and self.ctx.authority.waited() > APPROVED_WAIT_S:
+            return (
+                f"The bus was busy, and it's been more than {APPROVED_WAIT_S:g} s since"
+                " your Yes."
+            )
         if self.timer.expired(self.plan, wait_s):
             return passed
         return stopped if self.timer.is_stopped() else ""

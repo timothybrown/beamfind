@@ -27,6 +27,7 @@ from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.instruments.tek_afg3000 import TekAFG3000
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.instruments.tek_tds2000 import TekTDS2000
 from tests.test_app_swap import from_file, write_bench
 from tests.test_daemon import serving
 from tests.test_server import settle
@@ -250,6 +251,7 @@ def test_the_rule_covers_every_drivers_ids_and_only_the_named_cables(
         TekAFGFamily,
         TekAFG3000,
         TekMSO2000Family,
+        TekTDS2000,
     )
     known = [(cls.vid, cls) for cls in families]
     for vid, cls in [*known, ("1ab1", Keithley2230)]:

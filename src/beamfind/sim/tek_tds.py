@@ -14,8 +14,9 @@ import math
 import re
 import struct
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 import numpy as np
 
@@ -73,6 +74,7 @@ AUTO_S = 0.1  # then AUTO triggers by itself
 EVENTS = {
     113: "Undefined header",
     220: "Parameter error",
+    221: "Settings conflict",
     222: "Data out of range",
     224: "Illegal parameter value",
     401: "Power on",
@@ -80,6 +82,7 @@ EVENTS = {
     420: "Query UNTERMINATED",
     531: "Curve data too long, Curve truncated",
     2241: "Waveform request is invalid",
+    2244: "Source waveform is not active",
 }
 
 
@@ -250,7 +253,6 @@ ACTIONS = {
     "BUSY": "_busy",
     **{f"{ch}:PROBE": "_probe" for ch in CHANNELS},
 }
-_NODES = {p: pattern_nodes(p) for p in (*ACTIONS, *SETTINGS)}
 
 
 # --- Records ----------------------------------------------------------------------
@@ -304,6 +306,10 @@ class _Run:
 class SimTekTDS:
     """The scope. ``signals`` is what's on its inputs. ``records`` has every record it made, the newest last."""
 
+    table: ClassVar[Mapping[str, Setting]] = SETTINGS
+    actions: ClassVar[Mapping[str, str]] = ACTIONS
+    record: ClassVar[type[Record]] = Record
+
     def __init__(
         self,
         *,
@@ -313,7 +319,8 @@ class SimTekTDS:
     ) -> None:
         self.model = model
         self.identity = f"TEKTRONIX,{model},0,{firmware}"
-        self.settings = {name: s.default for name, s in SETTINGS.items()}
+        self.settings = {name: s.default for name, s in self.table.items()}
+        self._nodes = {p: pattern_nodes(p) for p in (*self.actions, *self.table)}
         self.settings["ACQuire:STOPAfter"] = "RUNSTOP"
         self.signals = {ch: Signal() for ch in CHANNELS} | {"LINE": LINE}
         self.probes = dict.fromkeys(CHANNELS, 1.0)
@@ -395,7 +402,7 @@ class SimTekTDS:
         return whole * percent / 100, whole * (100 - percent) / 100
 
     def _points(self) -> int:
-        if self.settings["DISplay:MODe"] == "INSTAVU":
+        if self.settings.get("DISplay:MODe") == "INSTAVU":
             return 500
         length = self.settings["HORizontal:RECORDLength"]
         assert isinstance(length, int)
@@ -415,7 +422,7 @@ class SimTekTDS:
             number = self.settings["ACQuire:NUMEnv"]
             assert isinstance(number, int)
             return number or 2001
-        if self.settings["HORizontal:FASTframe:STATE"] == "ON":
+        if self.settings.get("HORizontal:FASTframe:STATE") == "ON":
             return 5
         assert isinstance(scale, float)
         limit = REAL_TIME_FROM[self.model][max(len(self._shown), 1) - 1]
@@ -444,7 +451,9 @@ class SimTekTDS:
         """When the trigger's source next crosses the level, or inf."""
         source = self.settings["TRIGger:MAIn:EDGE:SOUrce"]
         signal = self.signals.get(str(source), Signal())
-        level = 0.0 if source == "LINE" else self.settings["TRIGger:MAIn:LEVel"]
+        level = (
+            0.0 if str(source).endswith("LINE") else self.settings["TRIGger:MAIn:LEVel"]
+        )
         assert isinstance(level, int | float)
         if signal.kind != "sine" or abs(level) >= signal.amplitude_v:
             return math.inf
@@ -484,7 +493,7 @@ class SimTekTDS:
 
     def _acquired(self, run: _Run) -> None:
         run.done += 1
-        instavu = self.settings["DISplay:MODe"] == "INSTAVU"
+        instavu = self.settings.get("DISplay:MODe") == "INSTAVU"
         last = run.single and not instavu and run.done >= self._needs()
         self._late.append((run.until + (COUNT_S if last else 0), run.done))
         self._keep(run, whole=not run.single or last)
@@ -497,7 +506,7 @@ class SimTekTDS:
     def _keep(self, run: _Run, *, whole: bool) -> None:
         average = self.settings["ACQuire:MODe"] == "AVERAGE"
         number = len(self.records) + 1
-        record = Record(
+        record = self.record(
             number,
             run.triggered_at,
             dict(self.settings),
@@ -506,8 +515,8 @@ class SimTekTDS:
             run.done if average else 1,
             whole,
             dict(self.signals),
-            (number * 0.37 % 1) * self._scale() / POINTS,
         )
+        record.fine_s = (number * 0.37 % 1) * record.step_s
         self.records.append(record)
 
     def _scale(self) -> float:
@@ -579,13 +588,13 @@ class SimTekTDS:
             self._ready_at = max(ready, self._slow_until)
 
     def _unit(self, words: list[str], value: str, *, query: bool) -> bytes | None:
-        for pattern, nodes in _NODES.items():
+        for pattern, nodes in self._nodes.items():
             if match_nodes(nodes, words) is None:
                 continue
             if pattern == "HARDCopy:PALEtte" and self.model == MONOCHROME:
                 break
-            name = SETTINGS.get(pattern)
-            if (action := ACTIONS.get(pattern)) and (query or name is None):
+            name = self.table.get(pattern)
+            if (action := self.actions.get(pattern)) and (query or name is None):
                 reply = getattr(self, action)(pattern, value, query)
             elif name is None:
                 raise Refused(113, EVENTS[113])
@@ -713,11 +722,11 @@ class SimTekTDS:
 
     def _trigger_state(self, *_: object) -> str:
         run = self._run
-        if self.settings["DISplay:MODe"] == "INSTAVU" and run is not None:
+        if self.settings.get("DISplay:MODe") == "INSTAVU" and run is not None:
             return "INSTAVU"
         if run is None:
             return "SAVE"
-        if self.settings["HORizontal:FASTframe:STATE"] == "ON":
+        if self.settings.get("HORizontal:FASTframe:STATE") == "ON":
             return "FASTFRAME"
         if self._now() < run.started + OLD_WORD_S:
             return "TRIGGER"
@@ -861,7 +870,7 @@ class SimTekTDS:
         """Every setting, with its header, and those of one group behind each other."""
         self._takes = SETUP_S
         parts, group = [], None
-        for name, setting in SETTINGS.items():
+        for name, setting in self.table.items():
             head, _, last = name.rpartition(":")
             value = setting.show(self.settings[name])
             value = self._level() if name == "TRIGger:MAIn:LEVel" else value

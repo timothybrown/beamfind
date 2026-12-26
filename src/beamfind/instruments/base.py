@@ -72,6 +72,8 @@ from beamfind.config import (
     UNIT_NAME,
     ChannelLimit,
     ConfigError,
+    EntryKind,
+    Kind,
     UnitConfig,
 )
 from beamfind.effects import MARKED_EFFECTS, Effect
@@ -840,10 +842,11 @@ class Driver:
     How the instrument is reached:
 
     - ``reached_by``: the links that lead to the instrument (``transports.open``), the
-      usual one first: ``Usbtmc()``, ``Serial()`` or ``Vxi11(behind_adapter=True)``, each
-      with the family's own transport if its wire isn't the plain one. With several, the
-      fields of the entry in the bench file pick one. It opens the instrument for the
-      worker, setup and the simulator alike.
+      usual one first: ``Usbtmc()``, ``Serial()``, ``Vxi11(behind_adapter=True)`` or, for
+      a network port of its own, ``Vxi11()``, without outputs so far. Each has the
+      family's own transport if its wire isn't the plain one. With several, the fields of
+      the entry in the bench file pick one. It opens the instrument for the worker, setup
+      and the simulator alike.
       USBTMC finds it by the table's USB IDs and the instrument's ``usb_serial``. A
       serial link goes through a USB-serial cable named by its USB IDs and serial or
       port, at the configured line settings, and needs every cable and line field in
@@ -851,10 +854,15 @@ class Driver:
       ``vid`` and no row with a ``pid`` (the IDs are the cable's), and uses
       ``StbMode.NONE``. A USBTMC instrument takes none of those fields, and a
       ``current_jack`` only if it's a meter with ``current_jacks``. A network adapter
-      answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``), and is only
-      for a driver without outputs.
+      answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``). A driver
+      with outputs needs ``over_network`` for one.
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
+    - ``over_network``: a class with outputs can turn them off behind a network adapter,
+      where a stop may have to wait for the bus. A class may say so once it passes
+      ``tests/test_behind_adapter.py``, with a rig of its own there. There the worker
+      takes for a stop only what comes on the route "safe". So a class whose turn-on sends
+      an OFF of its own (``taking_energy_away``) needs that counted first;
     - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
       instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
       only the identity query goes out on open.
@@ -941,6 +949,7 @@ class Driver:
     limits_model: ClassVar[LimitsModel | None] = None
     reached_by: ClassVar[tuple[Link, ...]] = ()  # every driver names its own
     allow_usb_port: ClassVar[bool] = False
+    over_network: ClassVar[bool] = False
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
     menu_speeds: ClassVar[Mapping[str, tuple[int, ...]]] = {}
@@ -1452,7 +1461,9 @@ class Driver:
             ctx._ambiguous = None  # dealt with, so a later fault is named by its own
 
         ask = partial(ctx.query, IDN_ENTRY)
-        return self.check_identity(ask_identity(self.identity_sequence, ask, quiet))
+        by_line = kind_of(self.unit, type(self)) == "serial"
+        reply = ask_identity(self.identity_sequence, ask, quiet if by_line else None)
+        return self.check_identity(reply)
 
     @classmethod
     def identity_question(cls) -> str:
@@ -1491,7 +1502,8 @@ class Driver:
         identity = _identity_in(
             self, reply, self.unit.name, serial_problem, self.row_problem
         )
-        if behind_adapter and shown_name(identity.firmware) != identity.firmware:
+        networked = self.unit.address is not None  # where anybody could answer
+        if networked and shown_name(identity.firmware) != identity.firmware:
             raise ToolError(
                 f"{self.unit.name}'s {self.identity_question()} gives a firmware that"
                 f" Beamfind can't show: {identity.firmware[:SHOWN_NAME]!r}",
@@ -1807,7 +1819,9 @@ def _identity_in(
             ),
             unit=unit,
             command=question,
-            next_step=next_step,
+            next_step=next_step
+            and f"{next_step}. One that was just switched on may still be starting up:"
+            " wait, then try again",
         )
     maker, model, serial, field = fields
     wrong = []
@@ -1961,11 +1975,10 @@ def _check_framework(cls: type[Driver]) -> None:
 
 
 def _check_transport(cls: type[Driver], name: str) -> None:
-    """How the instrument is reached, which only ``reached_by`` says. A serial driver has
-    a framing, no USB IDs of its own (a unit's are its cable's) and no status byte
-    (RS-232 has none); a USBTMC driver has no line framing. One behind a network adapter
-    has neither, one model, which nothing but the bench file names, and so no
-    outputs."""
+    """How the instrument is reached, which only ``reached_by`` says. Each link has rules of
+    its own, and a driver with several keeps them all. For a serial link it has a framing
+    and no status byte (RS-232 has none). USB IDs belong to USBTMC, since a cable's are in
+    the entry. For a network link see ``_check_network_links``."""
     for opener in ("open_transport", "transport_to"):
         if not inherits(cls, Driver, opener):
             raise TypeError(
@@ -1996,37 +2009,12 @@ def _check_transport(cls: type[Driver], name: str) -> None:
                 f"{name} has no_class_requests, so it must name plain Usbtmc(): Beamfind"
                 f" can't keep class requests from {link.transport.__name__}"
             )
-    if "vxi11" in kinds:
-        if len(kinds) > 1:
-            raise TypeError(
-                f"{name} is reached over a network, so for now nothing else can lead to it"
-            )
-        if cls.output_bearing or cls.limits_model is not None:
-            raise TypeError(
-                f"{name} has outputs, so it can't be behind a network adapter: Beamfind"
-                " would only have the user's word for which instrument it turns on"
-            )
-        # One that answers *IDN? is asked once on each connection, and says its model.
-        asked = _asks_once(declared_sequence(cls))
-        unset = ("vid", "line_framing", "no_class_requests")
-        unset = unset if asked else (*unset, "identity_sequence")
-        given = [each for each in unset if getattr(cls, each) is not None]
-        several = len(cls.models) != 1 and not asked
-        if given or several or cls.stb_mode is not StbMode.NONE:
-            raise TypeError(
-                f"{name} is behind a network adapter, so it must have"
-                f"{'' if asked else ' one model,'} StbMode.NONE and None for"
-                f" {', '.join(unset)}"
-            )
-        listens = isinstance(vars(cls).get("first_listen"), FirstListen)
-        if listens is asked or (asked and cls.first_listen is not None):
-            raise TypeError(
-                f"{name} is behind a network adapter, so it must declare first_listen if"
-                " it can't say who it is, since setup needs a reply in its own form, or"
-                " identity_sequence = IdentitySequence() if it answers *IDN?, not both"
-            )
-        return
-    if cls.first_listen is not None:
+    by_usb = "usbtmc" in kinds  # too, so its USB IDs are its own
+    if {"network", "adapter"} & {*kinds}:
+        _check_network_links(cls, name, kinds)
+        if not by_usb and "serial" not in kinds:
+            return
+    if "adapter" not in kinds and cls.first_listen is not None:
         raise TypeError(f"{name}.first_listen is for one behind a network adapter")
     if "serial" not in kinds:
         if cls.allow_usb_port:
@@ -2051,7 +2039,6 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append(
             "set clear_byte=None so only *IDN? is sent before identification"
         )
-    by_usb = "usbtmc" in kinds  # too, so its USB IDs are its own
     if cls.vid is not None and not by_usb:
         problems.append(
             f"have vid None, not {cls.vid!r}: the cable's IDs are the instrument's"
@@ -2070,6 +2057,63 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append("leave no_class_requests None: RS-232 has no class requests")
     if problems:
         raise TypeError(f"{name} is a serial driver, so it must {'; '.join(problems)}")
+
+
+def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) -> None:
+    """What a network link asks of its driver: neither a status byte nor what belongs to
+    another link that it doesn't have. Behind an adapter it may be one that can't say who
+    it is. Then it has no other link, no outputs and one model, which nothing but the
+    bench file names."""
+    where = "behind a network adapter"
+    if "network" in kinds:
+        where = "on a network port of its own"
+        if "adapter" in kinds:
+            raise TypeError(f"{name} can't have both kinds of network link, for now")
+        if cls.output_bearing or cls.limits_model is not None:
+            raise TypeError(
+                f"{name} has outputs, so for now it can't be on a network port of its"
+                " own: nobody has shown that Beamfind can turn them off there"
+            )
+    # One that answers *IDN? is asked once on each connection, and says its model. Asking
+    # again after silence is for a serial line.
+    sequence = declared_sequence(cls)
+    asked = sequence is not None and _asks_once(
+        replace(sequence, again_if_silent=False)
+    )
+    if not asked and kinds != ("adapter",):
+        raise TypeError(
+            f"{name} is {where}, so it must declare identity_sequence ="
+            " IdentitySequence(): *IDN? once"
+        )
+    if cls.output_bearing or cls.limits_model is not None:
+        if not asked:
+            raise TypeError(
+                f"{name} has outputs and can't say who it is, so for now it can't be"
+                " behind a network adapter"
+            )
+        if not cls.over_network:
+            raise TypeError(
+                f"{name} has outputs, and its class doesn't say over_network: nobody"
+                " has shown that it can turn them off behind a network adapter"
+            )
+    unset = [] if "usbtmc" in kinds else ["vid", "no_class_requests"]
+    unset += [] if "serial" in kinds else ["line_framing"]
+    unset += [] if asked else ["identity_sequence"]
+    given = [each for each in unset if getattr(cls, each) is not None]
+    several = len(cls.models) != 1 and not asked
+    if given or several or cls.stb_mode is not StbMode.NONE:
+        raise TypeError(
+            f"{name} is {where}, so it must have"
+            f"{'' if asked else ' one model,'} StbMode.NONE and None for"
+            f" {', '.join(unset) or 'nothing else'}"
+        )
+    listens = isinstance(vars(cls).get("first_listen"), FirstListen)
+    if listens is asked or (asked and cls.first_listen is not None):
+        raise TypeError(
+            f"{name} is behind a network adapter, so it must declare first_listen if"
+            " it can't say who it is, since setup needs a reply in its own form, or"
+            " identity_sequence = IdentitySequence() if it answers *IDN?, not both"
+        )
 
 
 def _check_identity_sequence(cls: type[Driver], name: str) -> None:
@@ -2093,8 +2137,9 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
             problems.append(f"declare opening={sent!r}, what its line_framing sends")
         if cls.menu_speeds and (byte is None or not cls.line_framing.prompts):
             problems.append("give menu_speeds only with a clear_byte and prompts")
-    if sequence.again_if_silent and (
-        kinds_of(cls) != ("serial",)
+    if sequence.again_if_silent and (  # which counts there only, also beside a network
+        "serial" not in kinds_of(cls)
+        or "usbtmc" in kinds_of(cls)
         or cls.line_framing is None
         or cls.line_framing.clear_byte is not None
     ):
@@ -2102,7 +2147,7 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
             "give again_if_silent only over a serial line with no clear_byte, where"
             " nothing but silence comes between the two questions"
         )
-    if sequence.question != IDENTITY and kinds_of(cls) != ("vxi11",):
+    if sequence.question != IDENTITY and kinds_of(cls) != ("adapter",):
         problems.append(
             f"ask {IDENTITY}, not {sequence.question!r}: only an instrument behind a"
             " network adapter may have another question"
@@ -2178,8 +2223,8 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
         picked = kind_of(unit, cls)
     except ConfigError as error:
         raise ConfigError(f"{where}: {error}") from None
-    if picked == "vxi11":
-        _check_network_unit(cls, unit, where)
+    if picked in ("network", "adapter"):
+        _check_network_unit(cls, unit, where, ENTRY_KINDS[picked])
     elif cls.allow_usb_port and picked == "serial":
         if unit.usb_port is None and not unit.usb_serial.strip():
             if "usb_serial" in unit.model_fields_set:
@@ -2248,15 +2293,19 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
         )
 
 
-def _check_network_unit(cls: type[Driver], unit: UnitConfig, where: str) -> None:
-    kind = ENTRY_KINDS["vxi11"]
+def _check_network_unit(
+    cls: type[Driver], unit: UnitConfig, where: str, kind: EntryKind
+) -> None:
     how = f"{where}: the {cls.model} driver reaches its instrument {kind.how}"
-    if missing := [name for name in kind.needs if getattr(unit, name) is None]:
+    if missing := [name for name in kind.needs if not getattr(unit, name)]:
         raise ConfigError(
-            f"{how}, so the bench file must give address, link and gateway_serial; it"
+            f"{how}, so the bench file must give {listed(kind.needs)}; it"
             f" leaves out {', '.join(missing)}"
         )
-    if given := sorted(kind.not_its(unit.model_fields_set)):
+    given = kind.not_its(unit.model_fields_set)
+    if unit.current_jack is not None and not getattr(cls, "current_jacks", None):
+        given.append("current_jack")
+    if given := sorted({*given}):
         raise ConfigError(f"{how}, so the bench file can't give {', '.join(given)}")
 
 
@@ -2457,6 +2506,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         ),
     ),
     "allow_usb_port": ("True or False", lambda v: type(v) is bool),
+    "over_network": ("True or False", lambda v: type(v) is bool),
     "serial_preview_settings": (
         "None or a mapping with the cable IDs and line settings in SERIAL_FIELDS",
         lambda v: (
