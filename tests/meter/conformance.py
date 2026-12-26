@@ -76,9 +76,9 @@ since no jack of its is in the bench file. So does one on a serial line without 
 over the link's own transport. The meter check (``meter_check``) knows only the Fluke 45
 family's commands, so it doesn't judge such a rig.
 
-A family with several links runs once for each. ``make_sim.entry`` has the fields that the
-entry gives beside the usual ones, and by those the entry picks its link. Without any it's
-the family's first.
+A family with several links can run once for each. ``make_sim.entry`` has the fields that
+the entry gives beside the usual ones, and by those the entry picks its link. Without any
+it's the family's first.
 
 What it assumes otherwise, each the family's to meet or the suite's to widen when a family
 can't: the family is serial, its framing ends each line with a prompt, and
