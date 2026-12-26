@@ -1459,9 +1459,12 @@ class Driver:
     @classmethod
     def identity_fields(cls, reply: str) -> list[str]:
         """The reply to ``identity_question`` as maker, model, serial number and firmware,
-        each stripped. Any other number of fields names nobody. A family with a question of
-        its own reads its reply here, with "none" for a serial number that it doesn't
-        give. No I/O."""
+        each stripped. Any other number of fields names nobody. No I/O.
+
+        A family with a question of its own reads its reply here. It gives another maker's
+        fields too, so that a stranger is told from a reply that makes no sense, and
+        "none" for a serial number that the reply doesn't have. The firmware is at most 40
+        printable characters with no comma in them, so it can be shown and confirmed."""
         return [field.strip(cls.idn_padding) for field in reply.split(",")]
 
     def check_identity(self, reply: str) -> Identity:
@@ -1760,6 +1763,20 @@ class Driver:
         return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
+def fields_in(driver: Driver | type[Driver], reply: str) -> list[str]:
+    """``identity_fields``, or none if the family's reading of ``reply`` fails or isn't four
+    texts: what can't be read names nobody."""
+    try:
+        fields = driver.identity_fields(reply)
+    except Exception:
+        log.exception("%s couldn't read the identity %r", driver.model, reply)
+        return []
+    if not (isinstance(fields, list) and all(isinstance(f, str) for f in fields)):
+        log.error("%s read the identity %r as %r", driver.model, reply, fields)
+        return []
+    return fields
+
+
 def not_this_unit(unit: str) -> str:
     """How the refusal of an identity that isn't ``unit``'s begins."""
     return f"{unit} isn't the instrument the bench file names"
@@ -1776,11 +1793,15 @@ def _identity_in(
     class, with None. A driver may read a field or find a row its own way, on the
     instance or the class, so each is asked of ``driver``."""
     next_step = None if unit is None else IDENTITY_NEXT_STEP
-    fields, question = driver.identity_fields(reply), driver.identity_question()
+    fields, question = fields_in(driver, reply), driver.identity_question()
     if len(fields) != 4:
         raise ToolError(
-            f"{unit or 'the instrument'}'s {question} read {reply!r}, not the four"
-            " fields maker, model, serial and firmware",
+            f"{unit or 'the instrument'}'s {question} read {reply!r}, "
+            + (
+                "not the four fields maker, model, serial and firmware"
+                if question == IDENTITY
+                else f"which isn't how a {driver.family_label} answers it"
+            ),
             unit=unit,
             command=question,
             next_step=next_step,
@@ -1899,7 +1920,8 @@ def _check_framework(cls: type[Driver]) -> None:
         Driver,
         _FRAMEWORK,
         "which drivers don't: tools are declared with @tool, writes are framed by"
-        " begin_write and end_write, and a turn-off tool runs own_stop",
+        " begin_write and end_write, a turn-off tool runs own_stop, and identity_sequence"
+        " has the identity question",
     )
     if missing := sorted(getattr(cls, "__abstractmethods__", ())):
         raise TypeError(f"{name} must implement {', '.join(missing)}")
@@ -2278,8 +2300,9 @@ def _check_layers(cls: type[Driver]) -> None:
 
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
-# declarations, and every write sequence is framed the one way.
-_FRAMEWORK = ("own_stop", "tool_specs", "write_sequence")
+# declarations, every write sequence is framed the one way, and only identity_sequence
+# says what an instrument is asked before it's known.
+_FRAMEWORK = ("own_stop", "tool_specs", "write_sequence", "identity_question")
 
 
 # What check_driver wants of each class attribute.

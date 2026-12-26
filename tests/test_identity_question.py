@@ -6,8 +6,6 @@ import json
 
 import pytest
 
-from beamfind.app import _check_question
-from beamfind.catalog.model import load_catalog
 from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.transports.open import Usbtmc
@@ -17,7 +15,11 @@ from tests.test_app_swap import write_bench
 from tests.test_setup_tools import edited, served, text
 
 pytestmark = pytest.mark.anyio
-WHO = "ID KT/34461A,V81.1,SYS:FV10,GPIB:FV3;"
+# As long as a Tektronix 2465B's
+WHO = "ID KT/34461A,V81.1,SYS:FV10,BB:FV02,CTT:FV01,GPIB:FV04;"
+TAIL = "461A,V81.1,CTT:FV01,GPIB:FV04;"  # with three commas, as *IDN?'s answer has
+REPORT = {"instrument": "meter", "parts": "1", "mismatch": "None", "result": "matched"}
+REPORT |= {"safety_problem": False, "began": "2026-01-01T00:00:00Z"}
 QUESTION = IdentitySequence(question="ID?")
 
 
@@ -34,11 +36,10 @@ class Named(asks.Answers):
 
     @classmethod
     def identity_fields(cls, reply):
-        maker, _, rest = reply.removeprefix("ID ").rstrip(";").partition("/")
-        model, _, versions = rest.partition(",")
-        if maker != "KT" or not versions:
-            return []
-        return ["Keysight Technologies", model, "none", versions]
+        maker, rest = reply.removeprefix("ID ").rstrip(";").split("/")
+        model, version, *_ = rest.split(",")
+        maker = "Keysight Technologies" if maker == "KT" else maker
+        return [maker, model, "none", version]
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +90,25 @@ async def test_the_adapter_is_asked_as_ever_and_the_instrument_its_own_question(
         if who != WHO:
             assert b.meter.heard == ["ID?"]
             assert "was asked ID? once" in text(status)
+            return
+        # What the adapter answered isn't counted against the instrument in a report.
+        report = (await b.call("bench_report", **REPORT)).structured_content["report"]
+        assert "V81.1" in report and "aren't shown" not in report
+        # Once it has said who it is, a reply that makes no sense doesn't end that. Another
+        # instrument's does.
+        for reply, asked_again in (
+            (TAIL, True),
+            (WHO, True),
+            ("ID HP/5334A,V1;", False),
+        ):
+            b.meter.who = reply
+            b.server.hang_up()
+            status = await b.call("meter_status")
+            assert status.is_error is (reply != WHO)
+            assert ("isn't how a" in text(status)) is (reply == TAIL)
+            count = b.meter.heard.count("ID?")
+            await b.call("meter_status")
+            assert (b.meter.heard.count("ID?") > count) is (reply == TAIL), asked_again
 
 
 async def test_setup_says_the_question_and_sends_that_alone(tmp_path, monkeypatch):
@@ -99,18 +119,23 @@ async def test_setup_says_the_question_and_sends_that_alone(tmp_path, monkeypatc
         assert "*IDN? once, to whatever answers at this address" in call["sends"]
         asked = edited(await client.call_tool("bench_identify_network", call))
         assert asked["model"] == "Keysight Technologies 34461A"
-        assert asked["firmware"] == "V81.1,SYS:FV10,GPIB:FV3"
+        assert asked["firmware"] == "V81.1"
         assert (b.adapter.heard, b.meter.heard) == ([b"*IDN?\n"], ["ID?"])
-        log = edited(await client.call_tool("bench_log", {"limit": 50}))["records"]
+        log = edited(await client.call_tool("bench_log", {"limit": 200}))["records"]
         at = f"{asks.ADDRESS} {asks.LINK}"
         assert [r["command"] for r in log if r["unit"] == at] == ["*IDN?", "ID?"]
 
 
-def test_only_behind_an_adapter_and_as_its_catalog_has_it():
+async def test_only_behind_an_adapter_and_as_its_catalog_has_it(tmp_path, monkeypatch):
     check_driver(Named)
-    _check_question(Named, load_catalog(Named.catalog_path()))
-    with pytest.raises(TypeError, match=r"its catalog's common\.idn is ID\?"):
-        _check_question(Keysight34461A, load_catalog(Named.catalog_path()))
+    with monkeypatch.context() as patch:
+        patch.setattr(Named, "catalog", Keysight34461A.catalog_path())
+        with pytest.raises(TypeError, match=r"its catalog's common\.idn is \*IDN\?"):
+            async with asks.bench(tmp_path):
+                pass
+    more = IdentitySequence(question="ID?", opening="CLEAR")
+    with pytest.raises(TypeError, match="behind a network adapter, so it must"):
+        check_driver(type("More", (Named,), {"identity_sequence": more}))
     by_usb = {
         "model": "by_usb",
         "identity_sequence": QUESTION,

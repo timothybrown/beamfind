@@ -743,6 +743,12 @@ but its link is open only while a call runs, there's no clear, and after a lost 
 **A power cycle between two calls goes unnoticed,** since the connection is the adapter's. So don't rely on what
 `on_connect` set: ask again before anything that depends on it.
 
+**If its manual has another question for that,** such as `ID?`, declare `IdentitySequence(question="ID?")`, give the
+catalog's `common.idn` the same wire, and read the reply in `identity_fields`: maker, model, `none` if it has no serial
+number, and a firmware of at most 40 characters without a comma. Read another maker's reply too, so that a stranger
+is asked only once. The adapter still gets `*IDN?`, and the instrument never does.
+`tests/test_identity_question.py` has an example. The project's safety rules name each such family.
+
 **If it doesn't,** `src/beamfind/instruments/hp3456a.py` is the example, and the rest of this section is for you.
 
 - **The adapter stands in for the instrument.** The entry gives `address`, `link` and `gateway_serial`. The
