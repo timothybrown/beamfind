@@ -2,6 +2,7 @@
 every test that uses ``korad_rig``, from a log in its own words (``korad_log``)."""
 
 import random
+import re
 from functools import partial
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ from supply_check import KORADS
 
 from beamfind.first_contact import AnswerRefused, NoFullAnswer, first_contact
 from beamfind.instruments._korad_ka import REFUSED, KoradKA, Said, judged
-from beamfind.sim.korad_ka import BadLine, Load, Sides, SimKoradKA
+from beamfind.sim.korad_ka import NOTHING, BadLine, Load, Sides, SimKoradKA
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.line import LineTransport
 from beamfind.transports.serial import LineSettings
@@ -160,9 +161,11 @@ async def test_an_answer_that_is_not_one_is_never_a_value(tmp_path, monkeypatch)
             r.odd = [odd]
             found = await r.call("psu_status")
             assert found.data["outputs"]["CH1"] == whole | gone, (odd, found.text)
-            assert (f"answered {odd} with" in found.text) is (odd is not None)
-        # So few volts that they don't speak against an "off".
-        await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=0.3)
+            assert {*re.findall(r"answered (\S+) with", found.text)} == {odd} - {None}
+        # So few volts, and no amps, that they don't speak against an "off".
+        r.sim.connect(NOTHING)
+        found = await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=0.3)
+        assert not found.error and found.data["outputs"] == {"CH1": "on"}, found.text
         r.odd = ["STATUS?", "STATUS?"]
         found = await r.call("psu_status")
         assert found.data["outputs"]["CH1"]["output"] == "unknown", found.text
@@ -196,6 +199,7 @@ async def test_a_stop_while_the_link_waits_holds_back_what_comes_next(
         assert (await call()).error
         assert not (await asked[0][1]).error
         assert held not in [text for _, text in r.sent] and not r.sim.on
+        assert (await r.turn_on()).data["outputs"] == {"CH1": "on"}
 
 
 async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
