@@ -1357,7 +1357,7 @@ def _port_words(cls: type[Driver], driver: str) -> dict[str, str] | None:
     sequence, framing = declared_sequence(cls), cls.line_framing
     if sequence is None or framing is None:
         return None
-    asks = "*IDN? once"
+    asks = "*IDN? twice" if sequence.twice else "*IDN? once"
     if sequence.again_after:
         asks += ", and once more only if another message garbles the reply"
     if sequence.again_if_silent:

@@ -86,6 +86,7 @@ class MadeUpSupply(RigolDP800):
         raise_volts="turn {output}'s OVP knob up",
         raise_any="turn that output's OVP knob up",
         stays_off="Its fan may still be starting.",
+        within_reach="knobs",
     )
     no_level = Lacking(("amps",), "it trips at the amps that are set")
     no_clear = "Turn {output} off, find the cause, and hold {output}'s Reset key."
@@ -130,13 +131,17 @@ class NoLevels(MadeUpSupply):
 
 
 class Unreadable(MadeUpSupply):
-    """It has shutoffs, and no command for them."""
+    """It has shutoffs, and no command for them, nor one that gives its keys back."""
 
     model = "unreadable_supply"
     identity_sequence = IdentitySequence()
     no_level, no_clear, trip_reads_on = Lacking(), None, False
     unreadable = Lacking(("volts", "amps"), "it has no command for them")
     read_trips, write_trip = SupplyHooks.read_trips, SupplyHooks.write_trip
+    local_key, keys_return = None, "Its keys come back a minute after that."
+
+    def release_panel(self, ctx):
+        """Nothing, since no command does that."""
 
 
 def shutoff(sim, output, quantity, *, on, level=None):
@@ -168,7 +173,7 @@ PROMPTS = (
         },
         {"channels": ["CH1", "CH2"], "timer_s": 60.0},
         """
-Beamfind is untested on this supply. Stay within reach of its keys.
+Beamfind is untested on this supply. Stay within reach of its knobs.
 After your Yes, power comes on within a second.
 Beamfind tries to turn CH1 and CH2 off within 60 s of switching them on. CH1 and CH2 \
 stay on if Beamfind, the computer or USB fails.

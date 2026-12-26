@@ -37,6 +37,8 @@ FORGOTTEN = (
     ({"write_trip": SupplyHooks.write_trip}, "say in no_level"),
     ({"clear_trip": SupplyHooks.clear_trip}, "say in no_clear"),
     ({"unreadable": BOTH, "trip_reads_on": True}, "a trip that can be read"),
+    ({"local_key": None}, "local_key or keys_return"),
+    ({"keys_return": "They come back."}, "local_key or keys_return"),
 )
 MORE_FIELDS = (*SUPPLY_FIELDS, LimitField("watts", FieldKind.CEILING, minimum=0))
 

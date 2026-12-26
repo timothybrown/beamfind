@@ -68,7 +68,7 @@
         "wire": "VSET{x}?",
         "effect": "PASSIVE",
         "reply": "quiet",
-        "max_bytes": 8,
+        "max_bytes": 16,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["VSET1?"],
@@ -100,7 +100,7 @@
         "wire": "ISET{x}?",
         "effect": "PASSIVE",
         "reply": "quiet",
-        "max_bytes": 8,
+        "max_bytes": 16,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["ISET1?"],
@@ -121,7 +121,7 @@
         "wire": "VOUT{x}?",
         "effect": "PASSIVE",
         "reply": "quiet",
-        "max_bytes": 8,
+        "max_bytes": 16,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["VOUT1?"],
@@ -142,7 +142,7 @@
         "wire": "IOUT{x}?",
         "effect": "PASSIVE",
         "reply": "quiet",
-        "max_bytes": 8,
+        "max_bytes": 16,
         "deadline_s": 0.3,
         "manual_by_profile": {
           "korad": ["IOUT1?"],
