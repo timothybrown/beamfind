@@ -203,7 +203,7 @@ scope_configure(
 Only with Tektronix's DPO2CONN module in the scope. It can't be in the bench file twice, so remove its USB entry first, or do this part alone. This part has two approval prompts, for asking the scope who it is and for changing the bench file. Read the scope's IPv4 address in its network menu, and [what else can control it](../guide/scope.md#over-your-network): anybody on your network can.
 
 **21. Add it.** Leave the USB cable out. Have Claude ask the scope with `bench_identify_network`, with the address and no link, and add it.
-- **Expect:** its model, and the serial number on its label. Claude asks whether you accept a link that nobody has tried. After the restart, `scope_status()` reads the settings on the screen.
+- **Expect:** its model, and the serial number on its label. After the restart, `scope_status()` reads the settings on the screen, and a notice says that nobody has tried the scope this way.
 - **If not:** if nothing answers, look in the scope's network menu for **OK Accept Settings** and press it. One owner had to.
 
 **22. Record and look.** Steps 5 to 7, then `scope_screenshot()`

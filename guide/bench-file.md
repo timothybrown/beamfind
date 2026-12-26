@@ -152,8 +152,7 @@ current = "nothing"
 vm_comp = "nothing"
 ```
 
-- **For a scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`.
-- **`unconfirmed = true` also says that you accept a link that nobody has tried.** So far that's true of both. A scope that somebody has tried over USB keeps all its other rules on the network.
+- **For a scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`, and `unconfirmed` too, since the scopes' driver has been confirmed over USB. Nobody has tried it over the network yet, and a notice says so.
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
 - **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts.** Keep it on a network you trust, and don't make it reachable from the internet.
 - **Give it a fixed address,** in your router or on the instrument. If its address changes, tell Claude the new one. If another instrument gets the old one, Beamfind asks that one who it is, and nothing else.

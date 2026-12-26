@@ -254,7 +254,6 @@ BENCH_OF_ANNA += """
 driver = "tek_mso2000"
 address = "10.0.0.1"
 instrument_serial = "C777777"
-unconfirmed = true
 wiring_date = 2026-12-26
 wiring = { CH1 = "nothing" }
 """

@@ -33,7 +33,6 @@ OUTPUTS = ["OUTPut1?", "OUTPut2?"]
 ERRORS = "SYSTem:ERRor?"
 LIMITS = {ch: {"high": 0.5, "low": -0.5, "load": "high_z"} for ch in ("CH1", "CH2")}
 IDN = {"instrument": "acme", "command": "*IDN?"}
-YES = {"unconfirmed": True}
 WIDER = {ch: {"high": 2.0, "low": -2.0, "load": "high_z"} for ch in ("CH1", "CH2")}
 
 
@@ -533,21 +532,19 @@ async def test_its_notice_stands_until_somebody_confirms_it(
             assert said in shown and (way in shown) is not line
 
 
-async def test_a_link_that_nobody_has_tried_needs_a_yes_and_changes_no_other_rule(
+async def test_a_link_that_nobody_has_tried_shows_a_notice_and_changes_no_rule(
     tmp_path, monkeypatch
 ):
-    """The model and its firmware are confirmed. So nothing says that its commands come
-    from the manual, and a grant covers it as before."""
-    cls, tried = ByAnUntriedLink, "Nobody has tried it that way"
-    async with acme_bench(tmp_path / "no", monkeypatch, cls=cls, line=False) as b:
-        said = text(await b.call("acme_status"))
-        assert f"reached by USBTMC. {tried}" in said and "manual" not in said, said
-        assert "add `unconfirmed = true` to its entry" in said
-        await own_stop(b)
-    async with acme_bench(tmp_path / "yes", monkeypatch, cls=cls) as b:
+    """The model and its firmware are confirmed, so it needs no yes, and a grant covers
+    it. The notice says nothing of a manual. On a firmware that nobody has confirmed, it's
+    that one's, as over any link."""
+    cls = ByAnUntriedLink
+    async with acme_bench(tmp_path, monkeypatch, cls=cls, line=False) as b:
         for shown in await notices(b):
             assert "reached by USBTMC, and nobody has tried it that way" in shown
+            assert "That includes the turn-off, so keep the panel in reach" in shown
             assert "come from the manual" not in shown, shown
+            assert "`unconfirmed" not in shown
         began = datetime.fromtimestamp(b.clock.wall()).astimezone().isoformat()
         given = {"instrument": "acme", "began": began, "parts": "1", "result": "ok"}
         given |= {"mismatch": "none", "safety_problem": False}
@@ -562,19 +559,6 @@ async def test_a_link_that_nobody_has_tried_needs_a_yes_and_changes_no_other_rul
         preview = edited(await b.call("acme_preview_output_on", **turn_on))
         call = {"tool": "acme_output_on", "arguments": preview["arguments"]}
         edited(await b.call("bench_armed_call", **call))
-    use_acme(tmp_path, monkeypatch, cls)
-    bus = Bus(tmp_path, monkeypatch)
-    sim = says("ACME", "AFG9999", "7000001", f"FV:{FIRMWARE}")
-    bus.plug(0, "2-1", sim, vid="0699", pid="9999", serial="A1")
-    async with served(example_path(tmp_path)) as (app, client):
-        app.scan_root = bus.root
-        [found] = await identify(client, "2-1")
-        assert "unconfirmed" in found["add_also_needs"]
-        assert tried in str(found["notes"]) and "manual" not in str(found["notes"])
-        proposed = {"driver": "acme", "limits": LIMITS}
-        read = await client.call_tool("bench_file_read", {"proposed": proposed})
-        after = {**found["add"], **proposed, "wiring": {"CH1": "x"}}
-        after["wiring_date"] = "2026-12-23"
-        shown = edited(read)["shown"]
-        assert tried in text(await edit(client, "new1", after=after, shown=shown))
-        edited(await edit(client, "new1", after=after | YES, shown=shown))
+        await new_firmware(b, "power cycle")
+        for shown in await notices(b):
+            assert "come from the manual" in shown and "tried it that way" not in shown
