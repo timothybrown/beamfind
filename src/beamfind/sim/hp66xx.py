@@ -185,8 +185,9 @@ class SimHP66xx:
     def measured(self) -> tuple[float, float, int]:
         """The volts and amps at the terminals, and how it regulates (P p. 61)."""
         now = self.now
-        if not now.live:  # the relays are open then, and hide what's behind them
-            return 0.0 if "760" in self.options else self.held, 0.0, 0
+        if not now.live:  # on some the relays are open then, and hide what's there
+            opens = "760" in self.options and not self.model.endswith("C")
+            return 0.0 if opens else self.held, 0.0, 0
         volts, amps = float(now.volts), float(now.amps)
         if self.held > volts:  # it takes current in, up to the amps set (U p. 20)
             return self.held, -amps, SINKS

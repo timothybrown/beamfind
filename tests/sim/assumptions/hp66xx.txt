@@ -75,6 +75,7 @@ SYST:LOC over GPIB: error 602 and nothing else (P pp. 70, 91). The panel stays i
 somebody presses Local. Not yet settled on the bench.
 
 Option 760's relays: their polarity answers NORM or REV, and is error 5 without the option
-(P p. 57; the code is the older language's). Guess: while the output is off they're open on
-every model, and the supply measures 0 V behind them, whatever holds the terminals.
+(P p. 57; the code is the older language's). On the B models and the 66332A the output's
+switch works them too, and on the C models it doesn't (P p. 55). Guess: the supply measures 0 V
+behind open ones, whatever holds the terminals, and a C model's are closed.
 Not yet settled on the bench.

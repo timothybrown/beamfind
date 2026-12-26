@@ -87,31 +87,39 @@ async def test_what_this_family_has_beside_its_switch_blocks_a_turn_on(
 
 
 @pytest.mark.parametrize(
-    ("held", "level", "volts", "live", "allowed"),
+    ("before", "level", "volts", "live", "allowed"),
     [
         (12.6, 14, 13.8, None, False),  # an ordinary charge
-        (12.6, 14, 12.8, 13.9, False),
-        (12.6, 14, 12.8, 13.3, True),
         (0, 5.25, 5, None, True),  # 5 V logic, with a shutoff as tight as it can be
-        (0, 5.25, 4, 5, True),
+        (0, 14, 12.8, 13.9, False),  # and a battery that's connected after the ON
+        (12.6, 14, 12.8, 13.3, True),
+        (0, 22, 5, 5.1, True),
+        (0, 5.25, 5, 4.9, True),  # down, though still within the shutoff's reach
     ],
 )
+@pytest.mark.parametrize("options", ["0", "760"])
 async def test_the_shutoff_is_kept_from_a_battery_and_not_from_a_load(
-    tmp_path, monkeypatch, held, level, volts, live, allowed
+    tmp_path, monkeypatch, before, level, volts, live, allowed, options
 ):
-    async with hp66xx_rig(tmp_path, monkeypatch) as r:
-        r.sim.early = float(held > 0)  # a tight one that acts early only trips
+    """``before`` is what holds the terminals as it's turned on. A C model with relays
+    doesn't hide it."""
+    bench = BENCH.replace("volts = 14", "volts = 20")
+    bench = bench.replace(", supply_volts_cap = true", "")
+    how = {"model": "6612C", "options": options, "bench": bench}
+    async with hp66xx_rig(tmp_path, monkeypatch, **how) as r:
+        r.sim.early = float(level != 5.25)  # a tight one that acts early only trips
         r.sim.panel(ovp=level)
-        r.sim.connect(held=held, ohms=10)
+        r.sim.connect(held=before, ohms=10)
         await set_up(r, volts, 2)
         found = await r.call("psu_preview_output_on", channels=["CH1"])
         if live is None and not allowed:
-            assert "14.39 V or more" in found.text, found.text
+            assert "to 14.5 V or more" in found.text, found.text
             return
         notes = " ".join(found.data["arguments"]["notes"])
         assert "it shorts whatever is connected" in notes and "power switch" in notes
         assert (await r.turn_on()).data["outputs"] == {"CH1": "on"}
         if live is not None:
+            r.sim.connect(held=before or 12.6 * (level == 14))
             now = {"volts": float(volts), "amps": 2.0}
             given = {"channel": "CH1", "expect_before": now, "timer_s": 60.0}
             found = await r.call("psu_set_live", **given, volts=live)

@@ -854,8 +854,8 @@ class Driver:
       ``vid`` and no row with a ``pid`` (the IDs are the cable's), and uses
       ``StbMode.NONE``. A USBTMC instrument takes none of those fields, and a
       ``current_jack`` only if it's a meter with ``current_jacks``. A network adapter
-      answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``), and is only
-      for a driver without outputs.
+      answers ``*IDN?`` in the instrument's place (``config.NETWORK_FIELDS``). A driver
+      with outputs needs ``over_network`` for one.
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
     - ``over_network``: a class with outputs can turn them off behind a network adapter,

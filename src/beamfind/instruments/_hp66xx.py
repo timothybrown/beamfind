@@ -91,7 +91,6 @@ _ROWS = tuple(
 class HP66xx(SeparateSwitchSupply):
     model = "hp66xx"
     reached_by = (Vxi11(behind_adapter=True),)
-    over_network = True
     models = _ROWS
     vid = None
     catalog_file = "hp66xx.json"
@@ -113,7 +112,7 @@ class HP66xx(SeparateSwitchSupply):
             " above the volts you set, such as a battery, the supply takes current from"
             " it. The amps you set don't limit that on a 6611C to 6614C. If its over-voltage"
             " shutoff trips, it shorts whatever is connected. With option 760 its relays"
-            " are open until then, so Beamfind can't see whether that's a battery."
+            " can be open until then, and Beamfind can't see a battery behind them."
         ),
         follows="follows",  # it has one output
         raise_volts="press Local, then Shift, OV at the panel and raise its level",
@@ -139,9 +138,7 @@ class HP66xx(SeparateSwitchSupply):
 
     # What *OPT? named last, or None if that couldn't be read.
     _options = None
-    # The volts at the terminals as it was last off, and what the last look said was wrong.
-    _held = None
-    _bits_seen = 0
+    _bits_seen = 0  # what the last look said was wrong
 
     @staticmethod
     def simulator(
@@ -239,12 +236,8 @@ class HP66xx(SeparateSwitchSupply):
         level = self._number(ctx, "output.ovp.level")
         on = self._switch(ctx, "output.ocp.state")
         self._bits_seen = bits = self._bits(ctx, "status.questionable")
-        if found := [
-            what for bit, what in _SHUT.items() if bit > 2 and (bits or 0) & bit
-        ]:
-            ctx.note(
-                f"{self._shut(output, found)} The switch can read on all the same."
-            )
+        if found := self._shut(output, bits or 0, but=1 | 2):  # which are told as trips
+            ctx.note(f"{found} The switch can read on all the same.")
         volts, amps = (None if bits is None else bool(bits & b) for b in (1, 2))
         return {"volts": Trip(level, "on", volts), "amps": Trip(None, on, amps)}
 
@@ -254,9 +247,8 @@ class HP66xx(SeparateSwitchSupply):
         ctx.send("output.state", {"state": False})
 
     def send_on(self, ctx: SequenceContext, outputs: Sequence[str]) -> None:
-        if self._bits_seen:  # as the last look found it
-            found = [what for bit, what in _SHUT.items() if self._bits_seen & bit]
-            raise ToolError(self._shut(outputs[0], found), unit=self.unit.name)
+        if found := self._shut(outputs[0], self._bits_seen or 0):  # by the last look
+            raise ToolError(found, unit=self.unit.name)
         ctx.send("output.state", {"state": True})
 
     def write_setpoint(
@@ -274,55 +266,62 @@ class HP66xx(SeparateSwitchSupply):
         self, ctx: SequenceContext, output: str, volts: float | None
     ) -> tuple[str, str] | None:
         """After it has shut itself off, everything, since a clear brings back what's set.
-        And with something at the terminals, volts that the over-voltage shutoff could act
-        at: it shorts a battery there (U p. 26). While the output is on nobody can tell a
-        battery from a load, so what counts is how it was before."""
+        And volts that the over-voltage shutoff could act at, if they could short a battery
+        by that (U p. 26). While the output is off, one can be measured. While it's on,
+        nobody can tell it from a load, so it isn't raised that far."""
         bits = self._bits(ctx, "status.questionable")
         if bits is None:
             return (
                 f"Whether {output} has shut itself off couldn't be read.",
                 "Try again.",
             )
-        if found := [what for bit, what in _SHUT.items() if bits & bit]:
-            way = _FUSE if bits & 4 else self.no_clear
-            return self._shut(output, found), way.format(output=output)
+        if found := self._shut(output, bits):
+            return found, (_FUSE if bits & 4 else self.no_clear).format(output=output)
         if volts is None:
             return None
-        level, cap = self._number(ctx, "output.ovp.level"), None
-        if self._switch(ctx, "output.state") == "off":
-            self._held = self._number(ctx, "measure.voltage")
-            cap = self._cap(output, "volts", self.policy(output))
-        if level is None or self._held is None:
-            why = (
-                f"What's at {output}'s terminals isn't known, and it may be a battery."
-            )
-            return why, f"Turn {output} off first, and try again."
-        relays = self._options is None or RELAYS in self._options
+        level = self._number(ctx, "output.ovp.level")
+        live = self._switch(ctx, "output.state")
+        entry = "measure.voltage" if live == "off" else "source.voltage"
+        there = self._number(ctx, entry)
+        if level is None or there is None or live == "unknown":
+            return f"What {output} holds couldn't all be read.", "Try again."
+        cap = self._cap(output, "volts", self.policy(output)) if live == "off" else None
         if cap is not None and level > cap:
             level = cap
-            if relays:
+            if self._options is None or RELAYS in self._options:
                 return (
                     "Beamfind doesn't set the over-voltage shutoff of a supply that has"
                     f" option {RELAYS}, or may have it: the open relays can hide a"
                     " battery, which the shutoff would short."
                 ), f"Set its level to {cap:g} V or less at the panel, then try again."
         share, off_by = self.rated(output).shutoffs["volts"].tolerance
-        reaches = max(Decimal(str(volts)), Decimal(str(self._held)))
         lowest = Decimal(str(level)) * (1 - share) - off_by
-        if self._held < HELD or relays or reaches < lowest:
+        acts = f"Its over-voltage shutoff at {level:g} V can act from {lowest:.2f} V"
+        if live == "on":
+            if volts <= there or Decimal(str(volts)) < lowest:
+                return None
+            return (
+                f"{output} is on, so nobody can tell if a battery is connected. {acts}, and"
+                " shorts one."
+            ), f"Turn {output} off, set the volts then, and turn it on again."
+        reaches = Decimal(str(max(volts, there)))
+        if there < HELD or reaches < lowest:
             return None
-        enough = ((reaches + off_by) / (1 - share)).quantize(STEPS["volts"], ROUND_UP)
+        # A step of its level more, since the volts may be a little high too (U p. 49).
+        enough = ((reaches + off_by) / (1 - share)).quantize(Decimal("0.1"), ROUND_UP)
         return (
-            f"Something holds {output}'s terminals at {self._held:.2f} V. Its over-voltage"
-            f" shutoff at {level:g} V can act from {lowest:.2f} V, and shorts a battery"
-            " there."
+            f"Something holds {output}'s terminals at {there:.2f} V. {acts}, and shorts a"
+            " battery there."
         ), (
-            f"Take it off, or have that level at {enough} V or more: at the panel, and in"
-            " the limit if that asks for the shutoff."
+            "Take it off, or wait if it's only a capacitor that's still charged. Or raise"
+            f" that level to {enough + Decimal('0.1')} V or more at the panel, and the"
+            " limit too if it asks for the shutoff, or leave supply_volts_cap out."
         )
 
-    def _shut(self, output: str, found: Sequence[str]) -> str:
-        return f"{output} has shut itself off, by {listed(found)}."
+    def _shut(self, output: str, bits: int, but: int = 0) -> str | None:
+        """What to say if it has shut itself off, for another reason than ``but``."""
+        found = [what for bit, what in _SHUT.items() if bits & bit & ~but]
+        return f"{output} has shut itself off, by {listed(found)}." if found else None
 
     # What can change the output by itself
 
@@ -349,9 +348,9 @@ class HP66xx(SeparateSwitchSupply):
         bits = self._bits(ctx, "status.questionable")
         if bits is None:
             return {"A shutdown that somebody can clear": "unknown"}
-        if found := [what for bit, what in _SHUT.items() if bits & bit]:
+        if found := self._shut("CH1", bits):
             way = (_FUSE if bits & 4 else self.no_clear).format(output="CH1")
-            ctx.note(f"{self._shut('CH1', found)} {way}")
+            ctx.note(f"{found} {way}")
         return {}
 
     def read_error(self, ctx: SequenceContext) -> str | None:
@@ -364,10 +363,10 @@ class HP66xx(SeparateSwitchSupply):
         """No command does over GPIB (P p. 70)."""
 
     def panel_stop(self) -> str:
-        """U p. 38."""
+        """U pp. 36, 38."""
         return (
             "Unsure? Use its power switch. Otherwise press Local, then Output On/Off,"
-            " which toggles."
+            " which toggles. Its display shows Dis once the output is OFF."
         )
 
     def fixed_outputs(self) -> Mapping[str, str]:
