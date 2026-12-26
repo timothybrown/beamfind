@@ -788,17 +788,19 @@ is asked only once. The adapter still gets `*IDN?`, and the instrument never doe
 - **For the simulator,** put your device behind a `SimGateway` (`src/beamfind/sim/vxi11.py`), as
   `sim_adapter` in `src/beamfind/sim/hp3456a.py` does.
 
-**`check_driver` refuses one with outputs.** Before that can change, solve these first:
+**One with outputs has two conditions,** and `check_driver` refuses it without them:
 
-- **A cut connection doesn't stop a call.** The server may still carry out what it already had, even after
-  the off that a newer connection sent. So after a write that may have arrived, one reading of off on a
-  new connection doesn't prove that the output stays off.
-- **A lock can refuse a stop.** An earlier connection of Beamfind's own can hold the lock until the server
-  lets go of it. So a stop has to try again within its time.
-- **`NotSent` isn't handled everywhere.** `NOT_SENT` in `src/beamfind/supply/driver.py`, the timer in
-  `src/beamfind/service_timer.py` and `src/beamfind/load/driver.py` name only `DeadlineExceeded`. So they'd
-  judge a turn-on that a lock refused as one that may have arrived.
-- **Whose output is it?** The adapter's serial number doesn't say which instrument is behind it.
+- **It says who it is.** Beamfind asks it in each call, since the adapter stays connected when somebody puts another
+  instrument at that address. An ordinary call asks first. A stop sends its OFF first and asks right after, and what
+  it reads counts only if the answer fits. The worker does that, so your driver needs nothing for it.
+- **Its class says `over_network = True`,** which it may once it passes `tests/test_behind_adapter.py`.
+
+**To add a class there,** write a rig like `SUPPLY` and put it in `RIGS`. The tests stay as they are. A rig names a
+driver of the class, its limits, its simulator, the calls that set it up, turn it on and stop it, how its ON and OFF look
+on the wire, and the names of others that could sit at its address. The tests then hold the bus, refuse it, lose replies
+and swap instruments. For a family of a class that says it already, add a rig only if its commands work in another way.
+
+An ON that was lost with its connection can still arrive within 5 s, also after the OFF. We accept that.
 
 ### Declare the identity sequence
 
