@@ -45,7 +45,7 @@ Your instruments connect to a Linux computer, the **lab machine**: by USB, by se
 | Generator | Tektronix AFG2021 and AFG3021B | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link. The AFG3021B's driver is from its manuals, and nobody has tried it |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning, and a model whose commands come from its manual only once you accept that), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.4.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning, and a model whose commands come from its manual only once you accept that), and real instruments on any Linux but Arch. The service installs on Ubuntu 26.04 and Debian 13, but no instrument has been connected there. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. With Claude Code on the lab machine itself, we've only read the supply so far. Version 0.5.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
