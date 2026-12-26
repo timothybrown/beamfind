@@ -283,34 +283,30 @@ def test_what_fails_before_anything_is_sent_says_so():
         transport.open()
     assert clock.monotonic() - start <= 5
     gateway.reachable = True
-    # A portmapper that takes two at a time cuts off a third. Four at once all come up.
-    gateway.portmapper_takes, together, came = 2, threading.Barrier(4), []
+    # A portmapper cuts off a third connection. Four of ours take turns, so none is.
+    gateway.portmapper_takes = 1
 
-    def meet(*to):
+    def slowly(*to):
         stream = gateway.connect(*to)
-        if to[1] == 111 and len(came) < 4:
-            came.append(stream)
-            together.wait(5)
+        time.sleep(0.005)
         return stream
 
-    def pause(_):
-        for _ in range(5000):  # until the first two have let go
-            if all(s.closed for s in came):
-                break
-            time.sleep(0.001)
-
-    made = {"clock": clock.monotonic, "sleep": pause}
-    four = [Vxi11Transport(ADDRESS, "inst0", connect=meet, **made) for _ in range(4)]
+    at = {"connect": slowly, "clock": clock.monotonic}
+    four = [Vxi11Transport(ADDRESS, "inst0", **at) for _ in range(4)]
     with ThreadPoolExecutor(4) as pool:
         list(pool.map(Vxi11Transport.open, four))
         list(pool.map(Vxi11Transport.close, four))
-    gateway.calls.clear()
-    # It's tried once more, and no more.
-    gateway.portmapper_takes, tried = 0, len(gateway.connections)
+    assert not any(stream.cut for stream in gateway.connections)
+    # While another program is there, one of ours tries once more, and no more.
+    gateway.portmapper_takes = 0
     with pytest.raises(TransportError, match="reset"):
-        Vxi11Transport(ADDRESS, "inst0", connect=gateway.connect, **made).open()
-    assert len(gateway.connections) == tried + 2
-    gateway.portmapper_takes = 2
+        Vxi11Transport(ADDRESS, "inst0", sleep=clock.sleep, **at).open()
+    assert [stream.cut for stream in gateway.connections[-3:]] == [False, True, True]
+    go = lambda _: setattr(gateway, "portmapper_takes", 99)
+    late = Vxi11Transport(ADDRESS, "inst0", sleep=go, **at)
+    late.open()
+    late.close()
+    gateway.calls.clear()
     device = gateway.devices.pop("inst0")
     with pytest.raises(TransportError, match="inst0"):
         transport.open()
