@@ -3599,7 +3599,9 @@ class InstrumentWorker:
         if not needed:
             return
         if not ctx._escalated:  # which goes on within the stop's own time
-            ctx.deadline = self._clock() + PREPARE_S
+            # A stop that goes on has short tries (``service_timer.STOP_TRY_S``).
+            most = min(PREPARE_S, item.deadline_s) if safe else PREPARE_S
+            ctx.deadline = self._clock() + most
         ctx._window = None
         if self._transport is None:
             ctx._stage = "open"
