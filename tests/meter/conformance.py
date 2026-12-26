@@ -72,8 +72,13 @@ A family on USBTMC (``reached_by``) runs over a ``UsbtmcTransport`` around a
 ``USBTMC_CHECKS``. Its ``make_sim`` takes no ``line_settings``, and its simulated meter
 keeps each command it got in ``received``. One behind a network adapter runs over a
 ``Vxi11Transport`` and a pretend adapter in the same way, and only ``NETWORK_CHECKS``,
-since no jack of its is in the bench file. The meter check (``meter_check``) knows only
-the Fluke 45 family's commands, so it doesn't judge such a rig.
+since no jack of its is in the bench file. So does one on a serial line without a prompt,
+over the link's own transport. The meter check (``meter_check``) knows only the Fluke 45
+family's commands, so it doesn't judge such a rig.
+
+A family with several links runs once for each. ``make_sim.entry`` has the fields that the
+entry gives beside the usual ones, and by those the entry picks its link. Without any it's
+the family's first.
 
 What it assumes otherwise, each the family's to meet or the suite's to widen when a family
 can't: the family is serial, its framing ends each line with a prompt, and
@@ -103,7 +108,7 @@ from beamfind.app import App
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
 from beamfind.command_tools import _query_sequence, _set_sequence
-from beamfind.config import BenchConfig, ConfigError, UnitConfig
+from beamfind.config import BenchConfig, ConfigError, UnitConfig, entry_kind
 from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
 from beamfind.meter import mismatch as jack_record
@@ -118,9 +123,8 @@ from beamfind.meter.driver import MeterDriver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
-from beamfind.transports.base import AmbiguousIO
-from beamfind.transports.open import kinds_of, link_of
-from beamfind.transports.serial import SerialTransport
+from beamfind.transports.base import AmbiguousIO, Transport
+from beamfind.transports.open import kind_of, kinds_of, link_of
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.transports.vxi11 import ADAPTER, Vxi11Transport
 from beamfind.workers import (
@@ -192,11 +196,13 @@ def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
         "limits": {},
         "wiring": dict.fromkeys(sorted(family.wiring_keys or ()), "nothing"),
     } | overrides
-    if kinds_of(family) == ("usbtmc",):
+    kind = entry_kind(overrides)
+    kind = kind if kind in kinds_of(family) else kinds_of(family)[0]
+    if kind == "usbtmc":
         cable = ("usb_vid", "usb_pid", *LINE)
         fields = {k: v for k, v in fields.items() if k not in cable}
         fields["unconfirmed"] = any(row.from_manual for row in family.models)
-    if kinds_of(family) == ("adapter",):
+    if kind == "adapter":
         own = ("name", "driver", "limits", "wiring", *overrides)
         fields = {k: v for k, v in fields.items() if k in own}
         place = {"address": "192.0.2.10", "link": "gpib0,22", "gateway_serial": SERIAL}
@@ -221,14 +227,17 @@ class MeterRig:
     ) -> None:
         self.clock = FakeClock()
         self.family = family
-        self.unit = unit or meter_unit(family)
-        self.serial = kinds_of(family) == ("serial",)
-        self.settings = family.line_settings_for(self.unit) if self.serial else None
-        self.network = kinds_of(family) == ("adapter",)
+        self.unit = unit or meter_unit(family, **getattr(make_sim, "entry", {}))
+        kind = kind_of(self.unit, family)
+        by_line = kind == "serial"
+        self.settings = family.line_settings_for(self.unit) if by_line else None
+        # A serial line with a prompt, which is what the meter check knows.
+        self.serial = self.settings is not None and bool(self.settings.framing.prompts)
+        self.network = kind == "adapter"
         self.sim = make_sim(
             clock=self.clock.monotonic,
             **({} if self.network else {"serial": self.unit.instrument_serial}),
-            **({"line_settings": self.settings} if self.serial else {}),
+            **({"line_settings": self.settings} if self.settings else {}),
         )
         self.driver = family(self.unit, sleep=self.clock.sleep)
         self.catalog = load_catalog(family.catalog_path())
@@ -292,7 +301,7 @@ class MeterRig:
             self.family, self.unit, clock=clock, connect=self.server.connect
         )
 
-    def open_transport(self) -> SerialTransport | UsbtmcTransport | Vxi11Transport:
+    def open_transport(self) -> Transport:
         """As the family's own ``open_transport`` builds it: at the unit's line
         settings, with the family's stream test. On USBTMC it's a plain one."""
         if self.network:
@@ -305,18 +314,18 @@ class MeterRig:
                 clock=clock,
                 sleep=sleep,
             )
-        return SerialTransport(
+        return link_of(self.family, self.unit).over(
+            self.family,
+            self.unit,
             lambda: SimSerialPort(
                 self.sim,
                 self.settings,
                 clock=self.clock.monotonic,
                 sleep=self.clock.sleep,
             ),
-            self.settings,
             clock=self.clock.monotonic,
             sleep=self.clock.sleep,
             usb_path="1-8.3",
-            stream_line=self.settings.framing.stream_line,
         )
 
     @property
@@ -565,16 +574,19 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
 # --- The session ----------------------------------------------------------------------
 
 
-def gives_back(family: type[MeterDriver]) -> bool:
+def gives_back(rig: MeterRig) -> bool:
     """Whether a command gives the panel back. Only one behind an adapter may lack it."""
-    return kinds_of(family) != ("adapter",) or getattr(family, "gives_back", True)
+    return not rig.network or getattr(rig.driver, "gives_back", True)
 
 
 def _setters(rig: MeterRig, lines: list[str]) -> list[str]:
     """The lines that aren't queries, nor the local command (which only gives the
-    panel back)."""
-    local = rig.wire("local") if gives_back(rig.family) else None
-    return [line for line in lines if not line.endswith("?") and line != local]
+    panel back). On a serial line without a prompt each call begins with the remote
+    command, which isn't one either."""
+    own = {rig.wire("local")} if gives_back(rig) else set()
+    if rig.settings and not rig.serial:
+        own.add(rig.wire("remote"))
+    return [line for line in lines if not line.endswith("?") and line not in own]
 
 
 async def check_connect_clears_then_identifies_then_frees_the_panel(
@@ -643,7 +655,7 @@ async def check_a_panel_change_while_not_held_is_reported_not_a_takeover(
         again = await rig.query(panel.query)
         assert not any("changed at its panel" in n for n in again.notes)
         assert rig.worker.takeovers() == 0
-        after = "local" if gives_back(family) else "unknown"
+        after = "local" if gives_back(rig) else "unknown"
         assert rig.worker.state.remote == after
         count = len(rig.lines)
         await rig.set(panel.setting)
