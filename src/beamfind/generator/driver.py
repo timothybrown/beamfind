@@ -1138,11 +1138,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """As the service stops, one more OFF for what somebody's stop hasn't read off
         yet. Every other output stays as it is."""
         going = self.timer.stopping()
+        if not going:
+            ctx.skip_error_collection()
+            return False
         outputs = self._turn_off(ctx, going, emergency=ctx.identity_delegated).outputs
         for channel in going:
             if outputs[channel] == "off":
                 self.timer.stop_over(channel)
-        return bool(going)
+        return True
 
     def _new_timer(
         self,
