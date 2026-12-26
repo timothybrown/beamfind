@@ -19,9 +19,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "*IDN?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "*IDN?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -39,9 +44,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "*OPT?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "*OPT?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -60,9 +70,14 @@
         "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "*ESR?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "*ESR?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -81,9 +96,14 @@
         "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ALLEv?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ALLEv?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -108,7 +128,7 @@
         ],
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HEADer"
           ]
         }
@@ -121,9 +141,14 @@
         "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HEADer?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HEADer?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -148,7 +173,7 @@
         ],
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "VERBose"
           ]
         }
@@ -161,9 +186,14 @@
         "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "VERBose?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "VERBose?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -196,9 +226,14 @@
         "deadline_s": 15.0,
         "internal": "sent or read only by the worker",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "LOCk?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "LOCk?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -223,7 +258,7 @@
         ],
         "internal": "the server reads the panel lock at connect and unlocks a locked panel",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "UNLock"
           ]
         }
@@ -255,9 +290,14 @@
         "max_bytes": 512,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "*PUD?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "*PUD?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -283,7 +323,7 @@
         ],
         "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:STATE"
           ]
         }
@@ -296,9 +336,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:STATE?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ACQuire:STATE?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -324,7 +369,7 @@
         ],
         "internal": "use <unit>_configure (run), <unit>_capture or <unit>_arm",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:STOPAfter"
           ]
         }
@@ -337,9 +382,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:STOPAfter?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ACQuire:STOPAfter?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -367,7 +417,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:MODe"
           ]
         }
@@ -379,9 +429,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:MODe?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ACQuire:MODe?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -404,7 +459,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:NUMAVg"
           ]
         }
@@ -416,9 +471,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:NUMAVg?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ACQuire:NUMAVg?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -441,7 +501,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:NUMEnv"
           ]
         }
@@ -453,9 +513,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:NUMEnv?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ACQuire:NUMEnv?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -474,9 +539,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:NUMACq?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ACQuire:NUMACq?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -501,7 +571,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:REPEt"
           ]
         }
@@ -513,9 +583,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "ACQuire:REPEt?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "ACQuire:REPEt?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -540,7 +615,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DISplay:MODe"
           ]
         }
@@ -552,9 +627,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DISplay:MODe?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "DISplay:MODe?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -573,9 +653,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_status",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:STATE?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:STATE?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -600,7 +685,7 @@
         ],
         "internal": "<unit>_capture and <unit>_fetch force a trigger when asked (if_no_trigger)",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger"
           ]
         }
@@ -630,7 +715,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:TYPe"
           ]
         }
@@ -642,9 +727,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:TYPe?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:TYPe?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -669,7 +759,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:MODe"
           ]
         }
@@ -681,9 +771,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:MODe?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:MODe?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -712,7 +807,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:EDGE:SOUrce"
           ]
         }
@@ -724,9 +819,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:EDGE:SOUrce?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:EDGE:SOUrce?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -751,7 +851,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:EDGE:SLOpe"
           ]
         }
@@ -763,9 +863,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:EDGE:SLOpe?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:EDGE:SLOpe?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -793,7 +898,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:EDGE:COUPling"
           ]
         }
@@ -805,9 +910,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:EDGE:COUPling?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:EDGE:COUPling?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -830,7 +940,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:LEVel"
           ]
         }
@@ -842,9 +952,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:LEVel?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:LEVel?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -869,7 +984,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:HOLDOff:BY"
           ]
         }
@@ -881,9 +996,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:HOLDOff:BY?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:HOLDOff:BY?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -908,7 +1028,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:HOLDOff:TIMe"
           ]
         }
@@ -920,9 +1040,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "TRIGger:MAIn:HOLDOff:TIMe?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "TRIGger:MAIn:HOLDOff:TIMe?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -953,7 +1078,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "SELect:CH1",
             "SELect:CH2",
             "SELect:CH3",
@@ -968,12 +1093,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "SELect:CH1?",
             "SELect:CH2?",
             "SELect:CH3?",
             "SELect:CH4?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "SELect:CH1?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "SELect:CH2?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "SELect:CH3?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "SELect:CH4?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1002,7 +1135,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:SCAle",
             "CH2:SCAle",
             "CH3:SCAle",
@@ -1017,12 +1150,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:SCAle?",
             "CH2:SCAle?",
             "CH3:SCAle?",
             "CH4:SCAle?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "CH1:SCAle?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH2:SCAle?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH3:SCAle?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH4:SCAle?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1051,7 +1192,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:OFFSet",
             "CH2:OFFSet",
             "CH3:OFFSet",
@@ -1066,12 +1207,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:OFFSet?",
             "CH2:OFFSet?",
             "CH3:OFFSet?",
             "CH4:OFFSet?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "CH1:OFFSet?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH2:OFFSet?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH3:OFFSet?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH4:OFFSet?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1101,7 +1250,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:POSition",
             "CH2:POSition",
             "CH3:POSition",
@@ -1116,12 +1265,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:POSition?",
             "CH2:POSition?",
             "CH3:POSition?",
             "CH4:POSition?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "CH1:POSition?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH2:POSition?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH3:POSition?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH4:POSition?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1153,7 +1310,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:COUPling",
             "CH2:COUPling",
             "CH3:COUPling",
@@ -1168,12 +1325,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:COUPling?",
             "CH2:COUPling?",
             "CH3:COUPling?",
             "CH4:COUPling?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "CH1:COUPling?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH2:COUPling?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH3:COUPling?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH4:COUPling?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1212,12 +1377,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:IMPedance?",
             "CH2:IMPedance?",
             "CH3:IMPedance?",
             "CH4:IMPedance?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "CH1:IMPedance?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH2:IMPedance?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH3:IMPedance?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH4:IMPedance?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1241,12 +1414,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:PROBE?",
             "CH2:PROBE?",
             "CH3:PROBE?",
             "CH4:PROBE?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "CH1:PROBE?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH2:PROBE?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH3:PROBE?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH4:PROBE?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1278,7 +1459,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:BANdwidth",
             "CH2:BANdwidth",
             "CH3:BANdwidth",
@@ -1293,12 +1474,20 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "CH1:BANdwidth?",
             "CH2:BANdwidth?",
             "CH3:BANdwidth?",
             "CH4:BANdwidth?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "CH1:BANdwidth?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH2:BANdwidth?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH3:BANdwidth?": "2026-12-25 bench, TDS 784C on firmware v5.0e",
+            "CH4:BANdwidth?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1321,7 +1510,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:MAIn:SCAle"
           ]
         }
@@ -1333,9 +1522,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:MAIn:SCAle?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HORizontal:MAIn:SCAle?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1361,7 +1555,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:MODe"
           ]
         }
@@ -1373,9 +1567,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:MODe?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HORizontal:MODe?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1409,7 +1608,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:RECORDLength"
           ]
         }
@@ -1421,9 +1620,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:RECORDLength?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HORizontal:RECORDLength?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1446,7 +1650,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:TRIGger:POSition"
           ]
         }
@@ -1458,9 +1662,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:TRIGger:POSition?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HORizontal:TRIGger:POSition?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1485,7 +1694,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:FASTframe:STATE"
           ]
         }
@@ -1497,9 +1706,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:FASTframe:STATE?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HORizontal:FASTframe:STATE?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1524,7 +1738,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:EXTDACQ"
           ]
         }
@@ -1536,9 +1750,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:EXTDACQ?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HORizontal:EXTDACQ?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1563,7 +1782,7 @@
           }
         ],
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:FITtoscreen"
           ]
         }
@@ -1575,9 +1794,14 @@
         "max_bytes": 256,
         "deadline_s": 15.0,
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HORizontal:FITtoscreen?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HORizontal:FITtoscreen?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1605,7 +1829,7 @@
         ],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:SOUrce"
           ]
         }
@@ -1618,9 +1842,14 @@
         "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:SOUrce?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "DATa:SOUrce?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1645,7 +1874,7 @@
         ],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:ENCdg"
           ]
         }
@@ -1658,9 +1887,14 @@
         "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:ENCdg?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "DATa:ENCdg?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1686,7 +1920,7 @@
         ],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:WIDth"
           ]
         }
@@ -1699,9 +1933,14 @@
         "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:WIDth?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "DATa:WIDth?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1725,7 +1964,7 @@
         ],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:STARt"
           ]
         }
@@ -1738,9 +1977,14 @@
         "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:STARt?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "DATa:STARt?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1764,7 +2008,7 @@
         ],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:STOP"
           ]
         }
@@ -1777,9 +2021,14 @@
         "deadline_s": 15.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "DATa:STOP?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "DATa:STOP?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1798,9 +2047,14 @@
         "deadline_s": 60.0,
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "WAVFrm?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "WAVFrm?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1819,9 +2073,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_setup_snapshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "SET?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "SET?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1864,7 +2123,7 @@
         ],
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:FORMat"
           ]
         }
@@ -1877,9 +2136,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:FORMat?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HARDCopy:FORMat?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1905,7 +2169,7 @@
         ],
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:LAYout"
           ]
         }
@@ -1918,9 +2182,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:LAYout?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HARDCopy:LAYout?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1946,7 +2215,7 @@
         ],
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:PALEtte"
           ]
         }
@@ -1959,9 +2228,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:PALEtte?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HARDCopy:PALEtte?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -1989,7 +2263,7 @@
         ],
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:PORT"
           ]
         }
@@ -2002,9 +2276,14 @@
         "deadline_s": 15.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy:PORT?"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HARDCopy:PORT?": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },
@@ -2032,9 +2311,14 @@
         "deadline_s": 20.0,
         "internal": "use <unit>_screenshot",
         "manual_by_profile": {
-          "tds700c": [
+          "tds700c, tds784c": [
             "HARDCopy"
           ]
+        },
+        "verified_by_profile": {
+          "tds784c": {
+            "HARDCopy START": "2026-12-25 bench, TDS 784C on firmware v5.0e"
+          }
         }
       }
     },

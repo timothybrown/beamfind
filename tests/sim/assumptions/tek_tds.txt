@@ -6,7 +6,8 @@
 # guess.
 
 Identity: *IDN? gives TEKTRONIX, the model, a 0 for the serial number and the firmware, and
-*PUD? an empty block if nobody has written anything. Settled on the bench (2026-12-25).
+*PUD? an empty block if nobody has written anything. *OPT? lists the options and
+the drives, with the color display. Settled on the bench (2026-12-25).
 
 The other models, the TDS 540C and 754C, do everything as the 784C does, but for three things.
 The 540C is monochrome: it doesn't know HARDCopy:PALEtte (p. 2-151), and its BMP has one bit a
