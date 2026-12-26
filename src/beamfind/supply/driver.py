@@ -428,12 +428,6 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     def misread(self, command: str, reply: str) -> None:
         self._odd = self._odd or f"{self.unit.name} answered {command} with {reply!r}"
 
-    def on_link_failure(self, ctx: SequenceContext) -> None:
-        """The worker couldn't establish or recover the connection, or somebody else
-        answered there. So what was read before says nothing of now."""
-        self._record(ctx, dict.fromkeys(self.unit.limits, "unknown"))
-        ctx.unit.off_verified = False
-
     def _doubt(self) -> list[str]:
         """What to say of values that stand, though a reply had the wrong form."""
         text = f"{self._odd}. Any value here may belong to another question."

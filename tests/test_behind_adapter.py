@@ -264,6 +264,8 @@ async def never_asked(bus, call):
     assert (await call("status")).is_error
     # What was read before doesn't let an entry go, or limits be raised.
     assert live_in(call.app.workers["out"].state.snapshot, "CH1") == "unknown"
+    bus.in_use.clear()
+    bus.names = [bus.rig.spoiled]  # which the stop meets only after its OFF
 
 
 async def adapter_in_use(bus, call):

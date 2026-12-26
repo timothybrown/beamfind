@@ -4260,12 +4260,13 @@ class InstrumentWorker:
         elif error is not None and stage == "open":
             tried = f"opened it afresh, which failed: {_describe(error)}"
             self._unreachable(f"couldn't open it for {item.label}: {_describe(error)}")
-        # A wrong name in a call that isn't a stop: nothing that was read or approved
-        # counts any more, but the connection stays, so that a stop's OFF still goes first.
+        # A wrong name in a call that isn't a stop, or a bus too busy to ask: nothing that
+        # was read or approved counts any more, but the connection stays while it's whole,
+        # so that a stop's OFF still goes first.
         stands = (
-            stage == "identify"
+            error is not None
+            and stage == "identify"
             and ctx._proven is not None
-            and self._refused_reply is not None
             and self._transport is not None
             and not self._transport.poisoned
         )
