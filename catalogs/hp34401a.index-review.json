@@ -1,0 +1,16 @@
+{
+  "alphabetical": 111,
+  "group_tables": 111,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-26",
+  "notes": {
+    "method": "Keysight 34401A User's Guide, 34401-90004, Edition 10. The headers were listed by hand from the pages that describe them (pp. 117 to 153, 75 and 166), then compared with those that a script read from the guide's command summary (pp. 105 to 111). The two lists are the same. Each page was checked to have its command on it.",
+    "choices": "A setting and its query are one header, without the question mark. *OPC and *OPC? do different things, so each has its own. <function>:RANGe and the like are listed once for each function that has them.",
+    "left_out": "The guide says that the meter takes more SCPI commands than it describes (p. 168). They aren't here, so they can't be sent.",
+    "queries": "Every query that is sent is cited from its page and none has a bench record."
+  }
+}

@@ -1,0 +1,834 @@
+{
+  "model": "hp34401a",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "34401A guide",
+  "notes": "Resistance, continuity and diode tests pass current through the circuit. While the meter is in a current function, or its function can't be read, no setting goes out. Use <unit>_configure for the function, range, speed and trigger, and <unit>_read for readings.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "133", "group": "System-Related",
+      "description": "Reads the maker, the model, a 0 in place of a serial number, and three firmware numbers (p. 89).",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor?",
+      "page": "133", "group": "System-Related",
+      "description": "Reads the oldest of up to 20 errors and takes it out of the list.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": "SYSTem:ERRor?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "internal": "the driver reads the error list before and after each call and reports what it finds",
+        "manual_by_profile": {"hp34401a": ["SYSTem:ERRor?"]}
+      }
+    },
+    {
+      "id": "system.version",
+      "header": "SYSTem:VERSion?",
+      "page": "133", "group": "System-Related",
+      "description": "Reads the SCPI version that the meter keeps to, such as 1991.0 (p. 90).",
+      "pattern": "SYSTem:VERSion",
+      "query": {
+        "wire": "SYSTem:VERSion?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["SYSTem:VERSion?"]}
+      }
+    },
+    {
+      "id": "function",
+      "header": "[SENSe:]FUNCtion",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the measuring function. A change of function switches math off (p. 124).",
+      "pattern": "[SENSe:]FUNCtion",
+      "set": {
+        "wire": "FUNCtion", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "string", "max_len": 8}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["FUNCtion"]}
+      },
+      "query": {
+        "wire": "FUNCtion?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["FUNCtion?"]}
+      }
+    },
+    {
+      "id": "terminals",
+      "header": "ROUTe:TERMinals?",
+      "page": "123", "group": "Measurement Configuration",
+      "description": "Reads whether the front or the rear terminals are in use. Only the switch at the panel changes that (p. 58).",
+      "pattern": "ROUTe:TERMinals",
+      "query": {
+        "wire": "ROUTe:TERMinals?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["ROUTe:TERMinals?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.range",
+      "header": "[SENSe:]VOLTage:DC:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the DC volts range.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe",
+      "set": {
+        "wire": "VOLTage:DC:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 1000, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["VOLTage:DC:RANGe"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["VOLTage:DC:RANGe?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.range.auto",
+      "header": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the DC volts range is automatic.",
+      "pattern": "[SENSe:]VOLTage:DC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:DC:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["VOLTage:DC:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["VOLTage:DC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.range",
+      "header": "[SENSe:]VOLTage:AC:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the AC volts range.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe",
+      "set": {
+        "wire": "VOLTage:AC:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["VOLTage:AC:RANGe"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["VOLTage:AC:RANGe?"]}
+      }
+    },
+    {
+      "id": "voltage.ac.range.auto",
+      "header": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the AC volts range is automatic.",
+      "pattern": "[SENSe:]VOLTage:AC:RANGe:AUTO",
+      "set": {
+        "wire": "VOLTage:AC:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["VOLTage:AC:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "VOLTage:AC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["VOLTage:AC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "resistance.range",
+      "header": "[SENSe:]RESistance:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the 2-wire ohms range.",
+      "pattern": "[SENSe:]RESistance:RANGe",
+      "set": {
+        "wire": "RESistance:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 100, "max": 100000000.0, "unit": "ohm"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["RESistance:RANGe"]}
+      },
+      "query": {
+        "wire": "RESistance:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["RESistance:RANGe?"]}
+      }
+    },
+    {
+      "id": "resistance.range.auto",
+      "header": "[SENSe:]RESistance:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the 2-wire ohms range is automatic.",
+      "pattern": "[SENSe:]RESistance:RANGe:AUTO",
+      "set": {
+        "wire": "RESistance:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["RESistance:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "RESistance:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["RESistance:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "fresistance.range",
+      "header": "[SENSe:]FRESistance:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the 4-wire ohms range.",
+      "pattern": "[SENSe:]FRESistance:RANGe",
+      "set": {
+        "wire": "FRESistance:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 100, "max": 100000000.0, "unit": "ohm"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["FRESistance:RANGe"]}
+      },
+      "query": {
+        "wire": "FRESistance:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["FRESistance:RANGe?"]}
+      }
+    },
+    {
+      "id": "fresistance.range.auto",
+      "header": "[SENSe:]FRESistance:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the 4-wire ohms range is automatic.",
+      "pattern": "[SENSe:]FRESistance:RANGe:AUTO",
+      "set": {
+        "wire": "FRESistance:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["FRESistance:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "FRESistance:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["FRESistance:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "frequency.range",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the input's voltage range for frequency.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["FREQuency:VOLTage:RANGe"]}
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["FREQuency:VOLTage:RANGe?"]}
+      }
+    },
+    {
+      "id": "frequency.range.auto",
+      "header": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the input's voltage range for frequency is automatic.",
+      "pattern": "[SENSe:]FREQuency:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["FREQuency:VOLTage:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "FREQuency:VOLTage:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["FREQuency:VOLTage:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "period.range",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the input's voltage range for period.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.1, "max": 750, "unit": "V"}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["PERiod:VOLTage:RANGe"]}
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["PERiod:VOLTage:RANGe?"]}
+      }
+    },
+    {
+      "id": "period.range.auto",
+      "header": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the input's voltage range for period is automatic.",
+      "pattern": "[SENSe:]PERiod:VOLTage:RANGe:AUTO",
+      "set": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["PERiod:VOLTage:RANGe:AUTO"]}
+      },
+      "query": {
+        "wire": "PERiod:VOLTage:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["PERiod:VOLTage:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "current.dc.range",
+      "header": "[SENSe:]CURRent:DC:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the DC current range.",
+      "pattern": "[SENSe:]CURRent:DC:RANGe",
+      "set": {
+        "wire": "CURRent:DC:RANGe", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CURRent:DC:RANGe?"]}
+      }
+    },
+    {
+      "id": "current.dc.range.auto",
+      "header": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the DC current range is automatic.",
+      "pattern": "[SENSe:]CURRent:DC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:DC:RANGe:AUTO", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:DC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CURRent:DC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "current.ac.range",
+      "header": "[SENSe:]CURRent:AC:RANGe",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads the AC current range.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe",
+      "set": {
+        "wire": "CURRent:AC:RANGe", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CURRent:AC:RANGe?"]}
+      }
+    },
+    {
+      "id": "current.ac.range.auto",
+      "header": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "page": "121", "group": "Measurement Configuration",
+      "description": "Reads whether the AC current range is automatic.",
+      "pattern": "[SENSe:]CURRent:AC:RANGe:AUTO",
+      "set": {
+        "wire": "CURRent:AC:RANGe:AUTO", "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack"
+      },
+      "query": {
+        "wire": "CURRent:AC:RANGe:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CURRent:AC:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "voltage.dc.nplc",
+      "header": "[SENSe:]VOLTage:DC:NPLCycles",
+      "page": "122", "group": "Measurement Configuration",
+      "description": "Reads the integration time of DC volts and ratio, in power line cycles.",
+      "pattern": "[SENSe:]VOLTage:DC:NPLCycles",
+      "set": {
+        "wire": "VOLTage:DC:NPLCycles", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.02, "max": 100}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["VOLTage:DC:NPLCycles"]}
+      },
+      "query": {
+        "wire": "VOLTage:DC:NPLCycles?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["VOLTage:DC:NPLCycles?"]}
+      }
+    },
+    {
+      "id": "resistance.nplc",
+      "header": "[SENSe:]RESistance:NPLCycles",
+      "page": "122", "group": "Measurement Configuration",
+      "description": "Reads the integration time of 2-wire ohms, in power line cycles.",
+      "pattern": "[SENSe:]RESistance:NPLCycles",
+      "set": {
+        "wire": "RESistance:NPLCycles", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.02, "max": 100}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["RESistance:NPLCycles"]}
+      },
+      "query": {
+        "wire": "RESistance:NPLCycles?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["RESistance:NPLCycles?"]}
+      }
+    },
+    {
+      "id": "fresistance.nplc",
+      "header": "[SENSe:]FRESistance:NPLCycles",
+      "page": "122", "group": "Measurement Configuration",
+      "description": "Reads the integration time of 4-wire ohms, in power line cycles.",
+      "pattern": "[SENSe:]FRESistance:NPLCycles",
+      "set": {
+        "wire": "FRESistance:NPLCycles", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.02, "max": 100}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["FRESistance:NPLCycles"]}
+      },
+      "query": {
+        "wire": "FRESistance:NPLCycles?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["FRESistance:NPLCycles?"]}
+      }
+    },
+    {
+      "id": "frequency.gate",
+      "header": "[SENSe:]FREQuency:APERture",
+      "page": "122", "group": "Measurement Configuration",
+      "description": "Controls the gate time of frequency in seconds: 0.01, 0.1 or 1.",
+      "pattern": "[SENSe:]FREQuency:APERture",
+      "set": {
+        "wire": "FREQuency:APERture", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 1, "unit": "s"}],
+        "manual_by_profile": {"hp34401a": ["FREQuency:APERture"]}
+      },
+      "query": {
+        "wire": "FREQuency:APERture?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["FREQuency:APERture?"]}
+      }
+    },
+    {
+      "id": "period.gate",
+      "header": "[SENSe:]PERiod:APERture",
+      "page": "122", "group": "Measurement Configuration",
+      "description": "Controls the gate time of period in seconds: 0.01, 0.1 or 1.",
+      "pattern": "[SENSe:]PERiod:APERture",
+      "set": {
+        "wire": "PERiod:APERture", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "number", "min": 0.01, "max": 1, "unit": "s"}],
+        "manual_by_profile": {"hp34401a": ["PERiod:APERture"]}
+      },
+      "query": {
+        "wire": "PERiod:APERture?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["PERiod:APERture?"]}
+      }
+    },
+    {
+      "id": "filter",
+      "header": "[SENSe:]DETector:BANDwidth",
+      "page": "123", "group": "Measurement Configuration",
+      "description": "Controls the filter for AC by the lowest frequency expected, in Hz. In remote a reading waits 7 s with 3 Hz, 1 s with 20 Hz and 0.6 s with 200 Hz (p. 81).",
+      "pattern": "[SENSe:]DETector:BANDwidth",
+      "set": {
+        "wire": "DETector:BANDwidth", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["3", "20", "200"]}],
+        "manual_by_profile": {"hp34401a": ["DETector:BANDwidth"]}
+      },
+      "query": {
+        "wire": "DETector:BANDwidth?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["DETector:BANDwidth?"]}
+      }
+    },
+    {
+      "id": "impedance.auto",
+      "header": "INPut:IMPedance:AUTO",
+      "page": "123", "group": "Measurement Configuration",
+      "description": "Controls the input resistance for DC volts: OFF is 10 megohms always, ON more than 10 gigohms on the ranges up to 10 V.",
+      "pattern": "INPut:IMPedance:AUTO",
+      "set": {
+        "wire": "INPut:IMPedance:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["OFF", "ON"]}],
+        "manual_by_profile": {"hp34401a": ["INPut:IMPedance:AUTO"]}
+      },
+      "query": {
+        "wire": "INPut:IMPedance:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["INPut:IMPedance:AUTO?"]}
+      }
+    },
+    {
+      "id": "autozero",
+      "header": "[SENSe:]ZERO:AUTO",
+      "page": "123", "group": "Measurement Configuration",
+      "description": "Controls whether each reading takes a zero of its own, which doubles its time. ONCE takes one now, and reads back as off.",
+      "pattern": "[SENSe:]ZERO:AUTO",
+      "set": {
+        "wire": "ZERO:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["OFF", "ONCE", "ON"]}],
+        "manual_by_profile": {"hp34401a": ["ZERO:AUTO"]}
+      },
+      "query": {
+        "wire": "ZERO:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["ZERO:AUTO?"]}
+      }
+    },
+    {
+      "id": "math",
+      "header": "CALCulate:STATe",
+      "page": "124", "group": "Math Operations",
+      "description": "Reads whether the math operation is on. It can only be switched off here, which clears a null value (p. 38).",
+      "pattern": "CALCulate:STATe",
+      "set": {
+        "wire": "CALCulate:STATe", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["OFF"]}],
+        "manual_by_profile": {"hp34401a": ["CALCulate:STATe"]}
+      },
+      "query": {
+        "wire": "CALCulate:STATe?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:STATe?"]}
+      }
+    },
+    {
+      "id": "math.function",
+      "header": "CALCulate:FUNCtion",
+      "page": "124", "group": "Math Operations",
+      "description": "Reads the math operation that is chosen: null, dB, dBm, AVER for min-max, or limits.",
+      "pattern": "CALCulate:FUNCtion",
+      "query": {
+        "wire": "CALCulate:FUNCtion?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:FUNCtion?"]}
+      }
+    },
+    {
+      "id": "math.null",
+      "header": "CALCulate:NULL:OFFSet",
+      "page": "125", "group": "Math Operations",
+      "description": "Reads the null value, in the unit of the function. 0 can mean that null waits for its first reading (p. 66).",
+      "pattern": "CALCulate:NULL:OFFSet",
+      "query": {
+        "wire": "CALCulate:NULL:OFFSet?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:NULL:OFFSet?"]}
+      }
+    },
+    {
+      "id": "math.db",
+      "header": "CALCulate:DB:REFerence",
+      "page": "125", "group": "Math Operations",
+      "description": "Reads the value in dBm that dB takes off. 0 can mean that it waits for its first reading (p. 67).",
+      "pattern": "CALCulate:DB:REFerence",
+      "query": {
+        "wire": "CALCulate:DB:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:DB:REFerence?"]}
+      }
+    },
+    {
+      "id": "math.dbm",
+      "header": "CALCulate:DBM:REFerence",
+      "page": "126", "group": "Math Operations",
+      "description": "Reads the resistance that dBm is worked out for.",
+      "pattern": "CALCulate:DBM:REFerence",
+      "query": {
+        "wire": "CALCulate:DBM:REFerence?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:DBM:REFerence?"]}
+      }
+    },
+    {
+      "id": "math.average.minimum",
+      "header": "CALCulate:AVERage:MINimum?",
+      "page": "125", "group": "Math Operations",
+      "description": "Reads the lowest reading since min-max was switched on.",
+      "pattern": "CALCulate:AVERage:MINimum",
+      "query": {
+        "wire": "CALCulate:AVERage:MINimum?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:AVERage:MINimum?"]}
+      }
+    },
+    {
+      "id": "math.average.maximum",
+      "header": "CALCulate:AVERage:MAXimum?",
+      "page": "125", "group": "Math Operations",
+      "description": "Reads the highest reading since min-max was switched on.",
+      "pattern": "CALCulate:AVERage:MAXimum",
+      "query": {
+        "wire": "CALCulate:AVERage:MAXimum?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:AVERage:MAXimum?"]}
+      }
+    },
+    {
+      "id": "math.average.average",
+      "header": "CALCulate:AVERage:AVERage?",
+      "page": "125", "group": "Math Operations",
+      "description": "Reads the mean of all readings since min-max was switched on.",
+      "pattern": "CALCulate:AVERage:AVERage",
+      "query": {
+        "wire": "CALCulate:AVERage:AVERage?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:AVERage:AVERage?"]}
+      }
+    },
+    {
+      "id": "math.average.count",
+      "header": "CALCulate:AVERage:COUNt?",
+      "page": "125", "group": "Math Operations",
+      "description": "Reads how many readings min-max has counted.",
+      "pattern": "CALCulate:AVERage:COUNt",
+      "query": {
+        "wire": "CALCulate:AVERage:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:AVERage:COUNt?"]}
+      }
+    },
+    {
+      "id": "math.limit.lower",
+      "header": "CALCulate:LIMit:LOWer",
+      "page": "126", "group": "Math Operations",
+      "description": "Reads the lower limit of the limit test.",
+      "pattern": "CALCulate:LIMit:LOWer",
+      "query": {
+        "wire": "CALCulate:LIMit:LOWer?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:LIMit:LOWer?"]}
+      }
+    },
+    {
+      "id": "math.limit.upper",
+      "header": "CALCulate:LIMit:UPPer",
+      "page": "126", "group": "Math Operations",
+      "description": "Reads the upper limit of the limit test.",
+      "pattern": "CALCulate:LIMit:UPPer",
+      "query": {
+        "wire": "CALCulate:LIMit:UPPer?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["CALCulate:LIMit:UPPer?"]}
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger:SOURce",
+      "page": "130", "group": "Triggering",
+      "description": "Reads what starts a measurement: IMM, EXT or BUS.",
+      "pattern": "TRIGger:SOURce",
+      "set": {
+        "wire": "TRIGger:SOURce", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["IMMediate"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["TRIGger:SOURce"]}
+      },
+      "query": {
+        "wire": "TRIGger:SOURce?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["TRIGger:SOURce?"]}
+      }
+    },
+    {
+      "id": "trigger.count",
+      "header": "TRIGger:COUNt",
+      "page": "131", "group": "Triggering",
+      "description": "Reads how many triggers a measurement takes. 9.9E37 means without end.",
+      "pattern": "TRIGger:COUNt",
+      "set": {
+        "wire": "TRIGger:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["TRIGger:COUNt"]}
+      },
+      "query": {
+        "wire": "TRIGger:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["TRIGger:COUNt?"]}
+      }
+    },
+    {
+      "id": "trigger.delay",
+      "header": "TRIGger:DELay",
+      "page": "131", "group": "Triggering",
+      "description": "Reads the delay in seconds between the trigger and each reading.",
+      "pattern": "TRIGger:DELay",
+      "query": {
+        "wire": "TRIGger:DELay?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["TRIGger:DELay?"]}
+      }
+    },
+    {
+      "id": "trigger.delay.auto",
+      "header": "TRIGger:DELay:AUTO",
+      "page": "131", "group": "Triggering",
+      "description": "Reads whether the meter chooses that delay itself.",
+      "pattern": "TRIGger:DELay:AUTO",
+      "set": {
+        "wire": "TRIGger:DELay:AUTO", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "enum", "values": ["ON"]}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["TRIGger:DELay:AUTO"]}
+      },
+      "query": {
+        "wire": "TRIGger:DELay:AUTO?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["TRIGger:DELay:AUTO?"]}
+      }
+    },
+    {
+      "id": "sample.count",
+      "header": "SAMPle:COUNt",
+      "page": "131", "group": "Triggering",
+      "description": "Reads how many readings each trigger gives.",
+      "pattern": "SAMPle:COUNt",
+      "set": {
+        "wire": "SAMPle:COUNt", "effect": "CONFIGURE",
+        "args": [{"name": "value", "type": "int", "min": 1, "max": 1}],
+        "internal": "use <unit>_configure, which reads the setting back",
+        "manual_by_profile": {"hp34401a": ["SAMPle:COUNt"]}
+      },
+      "query": {
+        "wire": "SAMPle:COUNt?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["SAMPle:COUNt?"]}
+      }
+    },
+    {
+      "id": "read",
+      "header": "READ?",
+      "page": "130", "group": "Triggering",
+      "description": "Starts a measurement and gives its readings.",
+      "pattern": "READ",
+      "query": {
+        "wire": "READ?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 20.0,
+        "internal": "only the driver sends it, after it has checked that the meter isn't in current and that the reading can't wait for ever: use <unit>_read",
+        "manual_by_profile": {"hp34401a": ["READ?"]}
+      }
+    },
+    {
+      "id": "data.points",
+      "header": "DATA:POINts?",
+      "page": "133", "group": "System-Related",
+      "description": "Reads how many readings are stored in the meter.",
+      "pattern": "DATA:POINts",
+      "query": {
+        "wire": "DATA:POINts?", "effect": "PASSIVE",
+        "reply": "line", "max_bytes": 512, "deadline_s": 10.0,
+        "manual_by_profile": {"hp34401a": ["DATA:POINts?"]}
+      }
+    },
+    {
+      "refused": "never sent because <unit>_status gives the function and the range",
+      "commands": [
+        "CONFigure?"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses a function, current too, and sets its range, filter, trigger and math to their defaults (p. 112): use <unit>_configure",
+      "commands": [
+        "CONFigure:VOLTage:DC", "CONFigure:VOLTage:DC:RATio", "CONFigure:VOLTage:AC",
+        "CONFigure:CURRent:DC", "CONFigure:CURRent:AC", "CONFigure:RESistance",
+        "CONFigure:FRESistance", "CONFigure:FREQuency", "CONFigure:PERiod",
+        "CONFigure:CONTinuity", "CONFigure:DIODe"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses a function, current too, sets its range, filter, trigger and math to their defaults (p. 112) and starts a measurement: use <unit>_configure and <unit>_read",
+      "commands": [
+        "MEASure:VOLTage:DC?", "MEASure:VOLTage:DC:RATio?", "MEASure:VOLTage:AC?",
+        "MEASure:CURRent:DC?", "MEASure:CURRent:AC?", "MEASure:RESistance?",
+        "MEASure:FRESistance?", "MEASure:FREQuency?", "MEASure:PERiod?",
+        "MEASure:CONTinuity?", "MEASure:DIODe?"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind changes no current setting of this meter: that could disturb the circuit in its amps jack",
+      "commands": [
+        "[SENSe:]CURRent:DC:RESolution", "[SENSe:]CURRent:AC:RESolution",
+        "[SENSe:]CURRent:DC:NPLCycles"
+      ]
+    },
+    {
+      "refused": "never sent because the speed sets the resolution of DC volts and ohms, and AC's only changes the display (p. 119): use nplc of <unit>_configure",
+      "commands": [
+        "[SENSe:]VOLTage:DC:RESolution", "[SENSe:]VOLTage:AC:RESolution",
+        "[SENSe:]RESistance:RESolution", "[SENSe:]FRESistance:RESolution"
+      ]
+    },
+    {
+      "refused": "never sent because it starts a measurement, waits for one or takes readings out: use <unit>_read",
+      "commands": [
+        "INITiate", "FETCh?", "*TRG"
+      ]
+    },
+    {
+      "refused": "never sent because it changes whether the meter stores readings, which Beamfind doesn't use",
+      "commands": [
+        "DATA:FEED"
+      ]
+    },
+    {
+      "refused": "never sent because it puts the meter back to its power-on settings, DC volts and no math among them: use <unit>_configure for what you need",
+      "commands": [
+        "*RST"
+      ]
+    },
+    {
+      "refused": "never sent because a self-test takes about 15 s and overwrites the stored readings (p. 86). The user can start one at the panel with the leads off",
+      "commands": [
+        "*TST?"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't calibrate instruments",
+      "commands": [
+        "CALibration?", "CALibration:COUNt?", "CALibration:SECure:CODE",
+        "CALibration:SECure:STATe", "CALibration:STRing", "CALibration:VALue"
+      ]
+    },
+    {
+      "refused": "never sent because the display is the user's. A dark one, or one with a message on it, would hide what the meter does",
+      "commands": [
+        "DISPlay", "DISPlay:TEXT", "DISPlay:TEXT:CLEar"
+      ]
+    },
+    {
+      "refused": "never sent because the meter takes it only over RS-232 (p. 178). Over GPIB its LOCAL key gives the panel back",
+      "commands": [
+        "SYSTem:LOCal", "SYSTem:REMote"
+      ]
+    },
+    {
+      "refused": "never sent because it locks the panel, the LOCAL key too (p. 153)",
+      "commands": [
+        "SYSTem:RWLock"
+      ]
+    },
+    {
+      "refused": "never sent because it chooses the command language, and in another one the meter wouldn't know Beamfind's commands",
+      "commands": [
+        "L1", "L2", "L3"
+      ]
+    }
+  ]
+}
