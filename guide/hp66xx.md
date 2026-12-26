@@ -20,8 +20,9 @@ On this page, UB is the user's guide of the B models and the 66332A (5962-8196),
 These supplies can take current in as well as give it, so they're handy with batteries. Three things can go wrong.
 
 - **Its over-voltage shutoff shorts the battery.** When that trips, the supply puts a short across its output, and a battery there gives all that it can (UB p. 26). It also acts early: by 2.4% of its level and up to another 1.2 V (UB p. 49, UC p. 49). **So keep it well away from the battery's voltage, or leave it at its maximum,** which is what the makers advise with a battery.
-  - Beamfind sets it only if your bench file asks for that with `supply_volts_cap`. Before that it measures the terminals, and refuses a level that they could set off.
-  - **With option 760 it never sets one.** That option has relays at the output, and while they're open they can hide a battery.
+  - **If something holds the terminals, Beamfind refuses volts that come too close to that level,** before it asks you. It says which level would do. With the shutoff at 14 V, for example, a 6632B with a battery on it goes up to 13.4 V.
+  - Beamfind sets the shutoff itself only if your bench file asks for that with `supply_volts_cap`. **With option 760 it never does.** That option has relays at the output, and while they're open they can hide a battery. So with that option Beamfind can't warn you: check for yourself what's connected.
+  - It looks for a battery while the output is off. One that you connect while it's on it can't tell from a load.
 - **It takes current out of the battery if you set lower volts than the battery has.** A B model or a 66332A takes up to the amps you set (UB p. 20). A C model takes up to about 60% of its rated amps, whatever you set (UC pp. 20, 50).
 - **Off doesn't disconnect it.** The output goes to 0 V, but only option 760 opens anything. An owner of a 6632B found that it took 15 mA out of a battery while it was off. Take the battery off when you're done.
 
@@ -37,8 +38,9 @@ The tools are those of [the Rigol page](rigol-dp800.md#the-tools), with your sup
 
 | It refuses | Why |
 |---|---|
-| To turn on after a trip | Clearing a trip can bring the power back by itself (P p. 56), so Beamfind never does it. See below |
-| To turn on after it shut off for heat, a blown fuse or its inhibit input | The same, once somebody clears it |
+| To set anything or turn on after a trip | Clearing a trip can bring the power back by itself (P p. 56), with whatever is set, so Beamfind never does it. See below |
+| The same after it shut off for heat, a blown fuse or its inhibit input | The same. For a fuse the supply has to be opened (UB p. 38) |
+| Volts too close to the over-voltage shutoff, with something at the terminals | A trip shorts a battery. See above |
 | To turn on with an armed trigger | A trigger sets other volts and amps |
 | To turn on while the inhibit input at the back is set to `LIVE` | The output follows that input, and could come on later |
 | To turn on with option 760's relays reversed | Plus and minus are swapped |
