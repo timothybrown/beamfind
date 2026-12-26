@@ -31,7 +31,7 @@ from beamfind import __version__
 from beamfind.catalog.model import ArgType, Catalog, Form
 from beamfind.catalog.scpi import CommandRefused, Kind, ParsedCommand, parse
 from beamfind.command_tools import _prepared
-from beamfind.config import BAUD_RATES
+from beamfind.config import BAUD_RATES, ENTRY_KINDS
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CATALOG_DIR,
@@ -47,6 +47,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.journal import JournalError, LogPart
 from beamfind.transports.base import ReplyKind
+from beamfind.transports.open import kind_of
 from beamfind.words import listed
 from beamfind.workers import IDN_ENTRY, LISTENED
 
@@ -589,8 +590,8 @@ def _report(app: App, up_s: float, began: float, args: ReportArgs) -> ReportResu
         part = app.journal.audit_since(began, LOG_BYTES)
     except JournalError:  # its text names the file
         part, unreadable = LogPart([]), True
-    catalog = app.catalogs[unit]
-    commands = _Commands(part.records, app.drivers[unit], catalog)
+    catalog, driver = app.catalogs[unit], app.drivers[unit]
+    commands = _Commands(part.records, driver, catalog)
     damaged = part.damaged + commands.unusable
     gaps = {
         "the log can't be read": unreadable,
@@ -613,10 +614,12 @@ def _report(app: App, up_s: float, began: float, args: ReportArgs) -> ReportResu
     evidence, missing = _evidence(commands, catalog, identity, unconfirmed, why)
     model = "unknown" if identity is None else identity.row.idn_model
     sheet = (app.drivers[unit].bench_sheet or "other").capitalize()
+    # The kind of link and nothing else of it, since this is public.
+    reached = ENTRY_KINDS[kind_of(driver.unit, type(driver))].how
     fields = {
         "firmware": "unknown" if identity is None else _plain(identity.firmware),
         "parts": args.parts,
-        "versions": _versions(),
+        "versions": f"{_versions()}. Reached {reached}",
         "mismatch": _literal(args.mismatch),
         "result": _literal(args.result),
         "commands": evidence,

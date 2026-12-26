@@ -97,6 +97,7 @@ from beamfind.transports.open import (
     kind_of,
     kinds_of,
     link_of,
+    link_untried,
 )
 from beamfind.transports.serial import (
     LineFraming,
@@ -404,6 +405,15 @@ class Identity:
             " from the manual, and nobody has confirmed them on this model and firmware"
         )
 
+    def to_accept(self, untried: str) -> str:
+        """What the user has to accept before anything but a stop goes to it, or nothing.
+        ``untried`` is ``link_untried``'s, and says nothing new of one that nobody has
+        confirmed."""
+        if self.unconfirmed:
+            return self.named
+        model = f"model {self.row.idn_model} on firmware {self.firmware}"
+        return untried and f"{model}, reached {untried}. Nobody has tried it that way"
+
     @property
     def notes(self) -> list[str]:
         """What to tell the user about how this identity was read. The base has none."""
@@ -524,6 +534,7 @@ def untested_notice(
     model_name: str | None = None,
     instrument: str = "instrument",
     outputs: bool = True,
+    untried: str = "",
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
@@ -532,7 +543,8 @@ def untested_notice(
     holds for one that nobody has confirmed (``FROM_MANUAL``), with ``outputs`` or not.
     ``model_name`` is for a family whose ``*IDN?`` model field reads badly in the
     sentence (a bare "45"): it names the model in the notice in place of the row's
-    ``idn_model``. None, the default, uses ``idn_model``."""
+    ``idn_model``. None, the default, uses ``idn_model``. ``untried`` is how a confirmed
+    one is reached, if nobody has tried that (``link_untried``)."""
     so_far = (
         f"hasn't been confirmed on any {instrument} yet"
         if checked is None
@@ -542,6 +554,10 @@ def untested_notice(
     manual = [FROM_MANUAL] if identity.unconfirmed else []
     if manual and outputs:
         manual += [TURN_OFF_UNTESTED, ASKS_EACH_TIME]
+    if untried:
+        sentence = f"It's reached {untried}, and nobody has tried it that way. " + (
+            f"{TURN_OFF_UNTESTED} {sentence}" if outputs else sentence
+        )
     return (
         f"{UNTESTED} Beamfind's {family} driver {so_far}; this {instrument} is"
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
@@ -1004,6 +1020,7 @@ class Driver:
         _check_unit(type(self), unit)
         self.validate_unit(unit)
         self.unit = unit
+        self.untried = link_untried(type(self), kind_of(unit, type(self)))
         self.sleep = sleep
 
     @classmethod
@@ -1586,6 +1603,14 @@ class Driver:
         class with no instance, and reads only class attributes. No I/O."""
         if identity.bench_checked:
             return None
+        return cls._untested_notice(identity)
+
+    def untried_notice(self, identity: Identity) -> str:
+        """The same notice for a confirmed model on a link that nobody has tried."""
+        return self._untested_notice(identity, self.untried)
+
+    @classmethod
+    def _untested_notice(cls, identity: Identity, untried: str = "") -> str:
         return untested_notice(
             family=cls.family_label,
             checked=cls.checked_text,
@@ -1593,6 +1618,7 @@ class Driver:
             sentence=cls.untested_sentence,
             instrument=cls.instrument_label,
             outputs=cls.output_bearing,
+            untried=untried,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:

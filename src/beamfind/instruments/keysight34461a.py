@@ -85,7 +85,8 @@ NOT_GIVEN_BACK = (
 
 class Keysight34461A(NoCurrentMeter):
     model = "keysight34461a"
-    reached_by = (Usbtmc(), Vxi11())  # VXI-11 is on from the factory (p. 403)
+    # VXI-11 is on from the factory (p. 403).
+    reached_by = (Usbtmc(), Vxi11(untried=True))
     models = ROWS
     vid = "2a8d"
     catalog_file = "keysight34461a.json"
