@@ -222,8 +222,8 @@ class NoCurrentMeter(MeterDriver):
     functions: ClassVar[Mapping[str, Function]] = FUNCTIONS
     # A name of ``functions`` as it's sent, if it's another. It may read back either way.
     spelled: ClassVar[Mapping[str, str]] = {}
-    gives_back: ClassVar[bool] = True  # whether a command gives the panel back
-    not_given_back: ClassVar[str]  # the note when Beamfind doesn't
+    gives_back: bool = True  # whether a command gives the panel back
+    not_given_back: str  # the note when Beamfind doesn't
     last_reading_step: ClassVar[str]  # where the last reading is, after the unit's name
     zero_step: ClassVar[str] = (  # what to do about a null that may wait
         "have the user take that reading at the panel, or switch it off with command_set"

@@ -241,6 +241,7 @@ REFUSED = {
     "flow control": ("1-3", "dmm4020", {"flow_control": "rtscts"}, "not 'rtscts'"),
     # Its real reason, though the words are wrong too.
     "baud": ("1-4", "owon_oel", {"baud": 9600, "note": "x"}, "Correct baud"),
+    "stop bits": ("1-4", "hp34401a", {}, "always 2 stop bits"),
     "another cable": ("1-3", "owon_oel", {}, "the load's own USB port"),
     "sends": ("1-3", "dmm4020", {"sends": "*IDN? once. Nothing else."}, "own words"),
     "note": ("1-3", "dmm4020", {"note": LOWERS}, "own words"),

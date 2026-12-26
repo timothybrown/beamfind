@@ -1,8 +1,9 @@
-"""HP's 34401A multimeter on a GPIB bus, simulated from its manual alone.
+"""HP's 34401A multimeter on a GPIB bus or a serial line, simulated from its manual alone.
 
 The manual is the User's Guide (34401-90004, Edition 10). Nobody has checked any of this on a
 bench. ``SIM_ASSUMPTIONS`` (``tests/sim/assumptions/hp34401a.txt``) says what is the
-manual's and what's a guess. It sits at a link of ``SimGateway``, behind a pretend adapter.
+manual's and what's a guess. ``Sim34401A`` sits at a link of ``SimGateway``, behind a
+pretend adapter, and ``SimLine34401A`` at the far end of a ``SimSerialPort``.
 
 ``touched`` is what a circuit in the amps jack would have noticed, as in the 34461A's."""
 
@@ -15,6 +16,7 @@ from typing import Any, Literal
 
 from beamfind.sim.keysight34461a import OVERLOAD, _group, _Refused, _short, _shown
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+from beamfind.transports.serial import LineSettings
 
 IDENTITY = "HEWLETT-PACKARD,34401A,0,11-5-2"
 _VOLTS = (0.1, 1.0, 10.0, 100.0, 1000.0)
@@ -24,6 +26,7 @@ _SWITCH = (False, True)
 _GATES = (0.01, 0.1, 1.0)
 _FILTERS = {3.0: 7.0, 20.0: 1.0, 200.0: 0.6}  # what a reading waits for each (p. 81)
 _REPLY_S = 0.01
+_SETTING_S = 0.25  # after a setting, when a line that comes is lost
 
 # Each setting by the short form of the manual's header: its value at power-on (p. 101), and
 # what it takes: these values, or for a pair of numbers anything between them.
@@ -78,6 +81,9 @@ class Sim34401A:
     alone and the new one is lost, one stray character of it comes first, or it's gone.
     ``short`` says whether ``FUNC?`` leaves out DC, and ``top_ac`` is what the highest AC
     range reads back as."""
+
+    by_bus = True  # so any message puts it in remote
+    ends = "\n"
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
@@ -145,11 +151,15 @@ class Sim34401A:
                 self._out.appendleft((data[size:], ready))
             return max(delay, 0.0), data[:size], len(data) <= size
 
+    def _now(self) -> float:
+        """When the message that's being handled was whole."""
+        return self.clock()
+
     def _handle(self, text: str) -> None:
         self.received.append(text)
-        now = self.clock()
+        now = self._now()
         if not self.remote:
-            self.remote = True
+            self.remote = self.by_bus
             if self.running:  # the panel's own measurement ends first
                 self._busy_until = max(self._busy_until, now + self._takes())
         if self._busy_until == math.inf:
@@ -164,7 +174,7 @@ class Sim34401A:
         except _Refused:
             return
         ready = max(now, self._busy_until) + _REPLY_S + self.late.pop(header, 0.0)
-        reply = f"{self.garbled.get(header, reply)}\n"
+        reply = f"{self.garbled.get(header, reply)}{self.ends}"
         if self._out:
             self._error(-410, "Query INTERRUPTED")
             if self.unread == "alone":
@@ -300,7 +310,7 @@ class Sim34401A:
             raise self._refuse(-214, "Trigger deadlock")
         count = values["TRIG:COUN"] * values["SAMP:COUN"]
         ends = values["TRIG:SOUR"] == "IMM" and count < OVERLOAD
-        start = max(self.clock(), self._busy_until)
+        start = max(self._now(), self._busy_until)
         self._busy_until = start + count * self._takes() if ends else math.inf
         readings = [self._measure() for _ in range(int(min(count, 1000)))]
         return ",".join(_shown(float(r)) for r in readings)
@@ -339,6 +349,81 @@ class Sim34401A:
             values[register] = value
         self._waits = False
         return value - values[register]
+
+
+class SimLine34401A(Sim34401A):
+    """The same on RS-232. ``noise`` is what each opening of the port leaves in the error
+    list, and ``deaf`` how many of the next lines it doesn't hear."""
+
+    by_bus = False
+    ends = "\r\n"  # p. 159
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        line_settings: LineSettings | None = None,
+    ) -> None:
+        super().__init__(clock)
+        self.line_settings = line_settings  # None takes any
+        self.gone = False
+        self.noise: list[tuple[int, str]] = []
+        self.deaf = 0
+        self._sent = b""
+        self._line_free = self._busy_setting = 0.0
+
+    def port_opened(self, now: float) -> None:
+        for code, words in self.noise:
+            self._error(code, words)
+
+    def line_settings_match(self, settings: LineSettings) -> bool:
+        return self.line_settings in (None, settings)
+
+    def output(self, now: float, settings: LineSettings) -> bytes:
+        while self._out and self._out[0][1] <= now:
+            self._sent += self._out.popleft()[0]
+        sent, self._sent = self._sent, b""
+        return sent
+
+    def receive_bytes(self, data: bytes, now: float) -> None:
+        if self._out and self._out[0][1] <= now:  # it's out already
+            self._sent += self._out.popleft()[0]
+        baud = self.line_settings.baud if self.line_settings else 9600
+        starts = max(self._line_free, now)
+        self._line_free = starts + 11 * len(data) / baud
+        self._message += data
+        while b"\n" in self._message:
+            line, _, self._message = self._message.partition(b"\n")
+            text = line.decode("latin-1").removesuffix("\r")
+            if self.deaf or starts < self._busy_setting:
+                self.received.append(text)  # and lost
+                if self.deaf:
+                    self.deaf -= 1
+                else:
+                    self._error(-410, "Query INTERRUPTED")
+            else:
+                self._handle(text)
+                if not text.partition(" ")[0].endswith("?"):
+                    self._busy_setting = self._line_free + _SETTING_S
+
+    def _now(self) -> float:
+        return self._line_free
+
+    def _handle(self, text: str) -> None:
+        header = _header(text.partition(" ")[0].removesuffix("?"))
+        if self.remote or header in ("*IDN", "SYST:REM", "SYST:LOC"):
+            super()._handle(text)
+            return
+        self.received.append(text)
+        if header == "READ":
+            self._error(550, "Command not allowed in local")
+
+    def _set(self, header: str, argument: str, text: str) -> None:
+        if header not in ("SYST:LOC", "SYST:REM"):
+            super()._set(header, argument, text)
+            return
+        self.remote = header == "SYST:REM"
+        if self.current and not self.remote:  # the panel goes on measuring
+            self.touched.append(text)
 
 
 def sim_adapter(

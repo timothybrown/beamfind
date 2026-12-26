@@ -1,14 +1,16 @@
-"""HP's 34401A, whose driver was written from its manual, over its simulator behind a pretend
-adapter. The guard that keeps it out of current is the 34461A's too, and tested there."""
+"""HP's 34401A, whose driver was written from its manual, over its simulator, behind a pretend
+adapter or on a serial line. The guard that keeps it out of current is the 34461A's too, and
+tested there."""
 
 from types import SimpleNamespace
 
 import pytest
 from meter.conformance import NETWORK_CHECKS, meter_rig, meter_unit, run_conformance
 
+from beamfind.config import ConfigError
 from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.hp34401a import HP34401A, HPConfigureArgs
-from beamfind.sim.hp34401a import IDENTITY, Sim34401A
+from beamfind.sim.hp34401a import IDENTITY, Sim34401A, SimLine34401A
 from beamfind.transports.base import AmbiguousIO
 
 pytestmark = pytest.mark.anyio
@@ -25,8 +27,24 @@ PANEL = SimpleNamespace(
 )
 
 
-def rig_for(tmp_path):
-    return meter_rig(FAMILY, Sim34401A, tmp_path)
+def on_a_line(*, clock, serial, line_settings):
+    return SimLine34401A(clock, line_settings)
+
+
+on_a_line.entry = {
+    "baud": 9600,
+    "data_bits": 7,
+    "parity": "even",
+    "stop_bits": 2,
+    "instrument_serial": "0",
+    "unconfirmed": True,
+}
+LINKS = pytest.mark.parametrize("make_sim", [Sim34401A, on_a_line])
+REMOTE, BACK = "SYSTem:REMote", "SYSTem:LOCal"
+
+
+def rig_for(tmp_path, make_sim=Sim34401A, **how):
+    return meter_rig(FAMILY, make_sim, tmp_path, **how)
 
 
 def configure(rig, **args):
@@ -41,10 +59,11 @@ def acted(lines: list[str]) -> list[str]:
     return [line for line in lines if not line.endswith("?") or line == "READ?"]
 
 
+@LINKS
 @pytest.mark.parametrize("check", NETWORK_CHECKS)
-async def test_conformance(check, tmp_path):
+async def test_conformance(check, make_sim, tmp_path):
     check_driver(FAMILY)
-    await run_conformance(FAMILY, Sim34401A, tmp_path=tmp_path, panel=PANEL, only=check)
+    await run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)
 
 
 @pytest.mark.parametrize("header", ["READ", "FUNC", "SYST:VERS", "TRIG:DEL"])
@@ -106,6 +125,9 @@ async def test_which_names_it_takes(tmp_path):
         for ask in (FAMILY.found_identity, ours.check_identity):
             with pytest.raises(ToolError):
                 ask(reply)
+    for wrong in ({"stop_bits": 1}, {"parity": "none"}, {"baud": 19200}):
+        with pytest.raises(ConfigError, match="always 2 stop bits"):
+            FAMILY(meter_unit(FAMILY, **on_a_line.entry | wrong))
     async with meter_rig(FAMILY, Sim34401A, tmp_path, initialize=False) as rig:
         rig.sim.identity = IDENTITY.replace("11-5-2", "4-3-1")
         status = await rig.status()
@@ -256,3 +278,102 @@ async def test_only_the_user_gives_the_panel_back_and_nobody_reads_latest(tmp_pa
         assert acted(rig.lines[count:]) == ["READ?"] and rig.sim.remote
         assert not any(line.startswith("SYST") and "LOC" in line for line in rig.lines)
         assert not rig.sim.errors
+
+
+@pytest.mark.parametrize("deaf,says,asked", [(0, IDENTITY, 1), (1, IDENTITY, 2)])
+@pytest.mark.parametrize("stranger", [False, True])
+async def test_over_rs232_only_its_name_is_asked_until_it_is_known(
+    tmp_path, deaf, says, asked, stranger
+):
+    """Once more only if nothing came. What opening the port left in the error list is no
+    news to the first call, and is to a later one."""
+    async with rig_for(tmp_path, on_a_line, initialize=False) as rig:
+        sim = rig.sim
+        sim.deaf, sim.identity = deaf, "ACME,34401A,0,1-1-1" if stranger else says
+        sim.noise = [(-101, "Invalid character"), (511, "RS-232 framing error")]
+        if stranger:
+            with pytest.raises(ToolError, match="ACME"):
+                await rig.status()
+            assert rig.lines == ["*IDN?"] * asked
+            return
+        first = await rig.status()
+        assert rig.lines[asked] == REMOTE and rig.lines.count("*IDN?") == asked
+        assert "511" not in notes(first) and "-101" not in notes(first)
+        sim.port_opened(0)
+        assert "511" in notes(await rig.status())
+
+
+@pytest.mark.parametrize("hold", ["free", "held"])
+@pytest.mark.parametrize("function", ["VOLT:DC", "CURR:DC"])
+async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
+    tmp_path, function, hold
+):
+    """But not in current, where the panel would measure by itself, nor while a session
+    holds the meter."""
+    current = function == "CURR:DC"
+    async with rig_for(tmp_path, on_a_line) as rig:
+        sim = rig.sim
+        await rig.status()  # behind what follows a new connection
+        sim.function, rig.hold = function, hold
+
+        async def refused(call, match):
+            with pytest.raises(ToolError, match=match) as error:
+                await call
+            return error.value
+
+        # A setting comes first, since that's what makes a hold keep the meter in remote.
+        for name in ("configure", "status", "query", "read"):
+            start = len(rig.lines)
+            call = {
+                "status": rig.status,
+                "query": lambda: rig.query(PANEL.query),
+                "read": rig.read,
+                "configure": lambda: configure(rig, function="ohms_2w", range=1e4),
+            }[name]()
+            done = current and name in ("read", "configure")
+            result = await (refused(call, "is in DC current") if done else call)
+            lines = rig.since(start)
+            assert lines[0] == REMOTE and lines.count(REMOTE) == 1, lines
+            back = hold == "free" and not current
+            assert [i for i, line in enumerate(lines) if line == BACK] == (
+                [len(lines) - 1] if back else []
+            ), lines
+            assert sim.remote is not back and sim.touched == [] and not sim.errors
+            assert ("Press its LOCAL key" in notes(result)) is current
+        # Once the session lets the meter go, the panel comes back the same way.
+        rig.hold, start = "free", len(rig.lines)
+        rig.worker.request_hand_back()
+        await rig.settle()
+        let_go = [REMOTE, "FUNCtion?", BACK] if hold == "held" else []
+        assert rig.since(start) == ([] if current else let_go)
+        assert sim.remote is current and sim.touched == []
+
+
+@pytest.mark.parametrize("baud", [9600, 300])
+async def test_over_rs232_no_reply_is_the_one_before_and_no_line_is_lost(
+    tmp_path, baud
+):
+    """The meter loses a line that comes too soon after a setting."""
+    unit = meter_unit(FAMILY, **on_a_line.entry | {"baud": baud})
+    async with rig_for(tmp_path, on_a_line, unit=unit) as rig:
+        sim = rig.sim
+        sim.running, sim.signal["VOLT:DC"] = False, 5.0
+        done = await configure(rig, function="dc_volts", range=10, nplc=1)
+        assert done.stopped is None and not sim.errors
+        for header, late in (("READ", 25.0), ("SYST:ERR", 12.0), ("TRIG:DEL", 30.0)):
+            sim.late[header] = late
+            with pytest.raises(AmbiguousIO):
+                await rig.read()
+            sim.signal["VOLT:DC"] += 1
+            values = []
+            for _ in range(4):
+                try:
+                    values.append((await rig.read()).readings[0].value)
+                except ToolError as refused:  # what came late isn't its name
+                    assert not values, refused
+            assert values and set(values) == {sim.signal["VOLT:DC"]}
+        # What comes unasked between two calls is set aside.
+        rig.clock.sleep(1)
+        sim.remote = True
+        sim.receive_bytes(b"TRIG:DEL?\n", rig.clock.monotonic())
+        assert (await rig.read()).readings[0].value == sim.signal["VOLT:DC"]
