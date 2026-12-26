@@ -1413,6 +1413,8 @@ def network_words(cls: type[Driver], kind: Kind) -> dict[str, str] | None:
     if kind not in kinds_of(cls) or not asks:
         return None
     if kind == "network":
+        panel = " The question can put its panel in remote, which its {} key ends."
+        panel = panel.format(key) if (key := cls.local_key) else ""
         return {
             "sends": (
                 "*IDN? once, to whatever answers at this address, which should be the"
@@ -1420,8 +1422,7 @@ def network_words(cls: type[Driver], kind: Kind) -> dict[str, str] | None:
             ),
             "note": (
                 "Beamfind connects to this address on your network, whatever is there. If"
-                " another program is using the instrument, this can disturb it. The"
-                " question can put its panel in remote, which its Local key ends."
+                f" another program is using the instrument, this can disturb it.{panel}"
             ),
         }
     if (listen := cls.first_listen) is None:
@@ -2119,7 +2120,8 @@ class UnitFields(ToolInput):
         None,
         description=(
             "True only if the user accepts that the commands come from the manual and"
-            " nobody has confirmed them on this model and firmware. It stays, and covers"
+            " nobody has confirmed them on this model and firmware, or that nobody has"
+            " tried the link that it's reached by. It stays, and covers"
             " a later firmware that nobody has confirmed. Leave it out unless Beamfind"
             " asks for it. An entry without it holds false, and false takes it out."
         ),

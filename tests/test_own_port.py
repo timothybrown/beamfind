@@ -197,6 +197,9 @@ async def test_setup_asks_it_once_and_offers_what_the_entry_takes(
         rows = edited(await client.call_tool("bench_scan"))["supported"]
         ways = {r["connects_by"]: r for r in rows if r["driver"] == driver}
         call = {name: ways["network"][name] for name in ("sends", "note")}
+        # The scope has no key for that: its panel stays the user's.
+        key = "in remote, which its Local key ends." in call["note"]
+        assert key is ("remote" in call["note"]) is (driver == "keysight34461a")
         call |= {"address": ADDRESS, "driver": driver}
         entry = {"driver": driver, "address": ADDRESS, **rest}
         entry |= {"instrument_serial": SERIAL, "unconfirmed": True}

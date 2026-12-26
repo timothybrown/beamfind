@@ -169,9 +169,9 @@ def test_notice_text_for_an_unchecked_scope():
         "Not yet checked on a bench: Beamfind's Tek MSO/DPO2000 driver has been"
         " checked only with an MSO2024B on firmware v1.56; this instrument is model"
         " DPO2002B on firmware v1.56. The family shares one command set, so it"
-        " should work; if the scope doesn't answer a query, Beamfind quarantines"
-        " it and tries to recover it. If it works, or if you hit a bug, please"
-        " say so at github.com/timothybrown/beamfind/issues."
+        " should work; if the scope doesn't answer a query, Beamfind tries to"
+        " recover it. If it works, or if you hit a bug, please say so at"
+        " github.com/timothybrown/beamfind/issues."
     )
 
 
