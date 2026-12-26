@@ -66,12 +66,12 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 ## Put it back, and the report
 
-16. **Every lead is off.** `meter_configure(function="dc_volts", range="auto")`, then `bench_release(instruments=["meter"])`. The person presses **LOCAL** and puts back the settings they wrote down, at the panel. The trigger is left at one immediate reading.
+16. **Every lead is off.** `meter_configure(function="dc_volts", range="auto")`, then `bench_release(instruments=["meter"])`. Over RS-232 the person waits with their own settings until step 24, if they do part 6. Otherwise they press **LOCAL** and put back the settings they wrote down, at the panel. The trigger is left at one immediate reading.
 17. Fill in the form in [result.md](result.md) and call `bench_report`. If it names queries that are missing, do what its `next` says: they change no setting. **Don't give the link yet.**
 
 ## Part 5: an old answer, after the report
 
-**Only over the adapter, with a program of the person's own, and only they run it.** Without one, or over RS-232, write "left out" and go on with part 6 or step 23. When a program asks the meter something and never reads the answer, that answer may come out in front of the next one (pp. 115 and 157). The driver guards against that, and nobody has seen it.
+**Only over the adapter, with a program of the person's own, and only they run it.** Without one, or over RS-232, write "left out" and go on with part 6 or step 24. When a program asks the meter something and never reads the answer, that answer may come out in front of the next one (pp. 115 and 157). The driver guards against that, and nobody has seen it.
 
 18. Every lead is still off. **Ask:** "Which function does the panel show?" The person's program connects to the meter through the adapter, sends `TRIG:DEL?`, reads nothing and closes its connection, without a device clear. **Ask:** "Has it sent the line, and is it closed again?" Then `command_query(instrument="meter", command="FUNC?")`. **Expect:** the name of that function in quotes, such as `"VOLT"` for DC volts, and not a number. If the call says that the adapter is in use, wait and repeat it. Then `bench_log(limit=50)`. That call begins with `SYSTem:VERSion?`, once or twice. **Write down word for word** its reply, any line `listened, nothing sent` after it with its reply, and the replies to the `SYSTem:ERRor?` that follow. An error -410 there is what the manual announces (p. 177), and the meter may beep.
     - **If the answer was a number,** that's the old one, and the most useful result there is. The person doesn't send the report as it is, and says what happened.
@@ -82,11 +82,12 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 Every lead is still off. These steps show what the manual leaves open, and what they show goes to the issue as a comment. **Don't call `bench_report` again after them.**
 
-19. **The pause after a setting.** `meter_configure(function="ohms_2w", range=1e4, nplc=1, trigger="immediate")`, then `meter_configure(function="dc_volts", range="auto", nplc=10)`. **Expect:** `stopped` is null both times, with no error -410 and no beep. That error would mean that the meter lost a line, and that Beamfind's pause of 0.3 s is too short.
+19. **The pause after a setting.** `meter_configure(function="ohms_2w", range=1e4, nplc=1, trigger="immediate")`, then `meter_configure(function="dc_volts", range="auto", nplc=10)`. **Expect:** `stopped` is null both times, with no error -410 and no beep. That error may mean that the meter lost a line because Beamfind's pause of 0.3 s is too short. If it comes, **write it down** with the lines around it in `bench_log(limit=50)`.
 20. **What a call sends.** `bench_release(instruments=["meter"])`, `meter_status()`, then `bench_log(limit=50)`. **Expect:** the call begins with `SYSTem:REMote`, once, and ends with `SYSTem:LOCal`.
 21. **Its name in local.** `bench_restart()`, if they agree and nobody else needs the bench. It ends every session of Beamfind, so Claude Code may need `/mcp` afterwards. Once Beamfind is back, `bench_status()`. **Expect:** the meter is found, with its model and firmware. **Ask:** "Is `Rmt` lit?" **Expect:** no, since Beamfind has only sent `*IDN?`. Then `bench_log(limit=20)`. **Write down** whether `*IDN?` went out once or twice.
 22. `meter_status()`, the first call after that. **Write down** any error it names. Opening the port can leave -101 or 511 to 513 in the meter, and those are left out of this one result, so `bench_log(limit=50)` may show one in the replies to `SYSTem:ERRor?`. **Write that down too.**
+23. **LOCAL while Beamfind keeps the meter, with nothing in the amps jack.** `meter_configure(function="dc_volts", range=10)`. **Ask:** "Is `Rmt` lit?" **Expect:** yes. This once *without* `bench_release`, have the person press **LOCAL**, then **Shift** and **DC V** for DC current. Then `bench_release(instruments=["meter"])`. **Expect:** the panel stays as it is: DC current, `Rmt` not lit, no beep, and the keys react. Beamfind sends `SYSTem:LOCal` here though the meter is in local already, and nobody has seen that this changes nothing. The person chooses DC volts at the panel. Then `meter_status()`. **Expect:** DC volts.
 
 ## At the very end
 
-23. `bench_release(instruments=["meter"])`, and the person presses **LOCAL** once more if `Rmt` is lit. Only then does any lead go back where the bench file says it belongs. The link comes last, as [result.md](result.md) says.
+24. `meter_configure(function="dc_volts", range="auto", nplc=10)`, then `bench_release(instruments=["meter"])`, and the person presses **LOCAL** once more if `Rmt` is lit. **They put back the settings they wrote down, at the panel,** if they haven't yet. Only then does any lead go back where the bench file says it belongs. The link comes last, as [result.md](result.md) says.

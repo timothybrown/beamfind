@@ -241,8 +241,10 @@ Guide*, 34401-90004). Before the call:
   connector.** If so, stop: RS-232 can then damage it (p. 148).
 - The cable to it has to be a null modem that crosses DTR and DSR too (pp. 149 to 151). With
   three wires the meter hears and never answers.
-- Have the user press LOCAL if `Rmt` is lit. Then Shift, and `<` for the menu, and go to E: I/O
-  MENU. 2: INTERFACE has to say RS-232 and 5: LANGUAGE SCPI. Give `baud` and `parity` as in
+- **Before LOCAL is pressed, nothing may be in the amps jack (I), front and rear, that a
+  measurement could disturb, and nothing on VM Comp that a 5 V pulse could set off.** In local the
+  meter measures by itself. Have the user look, then press LOCAL if `Rmt` is lit.
+- Then Shift, and `<` for the menu, and go to E: I/O MENU. 2: INTERFACE has to say RS-232 and 5: LANGUAGE SCPI. Give `baud` and `parity` as in
   3: BAUD RATE and 4: PARITY. From the factory they're 9600 and `even` (pp. 148, 163 and 164).
   Beamfind doesn't take 300 or 600 baud: have the user set 9600.
   `data_bits` is 7, or 8 if the parity is `none`, and `stop_bits` always 2.
