@@ -100,6 +100,7 @@ from beamfind.numbers import Sentinel
 from beamfind.scope.base import ArmPermit, ScopeDriver
 from beamfind.scope.captures import CaptureStaging, CaptureStore
 from beamfind.scope.configure import ConfigureOut
+from beamfind.scope.setups import SETUP_SEQUENCE_S
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -136,9 +137,6 @@ from beamfind.workers import (
 
 PanelLock = Literal["locked", "unlocked", "unknown"]
 StopAfter = Literal["sequence", "runstop"]
-# Builder's number: a sequence that reads the setup (SET?: 3.22 s on the bench,
-# its read deadline 15 s) and stores it, as a type may do before the first change.
-SETUP_SEQUENCE_S = 30.0
 # Allow for a full set of channel readings on a four-channel model.
 STATUS_SEQUENCE_S = 30.0
 

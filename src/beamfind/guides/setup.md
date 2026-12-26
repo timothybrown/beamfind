@@ -237,7 +237,7 @@ Each call needs another approval. **Try several speeds only through `other_speed
 ## Behind a network adapter
 
 For now that's an HP 3456A voltmeter, an HP 5335A counter or a Tektronix TDS 540C, 754C or
-784C scope on a GPIB adapter that speaks VXI-11. Beamfind never searches the network or
+784C, or 2445B, 2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches the network or
 the bus, so ask the user for:
 
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
@@ -245,7 +245,9 @@ the bus, so ask the user for:
 - **the GPIB address set on the instrument.** On an HP 3456A, pressing RESET shows it for a
   second, but puts all the meter's settings back: ask before they do. An HP 5335A shows it
   when it's switched on. A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB,
-  Configure, and has to be set to Talk/Listen there.
+  Configure, and has to be set to Talk/Listen there. A 2465B needs Option 10. It
+  shows the address in its diagnostic menu, as GP EXER 11, and GP EXER 12 has to say
+  TALK LISTEN. The guide page `guide/tek-2465b.md` says how to get there.
 - **whether another program is using that bus.** If so, wait until it's done.
 
 Then call `bench_identify_network`, with `sends` and `note` from the driver's row in
@@ -262,7 +264,7 @@ instrument that can't be heard, the user can write the entry by hand: `guide/ben
 - **An HP 5335A is heard only while it measures.** Before the call, have the user connect a
   signal of up to 5 V to input A, choose FREQ A and turn the gate knob down.
 - For an HP 3456A, `wiring` needs `input`, and for an HP 5335A `input_a`, `input_b` and
-  `rear`. A TDS needs none. They have no limits, timer or off tool, and `bench_safe` skips
+  `rear`. A TDS or 2465B needs none. They have no limits, timer or off tool, and `bench_safe` skips
   them.
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
   `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way.

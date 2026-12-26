@@ -1,0 +1,737 @@
+[
+  {
+    "header": "CH1",
+    "group": "Vertical",
+    "page": "6-1"
+  },
+  {
+    "header": "CH1 COUpling:",
+    "group": "Vertical",
+    "page": "6-1"
+  },
+  {
+    "header": "CH1 POSition:",
+    "group": "Vertical",
+    "page": "6-1"
+  },
+  {
+    "header": "CH1 VARiable:",
+    "group": "Vertical",
+    "page": "6-1"
+  },
+  {
+    "header": "CH1 VOLts:",
+    "group": "Vertical",
+    "page": "6-1"
+  },
+  {
+    "header": "CH2",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "CH2 INVert:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "CH3",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "CH4",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde BWLimit:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde CHOp:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde CH1:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde CH2:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde CH3:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde CH4:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde ADD:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "VMOde INVert:",
+    "group": "Vertical",
+    "page": "6-2"
+  },
+  {
+    "header": "HORizontal",
+    "group": "Horizontal",
+    "page": "6-4"
+  },
+  {
+    "header": "HORizontal ASEcdiv:",
+    "group": "Horizontal",
+    "page": "6-4"
+  },
+  {
+    "header": "HORizontal BSEcdiv:",
+    "group": "Horizontal",
+    "page": "6-4"
+  },
+  {
+    "header": "HORizontal MAGnify:",
+    "group": "Horizontal",
+    "page": "6-4"
+  },
+  {
+    "header": "HORizontal POSition:",
+    "group": "Horizontal",
+    "page": "6-4"
+  },
+  {
+    "header": "HORizontal TRACEsep:",
+    "group": "Horizontal",
+    "page": "6-4"
+  },
+  {
+    "header": "HMOde",
+    "group": "Horizontal",
+    "page": "6-5"
+  },
+  {
+    "header": "ATRigger",
+    "group": "Trigger",
+    "page": "6-6"
+  },
+  {
+    "header": "ATRigger MODe:",
+    "group": "Trigger",
+    "page": "6-6"
+  },
+  {
+    "header": "ATRigger SOUrce:",
+    "group": "Trigger",
+    "page": "6-6"
+  },
+  {
+    "header": "ATRigger COUpling:",
+    "group": "Trigger",
+    "page": "6-6"
+  },
+  {
+    "header": "ATRigger LEVel:",
+    "group": "Trigger",
+    "page": "6-6"
+  },
+  {
+    "header": "ATRigger SLOpe:",
+    "group": "Trigger",
+    "page": "6-7"
+  },
+  {
+    "header": "ATRigger BENdsa:",
+    "group": "Trigger",
+    "page": "6-7"
+  },
+  {
+    "header": "ATRigger HOLdoff:",
+    "group": "Trigger",
+    "page": "6-7"
+  },
+  {
+    "header": "BTRigger",
+    "group": "Trigger",
+    "page": "6-8"
+  },
+  {
+    "header": "BTRigger MODe:",
+    "group": "Trigger",
+    "page": "6-8"
+  },
+  {
+    "header": "BTRigger SOUrce:",
+    "group": "Trigger",
+    "page": "6-9"
+  },
+  {
+    "header": "BTRigger COUpling:",
+    "group": "Trigger",
+    "page": "6-9"
+  },
+  {
+    "header": "BTRigger LEVel:",
+    "group": "Trigger",
+    "page": "6-9"
+  },
+  {
+    "header": "BTRigger SLOpe:",
+    "group": "Trigger",
+    "page": "6-10"
+  },
+  {
+    "header": "BTRigger DLEVel:",
+    "group": "Trigger",
+    "page": "6-10"
+  },
+  {
+    "header": "BTRigger DSLope:",
+    "group": "Trigger",
+    "page": "6-10"
+  },
+  {
+    "header": "DELAy",
+    "group": "Delay and Delta",
+    "page": "6-11"
+  },
+  {
+    "header": "DELTa",
+    "group": "Delay and Delta",
+    "page": "6-11"
+  },
+  {
+    "header": "DELTa MODe:",
+    "group": "Delay and Delta",
+    "page": "6-11"
+  },
+  {
+    "header": "DELTa TRACKing:",
+    "group": "Delay and Delta",
+    "page": "6-12"
+  },
+  {
+    "header": "DTIme",
+    "group": "Delay and Delta",
+    "page": "6-12"
+  },
+  {
+    "header": "DTIme REFerence:",
+    "group": "Delay and Delta",
+    "page": "6-12"
+  },
+  {
+    "header": "DTIme DELTa:",
+    "group": "Delay and Delta",
+    "page": "6-12"
+  },
+  {
+    "header": "TDELta?",
+    "group": "Delay and Delta",
+    "page": "6-12"
+  },
+  {
+    "header": "DVOlts",
+    "group": "Delay and Delta",
+    "page": "6-13"
+  },
+  {
+    "header": "DVOlts REFerence:",
+    "group": "Delay and Delta",
+    "page": "6-13"
+  },
+  {
+    "header": "DVOlts DELTa:",
+    "group": "Delay and Delta",
+    "page": "6-13"
+  },
+  {
+    "header": "VDELta?",
+    "group": "Delay and Delta",
+    "page": "6-13"
+  },
+  {
+    "header": "AUTOSetup",
+    "group": "System",
+    "page": "6-13"
+  },
+  {
+    "header": "BALance",
+    "group": "System",
+    "page": "6-13"
+  },
+  {
+    "header": "CYCles?",
+    "group": "System",
+    "page": "6-14"
+  },
+  {
+    "header": "ERRor?",
+    "group": "System",
+    "page": "6-14"
+  },
+  {
+    "header": "EVEnt?",
+    "group": "System",
+    "page": "6-14"
+  },
+  {
+    "header": "HELp",
+    "group": "System",
+    "page": "6-14"
+  },
+  {
+    "header": "HRSon?",
+    "group": "System",
+    "page": "6-15"
+  },
+  {
+    "header": "ID?",
+    "group": "System",
+    "page": "6-15"
+  },
+  {
+    "header": "INIt",
+    "group": "System",
+    "page": "6-15"
+  },
+  {
+    "header": "INTEnsity",
+    "group": "System",
+    "page": "6-16"
+  },
+  {
+    "header": "INTEnsity SWEep:",
+    "group": "System",
+    "page": "6-16"
+  },
+  {
+    "header": "INTEnsity READOut:",
+    "group": "System",
+    "page": "6-16"
+  },
+  {
+    "header": "LLMessage",
+    "group": "System",
+    "page": "6-17"
+  },
+  {
+    "header": "LLSet",
+    "group": "System",
+    "page": "6-17"
+  },
+  {
+    "header": "LOAdseq",
+    "group": "System",
+    "page": "6-18"
+  },
+  {
+    "header": "LOCk",
+    "group": "System",
+    "page": "6-19"
+  },
+  {
+    "header": "LONgform",
+    "group": "System",
+    "page": "6-19"
+  },
+  {
+    "header": "MESsage",
+    "group": "System",
+    "page": "6-19"
+  },
+  {
+    "header": "OPC",
+    "group": "System",
+    "page": "6-20"
+  },
+  {
+    "header": "PATh",
+    "group": "System",
+    "page": "6-21"
+  },
+  {
+    "header": "PID",
+    "group": "System",
+    "page": "6-21"
+  },
+  {
+    "header": "READOut",
+    "group": "System",
+    "page": "6-21"
+  },
+  {
+    "header": "RECall",
+    "group": "System",
+    "page": "6-22"
+  },
+  {
+    "header": "RQS",
+    "group": "System",
+    "page": "6-22"
+  },
+  {
+    "header": "SAVe",
+    "group": "System",
+    "page": "6-23"
+  },
+  {
+    "header": "SETtings?",
+    "group": "System",
+    "page": "6-24"
+  },
+  {
+    "header": "SWRQS",
+    "group": "System",
+    "page": "6-25"
+  },
+  {
+    "header": "UNLock",
+    "group": "System",
+    "page": "6-25"
+  },
+  {
+    "header": "UNLock POT:",
+    "group": "System",
+    "page": "6-25"
+  },
+  {
+    "header": "UNLock SWitch:",
+    "group": "System",
+    "page": "6-25"
+  },
+  {
+    "header": "WARning",
+    "group": "System",
+    "page": "6-27"
+  },
+  {
+    "header": "MEAsure",
+    "group": "Parametric Measurement",
+    "page": "6-28"
+  },
+  {
+    "header": "MSETup",
+    "group": "Parametric Measurement",
+    "page": "6-28"
+  },
+  {
+    "header": "MSETup UNITs:",
+    "group": "Parametric Measurement",
+    "page": "6-28"
+  },
+  {
+    "header": "MSETup AUTOSetup:",
+    "group": "Parametric Measurement",
+    "page": "6-28"
+  },
+  {
+    "header": "MSETup MINFreq:",
+    "group": "Parametric Measurement",
+    "page": "6-28"
+  },
+  {
+    "header": "MSETup START:",
+    "group": "Parametric Measurement",
+    "page": "6-29"
+  },
+  {
+    "header": "MSETup STOP:",
+    "group": "Parametric Measurement",
+    "page": "6-29"
+  },
+  {
+    "header": "VALue?",
+    "group": "Parametric Measurement",
+    "page": "6-30"
+  },
+  {
+    "header": "TVClamp",
+    "group": "TV Option",
+    "page": "6-32"
+  },
+  {
+    "header": "TVLine",
+    "group": "TV Option",
+    "page": "6-32"
+  },
+  {
+    "header": "LCNTStart",
+    "group": "TV Option",
+    "page": "6-32"
+  },
+  {
+    "header": "LCNTReset",
+    "group": "TV Option",
+    "page": "6-32"
+  },
+  {
+    "header": "CTRdy?",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-33"
+  },
+  {
+    "header": "CTSend?",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-33"
+  },
+  {
+    "header": "COUNt",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-34"
+  },
+  {
+    "header": "COUNt EVEnt:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-34"
+  },
+  {
+    "header": "COUNt MODe:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-34"
+  },
+  {
+    "header": "CTT",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-34"
+  },
+  {
+    "header": "DBEvents",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-35"
+  },
+  {
+    "header": "DBEvents COUNt:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-35"
+  },
+  {
+    "header": "DBEvents EVEnt:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-35"
+  },
+  {
+    "header": "DBEvents STArt:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-35"
+  },
+  {
+    "header": "DBEvents SWEep:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-35"
+  },
+  {
+    "header": "LTRigger",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-36"
+  },
+  {
+    "header": "LTRigger ASWeep:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-36"
+  },
+  {
+    "header": "LTRigger BSWeep:",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-36"
+  },
+  {
+    "header": "RESolution",
+    "group": "Counter/Timer/Trigger",
+    "page": "6-36"
+  },
+  {
+    "header": "WREcognizer",
+    "group": "Word Recognizer",
+    "page": "6-37"
+  },
+  {
+    "header": "WREcognizer CLOck:",
+    "group": "Word Recognizer",
+    "page": "6-37"
+  },
+  {
+    "header": "WREcognizer RADix:",
+    "group": "Word Recognizer",
+    "page": "6-37"
+  },
+  {
+    "header": "WREcognizer WORd:",
+    "group": "Word Recognizer",
+    "page": "6-37"
+  },
+  {
+    "header": "DMM",
+    "group": "DMM Option",
+    "page": "6-38"
+  },
+  {
+    "header": "DMMSend",
+    "group": "DMM Option",
+    "page": "6-38"
+  },
+  {
+    "header": "DISplay",
+    "group": "DMM Option",
+    "page": "6-39"
+  },
+  {
+    "header": "MINMaxres",
+    "group": "DMM Option",
+    "page": "6-39"
+  },
+  {
+    "header": "RANge",
+    "group": "DMM Option",
+    "page": "6-39"
+  },
+  {
+    "header": "REFset",
+    "group": "DMM Option",
+    "page": "6-39"
+  },
+  {
+    "header": "HOLd",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "SMOoth",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "AVGs?",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "DCV",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "ACV",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "DCA",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "ACA",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "HIOhms",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "LOOHms",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "DBV",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "DBM",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "DEGC",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "DEGF",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "CONt",
+    "group": "DMM Option",
+    "page": "6-40"
+  },
+  {
+    "header": "FUNCtion?",
+    "group": "DMM Option",
+    "page": "6-41"
+  },
+  {
+    "header": "OVEr",
+    "group": "DMM Option",
+    "page": "6-41"
+  },
+  {
+    "header": "TONE",
+    "group": "DMM Option",
+    "page": "6-41"
+  },
+  {
+    "header": "HIZ",
+    "group": "DMM Option",
+    "page": "6-41"
+  },
+  {
+    "header": "BEEp",
+    "group": "DMM Option",
+    "page": "6-41"
+  },
+  {
+    "header": "CALibrate",
+    "group": "Calibration and Diagnostic",
+    "page": "6-42"
+  },
+  {
+    "header": "GO",
+    "group": "Calibration and Diagnostic",
+    "page": "6-42"
+  },
+  {
+    "header": "LOOping",
+    "group": "Calibration and Diagnostic",
+    "page": "6-42"
+  },
+  {
+    "header": "NORmal",
+    "group": "Calibration and Diagnostic",
+    "page": "6-42"
+  },
+  {
+    "header": "STEp",
+    "group": "Calibration and Diagnostic",
+    "page": "6-43"
+  },
+  {
+    "header": "STOp",
+    "group": "Calibration and Diagnostic",
+    "page": "6-43"
+  },
+  {
+    "header": "TESt",
+    "group": "Calibration and Diagnostic",
+    "page": "6-43"
+  }
+]
