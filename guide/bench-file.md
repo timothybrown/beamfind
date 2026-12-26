@@ -135,7 +135,7 @@ Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#
 
 ## An instrument on its own network port
 
-The [Keysight 34461A](meter.md#the-keysight-34461a) and the [Tektronix MSO/DPO2000 and 2000B scopes](scope.md#over-your-network) can be reached by their own network port in place of USB. A scope needs the DPO2CONN module for that. The instrument has to speak VXI-11, as these do. The entry then looks like this:
+The [Keysight 34461A](meter.md#the-keysight-34461a), the [Tektronix MSO/DPO2000 and 2000B scopes](scope.md#over-your-network) and the [Tektronix AFG2021 and AFG3021B generators](generator.md#over-your-network-or-gpib) can be reached by their own network port in place of USB. A scope needs the DPO2CONN module for that, and an AFG2021 option GL. The instrument has to speak VXI-11, as these do. The entry then looks like this:
 
 ```toml
 [units.meter]
@@ -153,9 +153,10 @@ vm_comp = "nothing"
 ```
 
 - **For a scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`.
-- **`unconfirmed = true` also says that you accept a link that nobody has tried.** So far that's true of both. A scope that somebody has tried over USB keeps all its other rules on the network.
+- **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`.
+- **`unconfirmed = true` also says that you accept a link that nobody has tried.** So far that's true of all of them. One that's confirmed over USB, such as an AFG2021, keeps all its other rules on the network.
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
-- **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts.** Keep it on a network you trust, and don't make it reachable from the internet.
+- **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts. They can turn a generator on.** Keep it on a network you trust, and don't make it reachable from the internet.
 - **Give it a fixed address,** in your router or on the instrument. If its address changes, tell Claude the new one. If another instrument gets the old one, Beamfind asks that one who it is, and nothing else.
 - **Other programs can use it between Beamfind's calls,** unless it allows only one connection at a time: Beamfind keeps one open while it runs. During a call Beamfind asks for its lock, which stops only other VXI-11 programs, and not on every instrument. If another program changes a setting while Beamfind holds the instrument, up to 3 minutes after a setting of its own, Beamfind takes that for somebody at the panel: approve `bench_reclaim` to go on.
 - **Use one way at a time,** USB or network. A second entry for the same instrument is refused.
@@ -163,7 +164,7 @@ vm_comp = "nothing"
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a) and [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's Tektronix's [AFG3021B, and AFG2021 with option GL](generator.md#over-your-network-or-gpib), HP's and Agilent's [66xx supplies](hp66xx.md), the [HP 34401A](meter.md#the-hp-34401a) and [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
 
 ```toml
 [units.dvm]
@@ -178,16 +179,17 @@ wiring_date = 2026-12-24
 input = "supply CH1"
 ```
 
-An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`, such as `gpib0,22`, and `volts`, `current` and `vm_comp` under `wiring`, unused ones too. It takes no `current_jack`.
+An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`, such as `gpib0,22`, and `volts`, `current` and `vm_comp` under `wiring`, unused ones too. It takes no `current_jack`. A generator's has `driver = "tek_afg"` or `"tek_afg3000"`, with [limits and wiring](#generator-wiring-and-limits) as over USB.
 
 - **The adapter's serial number and the GPIB address say which instrument it is.** On each connection Beamfind asks the adapter, and goes on only if its serial number is `gateway_serial`. It takes your word for what sits at `link`. An instrument that can say who it is also gets asked once on each connection, and its make and model have to fit the driver. Its serial number isn't checked, so there's no `instrument_serial` here. If the answer doesn't fit or doesn't come, Beamfind doesn't ask that address again by itself, except to turn it off, which a due timer or a stop that goes on tries every 10 seconds. Check the address, then have Claude ask it with `bench_identify_network`.
 - **Restart Beamfind after you give a GPIB address to another instrument.** One without outputs it asks only when it connects to the adapter, so it wouldn't notice. One that turns power on is asked in each call.
 - **Swap instruments only with every output off.** One that's pulled off the bus while it's on can only be turned off at its panel, and its timer's OFF goes to the one that took its place. Beamfind says so if it notices, which it can't between two of the same model that give no serial number.
-- **A turn-off waits for its turn on the bus.** Usually that's no time at all. While a 2445B, 2455B, 2465B or 2467B makes one of its own measurements it's 3 to 11 seconds, and with `slow` up to a minute and a half. **After 30 seconds the call ends and says that the output may still be on, and Beamfind goes on trying** until the output reads off. `bench_status` shows a notice as long as it does. Until then nothing on that supply can be turned on or changed live, so the old stop never undoes something newer. A restart of Beamfind ends it. If all that's too long for your circuit, put the supply on an adapter of its own, and keep its power switch in reach.
+- **A turn-off waits for its turn on the bus.** Usually that's no time at all. While a 2445B, 2455B, 2465B or 2467B makes one of its own measurements it's 3 to 11 seconds, and with `slow` up to a minute and a half. **After 30 seconds the call ends and says that the output may still be on, and Beamfind goes on trying** until the output reads off. `bench_status` shows a notice as long as it does. Until then nothing on that supply or generator can be turned on or changed live, so the old stop never undoes something newer. A restart of Beamfind ends it. If all that's too long for your circuit, put the instrument on an adapter of its own, and keep its power switch in reach.
 - **A turn-on that has to wait more than 5 seconds for the bus is given up,** so that no power comes on late. Beamfind then says that the output may be on, and why. This relies on the adapter dropping what it couldn't send in time. We know that of one adapter only. If yours is another one, check the output after such a message.
 - **The adapter has to answer `*IDN?` by itself,** as the device `inst0`, with four fields.
 - **Give the adapter a fixed address,** in your router or on the adapter. If another device gets the address, Beamfind refuses it.
 - **No USB field, line setting or `instrument_serial`** goes with these. Two entries can't have the same `address` and `link`.
+- **Keep each instrument in the file once,** by USB, by its own port or here. Two entries would each have limits of their own. Setup notices one that's here twice if its serial number can show it, and otherwise says which entry might be the same. By hand, look yourself.
 - **Beamfind stays connected to the adapter** while it runs, but opens the instrument only for as long as a call takes, with the adapter's lock if it has one. In between, other programs can use the bus. If one of them has it when you call, the call says that it's in use and sends nothing: close the other program or wait, then call again. Only a turn-off goes on trying.
 
 **You can also write it by hand,** for instance if the instrument can't be heard during setup, or the adapter gives no serial number but 0. Then check the file and restart, as in [Editing the file by hand](#editing-the-file-by-hand). If you don't know the adapter's serial number, write any word there: the refusal shows the whole reply.

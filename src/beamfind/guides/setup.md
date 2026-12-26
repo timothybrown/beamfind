@@ -278,20 +278,22 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34461A, or a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
-module. Both have USB too. Ask the user which of the two they want, since only one can be
+For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
+module, an AFG3021B, or an AFG2021 with option GL. All have USB too, and the AFGs GPIB: see
+"Behind a network adapter". Ask the user which one they want, since only one can be
 in the bench file. For the network, ask for the instrument's own IPv4 address, from its
-network menu. It should be a fixed one. Tell them that everybody on that network can
-operate it too, without a password and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with `sends` and `note` from
-the driver's row in `supported` that connects by network. If nothing comes, follow
-`reason`. Each call needs another approval.
+network menu (an AFG's: Utility, I/O Interface, Ethernet). It should be a fixed one. Tell
+them that everybody on that network can operate it too, and turn a generator on, without a
+password and without Beamfind's prompts. Then call `bench_identify_network` without `link`,
+with `sends` and `note` from the driver's row in `supported` that connects by network. If
+nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
-For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter
-or a Tektronix TDS 540C, 754C or 784C, or 2445B, 2455B, 2465B or 2467B scope on a GPIB
-adapter that speaks VXI-11. Beamfind never searches the network or the bus, so ask the user
-for:
+For now that's an HP or Agilent 66xx supply, an HP 34401A or 3456A meter, an HP 5335A counter,
+an AFG3021B, an AFG2021 with option GL, or a Tektronix TDS 540C, 754C or 784C, or 2445B,
+2455B, 2465B or 2467B scope on a GPIB adapter that speaks VXI-11. Beamfind never searches
+the network or the bus, so ask the user for:
 
 - **the adapter's IPv4 address,** from their router or the adapter's own display or manual.
   It should be a fixed one.
@@ -304,6 +306,7 @@ for:
     port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
+  - An AFG has it under Utility, I/O Interface, GPIB, and has to be set to Talk/Listen there.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
     to Talk/Listen there. A 2465B needs Option 10. It shows the address in its diagnostic
     menu, as GP EXER 11, and GP EXER 12 has to say TALK LISTEN. The guide page
@@ -330,7 +333,7 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 - For an HP 34401A, `wiring` needs `volts`, `current` and `vm_comp`: see the end of "Meter".
   For an HP 3456A it needs `input`, and for an HP 5335A `input_a`, `input_b` and `rear`. A TDS
   or 2465B needs none. All of these have no limits, timer or off tool, and `bench_safe` skips
-  them. A 66xx supply has them all: see "Supply".
+  them. A 66xx supply and an AFG have them all: see "Supply" and "Generator".
 - If the adapter gets a new address later, call `bench_identify_network` there, then change
   `address` with `bench_file_edit`. A new GPIB address is a new `link`, the same way.
 

@@ -37,7 +37,7 @@ The rest of this page applies too, with these ranges. Beamfind checks them befor
 
 ## Set up a signal and turn it on
 
-For a generator named `afg`, try a 1 kHz sine wave only after checking the [wiring and load](bench-file.md#generator-wiring-and-limits). Reserve the generator for the job, read `afg_status` and verify CH1 is off. Beamfind releases a panel lock it finds on connection. The panel stays usable during USB control, so leave it alone while Beamfind works.
+For a generator named `afg`, try a 1 kHz sine wave only after checking the [wiring and load](bench-file.md#generator-wiring-and-limits). Reserve the generator for the job, read `afg_status` and verify CH1 is off. Beamfind releases a panel lock it finds on connection. The panel stays usable during USB control, so leave it alone while Beamfind works. Nobody knows yet whether it does [over a network or GPIB](#over-your-network-or-gpib).
 
 ```text
 afg_configure(channel="CH1", shape="sine", frequency=1000, amplitude=0.5, offset=0)
@@ -72,9 +72,21 @@ Pass a range such as `grant={"CH1": {"low": -0.5, "high": 1}}` to either preview
 
 **Beamfind runs this timer in software.** For `afg_output_on` or `afg_set_live`, choose `timer_s` from 1 to 60,000 seconds. The countdown starts just before Beamfind commits the call, so the time left after the write can be shorter. The preview normally suggests 600 seconds. Only a direct prompt can approve `"none"`, which leaves you responsible for turning CH1 off. Check the deadline and time left in `afg_status`.
 
-Sleep counts toward the deadline, but Beamfind cannot switch off CH1 while the lab machine sleeps, the service is stopped or the USB link is lost. **CH1 can stay on past the deadline.** Beamfind tries an overdue stop when it can run again. If it cannot confirm off, it retries after 10 seconds or on reconnection. After a restart it reconstructs pending timers from the journal and saved turn-off records using the recorded wall-clock deadlines. A clock change can affect the restored time. Check for notices if those records could not be read. If the timer itself stops unexpectedly, a notice says so, and Beamfind refuses every turn-on and `afg_set_live`, even with `"none"`, until `bench_restart`. `afg_output_off` and `bench_safe` still work.
+Sleep counts toward the deadline, but Beamfind cannot switch off CH1 while the lab machine sleeps, the service is stopped or its link to the generator is lost. **CH1 can stay on past the deadline.** Beamfind tries an overdue stop when it can run again. If it cannot confirm off, it retries after 10 seconds or on reconnection. After a restart it reconstructs pending timers from the journal and saved turn-off records using the recorded wall-clock deadlines. A clock change can affect the restored time. Check for notices if those records could not be read. If the timer itself stops unexpectedly, a notice says so, and Beamfind refuses every turn-on and `afg_set_live`, even with `"none"`, until `bench_restart`. `afg_output_off` and `bench_safe` still work.
 
 Changing settings at the panel, even switching CH1 off and back on, leaves the timer pending. Reading off alone doesn't cancel it. Beamfind must send a turn-off and read back off. A successful new turn-on or `afg_set_live` replaces the previous timer. If the outcome is uncertain, the earliest pending deadline applies. If the timer runs out while a call is changing the generator, that call sends no further setting and says so. CH1 is off by then, so look at `afg_status` before you ask again.
+
+## Over your network or GPIB
+
+An AFG3021B has a network port and a GPIB port built in (its *Quick Start User Manual*, p. 1). An AFG2021 has them only with option GL (its *Quick Start User Manual*, pp. 16 and 33): look for the two sockets on its back. Beamfind can use either in place of USB, the GPIB port through an adapter that speaks VXI-11. **Nobody has tried that with Beamfind yet,** so its entry, [by network](bench-file.md#an-instrument-on-its-own-network-port) or [by GPIB](bench-file.md#an-instrument-behind-a-network-adapter), needs `unconfirmed = true`. Have one? [Part 6 or 7 of the bench sheet](../bench-sheets/generator.md#part-6-by-its-own-network-port-20-minutes) tries it.
+
+- **Where to find the address.** Press **Utility**, then **I/O Interface**. **Ethernet** has DHCP and the IP address. **GPIB** has the address, from 0 to 30, and its **Configuration** has to say **Talk/Listen** (AFG2021 pp. 17, 18 and 20, AFG3021B pp. 18 to 20).
+- **Anybody on your network can turn CH1 on,** from another program and without Beamfind's prompts or limits. Keep the generator, or the adapter, on a network you trust.
+- **CH1 stays on if the network or the adapter fails,** past its timer too. Beamfind goes on trying, and turns it off once it gets through. Until then, [stop at the panel](#read-this-first).
+- **After a lost reply only a turn-off gets through.** Beamfind closes the connection and takes CH1 as unknown. `afg_output_off` or `bench_safe` then opens a new one, asks the generator who it is and turns CH1 off. After that the other calls work again.
+- **Beamfind loads a waveform only while CH1 reads off.** If the upload is cut short, the generator may take whatever comes next for the rest of it, a turn-off too. Then switch the generator off and on. 131,072 points are 262 kB, and Beamfind gives up after 30 seconds, so the link has to carry about 10 kB a second.
+- **Before you switch the generator off and on behind an adapter, run `bench_safe`.** The adapter stays connected meanwhile. Beamfind sees the generator's power-on message in its next call and ends the approved range for live changes, but a [grant](#grant-a-range-for-repeated-calls) goes on. Over USB or its own network port that ends it too.
+- **What nobody knows yet:** whether the panel locks while Beamfind uses GPIB, and whether CH1 changes as a connection comes or goes. The manuals don't say.
 
 ## Use an arbitrary waveform
 
