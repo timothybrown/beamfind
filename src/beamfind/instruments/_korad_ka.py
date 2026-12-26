@@ -155,8 +155,6 @@ REFUSED: Final = {
     "320-KD3005P": _KD,
     "72-2705": _KD,
     "72-2710": _KD,
-    "KWR102": "it shows its output in another bit",
-    "KWR103": "it shows its output in another bit",
     "KA3305P": "it has several outputs",
     "KD3305P": "it has several outputs",
 }
