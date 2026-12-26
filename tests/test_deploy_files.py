@@ -44,6 +44,17 @@ When that has worked, check it:
 
   BIN/beamfind doctor
 """
+OUTDATED = """
+The new release is ready. The older one can't start again with this bench file or these
+drivers (above). So turn every output off now, then switch to the new one:
+
+  BIN/beamfind restart
+
+When that has worked, check it:
+
+  BIN/beamfind doctor
+"""
+UNCHANGED = "The release that you had stays installed: nothing was changed.\n"
 
 GIT = """\
 set -eu
@@ -150,8 +161,12 @@ if [ "${0##*/}" = python ]; then
     fi
 fi
 if [ "${1:-}" = --check ] && [ "$3" = "${REJECT_BENCH:-}" ]; then
-    printf 'simulated invalid bench file: %s\n' "$3" >&2
-    exit 2
+    case $0 in
+        "${REJECTED_BY:-}"*)
+            printf 'simulated invalid bench file: %s\n' "$3" >&2
+            exit 2
+            ;;
+    esac
 fi
 STUB
     chmod +x "$bin/$name"
@@ -740,7 +755,7 @@ def test_failed_smoke_leaves_current_untouched(sandbox, flag, says):
     value = str(sandbox.bench) if flag == "REJECT_BENCH" else "yes"
     done = sandbox.install(THIRD, **{flag: value})
     assert done.returncode != 0
-    assert says in done.stderr
+    assert says in done.stderr and done.stderr.endswith(UNCHANGED)
     assert not (sandbox.release(THIRD) / "COMPLETE").exists()
     assert (sandbox.base / "current").resolve() == sandbox.release(FIRST)
     assert (sandbox.base / "pending").resolve() == sandbox.release(SECOND)
@@ -861,6 +876,9 @@ def test_socket_enable_requires_valid_bench(sandbox, bench_config):
     assert check[-3:] == ["--check", "--config", str(sandbox.bench)]
     assert enable == ENABLE
     assert sandbox.bench.read_bytes() == bench_config.read_bytes()
+    # A release that can't read it isn't ready, though its build is complete.
+    done = sandbox.install(SECOND, REJECT_BENCH=str(sandbox.bench))
+    assert done.returncode != 0 and "is ready" not in done.stdout
 
 
 def test_invalid_bench_on_reinstall_at_current_commit_does_not_rebuild(sandbox):
@@ -898,19 +916,27 @@ def test_invalid_bench_on_reinstall_at_current_commit_does_not_rebuild(sandbox):
         ("1", None, CHECKED),
         ("0", FIRST, CHECKED),
         ("2", SECOND, UPDATED),  # a release without the check calls it a usage error
+        ("0", SECOND, OUTDATED),
     ],
-    ids=["clean", "a fix", "a rerun", "an update"],
+    ids=["clean", "a fix", "a rerun", "an update", "the older can't start again"],
 )
 def test_install_ends_with_the_check_or_what_to_run(sandbox, found, before, ends):
     """The check runs once the deploy lock is free, and only if the installed release
-    is the one the commands run. What it finds doesn't fail the install."""
+    is the one the commands run. What it finds doesn't fail the install. Nor does a bench
+    file that only the older release can't read, and then nothing starts that one."""
+    flags = {"TEST_DOCTOR_EXIT": found}
+    if ends == OUTDATED:
+        older = str(sandbox.base / "current")
+        flags |= {"REJECT_BENCH": str(sandbox.bench), "REJECTED_BY": older}
     if before:
         done = sandbox.install(before)
         assert done.returncode == 0, done.stderr
         sandbox.log.unlink()
-    done = sandbox.install(TEST_DOCTOR_EXIT=found)
+    done = sandbox.install(**flags)
     assert done.returncode == 0, done.stderr
     assert done.stdout.endswith(ends.replace("BIN", str(sandbox.bin)))
+    socket = [call for call in sandbox.systemctl_calls() if call != RELOAD]
+    assert socket == ([] if ends == OUTDATED else [ENABLE])
     checks = [call for call in sandbox.calls() if call[-1] == "doctor"]
     assert len(checks) == (ends == CHECKED)
 
@@ -944,6 +970,7 @@ def test_new_release_reports_invalid_bench_without_completing(sandbox):
     done = sandbox.install(REJECT_BENCH=str(sandbox.bench))
     assert done.returncode != 0
     assert f"simulated invalid bench file: {sandbox.bench}" in done.stderr
+    assert UNCHANGED not in done.stderr
     assert not (sandbox.release(FIRST) / "COMPLETE").exists()
     assert not (sandbox.base / "current").is_symlink()
     assert sandbox.systemctl_calls() == []
