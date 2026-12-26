@@ -191,6 +191,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if inherits(cls, Driver, "check_wire"):
             raise TypeError("implement check_wire, to refuse what a model lacks")
         optional = "restarters", "read_trips", "write_trip", "clear_trip", "why_unknown"
+        optional += ("refuses",)
         check_hooks(cls, SupplyHooks, (*SupplyHooks.__abstractmethods__, *optional))
         check_kept(
             cls,
@@ -401,6 +402,17 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 unit=unit,
                 next_step=way,
             )
+        for output in outputs:
+            self._heed(ctx, output)
+
+    def _heed(
+        self, ctx: SequenceContext, output: str, volts: float | None = None
+    ) -> None:
+        """Refuse what the family does (``refuses``)."""
+        if found := self.refuses(ctx, output, volts):
+            why, way = found
+            what = f"Nothing was changed. {why}"
+            raise ToolError(what, unit=self.unit.name, next_step=way)
 
     def end_write(self, ctx: SequenceContext) -> None:
         """Read the errors, but before a turn-off that waits, or after a turn-off, ask
@@ -783,6 +795,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         if self.no_clear is not None:
             self._refuse_tripped(output, one.trips, live)
         self._check_settings(one)
+        self._heed(ctx, output, one.volts)
         return one
 
     def _refuse_tripped(
@@ -1176,6 +1189,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             targets = {q: self._target(output, q, v, notes) for q, v in wanted.items()}
             after = replace(before, **{q: float(v) for q, v in targets.items()})
             self._check_settings(after)
+            self._heed(ctx, output, after.volts)
             line = self._approval(ctx, [after], args.timer_s)["high_voltage"]
             if problem := high_voltage_refusal(line, args.high_voltage, armed=False):
                 raise ToolError(f"Nothing was changed. {problem}", unit=unit)

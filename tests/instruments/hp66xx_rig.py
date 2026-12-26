@@ -129,4 +129,6 @@ async def hp66xx_rig(tmp_path, monkeypatch, *, bench=BENCH, **how):
         people = [*zip(sessions, clients, strict=True)]
         yield HPRig(app, sim, clock, people, log, server)
     findings = [*log.check(), *astray(log)]
+    if sim.harmed:
+        findings.append("a battery was shorted by the over-voltage shutoff")
     assert not findings, "\n".join(findings)

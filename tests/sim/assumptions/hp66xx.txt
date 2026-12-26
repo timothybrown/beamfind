@@ -31,7 +31,12 @@ Not yet settled on the bench.
 
 Over-voltage: always on, at its maximum after power-on (P pp. 43, 60), and it acts on what is
 at the terminals, also while the output is off and something else holds them up. It shorts a
-battery there (U p. 26). That it does so while off is a guess. Not yet settled on the bench.
+battery there (U p. 26). That it does so while off is a guess, and so is that it acts as early
+as the guides allow, 2.4 % and 0.1 to 1.2 V below its level (U p. 49, V p. 49). The other side
+is early = 0. Not yet settled on the bench.
+
+Inhibit input: LATC shuts the output off until a clear, and with LIVE the output follows the
+input, so it comes back by itself (P p. 57). Not yet settled on the bench.
 
 Over-current: it acts as soon as the output is in constant current. The delay of 0.08 s that
 the guide gives (P p. 56) isn't modelled, which is the easier side for a turn-on with a
