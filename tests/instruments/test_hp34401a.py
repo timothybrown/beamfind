@@ -80,6 +80,11 @@ async def test_an_old_reply_is_never_taken_for_a_new_one(tmp_path, unread, heade
         sim.hear(b"TRIG:DEL?\n", True)
         assert (await rig.read()).readings[0].value == 7
         assert rig.worker.takeovers() == 0
+        # A reply that lost its sign or its end on the way isn't a reading.
+        for left in ("7.00000000E+00", "+7.0000", "+7.00000000E+0"):
+            sim.garbled = {"READ": left}
+            with pytest.raises(AmbiguousIO, match="isn't one reading"):
+                await rig.read()
 
 
 async def test_which_names_it_takes(tmp_path):

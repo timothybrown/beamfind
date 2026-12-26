@@ -192,11 +192,11 @@ def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
         "limits": {},
         "wiring": dict.fromkeys(sorted(family.wiring_keys or ()), "nothing"),
     } | overrides
-    if kinds_of(family) == ("usbtmc",):
+    if kinds_of(family)[0] == "usbtmc":
         cable = ("usb_vid", "usb_pid", *LINE)
         fields = {k: v for k, v in fields.items() if k not in cable}
         fields["unconfirmed"] = any(row.from_manual for row in family.models)
-    if kinds_of(family) == ("vxi11",):
+    if kinds_of(family) == ("adapter",):
         own = ("name", "driver", "limits", "wiring", *overrides)
         fields = {k: v for k, v in fields.items() if k in own}
         place = {"address": "192.0.2.10", "link": "gpib0,22", "gateway_serial": SERIAL}
@@ -224,7 +224,7 @@ class MeterRig:
         self.unit = unit or meter_unit(family)
         self.serial = kinds_of(family) == ("serial",)
         self.settings = family.line_settings_for(self.unit) if self.serial else None
-        self.network = kinds_of(family) == ("vxi11",)
+        self.network = kinds_of(family) == ("adapter",)
         self.sim = make_sim(
             clock=self.clock.monotonic,
             **({} if self.network else {"serial": self.unit.instrument_serial}),
@@ -567,7 +567,7 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
 
 def gives_back(family: type[MeterDriver]) -> bool:
     """Whether a command gives the panel back. Only one behind an adapter may lack it."""
-    return kinds_of(family) != ("vxi11",) or getattr(family, "gives_back", True)
+    return kinds_of(family) != ("adapter",) or getattr(family, "gives_back", True)
 
 
 def _setters(rig: MeterRig, lines: list[str]) -> list[str]:
