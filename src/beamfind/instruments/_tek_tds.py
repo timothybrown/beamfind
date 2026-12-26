@@ -221,8 +221,8 @@ class TekTDSScope(TekScope):
             forms = [
                 (parsed.entry.id, parsed.args)
                 for path in sorted(_different(saved, now), key=_restore_order)
-                if saved[path].upper() not in ("FIF", "FIFTY")
-                and (parsed := _as_command(catalog, path, saved[path])) is not None
+                if (parsed := _as_command(catalog, path, saved[path])) is not None
+                and parsed.args.get("ohms") != "FIFTY"
             ]
             if not forms:
                 return
@@ -241,12 +241,13 @@ class TekTDSScope(TekScope):
         if not left:
             return []
         more = f" and {len(left) - LEFT_SHOWN} more" if len(left) > LEFT_SHOWN else ""
+        ohms = f"{self.unit.name}_configure switches an input's 50 ohms on."
         note = (
             f"These settings still differ from the saved ones: {', '.join(left[:LEFT_SHOWN])}"
             f"{more}. Beamfind has no command for them, or the scope didn't take it. Set"
-            f" them at the scope, and an input's 50 ohms with {self.unit.name}_configure."
+            " them at the scope."
         )
-        return [note]
+        return [note, ohms] if "IMPEDANCE (" in note else [note]
 
     # Screen
 

@@ -62,5 +62,5 @@ All of these need a hand on the panel, one after the other. Claude says what to 
 
 ## Put it back
 
-22. `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** `left` empty. **Write down** what it names. The brightness stays as it is now.
+22. `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** `left` empty, but for CH1's coupling if it was at 50 Ω in step 2. Then the person switches that on again. **Write down** what it names. The brightness stays as it is now.
 23. The generator's output off, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md) and call `bench_report`.

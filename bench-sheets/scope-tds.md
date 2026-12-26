@@ -28,7 +28,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## Part 1: read it
 
-1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
+1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice if nobody has confirmed the driver on that model and firmware.
 2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
 3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture after 10 to 20 s, in the scope's colors. The channels that are on, their scales, the time a division, and the trigger's source and level are the same in both. A P6205 probe shows `impedance` `50ohm`. **If `trigger_state` is `instavu`,** send `command_set(instrument="scope", command="DISplay:MODe NORMal")` now. The restore at the end brings InstaVu back.
 4. **At the scope:** "Did a printout start, or did anything change on the screen?" **Expect:** no printout. The scope says that a hard copy is in progress while Beamfind reads its screen, and that goes away.

@@ -528,6 +528,7 @@ async def test_only_impedance_switches_the_50_ohms(bench):
         for wrong, why in (
             ({"impedance": "50ohm"}, "needs max_v"),
             ({"impedance": "50ohm", "max_v": 5.1}, "5 V rms"),
+            ({"impedance": "50ohm", "max_v": True}, "valid number"),
             ({"impedance": "50ohm", "max_v": 1, "coupling": "ac"}, "always DC"),
             ({"max_v": 1}, "goes with impedance"),
         ):
@@ -557,9 +558,12 @@ async def test_only_impedance_switches_the_50_ohms(bench):
             sim.turn("CH1 COUpling", place)
             await ch1(impedance="1Mohm", **asked)
             assert sim.settings["CH1 COUpling"] == now
-        direct = {"instrument": "scope", "command": "CH1 COUpling:FIFty"}
-        said = srv.text(await call.client.call_tool("command_set", direct))
-        assert "use scope_configure" in said and sim.settings["CH1 COUpling"] == "AC"
+        for place in ("FIFty", "DC"):
+            direct = {"instrument": "scope", "command": f"CH1 COUpling:{place}"}
+            said = srv.text(await call.client.call_tool("command_set", direct))
+            assert (
+                "use scope_configure" in said and sim.settings["CH1 COUpling"] == "AC"
+            )
 
 
 async def test_the_counter_goes_on_and_off_and_comes_back(bench):
@@ -573,14 +577,24 @@ async def test_the_counter_goes_on_and_off_and_comes_back(bench):
     async with bench(lambda sim: sim.settings.update(was)) as (call, sim, _):
         assert (await call("status"))["counter"] == "DBE"
         kept = (await call("setup_snapshot"))["setup"]["id"]
+        sim.counted = 1000.0  # a reading of the last function, which has no name
         for name in ("total", "frequency", "off"):
             [out] = (await call("configure", counter=name))["settings"]
             assert out == {"setting": "counter", "requested": name, "accepted": name}
             assert (await call("status"))["counter"] == name
-            assert sim.settings["COUNt EVEnt"] == "ATRigger"
+            assert sim.settings["COUNt EVEnt"] == "ATRigger" and sim.counted is None
         out = await call("setup_restore", setup_id=kept)
         assert out["left"] == [] and "termination" not in str(out)
         assert {k: sim.settings[k] for k in was} == was
+        sim.settings["CTT"] = "COUNt"
+        assert (await call("status"))["counter"] == "period of the word recognizer"
+        # Without that option nothing else of the call goes out.
+        show = sim._show
+        sim._show = lambda head, only: show(head if head != "CTT" else "?", only)
+        sim.received.clear()
+        both = {"counter": "off", "channels": {"CH1": {"shown": False}}}
+        await call("configure", fails=True, **both)
+        assert not sets(sim)
 
 
 async def test_direct_commands(bench):

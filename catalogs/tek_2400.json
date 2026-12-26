@@ -192,7 +192,7 @@
       "header": "CH1 COUpling:",
       "page": "6-1",
       "group": "Vertical",
-      "description": "A channel's input coupling. The 50 ohm input, FIFty, takes 5 V rms and no more, so only <unit>_configure sends it, which asks for the highest voltage there.",
+      "description": "A channel's input coupling. The 50 ohm input, FIFty, takes 5 V rms and no more.",
       "pattern": "CH<x> COUpling",
       "infixes": {
         "x": [
@@ -215,6 +215,7 @@
             ]
           }
         ],
+        "internal": "use <unit>_configure, which keeps an input's 50 ohms unless it's told to switch them, and asks for the highest voltage before it switches them on",
         "manual_by_profile": {
           "tek_2400b, tek2465b": {
             "CH1 COUpling:": "2465B IG p. 6-1",

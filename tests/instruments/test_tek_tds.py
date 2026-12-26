@@ -643,6 +643,7 @@ async def test_a_restore_sends_what_differs_and_names_what_it_never_sends(bench)
         assert fields(out, "running") is False
         notes = str(fields(out, "notes"))
         assert "CH4:IMPEDANCE (MEG, saved as FIFTY)" in notes
+        assert "scope_configure switches an input's 50 ohms on" in notes
         assert "CH2 went from 50 ohms" in notes and "CH4 went" not in notes
         assert not [c for c in fields(out, "changed") if "not read" in c.values()]
         sent = [text for text in sim.received if "?" not in text]

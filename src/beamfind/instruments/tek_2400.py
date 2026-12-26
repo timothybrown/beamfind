@@ -795,15 +795,6 @@ class Tek2400(AnalogScope):
     def check_parsed(self, parsed: ParsedCommand) -> None:
         if parsed.entry.id == "channel.position" and parsed.kind == "set":
             self._check_position(parsed.args["x"], parsed.args["divisions"])
-        coupling = parsed.args.get("coupling")
-        if parsed.entry.id == "channel.coupling" and coupling == "FIFTY":
-            raise ToolError(
-                "50 ohms take 5 V rms and no more, so a direct command doesn't switch them on;"
-                " nothing was sent",
-                unit=self.unit.name,
-                next_step=f"use {self.unit.name}_configure, which asks for the highest"
-                " voltage on the input",
-            )
 
     def _check_position(self, channel: int, divisions: float) -> None:
         if channel > 2 and abs(divisions) > 4:
@@ -991,11 +982,13 @@ class Tek2400(AnalogScope):
         if change.impedance == "50ohm":
             return "FIFty"
         place = change.coupling.upper() if change.coupling else None
+        if change.impedance == "1Mohm" and place:
+            return place
         now = self._impedance(ctx, ch)
         if now != "50ohm":
             return place
         if change.impedance == "1Mohm":
-            return place or "DC"
+            return "DC"
         if change.coupling == "dc":  # as it is
             return None
         raise ToolError(
@@ -1061,6 +1054,8 @@ class Tek2400(AnalogScope):
                 place = self._place(ctx, ch, c)
                 want(f"{ch}.coupling", c.coupling, name, place, words(_COUPLINGS))
                 want(f"{ch}.impedance", c.impedance, name, place, words(_IMPEDANCES))
+        if args.counter is not None:
+            self._bare(ctx, "counter")  # refused by a scope that has none
         if args.counter not in (None, "off"):
             modes = {name: word for word, (name, _) in _COUNTS.items()}
             to_send |= {"COUNt MODe": modes[args.counter], "COUNt EVEnt": "ATRigger"}
@@ -1106,6 +1101,12 @@ class Tek2400(AnalogScope):
             raise ToolError(f"{error}; {unchanged(ctx)}", unit=self.unit.name) from None
         for each in ready:
             ctx.send(*each)
+        if (
+            args.counter not in (None, "off")
+            and self._bare(ctx, "counter.ready") == "1"
+        ):
+            # A reading that waited is one of the last function, and has no name.
+            self._bare(ctx, "counter.reading", {"when": "IMMediate"})
         now = split_setup(self.setup_text(ctx))
         return [
             Accepted(setting=label, requested=value, accepted=read(now.get(name)))
@@ -1119,7 +1120,10 @@ def _counter_of(s: Mapping[str, str]) -> str | None:
     if on is None or on.upper() == "OFF":
         return on and "off"
     what = _word(s.get("COUNt MODe"), {k: name for k, (name, _) in _COUNTS.items()})
-    return what if what and _spells(on, "COUNt") else on
+    if not what or not _spells(on, "COUNt"):
+        return on
+    words = (s.get("COUNt EVEnt") or "").upper().startswith("WRE")
+    return f"{what} of the word recognizer" if words else what
 
 
 def _sweeps_calibrated(s: Mapping[str, str]) -> bool | None:

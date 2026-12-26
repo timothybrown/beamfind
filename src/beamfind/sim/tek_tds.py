@@ -615,7 +615,8 @@ class SimTekTDS:
     def _change(self, name: str, value: str | float) -> None:
         if name[:2] == "CH" and name.endswith("SCAle"):
             at_50 = self.settings[f"{name[:3]}:IMPedance"] == "FIFTY"
-            value = min(float(value), 1.0) if at_50 else value
+            most = 1.0 * self.probes[name[:3]]
+            value = min(float(value), most) if at_50 else value
         if name == "HORizontal:MAIn:SCAle":
             assert isinstance(value, float)
             value = min(SCALES, key=lambda s: abs(math.log(s / value)))
@@ -635,7 +636,7 @@ class SimTekTDS:
             # 50 ohms end at 1 V a division (user manual p. 3-7).
             scale = self.settings[f"{name[:3]}:SCAle"]
             assert isinstance(scale, float)
-            self.settings[f"{name[:3]}:SCAle"] = min(scale, 1.0)
+            self.settings[f"{name[:3]}:SCAle"] = min(scale, 1.0 * self.probes[name[:3]])
         elif name.endswith("OFFSet") and name[:2] == "CH":
             scale = self.settings[f"{name[:3]}:SCAle"]
             assert isinstance(scale, float) and isinstance(value, float)

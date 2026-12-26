@@ -21,7 +21,7 @@ These Tektronix scopes are reached over GPIB, through an adapter that speaks VXI
 - **Claude can switch 50 Ω on without an approval prompt,** since only the scope's own input is at risk. It has to give the highest voltage that your source can put there as `max_v`, DC plus AC peak, and Beamfind refuses more than 5 V: `{"channels": {"CH1": {"impedance": "50ohm", "max_v": 1}}}`. **Beamfind can't check that number.** It stays on until somebody sets `"1Mohm"`.
 - **An active probe needs 50 Ω, and the scope switches it on by itself** when you connect one. It doesn't switch it off when you take the probe away (user manual 070-9869-00, p. 3-8). Then set `"1Mohm"` before you connect anything else.
 - **At 50 Ω the largest scale is 1 V a division** at the input, and a larger one goes down to that (the same, p. 3-7). With AC coupling, signals under 200 kHz don't read right.
-- **A restored setup switches 50 Ω off, and never on.** The result says so in both cases. If an active probe is on that input, have Claude switch it on again.
+- **A restored setup switches 50 Ω off, and never on.** The result says so if it switched one off, or left one off that was saved at 50 Ω. If an active probe is on that input, have Claude switch it on again.
 
 The scope reads the probe's ratio from the probe, so `probe_ratio` can't be set.
 

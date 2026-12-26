@@ -69,7 +69,8 @@ class ImpedanceIn(ToolInput):
     )
     max_v: float | None = Field(
         default=None,
-        gt=0,
+        strict=True,
+        ge=0,
         allow_inf_nan=False,
         description="With 50ohm: the highest voltage that the source can put on this input,"
         " DC plus AC peak. Ask the user if you aren't sure. Over 5 is refused",
