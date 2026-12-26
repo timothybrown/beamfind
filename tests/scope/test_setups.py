@@ -38,7 +38,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.journal import public_id
-from beamfind.scope.counting import SetupListArgs, SetupSnapshotArgs
+from beamfind.scope.kept import SetupListArgs, SetupSnapshotArgs
 from beamfind.scope.setups import (
     SetupRecord,
     SetupRefused,

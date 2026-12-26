@@ -471,6 +471,7 @@ _APP = "src/beamfind/app.py"
 _USBTMC = "src/beamfind/transports/usbtmc.py"
 _CAPTURE = "src/beamfind/scope/capture.py"
 _COUNTING = "src/beamfind/scope/counting.py"
+_KEPT = "src/beamfind/scope/kept.py"
 _WATCH = "src/beamfind/scope/watch.py"
 _INCIDENT = "src/beamfind/scope/incident.py"
 _DISCOVERY = "src/beamfind/transports/discovery.py"
@@ -2720,7 +2721,7 @@ MUTANTS = (
         "SCOPE_SAVE_FIRST",
         "skip saving the setup before the first change of a lease",
         None,
-        ((_COUNTING, "if session is None or kept == epoch:", "if True:"),),
+        ((_KEPT, "if session is None or kept == epoch:", "if True:"),),
         (f"{_SCOPE_FAMILY}::test_conformance[writing_hooks_save_first]",),
         "assert at is not None and at + len(reading) <= writes[0], (",
     ),
