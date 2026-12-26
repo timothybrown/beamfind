@@ -566,8 +566,8 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
 
 
 def gives_back(family: type[MeterDriver]) -> bool:
-    """Whether a command gives the panel back, as over anything but GPIB."""
-    return getattr(family, "gives_back", True)
+    """Whether a command gives the panel back. Only one behind an adapter may lack it."""
+    return kinds_of(family) != ("vxi11",) or getattr(family, "gives_back", True)
 
 
 def _setters(rig: MeterRig, lines: list[str]) -> list[str]:
