@@ -1,6 +1,6 @@
 # Using the meter
 
-This page is about the Fluke 45 family on a serial cable. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a-behind-a-network-adapter) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own.
+This page is about the Fluke 45 family on a serial cable. The [Keysight 34461A](#the-keysight-34461a), the [HP 34401A](#the-hp-34401a) and the [HP 3456A](#the-hp-3456a-behind-a-network-adapter) have sections of their own.
 
 **Check the wiring first.** Isolate the circuit before moving leads. Connect voltage leads across the load and the current input in series. Never place a current input across a source. Never wire both current jacks. Use only the USB-serial cable on the DB-9. Check the meter's ratings, fuses and the effect of opening or closing the circuit. Isolate and discharge the circuit before resistance, continuity or diode tests. These settings pass measuring current without needing marked approval.
 
@@ -43,9 +43,9 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 - **The panel.** Any call may put the meter in remote and end readings running at the panel. Beamfind gives the panel back after each call unless a session holds the meter, and that clears the stored readings (p. 99). In current it doesn't, since the panel might then start measuring by itself. Press **Local** when the circuit can take it. After Beamfind has connected by itself, press **Local** too if the panel doesn't react.
 - **Beamfind notices that somebody used the panel only if a setting changed.** Never use the panel, or another program on the meter's network port, during a call. Beamfind asks for the function right before each setting and each measurement, but nothing stops a change to current just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed.
 
-## The HP 34401A, behind a network adapter
+## The HP 34401A
 
-**Nobody has tried this driver on a real 34401A yet.** It was written from the manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10). It also fits a 34401A with Agilent's or Keysight's name on it, if the meter still calls itself `HEWLETT-PACKARD,34401A` (p. 89). For now Beamfind reaches it only over GPIB, through an adapter that speaks VXI-11. **Its RS-232 port isn't supported yet.** [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
+**Nobody has tried this driver on a real 34401A yet.** It was written from the manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The pages here are those of the *34401A User's Guide* (34401-90004, Edition 10). It also fits a 34401A with Agilent's or Keysight's name on it, if the meter still calls itself `HEWLETT-PACKARD,34401A` (p. 89). Beamfind reaches it over GPIB, through [an adapter that speaks VXI-11](bench-file.md#an-instrument-behind-a-network-adapter), or over RS-232, through [a USB-serial cable](#its-rs-232-port). Claude adds it with you either way. The rest of this page is about the Fluke 45 family, but its warnings about leads count here too.
 
 **Beamfind has no command that selects current on this meter, and it doesn't measure in it.** If the meter is in current, or its function can't be read, `meter_status` still works, and every setting and new measurement is refused. Choose another function at the meter when the circuit can take it.
 
@@ -67,9 +67,11 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 - **The diode test stops at about 1.2 V,** 20% above its fixed 1 V range (pp. 61 and 217). Many LEDs need more, so a good one reads as open.
 - **How long it takes:** at 100 power line cycles about 4 s for each reading at 50 Hz, half of that for the meter's own zero (pp. 59 and 217). AC volts waits 1 s for each, and 7 s with the 3 Hz filter (p. 81).
 
-**The display stands still after any call.** Each one should put the meter in remote (`Rmt` lights, p. 4), where it measures only when Beamfind asks. **So the display can show an old value, 0 V too, while the input is live. Never take it, or one reading by Beamfind, as proof that a circuit is dead.** Beamfind reads only the side that the Front/Rear switch shows (p. 58). That includes the question who it is, which Beamfind asks when it starts and connects. **Only the LOCAL key gives the panel back,** the one marked Shift (p. 2): over GPIB no command does (p. 178). It stays in remote even after the session that held the meter has released it.
+**The display stands still while the meter is in remote** (`Rmt` lights, p. 4), where it measures only when Beamfind asks. **So the display can show an old value, 0 V too, while the input is live. Never take it, or one reading by Beamfind, as proof that a circuit is dead.** Beamfind reads only the side that the Front/Rear switch shows (p. 58).
 
-- **Before you use the panel, have Claude call `bench_release`,** then press LOCAL. After a setting, Beamfind keeps the meter for the session for three minutes. A change at the panel meanwhile counts as somebody taking the meter back, and settings then wait until you approve `bench_reclaim`.
+- **Over GPIB any call puts it in remote and leaves it there,** and so does the question who it is, which Beamfind asks when it starts and connects. **Only the LOCAL key gives the panel back,** the one marked Shift (p. 2): no command does (p. 178). It stays in remote even after the session that held the meter has released it.
+- **Over RS-232 the panel comes back after each call.** It doesn't while a session holds the meter, nor in current, since the meter would then start measuring by itself. The result says so in current: press LOCAL when the circuit can take it. After a lost answer it can stay in remote too, until the next call or LOCAL.
+- **Before you use the panel, have Claude call `bench_release`,** then press LOCAL if `Rmt` is lit. After a setting, Beamfind keeps the meter for the session for three minutes. A change at the panel meanwhile counts as somebody taking the meter back, and settings then wait until you approve `bench_reclaim`.
 - **Never use the panel during a call.** Beamfind asks for the function right before each setting and each measurement, but nothing stops a change to current just after that. It reads the settings again after each measurement, and doesn't give a reading during which they changed. It notices that somebody used the panel only if a setting changed.
 
 **What a reading can and can't say:**
@@ -77,7 +79,7 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 - **`latest` is refused.** The meter can't be asked for its last reading, and what Beamfind orders isn't stored in it (p. 114). `meter_status` has the last one that Beamfind took.
 - **`settled` works only in DC volts and ohms,** and not with dB or dBm. In the other functions take a `burst` and compare its readings.
 - **Null, dB and dBm change the number.** The result says when one is on, with null's stored value, dB's stored value or dBm's resistance. Only one of the meter's math operations is on at a time, and min-max and limits change no number (pp. 63, 64 and 69). A change of function switches them off (p. 63).
-- **A fresh reading is refused while null or dB may be waiting for its first one,** which would become the stored value (pp. 66 and 67). Beamfind takes a stored 0 for that. Have Claude call `bench_release`, press LOCAL and wait for a reading. Or have Claude switch math off.
+- **A fresh reading is refused while null or dB may be waiting for its first one,** which would become the stored value (pp. 66 and 67). Beamfind takes a stored 0 for that. Have Claude call `bench_release`, press LOCAL if `Rmt` is lit, and wait for a reading. Or have Claude switch math off.
 - **The meter's 9.9E37 is never given as a number.** The result says whether it's an overload or an open circuit. A frequency or period of 0 can mean no signal (p. 61).
 - **Every measurement gives a pulse at the rear VM Comp connector,** from 5 V down to 0 for about 2 µs (p. 83), the panel's own ones too. No command stops that. Say in the bench file's `vm_comp` what's connected there.
 
@@ -85,10 +87,20 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 - **A fresh reading is refused if it might never come:** with an external or bus trigger, more than one reading for each call, or a delay of more than 1 s that somebody set. `{"trigger":"immediate"}` puts that right.
 - **If another program left it waiting for a trigger, the meter probably answers nothing at all.** It helps to give the trigger, to have that program send a device clear (p. 160), or to switch the meter off and on. The last resets its settings: DC volts, autorange, math off, and trigger and filter as from the factory (p. 101).
-- **Interface firmware 2, 3 or 4** may lose replies: a service note of HP's, 34401A-08, is said to name a GPIB fault in them. We haven't seen the note. It's the middle one of the three numbers under REVISION in the SYS MENU (pp. 3 and 89), and `meter_status` says so too.
+- **Interface firmware 2, 3 or 4** may lose replies: service notes of HP's are said to name a GPIB fault in all three (34401A-08) and an RS-232 fault in 3 and 4 (34401A-07). We haven't seen the notes. It's the middle one of the three numbers under REVISION in the SYS MENU (pp. 3 and 89), and `meter_status` says so too.
 - **A 34461A that calls itself a 34401A is refused.** It can be set to give that name. Choose 34461A as its SCPI ID at its panel, connect it by USB, and use [its own driver](#the-keysight-34461a).
 
-**Other programs on the bus:**
+### Its RS-232 port
+
+**Never use it if the meter was changed to give pass/fail signals on pins 1 and 9** of that connector. RS-232 can then damage it (p. 148).
+
+- **The cable.** Between the USB-serial adapter and the meter goes a null-modem cable, with holes at both ends, that crosses the handshake lines too: DTR on pin 4 at each end to DSR on pin 6 at the other, beside data and ground (pp. 149 to 151). **With only three wires the meter hears and never answers:** it sends only while the computer's DTR is on (p. 151).
+- **At its panel,** press Shift, then `<` for the menu, and go to E: I/O MENU. 2: INTERFACE has to say RS-232, and then the meter doesn't answer over GPIB (p. 92). Look what 3: BAUD RATE and 4: PARITY say, and give the bench file the same. From the factory it's 9600 baud and even parity with 7 data bits (pp. 148, 163 and 164). 5: LANGUAGE has to say SCPI (p. 94). There are always 2 stop bits.
+- **Its GPIB address must not be 31,** also under 1: HP-IB ADDR. With 31 the meter sends readings over RS-232 by itself while it's in local (p. 91).
+- **Two of them** both give 0 as their serial number (p. 89), so Beamfind knows them only by their cables. If you swap the cables, it can't tell. Put a label on each.
+- **It's slower than over GPIB:** Beamfind waits 0.3 s or more after each setting, since owners lost lines that came sooner. Use 9600 baud if you can: at 300 a status takes about 20 s, and a long series doesn't fit into a call.
+
+### Other programs on the GPIB bus
 
 - **Between calls they may use the meter.** One that asks something and never reads the answer leaves it in the meter, where it can come out in front of the next one (pp. 115 and 157). So at the start of each call Beamfind asks for the SCPI version and drops whatever comes before it. If a program changed a setting, the result says so, and during a session's hold it counts as somebody at the panel.
 - **During a call, none may talk to the meter.** It could take an answer meant for Beamfind or leave one of its own, and then a reading or an answer could be wrong with nothing to show it. Beamfind asks for the adapter's lock, but that keeps out only other VXI-11 programs, and only if the adapter has one.

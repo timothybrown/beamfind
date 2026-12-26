@@ -134,7 +134,7 @@ Change limits with `supply_limits_lower` and `supply_limits_raise`, as [below](#
 
 ## An instrument behind a network adapter
 
-An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's the [HP 34401A](meter.md#the-hp-34401a-behind-a-network-adapter) and [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
+An old instrument on a GPIB bus can be reached through an adapter that speaks VXI-11 on your network. For now that's the [HP 34401A](meter.md#the-hp-34401a) and [HP 3456A](meter.md#the-hp-3456a-behind-a-network-adapter) meters, the [HP 5335A](counter.md) counter and Tektronix's [TDS 540C, 754C and 784C](tek-tds.md) and [2445B, 2455B, 2465B and 2467B](tek-2465b.md) scopes. **Claude adds it with you:** run `/mcp__beamfind__setup`, and have the adapter's IPv4 address and the instrument's GPIB address ready. Claude Code asks you before Beamfind connects to the adapter. Beamfind never searches the network. The entry then looks like this:
 
 ```toml
 [units.dvm]
@@ -159,6 +159,35 @@ An HP 34401A's entry has `driver = "hp34401a"`, the address set on it in `link`,
 - **Beamfind stays connected to the adapter** while it runs, but opens the instrument only for as long as a call takes, with the adapter's lock if it has one. In between, other programs can use the bus. If one of them has it when you call, the call says that it's in use and sends nothing: close the other program or wait, then call again.
 
 **You can also write it by hand,** for instance if the instrument can't be heard during setup, or the adapter gives no serial number but 0. Then check the file and restart, as in [Editing the file by hand](#editing-the-file-by-hand). If you don't know the adapter's serial number, write any word there: the refusal shows the whole reply.
+
+## An HP 34401A on a serial cable
+
+The same meter can also be on [its RS-232 port](meter.md#its-rs-232-port), through a USB-serial cable. Its entry then names the cable in place of the adapter:
+
+```toml
+[units.meter]
+driver = "hp34401a"
+usb_port = "1-2"                # the USB port the cable is plugged in to
+usb_vid = "0403"
+usb_pid = "6001"
+instrument_serial = "0"         # every 34401A gives 0
+baud = 9600                     # these as in the meter's I/O MENU
+data_bits = 7                   # 8 if its parity is none
+parity = "even"
+stop_bits = 2                   # always
+flow_control = "none"
+unconfirmed = true              # you accept that nobody has confirmed this driver
+wiring_date = 2026-12-26
+
+[units.meter.wiring]
+volts = "supply CH1"
+current = "nothing"
+vm_comp = "nothing"
+```
+
+- **Which fields it gives says how Beamfind reaches it.** Never mix them with `address`, `link` or `gateway_serial`.
+- **The cable is all that tells two of these meters apart.** If it has a USB serial number of its own, give that as `usb_serial` and leave `usb_port` out. The cable can then move to another USB port. With `usb_port` it has to stay in that one.
+- **`stop_bits` is always 2.** The factory's setting is 9600 baud, even parity and 7 data bits (*34401A User's Guide*, 34401-90004, pp. 148, 163 and 164).
 
 ## Optional limits and voltage caps
 

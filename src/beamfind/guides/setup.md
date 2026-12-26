@@ -234,6 +234,21 @@ settings from its section.
 If there's no answer, follow `reason`. For a load, correct its panel, not its settings.
 Each call needs another approval. **Try several speeds only through `other_speeds`.**
 
+**An HP 34401A can be on a USB-serial cable too** (`hp34401a`; pages of the *34401A User's
+Guide*, 34401-90004). Before the call:
+
+- **Ask whether the meter was changed to give pass/fail signals on pins 1 and 9 of its RS-232
+  connector.** If so, stop: RS-232 can then damage it (p. 148).
+- The cable to it has to be a null modem that crosses DTR and DSR too (pp. 149 to 151). With
+  three wires the meter hears and never answers.
+- Have the user press LOCAL if `Rmt` is lit. Then Shift, and `<` for the menu, and go to E: I/O
+  MENU. 2: INTERFACE has to say RS-232 and 5: LANGUAGE SCPI. Give `baud` and `parity` as in
+  3: BAUD RATE and 4: PARITY. From the factory they're 9600 and `even` (pp. 148, 163 and 164).
+  `data_bits` is 7, or 8 if the parity is `none`, and `stop_bits` always 2.
+- 1: HP-IB ADDR must not say 31, or the meter sends readings by itself (p. 91).
+- It gives 0 for its serial number, so step 4 goes by its firmware: compare `firmware` with
+  8: REVISION in its D: SYS MENU (p. 89). With two of them, only the cables tell them apart.
+
 ## Behind a network adapter
 
 For now that's an HP 34401A or 3456A meter, an HP 5335A counter or a Tektronix TDS 540C, 754C
@@ -247,8 +262,8 @@ Beamfind never searches the network or the bus, so ask the user for:
     back (p. 101), so if it's in use, look in the menu. It's 22 from the factory, and 31
     can't be used. To look it up or change it, press Shift, then `<` for the menu, and go to E: I/O
     MENU, 1: HP-IB ADDR. There, 2: INTERFACE has to say HP-IB / 488 and 5: LANGUAGE has to
-    say SCPI (*34401A User's Guide*, 34401-90004, pp. 91, 161, 162 and 165). Its RS-232
-    port isn't supported yet.
+    say SCPI (*34401A User's Guide*, 34401-90004, pp. 91, 161, 162 and 165). For its RS-232
+    port see "On a serial port".
   - On an HP 3456A, pressing RESET shows it for a second, but puts all the meter's settings
     back: ask before they do. An HP 5335A shows it when it's switched on.
   - A TDS has it under SHIFT, UTILITY, System, I/O, Port GPIB, Configure, and has to be set
@@ -282,8 +297,9 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 
 ## Meter
 
-A Keysight 34461A connects by USB and an HP 34401A through a network adapter. Their points
-are at the end of this section. The others are for a meter on a serial cable.
+A Keysight 34461A connects by USB, and an HP 34401A through a network adapter or on a serial
+cable. Their points are at the end of this section. The others are for any other meter on a
+serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
@@ -317,7 +333,8 @@ For a Keysight 34461A (`keysight34461a`):
 - Beamfind never selects current on it. In current it sends no setting and starts no
   measurement, so have the user choose another function at the panel first.
 
-For an HP 34401A (`hp34401a`), once "Behind a network adapter" has found it:
+For an HP 34401A (`hp34401a`), once "On a serial port" or "Behind a network adapter" has found
+it:
 
 - `wiring` needs `volts`, `current` and `vm_comp`. Leave out `current_jack`: it has only one.
   Have the user look at the amps jack (I), front and rear, and put what's there in `current`.
@@ -326,8 +343,10 @@ For an HP 34401A (`hp34401a`), once "Behind a network adapter" has found it:
 - **The rear VM Comp connector gives a 5 V pulse after each measurement,** so ask what's
   connected to it.
 - Beamfind never selects current on it, as with the 34461A.
-- **Its display stands still after any call, so it can show an old value.** Only its LOCAL key, the one marked Shift,
-  gives the panel back. Tell the user, and call `bench_release` before they use the panel.
+- **Its display stands still in remote, so it can show an old value.** Over GPIB that's after any
+  call, and only its LOCAL key, the one marked Shift, gives the panel back. Over RS-232 the panel
+  comes back after each call, but not in current or while a session holds the meter. Tell the
+  user, and call `bench_release` before they use the panel.
 
 ## Load
 
