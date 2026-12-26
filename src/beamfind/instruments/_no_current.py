@@ -223,6 +223,10 @@ class NoCurrentMeter(MeterDriver):
     gives_back: ClassVar[bool] = True  # whether a command gives the panel back
     not_given_back: ClassVar[str]  # the note when Beamfind doesn't
     last_reading_step: ClassVar[str]  # where the last reading is, after the unit's name
+    zero_step: ClassVar[str] = (  # what to do about a null that may wait
+        "have the user take that reading at the panel, or switch it off with command_set"
+        " (command_search finds it)"
+    )
     diode_open: ClassVar[str]  # the voltage that the diode test shows as an overload
     pulse: ClassVar[str]  # what the VM Comp connector gives
     jack_conducts: ClassVar[str]  # what a lead in the amps jack may do
@@ -498,10 +502,7 @@ class NoCurrentMeter(MeterDriver):
                     f"Beamfind started no measurement: {what} may be waiting for its first"
                     " reading, which would become the new zero.",
                     unit=unit,
-                    next_step=(
-                        "have the user take that reading at the panel, or switch it off"
-                        " with command_set (command_search finds it)"
-                    ),
+                    next_step=self.zero_step,
                 )
 
     def _measure(self, ctx: SequenceContext, now: Settings, index: int) -> str:
