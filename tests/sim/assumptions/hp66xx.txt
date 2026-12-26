@@ -1,0 +1,69 @@
+# What the simulator in src/beamfind/sim/hp66xx.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The sources: HP's and Agilent's
+# programming guide 5962-8198 (P) and the user's guides 5962-8196 (U) and 5962-8194 (V).
+# Where they leave something open, the default is the harder side for a driver, and a
+# setting of SimHP66xx has the other, unless the entry says otherwise.
+
+Who it is: four fields with commas, the serial number or 0 as the third (P p. 70). The guide
+prints both Agilent Technologies and AGILENT, and an owner's 6632B said HEWLETT-PACKARD.
+Not yet settled on the bench.
+
+The switch: OUTP? answers 0 or 1 (P p. 55). Guess: after a trip it still says 1, since a clear
+brings the output back to how it was (P p. 56). The other side is trip_reads_on = False.
+Not yet settled on the bench.
+
+A clear: it gives the output back as it was before the fault (P p. 56). Guess: also if an OFF
+came after the trip, so that power comes on. The other side is clear_restores = False.
+Not yet settled on the bench.
+
+An OFF or an ON during a trip: both change the switch, and neither ends the trip. A guess.
+Not yet settled on the bench.
+
+How it regulates: 256 constant voltage, 1024 constant current, 2048 while it takes current
+in, 32 with a trigger armed (P p. 61). Guess: 0 while the output is off or has tripped.
+Owners have now and then seen both modes at once, which is both_modes = True.
+Not yet settled on the bench.
+
+Faults: over-voltage 1, over-current 2, fuse 4, too hot 16, inhibit input 512 (P p. 33). The
+sum has them until a clear. Guess: a sign stands before each sum, as owners saw.
+Not yet settled on the bench.
+
+Over-voltage: always on, at its maximum after power-on (P pp. 43, 60), and it acts on what is
+at the terminals, also while the output is off and something else holds them up. It shorts a
+battery there (U p. 26). That it does so while off is a guess. Not yet settled on the bench.
+
+Over-current: it acts as soon as the output is in constant current. The delay of 0.08 s that
+the guide gives (P p. 56) isn't modelled, which is the easier side for a turn-on with a
+capacitor. Not yet settled on the bench.
+
+Current taken in: with more volts at the terminals than are set, up to the amps that are set
+(U p. 20). A C model takes about 60 % of its rating whatever is set (V pp. 20, 50), and this
+one doesn't show that. Not yet settled on the bench.
+
+Settings: any number from 0 to the model's most (P p. 43), and -222 above that. Guess: they
+read back as they were sent. That's the easier side: with rounds = True they come back in the
+supply's own steps (U pp. 49, 50, V pp. 49, 50), and then every setting would fail, since
+Beamfind compares exactly. It's the first question for a real one.
+Not yet settled on the bench.
+
+Numbers in answers: as 5.01000E+00 with a sign and five places (P p. 16 has the form, not
+the places). Not yet settled on the bench.
+
+Errors: the queue keeps nine, and then the last becomes -350 (P pp. 69, 90). An answer that
+nobody read is dropped by the next message, with -410 (P pp. 14, 90), and a read with nothing
+asked gives -420 (P p. 90). Not yet settled on the bench.
+
+Power-on: off, 0 V, a tenth of the most amps (P pp. 19, 72), or with RCL0 as saved in place 0,
+which can be on (P pp. 56, 71). Not yet settled on the bench.
+
+The older command language: the output wakes up on, at 0 V (P p. 83). Guess: it takes none of
+the commands here, an OFF included, and answers nothing, *IDN? included.
+Not yet settled on the bench.
+
+SYST:LOC over GPIB: error 602 and nothing else (P pp. 70, 91). The panel stays in remote until
+somebody presses Local. Not yet settled on the bench.
+
+Option 760's relays: their polarity answers NORM or REV, and is error 5 without the option
+(P p. 57; the code is the older language's). What the relays do to the output isn't modelled.
+Not yet settled on the bench.
