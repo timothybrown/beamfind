@@ -256,6 +256,21 @@ def test_the_shorter_limit_ends_a_call_however_slowly_it_goes(
     assert transport.poisoned
 
 
+@pytest.mark.parametrize("late_s", [0, 45])
+def test_an_instrument_that_holds_its_bus_is_waited_for(late_s):
+    """The server gets the read's own time, and only its answer may come later."""
+    transport, gateway, clock = make({"inst0": SimAnswerer(IDN, delay_s=99)})
+    transport._late_s = late_s
+    gateway.late_s["inst0"] = 41
+    transport.open()
+    start = clock.monotonic()
+    said = "didn't finish in time" if late_s else "timed out"
+    with pytest.raises(AmbiguousIO, match=said):
+        ask(transport, clock)
+    assert clock.monotonic() - start == pytest.approx(42.5 if late_s else 2, abs=0.1)
+    assert gateway.calls[-1].arguments[1] == 1500
+
+
 def test_what_fails_before_anything_is_sent_says_so():
     """Unreachable, no such instrument, a connection that ended while idle, a deadline
     that has passed: each leaves the instrument's state as it was."""

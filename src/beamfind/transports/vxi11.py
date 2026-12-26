@@ -293,7 +293,12 @@ class Vxi11Transport(Transport):
     whether the device's link got its lock when it was last opened on this connection, None
     before that.
     ``adapter`` is the adapter's own link, and ``answers`` whether the instrument behind it
-    says who it is by itself (module docstring)."""
+    says who it is by itself (module docstring).
+
+    ``late_s`` is for an instrument that can hold its bus: when a read's time is over, the
+    adapter can only say so once the instrument lets go. So a read's answer is waited for
+    that much longer than its time. A connection cut off before would leave the bus as it
+    is, and the next call would run into it."""
 
     networked = True
 
@@ -304,12 +309,14 @@ class Vxi11Transport(Transport):
         *,
         adapter: str | None = None,
         answers: bool = False,
+        late_s: float = 0.0,
         connect: Callable[[str, int, float], Stream] = tcp_connect,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.address, self.link = address, link
         self._door = adapter or link  # the link that opens with the connection
         self._asked = link if answers else self._door  # the one that *IDN? goes to
+        self._late_s = late_s
         # Whether the adapter is the right one, on this connection.
         self.adapter_proved = False
         self._owes = self._asked  # the link of the last message, which owes any reply
@@ -559,7 +566,8 @@ class Vxi11Transport(Transport):
             stop = (_TERMCHR_SET, _LF) if contract.until_lf else (0, 0)
             arguments = (self._links[link][0], size, self._server_ms(end), 0, *stop)
             packed = struct.pack(">6I", *arguments)
-            results = core.call(_DEVICE_READ, packed, end, data_max=size)
+            late = self._late_s if link == self.link else 0.0
+            results = core.call(_DEVICE_READ, packed, end + late, data_max=size)
             error, reason, length = _words(results, 3)
             piece = results[12 : 12 + length]
             if length > size or len(piece) != length:

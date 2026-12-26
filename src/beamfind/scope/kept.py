@@ -221,7 +221,7 @@ class SetupScope(ScopeDriver, metaclass=ABCMeta):
         self, call: CallContext, args: SetupSnapshotArgs
     ) -> SetupSnapshotOut:
         """Save a copy of the scope's full setup on the lab machine.
-        Read it with SET? (about 3 s), save it under a new ID with the reason
+        Read it from the scope (about 3 s), save it under a new ID with the reason
         "asked for" and return its record. This writes only to Beamfind's store.
         It changes nothing on the scope, takes no lease and never touches the
         scope's own setup slots. Beamfind also saves the setup automatically

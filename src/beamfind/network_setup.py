@@ -255,7 +255,12 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
             app.network_answers.pop(key, None)
             adapter_contact(
                 cls,
-                Vxi11Transport(*key, adapter=ADAPTER, answers=cls.first_listen is None),
+                Vxi11Transport(
+                    *key,
+                    adapter=ADAPTER,
+                    answers=cls.first_listen is None,
+                    late_s=next(iter(cls.reached_by)).late_s,
+                ),
                 found,
                 audit=audit,
                 before_each=still_wanted,

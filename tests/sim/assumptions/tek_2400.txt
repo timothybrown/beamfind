@@ -12,7 +12,8 @@ The 2445B, 2455B and 2467B do the same. The 2445B and 2455B end at 10 ns a divis
 Not yet settled on the bench.
 
 A reply ends with a semicolon and the bus's end signal, with no line feed. A line feed after a
-command is ignored. Settled on the bench (2026-12-25).
+command is ignored. Settled on the bench (2026-12-25). With its terminator set to LF it adds CR LF
+(p. 4-2), which nobody has seen.
 
 Replies have short names and the path. LONgform and PATh change that (pp. 6-19, 6-21). It says
 WARN, LONG and STA where the guide's tables have WARning, LONgform and START. Settled on the bench
@@ -78,3 +79,12 @@ time and its share. Settled on the bench (2026-12-25).
 Without a signal FREquency gives 1.0E+99 twice, and VOLts 1.0E+97 for three numbers and a real one
 for the average. No event says so. Settled on the bench (2026-12-25). Guess: the others give
 1.0E+99 for each number.
+
+With READOut OFF the top row is empty. A guess. Not yet settled on the bench.
+
+With the B sweep shown, alone or beside A, the SEC/DIV VAR knob turns B's time and not A's
+(p. 5-14 of the operators manual, 070-6860-00). Not yet settled on the bench.
+
+CTIMe and CPERTime get event 204 while both sweeps are shown (p. 6-11). With B alone they go by B's
+time. TIMe and PERTime are then between two delays, and go by A's (p. 7-13). Not yet settled on the
+bench.

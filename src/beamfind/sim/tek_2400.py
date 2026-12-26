@@ -34,7 +34,7 @@ VOLTS_OF = ("PK2pk", "AVGvolts", "MAXimum", "MINimum")
 # The steps of a channel's position and of a volts cursor, in divisions
 POSITION, CURSOR = 0.0025882, 0.0007
 VOLTS = tuple(m * 10**e for e in range(-3, 1) for m in (1, 2, 5))[1:]  # 2 mV to 5 V
-SECONDS = tuple(m * 10.0**e for e in range(-9, 1) for m in (1, 2, 5))[2:]
+SECONDS = (*(m * 10.0**e for e in range(-9, 0) for m in (1, 2, 5)), 1.5)[2:]
 SWITCH = ("ON", "OFF")
 INPUTS = ("CH1", "CH2", "CH3", "CH4")
 COUPLINGS = ("AC", "DC", "HFRej", "LFRej", "NOIserej")
@@ -229,6 +229,7 @@ class Sim2400:
     probes: dict[str, int] = field(default_factory=lambda: dict.fromkeys(INPUTS, 1))
     sweep_var: float = 1.0
     off: bool = False
+    line_feeds: bool = False  # its terminator is set to LF (p. 4-2)
     events: list[int] = field(default_factory=lambda: [401])
     received: list[str] = field(default_factory=list)
 
@@ -273,7 +274,7 @@ class Sim2400:
             after = max(0.0, self._ready_at - self.clock())
             if after > wait_s:
                 return None
-            reply = self._reply or NOTHING
+            reply = self._reply or NOTHING + (b"\r\n" if self.line_feeds else b"")
             part, rest = reply[:size], reply[size:]
             self._reply = rest or None
             return after, part, not rest
@@ -293,7 +294,8 @@ class Sim2400:
             if said is not None:
                 replies.append(said)
         if replies:
-            self._reply = (";".join(replies) + ";").encode("latin-1")
+            end = ";\r\n" if self.line_feeds else ";"
+            self._reply = (";".join(replies) + end).encode("latin-1")
         self._ready_at = self.clock() + self._takes
 
     def _happens(self, code: int) -> None:
@@ -377,9 +379,9 @@ class Sim2400:
             if self._number(name) < fastest:
                 self.settings[name] = fastest
                 self._happens(550)
-            self._up_to_step(name, SECONDS)
-            if which == "ASEcdiv":
-                self.sweep_var = 1.0
+            steps = SECONDS if which == "ASEcdiv" else (*SECONDS[:-4], 0.15)
+            self._up_to_step(name, steps)
+            self.sweep_var = 1.0
             a, b = "HORizontal ASEcdiv", "HORizontal BSEcdiv"
             # B follows A, as on the bench. A follows a B that's slower (p. 6-4).
             if which == "ASEcdiv" or self._number(b) > self._number(a):
@@ -399,11 +401,13 @@ class Sim2400:
                 raise _Event(204)
         elif which == "LEVel":
             self._level_seen = 0
-        elif name == "DELTa MODe":
+        elif name == "DELTa MODe" and str(self.settings[name]).startswith("C"):
             # In A sweep the cursors' two names mean the same, and it says the shorter.
-            told = {"CTIMe": "TIMe", "CPERTime": "PERTime"}
-            mode = str(self.settings[name])
-            self.settings[name] = told.get(mode, mode)
+            if self.settings["HMOde"] in ("ASWeep", "XY"):
+                self.settings[name] = str(self.settings[name])[1:]
+            elif self.settings["HMOde"] == "ALTernate":  # p. 6-11
+                self.settings[name] = "OFF"
+                raise _Event(204)
         if head in ("DTIme", "DVOlts"):
             low, high = (-0.05, 9.95) if head == "DTIme" else (-4.0, 4.0)
             both = self._number(f"{head} REFerence") + self._number(f"{head} DELTa")
@@ -448,12 +452,15 @@ class Sim2400:
         return f"{self._name(header)} {said}" if path else said
 
     def _value_of(self, name: str, setting: Setting) -> str:
+        if name == "CH2 INVert":  # one switch with two names
+            name = "VMOde INVert"
         value = self.settings[name]
         if isinstance(value, str):
             return value if not setting.kind else self._name(value)
         if name == "ATRigger LEVel":
             value = self._level()
-        if name == "HORizontal ASEcdiv":
+        turned = "ASEcdiv" if self.settings["HMOde"] in ("ASWeep", "XY") else "BSEcdiv"
+        if name == f"HORizontal {turned}":
             value *= self.sweep_var
         return scaled(value) if setting.small else plain(value)
 
@@ -509,7 +516,7 @@ class Sim2400:
     def _ratio(self, volts: bool) -> bool:
         """Whether a cursor reading is a ratio, since a knob is out of its detent."""
         if volts:
-            return self._number(f"{self._lowest} VARiable") > 0
+            return self.settings[f"{self._lowest} VARiable"] not in (0, "?")
         return self.sweep_var != 1.0
 
     @property
@@ -520,12 +527,17 @@ class Sim2400:
 
     def _time_reading(self, _rest: str) -> str:
         mode = self.settings["DELTa MODe"]
-        if mode not in ("TIMe", "PERTime"):
+        if mode in ("OFF", "VOLts"):
             raise _Event(204)
+        cursors, mode = str(mode).startswith("C"), str(mode).removeprefix("C")
         divisions = self._number("DTIme DELTa")
         if self._ratio(volts=False):
-            return scaled(divisions / 5 * (100 if mode == "TIMe" else 72))
-        seconds = divisions * self._number("HORizontal ASEcdiv")
+            return scaled(divisions / 5 * (100 if mode == "TIMe" else 360))
+        # Cursors go by the sweep that's shown, two delays by A (p. 7-13).
+        b = cursors and self.settings["HMOde"] == "BSWeep"
+        seconds = divisions * self._number(
+            f"HORizontal {'BSEcdiv' if b else 'ASEcdiv'}"
+        )
         if mode == "TIMe":
             return scaled(seconds, 4)
         return scaled(1 / seconds if seconds else 0.0)
@@ -540,7 +552,9 @@ class Sim2400:
 
     def _top_row(self, _rest: str) -> str:
         """The readout's top row. The cursors' digits aren't in it."""
-        mode = self.settings["DELTa MODe"]
+        if self.settings["READOut"] == "OFF":
+            return f'{self._name("MESsage")} "{"":<37}"'
+        mode = str(self.settings["DELTa MODe"]).removeprefix("C")
         level = f"A1  {self._number('ATRigger LEVel'):6.3f} V"
         if self.settings["CH1 VARiable"]:
             level = ""
