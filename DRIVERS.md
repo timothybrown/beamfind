@@ -712,8 +712,8 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an
   `open_transport` or a `transport_to` of its own is refused.
 - **With several links** the entry in the bench file picks one, by its fields: line settings mean a cable, `link` an
-  adapter, `address` alone the instrument's own network port, and otherwise it's USB. The driver keeps the rules of each. Beside a network link it declares an
-  `identity_sequence` of its own. Over a network Beamfind asks only its question, once: an opening message, an error
+  adapter, `address` alone the instrument's own network port, and otherwise it's USB. The driver keeps the rules of each. Beside a network link it needs an
+  `identity_sequence`, and declares its own if setup is to ask through it. Over a network Beamfind asks only its question, once: an opening message, an error
   list or a second try in it is for the other link. A driver with USB can't have `again_if_silent`. With USB and a serial line the simulator needs the methods of both `SimDevice` and
   `SimLineDevice`, for whichever link an entry picks. `hp34401a.py` has a network link and a serial line: ask
   `kind_of(unit, type(self))` in `__init__` for what differs between them, such as whether the panel can be given back.

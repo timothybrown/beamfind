@@ -1408,8 +1408,9 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
 
 def network_words(cls: type[Driver], kind: Kind) -> dict[str, str] | None:
     """The same in a prompt to contact an instrument over a network, by its own port or
-    through an adapter, or None if ``cls`` has no such link."""
-    if kind not in kinds_of(cls):
+    through an adapter, or None if ``cls`` has no such link or setup can't ask by it."""
+    asks = declared_sequence(cls) is not None or cls.first_listen is not None
+    if kind not in kinds_of(cls) or not asks:
         return None
     if kind == "network":
         return {

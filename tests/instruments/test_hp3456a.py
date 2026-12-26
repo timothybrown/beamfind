@@ -526,7 +526,7 @@ WRONG = {
         "can't give instrument_serial, usb_serial",
     ),
     'driver = "hp3456a"\n': (
-        'driver = "tek_mso2000"\nusb_serial = "1"\ninstrument_serial = "1"\n',
+        'driver = "tek_tds2000"\nusb_serial = "1"\ninstrument_serial = "1"\n',
         "can't give address, link, gateway_serial",
     ),
     ENTRY: (ENTRY + ANOTHER, "two instruments have address 192.0.2.10, link gpib0,1"),

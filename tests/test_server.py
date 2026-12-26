@@ -778,7 +778,7 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
         "Empty _configure() restores the load and Vpp display without that range"
         in generator
     )
-    for cue in ("preview_output_on", "approved range", "set_live", "timer", "USB"):
+    for cue in ("preview_output_on", "approved range", "set_live", "timer", "link up"):
         assert cue in generator
     assert instructions_for(every).count(generator) == 1
     assert len(instructions_for(every)) < 4096

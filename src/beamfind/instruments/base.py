@@ -2130,11 +2130,13 @@ def _check_network_links(cls: type[Driver], name: str, kinds: tuple[Kind, ...]) 
     where = "behind a network adapter"
     if "network" in kinds:
         where = "on a network port of its own"
-    # One that answers *IDN? is asked once on each connection, and says its model. What
-    # else its sequence has is for another link that it has.
-    sequence = declared_sequence(cls)
-    alone = sequence == sequence_over(sequence, "network")
-    asked = sequence is not None and (alone or not {*kinds} <= {"network", "adapter"})
+    # One that answers *IDN? is asked once on each connection, and says its model. Beside
+    # another link the rest of its sequence is for that, and it may be inherited, as there.
+    if {"usbtmc", "serial"} & {*kinds}:
+        asked = cls.identity_sequence is not None
+    else:
+        sequence = declared_sequence(cls)
+        asked = sequence is not None and sequence == sequence_over(sequence, "network")
     if not asked and kinds != ("adapter",):
         raise TypeError(
             f"{name} is {where}, so it must declare identity_sequence ="

@@ -13,6 +13,7 @@ from beamfind.instruments.base import Driver, IdentitySequence, check_driver
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.setup_tools import network_words
 from beamfind.sim.vxi11 import SimAnswerer
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO
@@ -188,6 +189,9 @@ def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
     transport = cls.open_transport(unit)
     assert (transport.node, transport._late_s) == (opens, 7)
     assert transport.adapter_due is ("link" in entry)
+    # Setup asks through no driver that only inherits how.
+    heir, kind = type("Heir", (cls,), {}), kind_of(unit, cls)
+    assert network_words(cls, kind) and network_words(heir, kind) is None
     asked = []
 
     def silent(entry):

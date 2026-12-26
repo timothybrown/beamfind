@@ -213,11 +213,11 @@ async def test_a_cover_ends_on_any_stop_or_a_reconnect_alone(
             live._ok(await live._call(r, "wave_status"))
         mark = len(r.tap.received)
         result = await change()
-        why = {"reconnect": "reconnected since"} | dict.fromkeys(
-            ("unplugged", "another"), "no current approval"
-        )
-        assert result.is_error and not live._writes(r, mark)
-        assert why.get(ends, "a stop ran since") in text(result), text(result)
+        why = "reconnected since" if ends == "reconnect" else "a stop ran since"
+        if ends in ("unplugged", "another"):
+            why = "no current approval"
+        assert result.is_error and why in text(result), text(result)
+        assert not live._writes(r, mark)
         assert ADAPTER.is_on(r.sim)
 
 
