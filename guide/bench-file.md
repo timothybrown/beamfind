@@ -157,6 +157,7 @@ vm_comp = "nothing"
 - **Claude adds it with you.** Have its IPv4 address ready, from its network menu. Claude Code asks you before Beamfind connects.
 - **Everybody on your network can operate it too, from another program or its web page, without a password and without Beamfind's prompts.** Keep it on a network you trust, and don't make it reachable from the internet.
 - **Give it a fixed address,** in your router or on the instrument. If its address changes, tell Claude the new one. If another instrument gets the old one, Beamfind asks that one who it is, and nothing else.
+- **A Rigol DP800 has such a port too,** built in on the models with an A and an option on the others. **Use USB for it if you can:** [its page](rigol-dp800.md#over-your-network) says why. If not, `driver` is `"rigol_dp800"`, with [`unconfirmed`, limits and wiring](#limits-for-a-rigol-dp800) as over USB and no `current_jack`.
 - **Other programs can use it between Beamfind's calls,** unless it allows only one connection at a time: Beamfind keeps one open while it runs. During a call Beamfind asks for its lock, which stops only other VXI-11 programs, and not on every instrument. If another program changes a setting while Beamfind holds the instrument, up to 3 minutes after a setting of its own, Beamfind takes that for somebody at the panel: approve `bench_reclaim` to go on.
 - **Use one way at a time,** USB or network. A second entry for the same instrument is refused.
 - **No USB field, line setting, `link` or `gateway_serial`** goes with these.

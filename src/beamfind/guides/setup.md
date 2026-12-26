@@ -149,6 +149,11 @@ PGH03109-1110.
 
 - **Say first that this driver is written from Rigol's manuals, and that nobody has tried
   it on a real supply.** Step 5's `unconfirmed` question is about that.
+- **Propose USB, even if it's on the network.** Owners report that its network port hangs,
+  at times with the panel. Then only the power switch turns an output off. If the user
+  wants the network all the same, say that first. They should stay near that switch, and
+  keep mDNS (iPhones, avahi-daemon, on the lab machine too) off that network. Its address
+  is under Utility > I/O Config > LAN (UG p. 2-52). Without an A it needs an option.
 - **Never connect a battery, a charged capacitor bank or another supply to an output.**
   This supply can't take power in (UG p. III). Ask before going on.
 - **Have the user see at the panel that these are off.** Beamfind sets nothing and turns
@@ -285,6 +290,8 @@ network menu. It should be a fixed one. Tell them that everybody on that network
 operate it too, without a password and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with `sends` and `note` from
 the driver's row in `supported` that connects by network. If nothing comes, follow
 `reason`. Each call needs another approval.
+
+A Rigol DP800 can be asked this way too, but propose USB first (see its section).
 
 ## Behind a network adapter
 
