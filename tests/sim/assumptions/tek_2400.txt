@@ -83,8 +83,15 @@ for the average. No event says so. Settled on the bench (2026-12-25). Guess: the
 With READOut OFF the top row is empty. A guess. Not yet settled on the bench.
 
 With the B sweep shown, alone or beside A, the SEC/DIV VAR knob turns B's time and not A's
-(p. 5-14 of the operators manual, 070-6860-00). Not yet settled on the bench.
+(p. 5-14 of the operators manual, 070-6860-00). With B alone CTIMe goes by B's time, and B can
+only be shown alone if it's faster than A, or else there's event 204. Settled on the bench
+(2026-12-26) for B alone.
 
-CTIMe and CPERTime get event 204 while both sweeps are shown (p. 6-11). With B alone they go by B's
-time. TIMe and PERTime are then between two delays, and go by A's (p. 7-13). Not yet settled on the
-bench.
+CTIMe and CPERTime get event 204 while both sweeps are shown (p. 6-11). TIMe and PERTime are
+between two delays with B alone, and go by A's time (p. 7-13). Not yet settled on the bench.
+
+While somebody turns a knob the scope is in local mode. It answers questions, and refuses every
+setting with event 201. Settled on the bench (2026-12-26).
+
+Turning on a function of the counter sets the B trigger's mode to RUN (p. 6-34). Not yet settled on
+the bench.

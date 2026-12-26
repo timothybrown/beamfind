@@ -284,6 +284,7 @@ class ScopeCapabilities:
     - ``scale_moves_level``: whether a channel's new scale moves the trigger level.
     - ``probe_ratios``: the only probe ratios that the scope takes, ascending. Empty for one
       that takes any.
+    - ``has_50_ohms``: whether a channel's input can be switched to 50 ohms.
     """
 
     header_mode: Literal["off_command", "none"]
@@ -300,6 +301,7 @@ class ScopeCapabilities:
     run_s: float = 0.0
     scale_moves_level: bool = False
     probe_ratios: tuple[int, ...] = ()
+    has_50_ohms: bool = False
 
     def __post_init__(self) -> None:
         for name, choices in _CHOICES.items():

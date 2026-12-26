@@ -600,6 +600,10 @@ class TekScope(CountingScope):
             )
         if change.probe_ratio is not None:
             self.require_probe_ratio(ctx, ch)
+        # At 50 ohms the largest scale is a smaller one.
+        if change.impedance is not None:
+            ohms = "FIFty" if change.impedance == "50ohm" else "MEG"
+            ctx.send("channel.impedance", {"x": n, "ohms": ohms})
         # The probe first: the scale and offset are at the probe tip.
         if change.probe_ratio is not None:
             self._probe_set(ctx, n, change.probe_ratio)

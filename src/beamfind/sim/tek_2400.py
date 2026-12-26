@@ -219,7 +219,8 @@ def next_step(wanted: float, steps: tuple[float, ...], factor: float = 1) -> flo
 class Sim2400:
     """The scope at the end of its link. ``signals`` is what each input gets, or None, and
     ``probes`` each one's attenuation. ``sweep_var`` is how much slower the SEC/DIV VAR knob
-    makes the A sweep: 1 is its detent. ``off`` is its power switch."""
+    makes the A sweep: 1 is its detent. ``off`` is its power switch, and ``touched`` says that
+    somebody is turning a knob."""
 
     clock: Callable[[], float]
     model: str = "2465B"
@@ -229,6 +230,7 @@ class Sim2400:
     probes: dict[str, int] = field(default_factory=lambda: dict.fromkeys(INPUTS, 1))
     sweep_var: float = 1.0
     off: bool = False
+    touched: bool = False
     line_feeds: bool = False  # its terminator is set to LF (p. 4-2)
     events: list[int] = field(default_factory=lambda: [401])
     received: list[str] = field(default_factory=list)
@@ -323,6 +325,8 @@ class Sim2400:
             raise _Event(101)
         if asks:
             return self._show(header, rest.split(",") if rest else [])
+        if self.touched:  # it has left remote
+            raise _Event(201)
         if header in SINGLE:
             self._set(header, SINGLE[header], rest or "ON")
             return None
@@ -401,6 +405,8 @@ class Sim2400:
                 raise _Event(204)
         elif which == "LEVel":
             self._level_seen = 0
+        elif name == "CTT" and self.settings[name] != "OFF":  # p. 6-34
+            self.settings["BTRigger MODe"] = "RUN"
         elif name == "DELTa MODe" and str(self.settings[name]).startswith("C"):
             # In A sweep the cursors' two names mean the same, and it says the shorter.
             if self.settings["HMOde"] in ("ASWeep", "XY"):

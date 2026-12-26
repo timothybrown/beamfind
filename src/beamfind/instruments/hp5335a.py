@@ -12,8 +12,9 @@ is at that address (``Driver.reached_by``).
 up to its line feed (``ReplyContract.until_lf``), which is all that this driver asks of its
 link beyond what the 3456A's does.
 
-**There are two firmware versions, and the counter doesn't say which it has.** This driver
-does what's right on both (add. pp. 3 to 7):
+**There are two firmware versions, and the counter doesn't say which it has.** The one on the
+bench sends no total of 0, as 1.0 does, and its gate wasn't 1.5 ms too long. This driver does
+what's right on both (add. pp. 3 to 7):
 
 - 1.1 may send the last measurement's letter first, and then the right one. The first of two
   is ignored. It may send its settings with one byte too many as well.
@@ -33,6 +34,9 @@ does what's right on both (add. pp. 3 to 7):
 
 **No signal means no reading, for ever.** Then ``ctx.listen`` ends at its time limit, and the
 connection stays good (bench 2026-12-24).
+
+**Auto trigger on input B gives no reading while nothing is on input A** (bench 2026-12-26). The
+manual doesn't say so.
 
 **50 ohms is on only while a call runs.** At 50 ohms the input takes 5 V rms and no more
 (p. 1-2), so ``measure`` needs to know the highest voltage that may come, and puts both inputs
@@ -54,6 +58,7 @@ from pydantic import Field, StrictBool
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
+    NOT_REPORTED,
     SUMMARY_MAX,
     CallContext,
     FirstListen,
@@ -146,6 +151,10 @@ NO_SIGNAL = (
     " too high (p. 3-8). Check the cable and the source too. Auto trigger needs 50 mV rms and"
     " 30 Hz, a level in volts 25 mV rms and about 1 Hz, and x10 ten times the voltage"
 )
+NO_AUTO_ON_B = (
+    "On input B auto trigger gives no reading while nothing is on input A. Give the level in"
+    " volts as trigger, such as 0 for a signal around 0 V. If that isn't it: "
+)
 CHECK_IT = (
     "Have the user check that the counter is on, that its cable is in, and that its address"
     " is the one in the bench file's link"
@@ -196,6 +205,7 @@ class CounterReadArgs(ToolInput):
 
 class MeasureArgs(ToolInput):
     max_v: float = Field(
+        strict=True,
         gt=0,
         allow_inf_nan=False,
         description="The highest voltage that the source can put on this input, DC plus AC"
@@ -208,7 +218,9 @@ class MeasureArgs(ToolInput):
         " levels in use on both inputs, in volts",
     )
     input: Literal["A", "B"] = Field(
-        default="A", description="period and total work on A only"
+        default="A",
+        description="period and total work on A only. On B, trigger auto works only while"
+        " A has a signal too, so give a level in volts, such as 0",
     )
     gate_s: float = Field(
         default=0.1, description="0.01, 0.1 or 1: longer gives more digits (7, 8 or 9)"
@@ -299,7 +311,9 @@ class HP5335A(MeterDriver):
             idn_model="5335A",
             pid=None,
             name_seen=False,
-            bench_checked=frozenset(),
+            # The counter can't say which firmware it has, so this holds for each one. Tried
+            # was all but a count by the MANUAL key (2026-12-26).
+            bench_checked=frozenset({NOT_REPORTED}),
             profile="hp5335a",
             from_manual=True,
         ),
@@ -311,7 +325,7 @@ class HP5335A(MeterDriver):
     instrument_label = "counter"
     suggested_name = "counter"
     bench_sheet = "counter5335a"
-    checked_text = None
+    checked_text = "one 5335A, whose firmware is not reported"
     untested_sentence = "Compare its first readings with the counter's display."
     absent_next_step = (
         "check that the adapter has power and is on the network, and that the bench file"
@@ -505,6 +519,8 @@ class HP5335A(MeterDriver):
         elif index == 1:
             self._send(ctx, ["RE"])
         hint = NO_SIGNAL
+        if args.input == "B" and args.level is None:
+            hint = NO_AUTO_ON_B + NO_SIGNAL[0].lower() + NO_SIGNAL[1:]
         if args.function == "total":
             hint = f"A counter with firmware 1.0 sends no total of 0. {NO_SIGNAL}"
         expected = _FUNCTIONS[args.function, args.input][1]
@@ -584,7 +600,9 @@ class HP5335A(MeterDriver):
             function=args.function,
             input=args.input,
             gate_s=args.gate_s,
-            trigger="auto" if level is None else level * (10 if args.tenfold else 1),
+            trigger="auto"
+            if level is None
+            else round(level * (10 if args.tenfold else 1), 2),
             slope=args.slope,
             impedance=args.impedance,
             coupling=args.coupling,

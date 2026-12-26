@@ -2,7 +2,7 @@
 
 For the person at the bench, and the Claude Code session that runs the steps with them.
 
-**For:** a TDS 540C, 754C or 784C behind a VXI-11 adapter. **The steps were tried on one TDS 784C** with firmware v5.0e (2026-12-25), all but step 21. On a 540C or 754C they're tried for the first time. The steps call it `scope`: use the name in the bench file.
+**For:** a TDS 540C, 754C or 784C behind a VXI-11 adapter. **The steps were tried on one TDS 784C** with firmware v5.0e (2026-12-25 and 2026-12-26), all but step 21. On a 540C or 754C they're tried for the first time. The steps call it `scope`: use the name in the bench file.
 
 **What it shows:** Beamfind reads the scope rightly, sets it, records a signal with the right volts and times, never takes an old recording for a new one, and puts the setup back. The signal is the scope's own PROBE COMPENSATION: 1 kHz, 0.5 V high.
 
@@ -28,9 +28,9 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## Part 1: read it
 
-1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
+1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice if nobody has confirmed the driver on that model and firmware.
 2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
-3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture after 10 to 20 s, in the scope's colors. The channels that are on, their scales, the time a division, and the trigger's source and level are the same in both. A P6205 probe shows `input_ohms` 50. **If `trigger_state` is `instavu`,** send `command_set(instrument="scope", command="DISplay:MODe NORMal")` now. The restore at the end brings InstaVu back.
+3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture after 10 to 20 s, in the scope's colors. The channels that are on, their scales, the time a division, and the trigger's source and level are the same in both. A P6205 probe shows `impedance` `50ohm`. **If `trigger_state` is `instavu`,** send `command_set(instrument="scope", command="DISplay:MODe NORMal")` now. The restore at the end brings InstaVu back.
 4. **At the scope:** "Did a printout start, or did anything change on the screen?" **Expect:** no printout. The scope says that a hard copy is in progress while Beamfind reads its screen, and that goes away.
 
 ## Part 2: set it
@@ -76,7 +76,9 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 21. **At the scope:** the same capture, and meanwhile the person presses FORCE TRIG. **Write down** what the result says. Then `level_v` 0.25 again.
 22. **At the scope:** the person takes the probe's tip off. `scope_arm(channels=["CH1"])`. The person touches PROBE COMPENSATION with it, and `scope_fetch()`. **Expect:** `triggered`, the first edge at 0 s, no exact time of the trigger, and a note that nobody watched in between.
 
+23. **At the scope:** nothing on CH2. `scope_configure(channels={"CH2": {"enabled": true, "impedance": "50ohm", "max_v": 1}})`, then `scope_screenshot()`. **Expect:** accepted, and the picture shows Ω at CH2's scale. Then `{"impedance": "1Mohm", "volts_per_div": 5}`. **Expect:** both accepted. Then 50 Ω again. **Expect:** a note that CH2 has 1 V a division now.
+
 ## Put it back
 
-23. `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** the scope stopped, and the settings back. A note may name a setting that Beamfind has no command for: the scope can change one by itself, such as the delayed time base's scale after fast settings. **Write it down.** Then `scope_status()`. **Expect:** the settings of step 3.
-24. `scope_configure(run=true)` if the scope was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md) and call `bench_report`.
+24. `scope_setup_restore(setup_id="<from step 2>")`. **Expect:** the scope stopped, and the settings back. A note may name a setting that Beamfind has no command for: the scope can change one by itself, such as the delayed time base's scale after fast settings. **Write it down.** Then `scope_status()`. **Expect:** the settings of step 3.
+25. `scope_configure(run=true)` if the scope was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md) and call `bench_report`.

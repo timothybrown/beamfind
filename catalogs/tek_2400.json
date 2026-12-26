@@ -19,9 +19,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ID?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "ID?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -60,7 +65,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "CH1?": "2465B IG p. 6-1",
             "CH2?": "2465B IG p. 6-2",
             "CH3?": "2465B IG p. 6-2",
@@ -82,6 +87,31 @@
             "CH4? POSITION": "2465B IG p. 6-2",
             "CH4? VOLTS": "2465B IG p. 6-2",
             "CH4? PROBE": "2465B IG p. 6-2"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "CH1?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH2?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH3?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH4?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH1? COUPLING": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH1? POSITION": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH1? VARIABLE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH1? VOLTS": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH1? PROBE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH2? COUPLING": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH2? POSITION": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH2? VARIABLE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH2? VOLTS": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH2? PROBE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH2? INVERT": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH3? POSITION": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH3? VOLTS": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH3? PROBE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH4? POSITION": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH4? VOLTS": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "CH4? PROBE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -113,7 +143,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "CH1 VOLts:": "2465B IG p. 6-1",
             "CH2 VOLts:": "2465B IG p. 6-2",
             "CH3 VOLts:": "2465B IG p. 6-2",
@@ -148,7 +178,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "CH1 POSition:": "2465B IG p. 6-1",
             "CH2 POSition:": "2465B IG p. 6-2",
             "CH3 POSition:": "2465B IG p. 6-2",
@@ -162,7 +192,7 @@
       "header": "CH1 COUpling:",
       "page": "6-1",
       "group": "Vertical",
-      "description": "A channel's input coupling. The 50 ohm input takes far less voltage than the others, so only the user switches it, at the scope.",
+      "description": "A channel's input coupling. The 50 ohm input, FIFty, takes 5 V rms and no more.",
       "pattern": "CH<x> COUpling",
       "infixes": {
         "x": [
@@ -180,12 +210,14 @@
             "values": [
               "AC",
               "DC",
-              "GND"
+              "GND",
+              "FIFty"
             ]
           }
         ],
+        "internal": "use <unit>_configure, which keeps an input's 50 ohms unless it's told to switch them, and asks for the highest voltage before it switches them on",
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "CH1 COUpling:": "2465B IG p. 6-1",
             "CH2 COUpling:": "2465B IG p. 6-2"
           }
@@ -217,7 +249,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "CH1 VARiable:": "2465B IG p. 6-1",
             "CH2 VARiable:": "2465B IG p. 6-2"
           }
@@ -280,7 +312,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "VMOde?": "2465B IG p. 6-3",
             "VMOde? CHOP": "2465B IG p. 6-3",
             "VMOde? CH1": "2465B IG p. 6-3",
@@ -290,6 +322,19 @@
             "VMOde? ADD": "2465B IG p. 6-3",
             "VMOde? INVERT": "2465B IG p. 6-3",
             "VMOde? BWLIMIT": "2465B IG p. 6-3"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "VMOde?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? CHOP": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? CH1": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? CH2": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? CH3": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? CH4": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? ADD": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? INVERT": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VMOde? BWLIMIT": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -317,7 +362,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "VMOde CH1:",
             "VMOde CH2:",
             "VMOde CH3:",
@@ -343,7 +388,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "VMOde ADD:"
           ]
         }
@@ -366,7 +411,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "VMOde INVert:"
           ]
         }
@@ -389,7 +434,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "VMOde CHOp:"
           ]
         }
@@ -412,7 +457,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "VMOde BWLimit:"
           ]
         }
@@ -446,13 +491,23 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "HORizontal?": "2465B IG p. 6-5",
             "HORizontal? ASECDIV": "2465B IG p. 6-5",
             "HORizontal? BSECDIV": "2465B IG p. 6-5",
             "HORizontal? MAGNIFY": "2465B IG p. 6-5",
             "HORizontal? POSITION": "2465B IG p. 6-5",
             "HORizontal? TRACESEP": "2465B IG p. 6-5"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "HORizontal?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "HORizontal? ASECDIV": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "HORizontal? BSECDIV": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "HORizontal? MAGNIFY": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "HORizontal? POSITION": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "HORizontal? TRACESEP": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -478,7 +533,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HORizontal ASEcdiv:"
           ]
         }
@@ -505,7 +560,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HORizontal BSEcdiv:"
           ]
         }
@@ -528,7 +583,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HORizontal MAGnify:"
           ]
         }
@@ -554,7 +609,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HORizontal POSition:"
           ]
         }
@@ -580,7 +635,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HORizontal TRACEsep:"
           ]
         }
@@ -609,7 +664,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HMOde"
           ]
         }
@@ -621,9 +676,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HMOde?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "HMOde?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -647,7 +707,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "ATRigger": "2465B IG p. 6-7"
           }
         }
@@ -679,7 +739,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "ATRigger?": "2465B IG p. 6-7",
             "ATRigger? BENDSA": "2465B IG p. 6-7",
             "ATRigger? COUPLING": "2465B IG p. 6-7",
@@ -692,6 +752,22 @@
             "ATRigger? MINIMUM": "2465B IG p. 6-8",
             "ATRigger? READY": "2465B IG p. 6-8",
             "ATRigger? TRIGD": "2465B IG p. 6-8"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "ATRigger?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? BENDSA": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? COUPLING": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? HOLDOFF": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? LEVEL": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? MODE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? SLOPE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? SOURCE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? MAXIMUM": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? MINIMUM": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? READY": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "ATRigger? TRIGD": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -719,7 +795,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ATRigger MODe:"
           ]
         }
@@ -750,7 +826,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ATRigger SOUrce:"
           ]
         }
@@ -780,7 +856,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ATRigger COUpling:"
           ]
         }
@@ -804,7 +880,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ATRigger LEVel:"
           ]
         }
@@ -831,7 +907,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ATRigger SLOpe:"
           ]
         }
@@ -854,7 +930,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ATRigger BENdsa:"
           ]
         }
@@ -879,7 +955,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "ATRigger HOLdoff:"
           ]
         }
@@ -905,7 +981,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "BTRigger": "2465B IG p. 6-9"
           }
         }
@@ -931,13 +1007,23 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "BTRigger?": "2465B IG p. 6-10",
             "BTRigger? COUPLING": "2465B IG p. 6-10",
             "BTRigger? LEVEL": "2465B IG p. 6-10",
             "BTRigger? MODE": "2465B IG p. 6-10",
             "BTRigger? SLOPE": "2465B IG p. 6-10",
             "BTRigger? SOURCE": "2465B IG p. 6-10"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "BTRigger?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "BTRigger? COUPLING": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "BTRigger? LEVEL": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "BTRigger? MODE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "BTRigger? SLOPE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "BTRigger? SOURCE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -963,7 +1049,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "BTRigger MODe:"
           ]
         }
@@ -993,7 +1079,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "BTRigger SOUrce:"
           ]
         }
@@ -1023,7 +1109,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "BTRigger COUpling:"
           ]
         }
@@ -1048,7 +1134,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "BTRigger LEVel:"
           ]
         }
@@ -1075,7 +1161,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "BTRigger SLOpe:"
           ]
         }
@@ -1101,7 +1187,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DELAy"
           ]
         }
@@ -1113,9 +1199,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DELAy?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "DELAy?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1144,10 +1235,17 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "DELTa?": "2465B IG p. 6-12",
             "DELTa? MODE": "2465B IG p. 6-12",
             "DELTa? TRACKING": "2465B IG p. 6-12"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "DELTa?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "DELTa? MODE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "DELTa? TRACKING": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -1177,7 +1275,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DELTa MODe:"
           ]
         }
@@ -1200,7 +1298,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DELTa TRACKing:"
           ]
         }
@@ -1231,11 +1329,18 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DTIme?",
             "DTIme? REFERENCE",
             "DTIme? DELTA"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "DTIme?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "DTIme? REFERENCE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "DTIme? DELTA": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1259,7 +1364,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DTIme REFerence:"
           ]
         }
@@ -1285,7 +1390,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DTIme DELTa:"
           ]
         }
@@ -1305,9 +1410,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "TDELta?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "TDELta?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1336,11 +1446,18 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DVOlts?",
             "DVOlts? REFERENCE",
             "DVOlts? DELTA"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "DVOlts?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "DVOlts? REFERENCE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "DVOlts? DELTA": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1364,7 +1481,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DVOlts REFerence:"
           ]
         }
@@ -1390,7 +1507,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "DVOlts DELTa:"
           ]
         }
@@ -1410,9 +1527,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "VDELta?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "VDELta?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1431,9 +1553,14 @@
         "deadline_s": 5.0,
         "internal": "read only by the worker, since it takes the event it reads off the list. Each result shows them",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "EVEnt?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "EVEnt?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1451,9 +1578,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "CYCles?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "CYCles?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1471,9 +1603,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HRSon?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "HRSon?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1491,9 +1628,14 @@
         "max_bytes": 1024,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "HELp?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "HELp?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1511,9 +1653,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "LONgform?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "LONgform?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1535,7 +1682,7 @@
         ],
         "internal": "sent only by the driver, which needs the names in replies",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "PATh"
           ]
         }
@@ -1555,9 +1702,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "WARning?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "WARning?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1575,9 +1727,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "RQS?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "RQS?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1595,9 +1752,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "OPC?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "OPC?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1626,11 +1788,18 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "INTEnsity?",
             "INTEnsity? SWEEP",
             "INTEnsity? READOUT"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "INTEnsity?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "INTEnsity? SWEEP": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "INTEnsity? READOUT": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1654,7 +1823,7 @@
         ],
         "internal": "only <unit>_setup_restore sends it. Set the brightness at the scope",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "INTEnsity SWEep:"
           ]
         }
@@ -1680,7 +1849,7 @@
         ],
         "internal": "only <unit>_setup_restore sends it. Set the brightness at the scope",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "INTEnsity READOut:"
           ]
         }
@@ -1703,7 +1872,7 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "READOut"
           ]
         }
@@ -1715,9 +1884,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "READOut?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "READOut?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1740,8 +1914,13 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "MESsage?": "2465B IG p. 6-20"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "MESsage?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -1761,9 +1940,14 @@
         "deadline_s": 10.0,
         "internal": "use <unit>_setup_snapshot",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "SETtings?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "SETtings?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1796,7 +1980,7 @@
         ],
         "internal": "use <unit>_measure, which puts the settings back",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "VALue? FREQUENCY",
             "VALue? WIDTH",
             "VALue? VOLTS",
@@ -1804,6 +1988,16 @@
             "VALue? FALL",
             "VALue? TIME"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "VALue? FREQUENCY": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VALue? WIDTH": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VALue? VOLTS": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VALue? RISE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VALue? FALL": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "VALue? TIME": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1835,13 +2029,23 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "MSETup?": "2465B IG p. 6-29",
             "MSETup? UNITS": "2465B IG p. 6-29",
             "MSETup? AUTOSETUP": "2465B IG p. 6-29",
             "MSETup? MINFREQ": "2465B IG p. 6-29",
             "MSETup? START": "2465B IG p. 6-29",
             "MSETup? STOP": "2465B IG p. 6-29"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "MSETup?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "MSETup? UNITS": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "MSETup? AUTOSETUP": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "MSETup? MINFREQ": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "MSETup? START": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "MSETup? STOP": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -1868,7 +2072,7 @@
         ],
         "internal": "use <unit>_measure, which says how long it can take",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "MSETup MINFreq:"
           ]
         }
@@ -1879,8 +2083,29 @@
       "header": "CTT",
       "page": "6-34",
       "group": "Counter/Timer/Trigger",
-      "description": "Reads which function of the counter is on.",
+      "description": "Which function of the counter is on. Turning one on ends any other, and has the B sweep run after the delay.",
       "pattern": "CTT",
+      "set": {
+        "wire": "CTT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "function",
+            "type": "enum",
+            "values": [
+              "COUNt",
+              "DBEvents",
+              "LTRigger",
+              "OFF"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b, tek2465b": [
+            "CTT"
+          ]
+        }
+      },
       "query": {
         "wire": "CTT?",
         "effect": "PASSIVE",
@@ -1888,8 +2113,13 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": {
+          "tek_2400b, tek2465b": {
             "CTT?": "2465B IG p. 6-35"
+          }
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "CTT?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
           }
         }
       }
@@ -1919,10 +2149,72 @@
           }
         ],
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "COUNt?",
             "COUNt? EVENT",
             "COUNt? MODE"
+          ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "COUNt?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "COUNt? EVENT": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04",
+            "COUNt? MODE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
+        }
+      }
+    },
+    {
+      "id": "counter.mode",
+      "header": "COUNt MODe:",
+      "page": "6-34",
+      "group": "Counter/Timer/Trigger",
+      "description": "What the counter gives: a frequency, a period or a total.",
+      "pattern": "COUNt MODe",
+      "set": {
+        "wire": "COUNt MODe:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "FREquency",
+              "PERiod",
+              "TOTal"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b, tek2465b": [
+            "COUNt MODe:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "counter.event",
+      "header": "COUNt EVEnt:",
+      "page": "6-34",
+      "group": "Counter/Timer/Trigger",
+      "description": "What the counter counts: the A trigger, or the word recognizer's match.",
+      "pattern": "COUNt EVEnt",
+      "set": {
+        "wire": "COUNt EVEnt:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "event",
+            "type": "enum",
+            "values": [
+              "ATRigger",
+              "WREcognizer"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b, tek2465b": [
+            "COUNt EVEnt:"
           ]
         }
       }
@@ -1941,9 +2233,14 @@
         "max_bytes": 256,
         "deadline_s": 5.0,
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "CTRdy?"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "CTRdy?": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },
@@ -1971,9 +2268,14 @@
         ],
         "internal": "use <unit>_read, which asks first whether there's a reading, since each is given only once",
         "manual_by_profile": {
-          "tek_2400b": [
+          "tek_2400b, tek2465b": [
             "CTSend? IMMEDIATE"
           ]
+        },
+        "verified_by_profile": {
+          "tek2465b": {
+            "CTSend? IMMEDIATE": "2026-12-26 bench, 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
+          }
         }
       }
     },

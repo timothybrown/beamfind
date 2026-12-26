@@ -13,13 +13,12 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 
 CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
-PROFILE = "tek_2400b"
+PROFILE, MINE = "tek_2400b", "tek2465b"
 # What the guide's tables have, and how it goes out
 SENT = {
     "ID?": "ID?",
     "CH1 VOL:0.1": "CH1 VOLts:1.000000E-01",
     "ch4 position:-4": "CH4 POSition:-4",
-    "CH2 COU:GND": "CH2 COUpling:GND",
     "CH1? PRO": "CH1? PROBE",
     "CH2? INV": "CH2? INVERT",
     "VMO CH3:OFF": "VMOde CH3:OFF",
@@ -40,7 +39,6 @@ SENT = {
     "DVO DELT:-8": "DVOlts DELTa:-8",
 }
 REFUSED = {
-    "CH1 COUpling:FIFty": "AC, DC, GND",
     "CH3 COUpling:DC": "use 1 to 2",
     "CH3? COUpling": "no manual page",
     "CH1 VOLts:0": "below the minimum",
@@ -50,6 +48,8 @@ REFUSED = {
     "DELA 10": "above the maximum",
     "INTE SWE:200": "scope_setup_restore",
     "PATh OFF": "driver",
+    "CH1 COUpling:FIFty": "scope_configure",
+    "CH2 COU:GND": "scope_configure",
     "CH2 INVert:ON": "VMOde INVert",
     "DTIme REFerence:2,DELTa:4": "",
     "AUTOSetup": "replaces the user's settings",
@@ -86,7 +86,14 @@ def test_the_guides_commands_go_out_with_their_pages(catalog):
             if form is None or form.refused:
                 continue
             assert form.effect in (Effect.PASSIVE, Effect.CONFIGURE)
-            assert not form.verified_on_bench and not form.verified_by_profile
+            # Every question was answered on the bench's own model, and that counts for no other.
+            asks = form is entry.query
+            assert not form.verified_on_bench
+            assert form.verified_by_profile.keys() == ({MINE} if asks else set())
+            assert not asks or (
+                form.verified_by_profile[MINE].keys()
+                == form.manual_by_profile[MINE].keys()
+            )
             # On the header's page or just after it
             for cited in form.manual_by_profile[PROFILE].values():
                 on = int(cited.removeprefix("2465B IG p. 6-"))

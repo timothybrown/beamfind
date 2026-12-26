@@ -2,7 +2,7 @@
 
 Beamfind drives the HP 5335A universal counter with **Option 040** (programmable inputs) through a GPIB adapter that speaks VXI-11. [Claude adds it with you](bench-file.md#an-instrument-behind-a-network-adapter). The pages here are those of its *Operating and Service Manual* (05335-90021), and "add. p." those of its addendum for firmware 1.1.
 
-**Nobody has tried this driver on a real counter yet.** It was written from the manual, so [stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold for it. The [bench sheet](../bench-sheets/counter5335a.md) would confirm it.
+**This driver was tried on one 5335A** (2026-12-26): frequency on both inputs, period, totals over a gate time, trigger levels and 50 Ω, all right. **Not tried yet:** a count by the MANUAL key. The counter can't say which firmware it has, so Beamfind reports it as `not reported` and treats every 5335A as confirmed. The [bench sheet](../bench-sheets/counter5335a.md) has the rest.
 
 **Is it the right one?** With Option 040 the INPUT section has a FILTER key at each end of its upper row, and a light in every key (p. 3-6). Without it no program can set the inputs, and `counter_measure` doesn't work.
 
@@ -36,11 +36,11 @@ For a logic clock on input A, ask for `counter_measure` with `{"max_v":3.3}`. It
 
 - **`function`:** `frequency` (A to 200 MHz, B to 100 MHz), `period` (A), `total` (A), or `trigger_levels`, which gives the levels in use on both inputs.
 - **`gate_s`:** 0.01, 0.1 or 1 s, for 7, 8 or 9 digits.
-- **`trigger`:** `auto` finds the middle of a repeating signal of 30 Hz or more. For a slower, small or irregular one give the level in volts, as at the input.
+- **`trigger`:** `auto` finds the middle of a repeating signal of 30 Hz or more. For a slower, small or irregular one give the level in volts, as at the input. **On input B `auto` gives no reading while nothing is on input A,** so give a level there, such as `0`. We've seen that on the bench, and the manual doesn't say it.
 - **`slope`, `impedance`, `coupling`, `attenuator`, `lowpass`:** left out, they're rising edge, 1 MΩ, DC, by `max_v`, and off.
 - **How long it takes:** with `auto` 6 s or more, with a level about 3 s. Without any signal it takes 1 or 2 s more. No new reading begins after 60 s.
 
-**A total counts for one gate time,** and each starts anew. It can't be started and stopped by hand. The gate time is only good to about 2 % and 2 ms (p. 3-31), and with firmware 1.0 it's 1.5 ms longer still (add. p. 3). So a total over 10 ms can be 40 % off for a frequency. Measure the frequency instead.
+**A total counts for one gate time,** and each starts anew. It can't be started and stopped by hand. The gate time is only good to about 2 % and 2 ms (p. 3-31), and with firmware 1.0 it's 1.5 ms longer still (add. p. 3). So a total over 10 ms can be 40 % off for a frequency. On the one that we tried, 10 ms came out 1.3 % long, and 1 s right to 0.02 %. Measure the frequency instead.
 
 **To count for longer, such as pulses over a minute, use the panel** (pp. 3-16, 3-17). Press LOCAL, TOT A, SINGLE in the cycle group and RESET, then MANUAL to start and MANUAL again to stop. SINGLE matters: without it firmware 1.0 counts wrong (add. p. 4). **Read the total on the display.** `counter_read` gets it only if it's already waiting when you press MANUAL to stop. Below 50 Hz it may come back sooner, with a number and no unit: that's a count still going (p. 3-17). Adding up repeated totals of 1 s isn't a count, since the pulses between them are lost, more than a tenth of the time. We've read this in the manual, and nobody has tried it.
 

@@ -53,7 +53,6 @@ REFUSED = {
     "TEKSecure": "wipes",
     "*CAL?": "calibration",
     "LOCk ALL": "panel should stay the user's",
-    "CH1:IMPedance FIFty": "far less voltage",
     '*PUD "mine"': "password",
     'PASSWord "abc"': "password",
     "*WAI": "no trigger",
@@ -67,6 +66,7 @@ REFUSED = {
     "CH1:VOLts 1": "another name",
 }
 INTERNAL = {
+    "CH1:IMPedance FIFty": "scope_configure.*highest voltage",
     "ACQuire:STATE RUN": "scope_configure.*scope_capture",
     "TRIGger FORCe": "scope_capture",
     "WAVFrm?": "scope_capture",

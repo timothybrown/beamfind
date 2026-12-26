@@ -58,7 +58,7 @@ from beamfind.instruments.base import (
     inherits,
     tool,
 )
-from beamfind.scope.base import unchanged
+from beamfind.scope.base import lost_50_ohms, unchanged
 from beamfind.scope.capture import (
     COUNT_SETTLE_S,
     LEASE_ENDED,
@@ -1152,6 +1152,12 @@ class CountingScope(SetupScope, DigitalScope, metaclass=ABCMeta):
                 settled = True
                 after = self._status(ctx, restoring=True)
             warnings = self._restore_warnings(ctx, check, after)
+            warnings += [
+                f"{lost_50_ohms(ch)}."
+                for ch, now in after.channels.items()
+                if getattr(now, "impedance", None) == "1Mohm"
+                and before.channels[ch].impedance == "50ohm"
+            ]
             if resent:
                 warnings.insert(
                     0,
