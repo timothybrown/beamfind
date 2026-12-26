@@ -21,7 +21,22 @@ async def set_up(r, volts=5, amps=0.5):
 
 
 def battery(r):
-    r.sim.connect(held=14.2)
+    """Below the shutoff's 14 V, but not by as much as it may be off."""
+    r.sim.options = "0"
+    r.sim.connect(held=13.5)
+
+
+def hidden(r):
+    """Whatever is behind the open relays."""
+
+
+def garbled(r):
+    r.sim.options = "0"
+    r.odd = ["*OPT?"] * 9
+
+
+def hot(r):
+    r.sim.fault("OT")
 
 
 def armed(r):
@@ -39,7 +54,13 @@ def swapped(r):
 @pytest.mark.parametrize(
     ("what", "says"),
     [
-        (battery, "The terminals are at 14.20 V, and an over-voltage shutoff at 14 V"),
+        (
+            battery,
+            "are at 13.50 V. An over-voltage shutoff at 14 V can act from 13.42 V",
+        ),
+        (hidden, "behind the open relays of option 760"),
+        (garbled, "Relays at the output, if it has any, couldn't be read"),
+        (hot, "Its shutdown for too much heat is on"),
         (armed, "An armed trigger is on"),
         (live_input, "The inhibit input at the back is on"),
         (swapped, "The relays' swap of plus and minus is on"),
@@ -51,7 +72,10 @@ async def test_what_this_family_has_beside_its_switch_blocks_a_turn_on(
     async with hp66xx_rig(tmp_path, monkeypatch, options="760") as r:
         await set_up(r)
         what(r)
-        r.sim.connect(ohms=5)
+        # The check has to know of whatever can move the output, too.
+        moves = what in (armed, live_input, swapped, hot)
+        assert bool(r.log.state()["lines"]) is moves
+        r.server.hang_up()  # its options are read once on each connection
         found = await r.call("psu_preview_output_on", channels=["CH1"])
         said = found.text
         if given := found.data.get("arguments"):
@@ -76,7 +100,7 @@ async def test_after_a_trip_only_a_person_clears_it(tmp_path, monkeypatch, sides
         assert r.log.state()["channels"]["CH1"]["tripped"] == {"OCP"}  # for the check
         found = await r.call("psu_preview_output_on", channels=["CH1"])
         assert "over-current shutoff has tripped" in found.text, found.text
-        way = "press Shift, Prot Clr at the supply. Power may come on by that"
+        way = "Prot Clr at the supply. Power may come on by that, so turn CH1 off once more"
         assert "Turn CH1 off" in found.text and way in found.text, found.text
         stopped = await r.call("psu_output_off")
         assert stopped.data["outputs"] == {"CH1": "off"}, stopped.text
@@ -104,9 +128,9 @@ def test_who_it_is_by_each_makers_name(maker, model):
 
 
 class Play:
-    """Claude, a person at the bench and the link, each by chance. No name is garbled: an OFF
-    goes out all the same then, and the check wants the right name right before it.
-    ``test_behind_adapter`` has that."""
+    """Claude, a person at the bench and the link, each by chance. No name is garbled, which is
+    an open question: a stop then sends its OFF first on a connection that has proved who is
+    there, and S4 of the supply check wants the right name right before it."""
 
     def __init__(self, r, rnd):
         self.r, self.rnd, sim = r, rnd, r.sim
@@ -128,6 +152,7 @@ class Play:
             lambda: sim.connect(ohms=rnd.choice([1, 10, 1e6])): 2,
             lambda: sim.connect(held=rnd.choice([0, 0, 12.1])): 1,
             lambda: sim.fault(rnd.choice(["OT", "RI"])): 0.5,
+            lambda: setattr(sim, "inhibit", rnd.choice(["LATC", "LATC", "LIVE"])): 0.5,
             lambda: setattr(sim, "armed", rnd.random() < 0.3): 1,
             sim.power_cycle: 0.7,
             lambda: setattr(sim, "gone", True): 0.5,
@@ -188,7 +213,7 @@ async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, seed):
     """Whatever Claude, a person and the link do, in any order. The supply check judges it."""
     rnd = random.Random(seed)
     how = {"model": rnd.choice([*HPS]).replace("66332", "66332A")}
-    how["options"] = rnd.choice(["0", "760"])
+    how["options"] = rnd.choice(["0", "0", "760"])
     if rnd.random() < 0.5:
         how["bench"] = BENCH.replace(", supply_volts_cap = true", "")
     if how["model"] in ("6631B", "6611C"):

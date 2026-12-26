@@ -153,6 +153,7 @@ class SimHP66xx:
         self._replies: deque[tuple[float, bytes]] = deque()
         self._message = b""
         self._was_on = False  # as it tripped
+        self.older_amps = self.max_amps / 256  # P p. 83, about
         self.saved = self._factory()
         self.now = self._factory()
         self._wake()
@@ -165,8 +166,8 @@ class SimHP66xx:
         self.now = replace(self.saved) if self.poweron == "RCL0" else self._factory()
         self.now.faults = frozenset()
         if self.language != "SCPI":
-            self.now = replace(self._factory(), output=True)
-        self.armed, self.remote = False, False
+            self.now = replace(self._factory(), output=True, amps=self.older_amps)
+        self.armed = self.remote = self.reversed = self._was_on = False
         self.errors.clear()
         self._replies.clear()
         self._message = b""
@@ -180,8 +181,8 @@ class SimHP66xx:
     def measured(self) -> tuple[float, float, int]:
         """The volts and amps at the terminals, and how it regulates (P p. 61)."""
         now = self.now
-        if not now.live:
-            return self.held, 0.0, 0
+        if not now.live:  # the relays are open then, and hide what's behind them
+            return 0.0 if "760" in self.options else self.held, 0.0, 0
         volts, amps = float(now.volts), float(now.amps)
         if self.held > volts:  # it takes current in, up to the amps set (U p. 20)
             return self.held, -amps, SINKS
@@ -305,8 +306,9 @@ class SimHP66xx:
                 self._replies.append((ready, f"{reply}\n".encode("latin-1")))
 
     def _run(self, header: str, query: bool, rest: str) -> str | None:
-        """In the older language it knows none of these."""
-        if self.language == "SCPI" and ";" not in rest:
+        """In the older language it knows only the question which one it speaks (P p. 69)."""
+        knows = self.language == "SCPI" or (query and header.startswith("SYST"))
+        if knows and ";" not in rest:
             for pattern, *forms in _COMMANDS:
                 if pattern.fullmatch(header) and (name := forms[query]):
                     if bool(rest) is (query or name in _BARE):
@@ -320,7 +322,7 @@ class SimHP66xx:
         self.errors.clear()
 
     def _s_reset(self) -> None:
-        self.armed = False
+        self.armed = self.reversed = False
         for name in ("output", "volts", "amps", "ovp", "ocp_on"):
             self._set(name, getattr(self._factory(), name))
 
@@ -446,7 +448,7 @@ class SimHP66xx:
         return f'{code:+d},"{ERRORS.get(code, "No error")}"'
 
     def _q_language(self) -> str:
-        return "SCPI"
+        return self.language
 
     def _q_version(self) -> str:
         return "1995.0"

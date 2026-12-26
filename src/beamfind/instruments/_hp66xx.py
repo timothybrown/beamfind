@@ -32,7 +32,8 @@ STEPS: Final = {"volts": Decimal("0.01"), "amps": Decimal("0.001")}
 _NUMBER = r"([+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)"
 _SETTINGS: Final = {"volts": "source.voltage", "amps": "source.current"}
 _ARMED, _CV, _CC = 32, 256, 1024 | 2048  # P p. 61
-_TRIPPED: Final = {"volts": 1, "amps": 2}  # P p. 33
+# What else shuts the output off, by its bit (P p. 33).
+_FAULTS: Final = {4: "a blown fuse", 16: "too much heat", 512: "its inhibit input"}
 RELAYS = "760"  # the option with relays at the output, P p. 57
 
 
@@ -99,23 +100,26 @@ class HP66xx(SeparateSwitchSupply):
         comes_on=(
             "After your Yes, power comes on at once. If something holds its terminals"
             " above the volts you set, such as a battery, the supply takes current from"
-            " it."
+            " it. The amps you set don't limit that on a 6611C to 6614C."
         ),
         follows="follows",  # it has one output
         raise_volts="press Local, then Shift, OV at the panel and raise its level",
         raise_any="press Local, then Shift, OV or Shift, OCP",
         stays_off=(
-            "Too much heat, a blown fuse or the inhibit input at the back may keep the"
-            " power off though the switch reads on. Its display says which."
+            "Something of its own may have shut it off since, such as too much heat or the"
+            " inhibit input at the back. Its display says what."
         ),
         within_reach="power switch",
     )
     no_level = Lacking(
-        ("amps",), "it shuts the output off as soon as that reaches the amps you set"
+        ("amps",),
+        "it shuts the output off when that reaches the amps you set, after a delay that's"
+        " 0.08 s unless somebody changed it",
     )
     no_clear = (
-        "Turn {output} off, disconnect the circuit and find the cause. Then press Shift,"
-        " Prot Clr at the supply. Power may come on by that."
+        "Turn {output} off, disconnect the circuit and find the cause. Then press Local"
+        " and Shift, Prot Clr at the supply. Power may come on by that, so turn {output}"
+        " off once more before you connect anything."
     )
     trip_reads_on = True
     keys_return = "Its keys stay locked after Beamfind's last question to it, until you press Local."
@@ -183,7 +187,7 @@ class HP66xx(SeparateSwitchSupply):
         return found and int(found[1])
 
     def connected(self, ctx: SequenceContext) -> Connected:
-        found = self._ask(ctx, "common.opt", r"[0-9A-Z ,-]{1,40}")
+        found = self._ask(ctx, "common.opt", r"\d+(?:, ?\d+)*")
         self._options = found and found[0]
         setup, first = [f"Options fitted: {self._options or 'unknown'}."], []
         found = self._ask(ctx, "output.poweron", "RST|RCL0")
@@ -238,18 +242,28 @@ class HP66xx(SeparateSwitchSupply):
     def write_trip(
         self, ctx: SequenceContext, output: str, quantity: Quantity, level: float
     ) -> None:
-        """Only above what's at the terminals: the trip would short a battery there
-        (U p. 26)."""
+        """Only if what's at the terminals can't set it off, as inexact as it is: the trip
+        would short a battery there (U p. 26). Open relays hide one."""
+        share, off_by = self.rated(output).shutoffs[quantity].tolerance
+        lowest = Decimal(str(level)) * (1 - share) - off_by
         there = self._number(ctx, "measure.voltage")
-        if there is None or there >= level:
-            held = "couldn't be read" if there is None else f"are at {there:.2f} V"
-            raise ToolError(
-                f"The terminals {held}, and an over-voltage shutoff at {level:g} V would"
-                " short whatever holds them up, such as a battery.",
-                unit=self.unit.name,
-                next_step="Take that off, or raise the limit that asks for the shutoff.",
-            )
-        ctx.send("output.ovp.level", {quantity: level})
+        if self._options is None or RELAYS in self._options:
+            held = f"may be behind the open relays of option {RELAYS}, which hide them"
+        elif there is None:
+            held = "couldn't be read"
+        elif Decimal(str(there)) >= lowest:
+            held = f"are at {there:.2f} V"
+        else:
+            ctx.send("output.ovp.level", {quantity: level})
+            return
+        raise ToolError(
+            f"The volts at its terminals {held}. An over-voltage shutoff at {level:g} V can"
+            f" act from {lowest:.2f} V, and then shorts whatever holds them up, such as a"
+            " battery.",
+            unit=self.unit.name,
+            next_step="Take that off, or raise the limit that asks for the shutoff. Or set"
+            " its level at the panel, and turn the output on without that limit.",
+        )
 
     # What can change the output by itself
 
@@ -257,12 +271,17 @@ class HP66xx(SeparateSwitchSupply):
         self, ctx: SequenceContext, outputs: Sequence[str]
     ) -> dict[str, OutputState]:
         """An armed trigger sets other volts and amps (P p. 21). An inhibit input that's
-        LIVE switches the output (P p. 57). Swapped relays turn plus and minus round."""
+        LIVE switches the output (P p. 57). Swapped relays turn plus and minus round. And
+        one that has shut itself off comes on by itself once somebody clears that."""
         bits = self._bits(ctx, "status.operation")
         armed = "unknown" if bits is None else "on" if bits & _ARMED else "off"
         found = self._ask(ctx, "output.inhibit", "LATC|LIVE|OFF")
         live = "unknown" if found is None else "on" if found[0] == "LIVE" else "off"
         states = {"An armed trigger": armed, "The inhibit input at the back": live}
+        bits = self._bits(ctx, "status.questionable")
+        for bit, what in _FAULTS.items():
+            shut = "unknown" if bits is None else "on" if bits & bit else "off"
+            states[f"Its shutdown for {what}"] = shut
         if self._options is None:
             states["Relays at the output, if it has any,"] = "unknown"
         elif RELAYS in self._options:

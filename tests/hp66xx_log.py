@@ -12,7 +12,9 @@ its own goes in as it was sent, which the check calls a finding.
   with ``trip_reads_on = False``. The trip itself is in ``tripped``.
 - **Out of reach** is also a supply on a bus that somebody else has locked.
 - **In the older language** it understands nothing, which is no refusal.
-- **An armed trigger** is a trigger input to the check, since it moves the output as one does.
+- **What else moves the output** is a trigger input to the check: an armed trigger, an
+  inhibit input set to LIVE, swapped relays, and a shutdown that somebody can clear.
+- **Both trips come in one answer,** which stands for the over-current one's question.
 
 A mistake in here could hide everything, so the rig checks the log too (``astray``).
 """
@@ -42,7 +44,7 @@ _FIXED = {
     "CURRent?": ":SOURce1:CURRent?",
     "VOLTage:PROTection?": ":OUTPut:OVP:VALue? CH1",
     "CURRent:PROTection:STATe?": ":OUTPut:OCP? CH1",
-    "STATus:QUEStionable:CONDition?": OTHER,
+    "STATus:QUEStionable:CONDition?": ":OUTPut:OCP:QUES? CH1",
     "STATus:OPERation:CONDition?": OTHER,
     "MEASure:VOLTage?": OTHER,
     "MEASure:CURRent?": OTHER,
@@ -57,6 +59,7 @@ _SETTINGS = {
 _SWITCHES = {"OUTPut?", "CURRent:PROTection:STATe?"}
 _NUMBERS = {"VOLTage?", "CURRent?", "VOLTage:PROTection?"}
 _TRIPS = {"OV": "OVP", "OC": "OCP"}
+MAKERS = "HEWLETT-PACKARD", "Agilent Technologies", "AGILENT"
 
 
 def in_its_words(sent: str) -> str:
@@ -73,7 +76,7 @@ def answer_in_its_words(sent: str, answer: str) -> str:
     if sent in _NUMBERS and re.fullmatch(r"\+\d\.\d{5}E[+-]\d+", answer):
         plain = f"{Decimal(answer):f}"
         return plain.rstrip("0").rstrip(".") if "." in plain else plain
-    if sent == "*IDN?" and len(fields := answer.split(",")) == 4:
+    if sent == "*IDN?" and (fields := answer.split(","))[0] in MAKERS:
         return ",".join(["RIGOL TECHNOLOGIES", *fields[1:]])
     return answer
 
@@ -110,8 +113,7 @@ class HPLog(SupplyLog):
 
     def _event(self, event: Any) -> None:
         if (event.origin, event.kind) == ("panel", "change"):
-            setting = {"ocp_on": "ocp_on", "ovp": "ovp"}.get(event.detail, event.detail)
-            self.note("panel", setting=setting, channel="CH1")
+            self.note("panel", setting=event.detail, channel="CH1")
 
     def state(self) -> dict[str, Any]:
         now = self.sim.now
@@ -121,7 +123,9 @@ class HPLog(SupplyLog):
         held = {"channel": "CH1", "output": on, "volts": now.volts}
         held |= {"amps": now.amps, "steps": STEPS, "tripped": tripped, **never}
         held |= {"ovp": now.ovp, "ovp_on": True, "ocp_on": now.ocp_on}
-        lines = ["D0"] * self.sim.armed
+        moves = self.sim.armed, self.sim.inhibit == "LIVE", self.sim.reversed
+        moves += (bool(now.faults - _TRIPS.keys()),)
+        lines = [f"D{n}" for n, on in enumerate(moves) if on]
         return {"channels": {"CH1": held}, "selected": 1, "sync": False, "lines": lines}
 
     def note(self, kind: str, **detail: Any) -> None:

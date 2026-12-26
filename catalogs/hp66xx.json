@@ -71,7 +71,7 @@
    "header": "OUTPut[:STATe]",
    "page": "55",
    "group": "Output Commands",
-   "description": "Turns the output on or off, and tells which it is. Off means zero volts and a small current. With option 760 it also opens the relays (p. 55). After a trip the output is off while this may still say on (p. 56).",
+   "description": "Turns the output on or off, and tells which it is. Off means zero volts and a small current. On a 66332A or a B model with option 760 it also opens the relays (p. 55). After a trip the output is off while this may still say on (p. 56).",
    "pattern": "OUTPut[:STATe]",
    "set": {
     "wire": "OUTPut",
@@ -187,7 +187,7 @@
    "header": "[SOURce:]VOLTage:PROTection[:LEVel]",
    "page": "60",
    "group": "Output Commands",
-   "description": "The over-voltage shutoff's level in volts. It can't be switched off, and is at its maximum after power-on (pp. 43, 60). A trip puts a short across the output, a connected battery's too, so a level below what's there does harm.",
+   "description": "The over-voltage shutoff's level in volts. It can't be switched off, and is at its maximum after power-on, unless the supply wakes up as saved (pp. 43, 56, 60). A trip puts a short across the output, a connected battery's too, so a level below what's there does harm.",
    "pattern": "[SOURce:]VOLTage:PROTection[:LEVel]",
    "set": {
     "wire": "VOLTage:PROTection",
@@ -377,7 +377,7 @@
    "header": "OUTPut:PON:STATe",
    "page": "56",
    "group": "Output Commands",
-   "description": "How the supply wakes up: RST with the output off, or RCL0 as saved in place 0, which can be with the output on (pp. 56, 71).",
+   "description": "How the supply wakes up: RST with the output off, or RCL0 as saved in place 0, which can be with the output on and a lower over-voltage level (pp. 56, 71).",
    "pattern": "OUTPut:PON:STATe",
    "set": {
     "wire": "OUTPut:PON:STATe",
@@ -448,7 +448,7 @@
    "header": "OUTPut:RELay:POLarity",
    "page": "57",
    "group": "Output Commands",
-   "description": "Whether the relays of option 760 swap plus and minus. Without that option it's an error (p. 57).",
+   "description": "Whether the relays of option 760 swap plus and minus. Without that option it's an error, and a 6631B hasn't got it (p. 57).",
    "pattern": "OUTPut:RELay:POLarity",
    "set": {
     "wire": "OUTPut:RELay:POLarity",
@@ -659,6 +659,12 @@
     "INITiate:CONTinuous:NAME",
     "TRIGger[:TRANsient][:IMMediate]",
     "TRIGger[:TRANsient]:SOURce",
+    "*TRG"
+   ]
+  },
+  {
+   "refused": "never sent because it's for recorded measurements, and Beamfind only reads volts and amps",
+   "commands": [
     "TRIGger:ACQuire[:IMMediate]",
     "TRIGger:ACQuire:COUNt:CURRent",
     "TRIGger:ACQuire:COUNt:VOLTage",
@@ -667,8 +673,7 @@
     "TRIGger:ACQuire:LEVel:CURRent",
     "TRIGger:ACQuire:LEVel:VOLTage",
     "TRIGger:ACQuire:SLOPe:CURRent",
-    "TRIGger:ACQuire:SLOPe:VOLTage",
-    "*TRG"
+    "TRIGger:ACQuire:SLOPe:VOLTage"
    ]
   },
   {
@@ -764,7 +769,7 @@
    ]
   },
   {
-   "refused": "never sent because it changes or empties the status registers and nothing here needs it. Use <unit>_status",
+   "refused": "never sent because nothing here needs it, and some of these empty a register. Use <unit>_status",
    "commands": [
     "STATus:PRESet",
     "STATus:OPERation[:EVENt]?",

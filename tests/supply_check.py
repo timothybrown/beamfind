@@ -206,7 +206,7 @@ _KORAD = {"LOOK": ["output?", "other?", "other?", "output?", "volts?", "amps?"]}
 _KORAD |= {"LOST": LOST | {"other?"}}
 TABLES |= dict.fromkeys(KORADS, _KORAD)
 # An HP says both trips in one answer, and its over-voltage shutoff has no switch.
-_HP = {"LOOK": ["output?", "volts?", "amps?", "ovp?", "ocp_on?", "other?"]}
+_HP = {"LOOK": ["output?", "volts?", "amps?", "ovp?", "ocp_on?", "ocp_tripped?"]}
 TABLES |= dict.fromkeys(HPS, _HP)
 # Each shutoff with its setting, the cap that asks for it, and its name in the notes.
 SHUTOFFS = {"ovp": ("volts", "supply_volts_cap", "over-voltage shutoff")}

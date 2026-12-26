@@ -41,6 +41,10 @@ Current taken in: with more volts at the terminals than are set, up to the amps 
 (U p. 20). A C model takes about 60 % of its rating whatever is set (V pp. 20, 50), and this
 one doesn't show that. Not yet settled on the bench.
 
+How fast: every command is over before the next one is taken. The guide lets a command
+overlap the next (P p. 65), and the output starts to change after 4 ms on average (U p. 51).
+Not yet settled on the bench.
+
 Settings: any number from 0 to the model's most (P p. 43), and -222 above that. Guess: they
 read back as they were sent. That's the easier side: with rounds = True they come back in the
 supply's own steps (U pp. 49, 50, V pp. 49, 50), and then every setting would fail, since
@@ -57,13 +61,15 @@ asked gives -420 (P p. 90). Not yet settled on the bench.
 Power-on: off, 0 V, a tenth of the most amps (P pp. 19, 72), or with RCL0 as saved in place 0,
 which can be on (P pp. 56, 71). Not yet settled on the bench.
 
-The older command language: the output wakes up on, at 0 V (P p. 83). Guess: it takes none of
-the commands here, an OFF included, and answers nothing, *IDN? included.
+The older command language: the output wakes up on, at 0 V (P p. 83). It says which language
+it speaks (P p. 69). Guess: it takes none of the other commands here, an OFF included, and
+answers nothing, *IDN? included.
 Not yet settled on the bench.
 
 SYST:LOC over GPIB: error 602 and nothing else (P pp. 70, 91). The panel stays in remote until
 somebody presses Local. Not yet settled on the bench.
 
 Option 760's relays: their polarity answers NORM or REV, and is error 5 without the option
-(P p. 57; the code is the older language's). What the relays do to the output isn't modelled.
+(P p. 57; the code is the older language's). Guess: while the output is off they're open on
+every model, and the supply measures 0 V behind them, whatever holds the terminals.
 Not yet settled on the bench.

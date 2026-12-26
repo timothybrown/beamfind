@@ -75,9 +75,9 @@ class HPRig(Rig):
             if text in self.lose:
                 self.lose.remove(text)
                 sim._replies.clear()
-            if text in self.odd:
+            elif text in self.odd:
                 self.odd.remove(text)
-                sim._replies[-1] = sim._replies[-1][0], b"7,7\n"
+                sim._replies[-1] = sim._replies[-1][0], b"7;7\n"
             if self.behind and text == self.behind[0]:
                 self.behind.pop(0)
                 if not self.behind:
