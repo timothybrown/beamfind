@@ -56,7 +56,9 @@ The rules:
   inside a stop, until one stop has read every output off. A pulled cable isn't a lost
   reply: the next call opens a new connection. Nor is a new service bound by a reply that
   the last one lost, since it knows nothing of it, or a stop by the answer to its own
-  ``*IDN?``, once it has cleared the link and had the right one.
+  ``*IDN?``, once it has cleared the link and had the right one. Behind an adapter a stop's
+  OFF may go out first after a wrong name in an earlier call, if the right one came before
+  on that connection.
 - **S5** Only the commands listed below go out, a number only as a plain decimal, and
   each names its output, since one that doesn't acts on whichever is selected. The supply
   refuses none, and then holds exactly the number sent. A setpoint goes out only as asked
@@ -193,6 +195,10 @@ PAIR = "volts", "amps"
 CLEARS = {"ovp_clear", "ocp_clear"}
 LIVENS = {"on", *CLEARS, *PAIR}  # after one of these an output may be live
 LOST = {"identity?", "output?", "off"}  # what a stop sends after a lost reply
+# Whether a stop's OFF may go out first after a wrong name in an earlier call, on a connection
+# that had the right one before. Only for a supply behind an adapter, which is asked again in
+# each call.
+OFF_FIRST = False
 LOOK = ["output?", "volts?", "amps?", "ovp?", "ovp_on?", "ovp_tripped?"]
 LOOK += ["ocp?", "ocp_on?", "ocp_tripped?"]
 # What another supply has in place of a table here, by its model. The rig puts it there for
@@ -207,6 +213,7 @@ _KORAD |= {"LOST": LOST | {"other?"}}
 TABLES |= dict.fromkeys(KORADS, _KORAD)
 # An HP says both trips in one answer, and its over-voltage shutoff has no switch.
 _HP = {"LOOK": ["output?", "volts?", "amps?", "ovp?", "ocp_on?", "ocp_tripped?"]}
+_HP |= {"OFF_FIRST": True}
 TABLES |= dict.fromkeys(HPS, _HP)
 # Each shutoff with its setting, the cap that asks for it, and its name in the notes.
 SHUTOFFS = {"ovp": ("volts", "supply_volts_cap", "over-voltage shutoff")}
@@ -575,7 +582,7 @@ class _Checker:
 
     def _forget(self) -> None:
         """What was known of the link and the outputs."""
-        self.identified = self.went = False
+        self.identified = self.proved = self.went = False
         self.asking: _Command | None = None
         self.took: dict | None = None  # what the supply held as it took the question
         self.took_at, self.answer = 0, ""  # and what it answers
@@ -634,6 +641,7 @@ class _Checker:
             same = (maker, serial) == ("RIGOL TECHNOLOGIES", self.serial)
             outputs = RATED.get(self.model, {}).keys()
             self.identified = same and outputs == self.limits.keys()
+            self.proved |= self.identified
             if self.identified and self.call.cleared and not self.call.aside:
                 self.lost = False
         elif name in ("timer", "delayer"):  # which answer for the output selected
@@ -667,7 +675,12 @@ class _Checker:
         call.away = not self.reachable
         if self.lost and not (self.stopping and name in LOST):
             self.find("S4", f"{sent} after a lost reply")
-        elif name != "identity?" and not self.identified:
+        elif name != "identity?" and not (
+            self.identified
+            or (
+                OFF_FIRST and self.proved and name == "off" and call.last in ("", "off")
+            )
+        ):
             self.find("S4", f"{sent} before this supply answered *IDN?")
         if (
             not name

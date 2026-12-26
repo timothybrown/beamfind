@@ -10,6 +10,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+import supply_check
 import test_scope_property as machine
 from conftest import FakeClock
 from hypothesis import Phase, settings
@@ -665,6 +666,35 @@ def test_each_rule_finds_what_breaks_it(rule, says, breaks):
         assert not found
     else:
         assert any(one.startswith(f"{rule}: ") and says in one for one in found), found
+
+
+GARBLED = "*IDN?, garbled"
+
+
+@pytest.mark.parametrize(
+    ("before", "steps", "fine"),
+    [
+        (GARBLED, [OFF, OFF_2], True),
+        (GARBLED, [ON], False),
+        (GARBLED, [STATE], False),
+        (GARBLED, [GARBLED, OFF], False),  # it isn't first
+        (GARBLED, ["open", OFF], False),
+        ("lost", [OFF], False),
+    ],
+)
+def test_after_a_wrong_name_only_an_off_goes_first(monkeypatch, before, steps, fine):
+    """And only from an HP, on the connection that had the right name."""
+    own = {
+        model for model, table in supply_check.TABLES.items() if "OFF_FIRST" in table
+    }
+    assert own == supply_check.HPS.keys() and not supply_check.OFF_FIRST
+    for allowed in (True, False):
+        monkeypatch.setattr(supply_check, "OFF_FIRST", allowed)
+        story = Story()
+        story.call("status", before)
+        story.stop(*steps)
+        found = [one for one in story.log.check() if one.startswith("S4: ")]
+        assert (not found) is (fine and allowed), found
 
 
 # For an excuse: the call, what it asks, what somebody at the panel then changes, and what
