@@ -366,8 +366,9 @@ class HP66xx(SeparateSwitchSupply):
     def panel_stop(self) -> str:
         """U pp. 36, 38."""
         return (
-            "Unsure? Use its power switch. Otherwise press Local, then Output On/Off,"
-            " which toggles. Its display shows Dis once the output is OFF."
+            "Unsure? Use its power switch. Otherwise look at the display: Dis means the"
+            " output is OFF. If it's not there, press Local, then Output On/Off once, which"
+            " toggles."
         )
 
     def fixed_outputs(self) -> Mapping[str, str]:

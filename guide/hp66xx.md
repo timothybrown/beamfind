@@ -9,7 +9,7 @@ On this page, UB is the user's guide of the B models and the 66332A (5962-8196),
 
 ## Read this first
 
-**To stop it at the panel. Unsure? Use its power switch.** Otherwise press **Local**, then **Output On/Off** (UB p. 38). That key toggles: pressed while the output is off, it turns it on. The display shows **Dis** once it's off (UB p. 36). After Beamfind's last question the other keys stay locked until you press Local.
+**To stop it at the panel. Unsure? Use its power switch.** Otherwise look at the display. If it doesn't show **Dis**, the output is on (UB p. 36): press **Local**, then **Output On/Off** once (UB p. 38), and check that `Dis` comes. That key toggles: pressed while the output is off, it turns it on. After Beamfind's last question the other keys stay locked until you press Local.
 
 **To stop it through Claude,** ask for `psu_output_off` or `bench_safe`, where `psu` is your supply's name in the bench file. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
 

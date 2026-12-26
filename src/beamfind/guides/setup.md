@@ -209,8 +209,9 @@ guide 5962-8196, UC 5962-8194 and P the programming guide 5962-8198.
 - **Beamfind runs its timer,** and the way there is an adapter's bus. Tell the user that a
   turn-off waits while another instrument on that bus measures, and that the output stays on
   if the computer, the network or the adapter fails.
-- **Stopping it at the panel:** if unsure, use the power switch. Otherwise press **Local**,
-  then **Output On/Off**, which toggles (UB p. 38). The display shows **Dis** once it's off.
+- **Stopping it at the panel:** if unsure, use the power switch. Otherwise, and only if the
+  display doesn't show **Dis**, press **Local**, then **Output On/Off** once. It toggles (UB
+  pp. 36, 38).
 
 ## Generator
 

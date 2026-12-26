@@ -151,7 +151,7 @@ On the AFG2021, direct settings require CH1 to read off. Use `afg_configure` for
 These are the rules the project is developed under. Adapt them to your bench.
 
 - **Know the stop action before you turn anything on.** On a Keithley supply, if the display shows REM, press Menu first to return the panel to local. Then press Output once, but only if some channel's display shows readings rather than OFF; with the outputs off, every channel's display shows OFF. The key toggles, so pressed with the outputs off it turns every enabled channel on. If you aren't sure what's on, use the power switch, which cuts every output at once. With Output Recall on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut. Keep Output Recall off and check the outputs after power-up (Keithley Series 2200 user manual, pp. 7, 16 and 20).
-- **On an HP or Agilent 66xx supply**, use the power switch if you're unsure. Otherwise press **Local**, then **Output On/Off**, which toggles. The display shows **Dis** once it's off.
+- **On an HP or Agilent 66xx supply**, use the power switch if you're unsure. Otherwise follow the [panel stop instructions](hp66xx.md#read-this-first). Its output key toggles.
 - **On a Rigol supply**, use the power switch if you're unsure. Otherwise follow the [panel stop instructions](rigol-dp800.md#read-this-first). Its On/Off keys toggle.
 - **On the AFG2021**, follow the [panel stop instructions](generator.md#read-this-first). Treat Trigger Out as live even with CH1 off.
 - **On an OWON load**, follow the [panel stop instructions](load.md#read-this-first). SHIFT, then On/Off, locks a panel that's unlocked. If you're unsure, disconnect the source.
