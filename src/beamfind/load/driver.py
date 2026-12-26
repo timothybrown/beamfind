@@ -118,8 +118,8 @@ from beamfind.service_timer import (
 )
 from beamfind.transports.base import (
     AmbiguousIO,
-    DeadlineExceeded,
     DeviceGone,
+    NotSent,
     Transport,
     TransportError,
 )
@@ -931,7 +931,7 @@ class LoadDriver(LoadHooks, Driver):
         """The load's timer book, kept as ``timer``."""
         self.timer = TimerBook(
             unit,
-            self.unit.instrument_serial,
+            self.unit.known_as,
             self.unit.limits,
             state_dir,
             instrument=self.instrument_label,
@@ -1802,7 +1802,7 @@ class LoadDriver(LoadHooks, Driver):
             why = "a turn-off was waiting"
         except ToolError as error:
             why, next_step = error.what, error.next_step or next_step
-        except (Refused, DeadlineExceeded) as error:
+        except (Refused, NotSent) as error:
             why = str(error)
         except TransportError as error:
             if sending:
@@ -1957,7 +1957,7 @@ class LoadDriver(LoadHooks, Driver):
                 "setpoint": on.setpoint,
                 "levels": asdict(on.levels),
                 "timer_s": args.timer_s,
-                "serial": identity.serial,
+                "serial": self.unit.known_as,
             }
             envelope = ChannelLimit(volts=on.levels.volts, amps=on.levels.amps)
             change.commit(on.plan, detail, {INPUT: envelope})
