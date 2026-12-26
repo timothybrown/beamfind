@@ -628,6 +628,46 @@ async def test_a_new_connection_has_proved_nothing(bench, rig):
         await pass_time(call, bus, 10)  # the stop has gone on, and ends here
 
 
+DOUBTS = {
+    "another": lambda bus: bus.names.append(bus.rig.another),
+    "another of its kind": lambda bus: bus.names.append(
+        "TEKTRONIX,AFG3021B,7,SCPI:99.0 FV:2.0"
+    ),
+    "garbled": lambda bus: bus.names.append(bus.rig.spoiled),
+    "an old answer": lambda bus: bus.names.append("ON"),
+    "no answer": lambda bus: bus.names.append(None),
+    "not asked": lambda bus: bus.in_use.update({WRITE: bus.clock.monotonic() + 1}),
+    "a new connection": lambda bus: None,
+}
+
+
+@pytest.mark.parametrize("rig", [rig for rig in RIGS if "generator" in rig.id])
+@pytest.mark.parametrize("doubt", DOUBTS)
+async def test_no_live_change_goes_out_after_a_doubt_who_is_there(bench, rig, doubt):
+    """The session may change the signal within the approved range, until an answer to who
+    is there isn't the right one or a new connection begins. The right answer afterwards
+    doesn't bring that back."""
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        tool, args = await turned_on(call, bus)
+        assert not (await call(tool, **args)).is_error
+        assert not (await call("configure", frequency=2000)).is_error
+        if doubt == "a new connection" or rig.link != LINK:  # which is asked only then
+            call.disconnect()
+        DOUBTS[doubt](bus)
+        for _ in range(3):
+            refused = await call("configure", frequency=3000)
+            assert refused.is_error, text(refused)
+            bus.clock.sleep(2)
+        assert bus.live and bus.sim.setup.frequency == 2000
+        if doubt == "no answer":  # after which nothing goes out before a stop
+            await call(rig.stop)
+            rig.on(bus.sim)
+            refused = await call("configure", frequency=3000)
+        assert not bus.heard(lambda message: "3000" in message)
+        assert "no current approval" in text(refused), text(refused)
+
+
 @pytest.mark.parametrize(
     ("changes", "says"),
     [
