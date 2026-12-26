@@ -137,7 +137,7 @@ _CHANNEL = {
     "probe_ratio": "positive",
     "probe_type": "word",
     "bandwidth_limit": "word_or_frequency",
-    "input_ohms": "positive",
+    "impedance": "word",
     "inverted": "flag",
     "unit": "word",
 }
@@ -269,7 +269,7 @@ class TerminatedChannel(ChannelSettings):
     probe."""
 
     left_out: ClassVar = ("probe_type",)
-    input_ohms: float | None = None
+    impedance: Literal["1Mohm", "50ohm"] | None = None
     probe_type: Annotated[str | None, Field(exclude=True)] = None
 
 
@@ -298,6 +298,7 @@ class ChannelChange:
     probe_ratio: float | None = None
     probe_type: str | None = None
     bandwidth_limit: str | float | None = None
+    impedance: str | None = None
 
     def __post_init__(self) -> None:
         _check(self, _CHANNEL)

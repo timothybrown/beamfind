@@ -42,7 +42,10 @@ mkdir -p "$base"
 exec 9>>"$base/deploy.lock"
 flock -x 9
 # Only the build looks for uv there: the check at the end must see the shell's own PATH.
-release=$(PATH="$PATH:$bin"; build_release HEAD)
+if ! release=$(PATH="$PATH:$bin"; build_release HEAD); then
+    [ ! -L "$current" ] || printf '%s\n' 'The release that you had stays installed: nothing was changed.' >&2
+    exit 1
+fi
 update=
 
 if links_to "$current" "$release"; then
@@ -109,8 +112,15 @@ if [ ! -e "$bench" ] && [ ! -L "$bench" ]; then
 EOF
     )
 fi
+ready='The new release is ready, but the older one still runs.
+Turn every output off, then switch to the new one:'
 if "$current/.venv/bin/beamfindd" --check --config "$bench"; then
     systemctl --user enable --now beamfind.socket
+elif [ -n "$update" ] && "$release/.venv/bin/beamfindd" --check --config "$bench"; then
+    # Only the new one knows an instrument or a driver there. The socket stays as it is: it
+    # would start the older one.
+    ready="The new release is ready. The older one can't start again with this bench file or these
+drivers (above). So turn every output off now, then switch to the new one:"
 else
     printf '%s failed its check (above), so beamfind.socket was not enabled. Fix it, then run: %s\n' "$bench" "$again" >&2
     exit 1
@@ -121,8 +131,7 @@ exec 9>&-
 command=$(pasted "$bin/beamfind")
 if [ -n "$update" ]; then
     # The commands still run the older release, which may not have the check.
-    printf '%s\n' '' 'The new release is ready, but the older one still runs.' \
-        'Turn every output off, then switch to the new one:' '' "  $command restart" '' \
+    printf '%s\n' '' "$ready" '' "  $command restart" '' \
         'When that has worked, check it:' '' "  $command doctor"
 else
     printf '\n%s\n\n' 'Beamfind is installed.'

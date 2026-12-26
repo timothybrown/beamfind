@@ -1347,7 +1347,7 @@
       "header": "CH<x>:IMPedance",
       "page": "2-72",
       "group": "Vertical",
-      "description": "Whether channel <x>'s input is 50 ohms or 1 megohm.",
+      "description": "Whether channel <x>'s input is 50 ohms or 1 megohm. A 50 ohm input takes 5 V rms and no more.",
       "pattern": "CH<x>:IMPedance",
       "infixes": {
         "x": [
@@ -1368,7 +1368,15 @@
             ]
           }
         ],
-        "refused": "never sent because a 50-ohm input takes far less voltage than a 1-megohm one. Set it at the scope's panel"
+        "internal": "use <unit>_configure, which asks for the highest voltage on the input: 50 ohms take 5 V rms and no more",
+        "manual_by_profile": {
+          "tds700c, tds784c": [
+            "CH1:IMPedance",
+            "CH2:IMPedance",
+            "CH3:IMPedance",
+            "CH4:IMPedance"
+          ]
+        }
       },
       "query": {
         "wire": "CH{x}:IMPedance?",

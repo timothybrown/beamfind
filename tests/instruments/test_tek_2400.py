@@ -81,6 +81,7 @@ async def test_status_shows_the_scope_and_changes_nothing(bench):
         sim.settings |= {
             "CH1 COUpling": "FIFty",
             "CH2 VARiable": 6.502,
+            "CH2 COUpling": "GND",
             "HMOde": "ALTernate",
             "ATRigger SLOpe": "MINUs",
             "LONGform": "ON",
@@ -94,10 +95,11 @@ async def test_status_shows_the_scope_and_changes_nothing(bench):
             "SYS:FV10 BB:FV02 GPIB:FV04",
         )
         ch = out["channels"]
-        assert [ch[c]["coupling"] for c in ("CH1", "CH2", "CH3")] == [
-            "50ohm",
-            "dc",
-            None,
+        assert [(ch[c]["coupling"], ch[c]["impedance"]) for c in ch] == [
+            ("dc", "50ohm"),
+            ("gnd", "1Mohm"),
+            (None, None),
+            (None, None),
         ]
         assert [ch[c]["calibrated"] for c in ("CH1", "CH2", "CH3")] == [
             True,
@@ -109,7 +111,7 @@ async def test_status_shows_the_scope_and_changes_nothing(bench):
             out["sweeps"]["calibrated"] is False and out["sweeps"]["shown"] == "a_and_b"
         )
         assert out["a_trigger"]["slope"] == "falling" and out["triggered"] is True
-        assert out["a_trigger"]["mode"] == "auto_level" and out["counter"] == "OFF"
+        assert out["a_trigger"]["mode"] == "auto_level" and out["counter"] == "off"
         assert out["b_trigger"]["mode"] == "runs after the delay"
         assert not sets(sim)
         # Another way to end a reply, which the user can set in the scope's menu
@@ -118,8 +120,10 @@ async def test_status_shows_the_scope_and_changes_nothing(bench):
         # Another program turned the names off. They come back on, once.
         sim.settings["PATh"] = "OFF"
         out = await call("status")
-        assert out["channels"]["CH1"]["coupling"] == "50ohm"
+        assert out["channels"]["CH1"]["impedance"] == "50ohm"
         assert sets(sim) == ["PATh ON"]
+        sim.settings["DELTa MODe"] = "VOLts"  # its row has odd characters for symbols
+        assert (await call("status"))["readout"] == "A1 0.050 V"
 
 
 @pytest.mark.parametrize(
@@ -375,6 +379,9 @@ async def test_a_number_that_stands_for_a_failure_is_no_value(bench):
         reading = (await call("cursors", mode="time"))["cursors"]["reading"]
         assert reading["value"] is None and reading["problem"]
         sim.settings["CTT"] = "COUNt"
+        sim.counted = 7.0  # from before anybody read it, so nobody knows of what
+        said = await call("read", fails=True, what="counter")
+        assert "no reading within 10 s" in said and sim.counted is None
         sim.counted = 1e98
         counter = (await call("read", what="counter"))["counter"]
         assert counter["value"] is None and "A trigger" in counter["problem"]
@@ -401,6 +408,19 @@ async def test_what_a_measurement_leaves_is_named(bench):
         assert out["left"] == [
             {"setting": "CH1 POSition", "was": "-0.16", "now": "0.003"}
         ]
+        # Somebody turns a knob until it's over. The note's setup is the one from before.
+        sim._set = set_
+        sim.turn("CH1 POSition", 1.0)
+        before, value = settings(sim), sim._value
+        sim._value = lambda rest: setattr(sim, "touched", True) or value(rest)
+        out = await call("measure", what="frequency")
+        assert out["settings_back"] is False and len(out["left"]) == 6
+        assert "201" in str(out["notes"]) and settings(sim) != before
+        kept = str(out["notes"]).split("are in setup ")[1].split(".")[0]
+        sim.touched, sim._value, sim._set = False, value, stubborn
+        await call("setup_restore", setup_id=kept)
+        skipped = {"INTEnsity READOut": 0, "CH1 POSition": 0}
+        assert settings(sim) | skipped == before | skipped
         # A measurement that the scope refuses after it has moved something
         value = sim._value
 
@@ -412,6 +432,7 @@ async def test_what_a_measurement_leaves_is_named(bench):
         sim.settings["CH1 POSition"] = -0.16
         said = await call("measure", fails=True, what="frequency")
         assert "204" in said and "CH1 POSition (0.003, was -0.16)" in said
+        assert "scope_setup_restore with that id" in said
         sim._value, sim._set = value, set_
         # The scope can read a little past what it takes.
         sim.settings |= {"CH1 POSition": -12.0, "HORizontal POSition": 5.4612}
@@ -429,11 +450,11 @@ async def test_a_lost_measurement_says_where_the_settings_are(bench):
         said = await call("measure", fails=True, what="frequency")
         assert (
             "didn't finish in time" in said
-            and "scope_setup_restore puts them back" in said
+            and "scope_setup_restore with that id puts them back" in said
         )
         assert settings(sim) != before
         sim._value, sim._ready_at, sim._deaf_until = answer, 0, 0
-        kept = said.split("They're in setup ")[1].split(":")[0]
+        kept = said.split("are in setup ")[1].split(".")[0]
         whole = sim._settings
         sim._settings = lambda rest: whole(rest).replace("READO:106.0,", "")
         assert (await call("setup_restore", setup_id=kept))["left"] == []
@@ -497,33 +518,103 @@ async def test_configure_says_what_the_scope_made_of_it(bench):
         assert not sets(sim)
 
 
-async def test_the_50_ohm_input_is_never_switched(bench):
-    """Not off, not on: by configure, a direct command or a restore."""
+async def test_only_impedance_switches_the_50_ohms(bench):
+    """On only for a voltage that they take, and off by a restore, which never sends them on.
+    A coupling alone leaves them, and a direct command names the tool."""
     async with bench() as (call, sim, _):
+
+        async def ch1(fails=False, **change):
+            return await call("configure", fails=fails, channels={"CH1": change})
+
         at_dc = (await call("setup_snapshot"))["setup"]["id"]
-        sim.turn("CH1 COUpling", "FIFty")
+        sim.received.clear()
+        for wrong, why in (
+            ({"impedance": "50ohm"}, "needs max_v"),
+            ({"impedance": "50ohm", "max_v": 5.1}, "5 V rms"),
+            ({"impedance": "50ohm", "max_v": True}, "valid number"),
+            ({"impedance": "50ohm", "max_v": 1, "coupling": "ac"}, "always DC"),
+            ({"max_v": 1}, "goes with impedance"),
+        ):
+            assert why in await ch1(fails=True, **wrong)
+        assert not sim.received
+        out = await ch1(impedance="50ohm", max_v=5, coupling="dc")
+        assert [s["accepted"] for s in out["settings"]] == ["dc", "50ohm"]
         sim.turn("HORizontal TRACEsep", 0.0004)  # a hair past what it takes
         at_50 = (await call("setup_snapshot"))["setup"]["id"]
-        both = {"CH1": {"coupling": "dc", "position_div": 1}}
         sim.received.clear()
-        said = await call("configure", fails=True, channels=both)
-        assert "only the user switches" in said and not sets(sim)
-        direct = {"instrument": "scope", "command": "CH1 COUpling:GND"}
-        out = await call.client.call_tool("command_set", direct)
-        assert out.is_error and "only the user switches" in srv.text(out)
-        # The other input isn't held by that.
-        await call("configure", channels={"CH2": {"coupling": "ac"}})
-        left = (await call("setup_restore", setup_id=at_dc))["left"]
-        assert left == [{"setting": "CH1 COUpling", "was": "DC", "now": "FIF"}]
-        assert sim.settings["CH2 COUpling"] == "DC"
-        sim.turn("CH1 COUpling", "DC")
+        assert "1Mohm" in await ch1(fails=True, coupling="gnd", position_div=1)
+        assert not sets(sim)
+        [kept] = (await ch1(coupling="dc"))["settings"]
+        assert kept["accepted"] == "dc" and not sets(sim)
+        out = await call("setup_restore", setup_id=at_dc)
+        assert out["left"] == [] and sim.settings["CH1 COUpling"] == "DC"
+        assert "lost that termination" in str(out["notes"])
         sim.turn("HORizontal TRACEsep", -2.0)
         sim.turn("DTIme REFerence", 1.0)
-        left = (await call("setup_restore", setup_id=at_50))["left"]
+        sim.received.clear()
+        out = await call("setup_restore", setup_id=at_50)
+        assert {"setting": "CH1 COUpling", "was": "FIF", "now": "DC"} in out["left"]
+        assert not any("COU" in m for m in sets(sim)) and "lost" not in str(out)
         assert sim.settings["HORizontal TRACEsep"] == 0
         assert sim.settings["DTIme DELTa"] == 2.6993
-        assert {"setting": "CH1 COUpling", "was": "FIF", "now": "DC"} in left
-        assert not any(m.startswith("CH1 COU") for m in sets(sim))
+        for place, asked, now in (("FIFty", {}, "DC"), ("AC", {}, "AC")):
+            sim.turn("CH1 COUpling", place)
+            await ch1(impedance="1Mohm", **asked)
+            assert sim.settings["CH1 COUpling"] == now
+        for place in ("FIFty", "DC"):
+            direct = {"instrument": "scope", "command": f"CH1 COUpling:{place}"}
+            said = srv.text(await call.client.call_tool("command_set", direct))
+            assert (
+                "use scope_configure" in said and sim.settings["CH1 COUpling"] == "AC"
+            )
+
+
+async def test_the_counter_goes_on_and_off_and_comes_back(bench):
+    """Also what it counts, and the B trigger's mode, which it sets."""
+    was = {
+        "CTT": "DBEvents",
+        "COUNt MODe": "PERiod",
+        "COUNt EVEnt": "WREcognizer",
+        "BTRigger MODe": "TRIGGERAble",
+    }
+    async with bench(lambda sim: sim.settings.update(was)) as (call, sim, _):
+        assert (await call("status"))["counter"] == "DBE"
+        kept = (await call("setup_snapshot"))["setup"]["id"]
+        for name in ("total", "frequency", "off"):
+            [out] = (await call("configure", counter=name))["settings"]
+            assert out == {"setting": "counter", "requested": name, "accepted": name}
+            assert (await call("status"))["counter"] == name
+            assert sim.settings["COUNt EVEnt"] == "ATRigger"
+        out = await call("setup_restore", setup_id=kept)
+        assert out["left"] == [] and "termination" not in str(out)
+        assert {k: sim.settings[k] for k in was} == was
+        sim.settings["CTT"] = "COUNt"
+        assert (await call("status"))["counter"] == "period of the word recognizer"
+        # A reading that waits has no name. One from before a change is never used.
+        kept = (await call("setup_snapshot"))["setup"]["id"]
+        for change in (
+            call("configure", counter="frequency"),
+            call("setup_restore", setup_id=kept),
+        ):
+            await change
+            sim.counted = 7.0
+            await call("read", fails=True, what="counter")
+            sim.counted = 2.0
+            name = (await call("read", what="counter"))["counter"]["name"]
+            assert name == (await call("status"))["counter"]
+        # Nor one from between two changes
+        for name in ("frequency", "period", "frequency"):
+            await call("configure", counter=name)
+            sim.counted = 7.0 if name == "period" else sim.counted
+            if name == "frequency":
+                await call("read", fails=True, what="counter")
+        # Without that option nothing else of the call goes out.
+        show = sim._show
+        sim._show = lambda head, only: show(head if head != "CTT" else "?", only)
+        sim.received.clear()
+        both = {"counter": "off", "channels": {"CH1": {"shown": False}}}
+        await call("configure", fails=True, **both)
+        assert not sets(sim)
 
 
 async def test_direct_commands(bench):

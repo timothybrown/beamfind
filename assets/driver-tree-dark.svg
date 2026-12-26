@@ -70,8 +70,8 @@
 <rect x="734" y="524" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="548" font-size="16" fill="#F2F5EF" font-weight="600">Tek 2465B family</text>
 <text x="748" y="567" font-size="13" fill="#B6CDB9">4 models</text>
-<circle cx="753" cy="581.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
-<text x="765" y="586" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
+<circle cx="753" cy="581.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
+<text x="765" y="586" font-size="13" fill="#42ED3A">2465B tried on a real bench</text>
 <rect x="238" y="524.0" width="212" height="72" rx="8" fill="#1F3026" stroke="#4B6353" stroke-width="1.5"/>
 <text x="252" y="548.0" font-size="16" fill="#F2F5EF" font-weight="600">Analog oscilloscope</text>
 <text x="252" y="567.0" font-size="12.5" fill="#B6CDB9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">AnalogScope</text>
@@ -104,8 +104,8 @@
 <rect x="734" y="860" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="884" font-size="16" fill="#F2F5EF" font-weight="600">HP 5335A</text>
 <text x="748" y="903" font-size="13" fill="#B6CDB9">5335A</text>
-<circle cx="753" cy="917.5" r="4" fill="#17211B" stroke="#F0B04A" stroke-width="2"/>
-<text x="765" y="922" font-size="13" fill="#F0B04A">from its manual, not tried yet</text>
+<circle cx="753" cy="917.5" r="4" fill="#42ED3A" stroke="#42ED3A" stroke-width="2"/>
+<text x="765" y="922" font-size="13" fill="#42ED3A">5335A tried on a real bench</text>
 <rect x="734" y="944" width="266" height="72" rx="8" fill="#17211B" stroke="#4B6353" stroke-width="1.5"/>
 <text x="748" y="968" font-size="16" fill="#F2F5EF" font-weight="600">Keysight 34461A</text>
 <text x="748" y="987" font-size="13" fill="#B6CDB9">34461A</text>

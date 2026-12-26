@@ -3,7 +3,8 @@
 These are analog scopes: they give settings, cursor and counter readings and their own
 measurements, and no recording. The commands come from the 24X5B/2467B Option 10 Instrument
 Interfacing Guide (070-6859-00, "IG"). What the bench showed was on one 2465B with firmware
-FV10 (2026-12-25).
+FV10 (2026-12-25), which this driver was then confirmed on (2026-12-26). The others rest on
+the guide.
 
 **It says who it is with ``ID?``,** and doesn't know ``*IDN?``. It has no serial number.
 
@@ -27,6 +28,12 @@ real average between, and no event.
 
 **The setup is text** (``SETtings?``), and each setting goes back by its own command. The A
 trigger's level isn't compared while the scope moves it by itself (AUTOLevel).
+
+**A knob that's turned takes the scope out of remote,** and it refuses every setting until
+it's let go (event 201, bench). ``put_back`` doesn't wait for that.
+
+**The input coupling has four places,** and the fourth is 50 ohms with DC. Beamfind shows them as a
+coupling and an impedance, as other scopes have them.
 """
 
 import math
@@ -40,13 +47,14 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from beamfind.catalog.model import Catalog, Form, load_catalog, short_form
+from beamfind.catalog.model import Catalog, load_catalog, short_form
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import IdentitySequence, ModelRow, ToolError
 from beamfind.scope.analog import (
     Accepted,
     AnalogChannel,
+    AnalogChannelIn,
     AnalogConfigureArgs,
     AnalogScope,
     AnalogStatus,
@@ -58,7 +66,7 @@ from beamfind.scope.analog import (
     Value,
     What,
 )
-from beamfind.scope.base import unchanged
+from beamfind.scope.base import lost_50_ohms, unchanged
 from beamfind.sim.tek_2400 import sim_adapter
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.transports.open import Vxi11
@@ -84,13 +92,17 @@ class AnalogRow(ModelRow):
 
 
 def _row(model: str, fastest_s: float) -> AnalogRow:
+    seen = model == "2465B"
     return AnalogRow(
         idn_maker="TEK",
         idn_model=model,
         pid=None,
-        name_seen=model == "2465B",
-        bench_checked=frozenset(),
+        name_seen=seen,
+        # Each step of the bench sheet (2026-12-26)
+        bench_checked=frozenset({"SYS:FV10 BB:FV02 GPIB:FV04"} if seen else ()),
         from_manual=True,
+        # A profile of its own, so that its bench records don't count for the others
+        profile="tek2465b" if seen else "tek_2400b",
         fastest_s=fastest_s,
     )
 
@@ -107,7 +119,8 @@ EVENTS = {
     107: "a delimiter between commands is wrong",
     108: "a checksum is wrong",
     109: "a byte count is wrong",
-    201: "it's in local mode, and the command needs remote",
+    201: "somebody used the panel, so it was in local mode and refused a setting. Set it"
+    " again once nobody touches it",
     202: "settings were lost as it went back to local",
     203: "the bus was stuck",
     204: "the command doesn't go with the other settings",
@@ -124,7 +137,7 @@ EVENTS = {
     750: "an option has an error",
     751: "a value is over its range",
     752: "no probe is there",
-    753: "a 50 ohm input got too much voltage and switched itself off",
+    753: "a 50 ohm input got too much voltage, so it went to 1 megohm and ground",
 }
 _NO_ERRORS = {401, 402, 403, *range(770, 779)}
 
@@ -157,6 +170,10 @@ _ENTRIES = {
     "HORizontal TRACEsep": "horizontal.separation",
     "HMOde": "horizontal.mode",
     "DELAy": "delay",
+    # Before the B trigger, whose mode the counter sets (IG p. 6-34).
+    "COUNt MODe": "counter.mode",
+    "COUNt EVEnt": "counter.event",
+    "CTT": "counter",
     **{
         f"{ch} {name}": f"channel.{entry}"
         for ch in CHANNELS
@@ -198,16 +215,19 @@ _ENTRIES = {
     "INTEnsity SWEep": "screen.intensity.traces",
 }
 # What a setup has to have (bench). One that's missing in it couldn't be compared, and would be
-# left wrong without a word. CH3 and CH4 have no VAR knob and no coupling.
+# left wrong without a word. CH3 and CH4 have no VAR knob and no coupling, and not every
+# scope has the counter.
 _ALWAYS = frozenset(_ENTRIES) - {
-    f"{ch} {name}" for ch in ("CH3", "CH4") for name in ("VARiable", "COUpling")
+    *(f"{ch} {name}" for ch in ("CH3", "CH4") for name in ("VARiable", "COUpling")),
+    *("CTT", "COUNt MODe", "COUNt EVEnt"),
 } | {f"MSETup {name}" for name in ("AUTOSetup", "UNITs", "STArt", "STOP")}
 _CURSORS = {"DTIme": "cursors.time", "DVOlts": "cursors.volts"}
 _BRIGHTNESS = ("INTEnsity READOut", "INTEnsity SWEep")
 # CH2 INVert is VMOde INVert again.
 _NOT_COMPARED = ("CH2 INVert",)
 
-_COUPLINGS = {"AC": "ac", "DC": "dc", "GND": "gnd", "FIF": "50ohm"}
+_COUPLINGS = {"AC": "ac", "DC": "dc", "GND": "gnd", "FIF": "dc"}
+_IMPEDANCES = dict.fromkeys(("AC", "DC", "GND"), "1Mohm") | {"FIF": "50ohm"}
 _TRIGGER_COUPLINGS = {
     "DC": "dc",
     "AC": "ac",
@@ -374,7 +394,7 @@ class Tek2400(AnalogScope):
     catalog_file = "tek_2400.json"
     family_label = "Tek 2465B family"
     bench_sheet = "scope-2465b"
-    checked_text = None
+    checked_text = "a 2465B on firmware SYS:FV10 BB:FV02 GPIB:FV04"
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
@@ -414,6 +434,8 @@ class Tek2400(AnalogScope):
 
     # Whether the next reply is to a direct command.
     _asked_directly = False
+    # What the counter's last reading was of, or None if that may have changed since.
+    _counted: tuple[str | None, ...] | None = None
 
     # Asking
 
@@ -527,7 +549,7 @@ class Tek2400(AnalogScope):
             triggered=self._light(ctx, "TRIGD"),
             single_ready=self._light(ctx, "READY"),
             cursors=self.cursors_of(ctx, setup),
-            counter=s.get("CTT"),
+            counter=_counter_of(s),
             readout=self._readout(ctx),
             outputs=list(OUTPUTS),
             notices=list(ctx.unit.notices),
@@ -545,6 +567,7 @@ class Tek2400(AnalogScope):
             calibrated=(knob == 0) if ch in CHANNELS[:2] and knob is not None else None,
             position_div=_number(s.get(f"{ch} POSition")),
             coupling=_word(s.get(f"{ch} COUpling"), _COUPLINGS),
+            impedance=_word(s.get(f"{ch} COUpling"), _IMPEDANCES),
         )
 
     def _light(self, ctx: SequenceContext, name: str) -> bool | None:
@@ -560,7 +583,9 @@ class Tek2400(AnalogScope):
         except ToolError as refused:
             ctx.note(f"The readout couldn't be read: {refused.what}")
             return None
-        return " ".join(row.strip('"').split())
+        # Its symbols come as other characters, such as * for the delta sign (bench).
+        words = row.strip('"').split()
+        return " ".join(w for w in words if re.fullmatch(r"[\w.+%<>-]+", w, re.ASCII))
 
     # Cursors
 
@@ -686,7 +711,7 @@ class Tek2400(AnalogScope):
         for each in [
             self._prepared(f"{header} {n}", at, back=back) for n, at in places
         ]:
-            self._send(ctx, *each)
+            ctx.send(*each)
 
     # Counter
 
@@ -696,13 +721,20 @@ class Tek2400(AnalogScope):
             raise ToolError(
                 "the counter is off, or the scope doesn't have one; nothing was read",
                 unit=self.unit.name,
-                next_step="ask the user to turn on the count function at the scope",
+                next_step=f'turn it on with {self.unit.name}_configure, such as "counter":'
+                ' "frequency"',
             )
         what = _word(s.get("COUNt MODe"), {k: k for k in _COUNTS})
         name, unit = _COUNTS.get(what or "", ("reading", None))
+        name = _counter_of(s) if unit else name
         if not _spells(s["CTT"], "COUNt"):
             name, unit = "reading", None  # a delay's: another function of the counter
         end = ctx.clock() + COUNTER_S
+        now = tuple(s.get(n) for n in ("CTT", "COUNt MODe", "COUNt EVEnt"))
+        if now != self._counted and self._bare(ctx, "counter.ready") == "1":
+            # It has no name, and may be from before the function was changed.
+            self._bare(ctx, "counter.reading", {"when": "IMMediate"})
+        self._counted = now
         while self._bare(ctx, "counter.ready") != "1":
             if ctx.clock() >= end:
                 raise ToolError(
@@ -767,20 +799,6 @@ class Tek2400(AnalogScope):
         ]
 
     # Setting
-
-    def coupling_set(self, form: Form, args: Mapping[str, Any]) -> int | None:
-        return args.get("x") if form.wire == "CH{x} COUpling:" else None
-
-    def at_50_ohms(self, ctx: SequenceContext, channel: int) -> bool:
-        now = self._named(
-            ctx, "channel", f"CH{channel}", {"x": channel, "only": "COUpling"}
-        )
-        if (coupling := _word(now.partition(":")[2], _COUPLINGS)) is None:
-            raise ToolError(
-                f"couldn't read CH{channel}'s coupling ({now!r}); {unchanged(ctx)}",
-                unit=self.unit.name,
-            )
-        return coupling == "50ohm"
 
     def check_parsed(self, parsed: ParsedCommand) -> None:
         if parsed.entry.id == "channel.position" and parsed.kind == "set":
@@ -858,31 +876,27 @@ class Tek2400(AnalogScope):
             raise ValueError(refused.reason) from None
         return entry.id, args
 
-    def _send(self, ctx: SequenceContext, entry_id: str, args: dict[str, Any]) -> None:
-        self._coupling_of = args.get("x") if entry_id == "channel.coupling" else None
-        ctx.send(entry_id, args)
-
     def put_back(
         self, ctx: SequenceContext, saved: str, *, brightness: bool
     ) -> list[Left]:
         was = split_setup(saved)
+        self._counted = None
         failed: set[str] = set()
+        ended: set[str] = set()  # inputs that were at 50 ohms, and weren't before
         for _ in range(ROUNDS):
             now = split_setup(self.setup_text(ctx))
             differ = self._different(was, now, brightness=brightness)
             to_send = [
                 n for n in _ENTRIES if n in differ and n in was and n not in failed
             ]
-            # Only the user switches the 50 ohms, in either direction. Unread, it may be on.
+            inputs = {n for n in to_send if n in ("CH1 COUpling", "CH2 COUpling")}
+            # Nobody says here what voltage there is, so 50 ohms go off and never on.
             to_send = [
                 n
                 for n in to_send
-                if not (
-                    n in ("CH1 COUpling", "CH2 COUpling")
-                    and {_word(was[n], _COUPLINGS), _word(now.get(n), _COUPLINGS)}
-                    & {"50ohm", None}
-                )
+                if n not in inputs or _word(was[n], _IMPEDANCES) != "50ohm"
             ]
+            ended |= {n for n in inputs if _word(now.get(n), _IMPEDANCES) == "50ohm"}
             if not to_send:
                 break
             a, b = "HORizontal ASEcdiv", "HORizontal BSEcdiv"
@@ -901,7 +915,7 @@ class Tek2400(AnalogScope):
                             ]
                             self._cursors_go(ctx, header, *places, back=True)
                     else:
-                        self._send(ctx, *self._prepared(name, was[name], back=True))
+                        ctx.send(*self._prepared(name, was[name], back=True))
                 except (ValueError, KeyError) as error:
                     failed.add(name)
                     ctx.note(f"{name} wasn't sent: {error}")
@@ -909,6 +923,8 @@ class Tek2400(AnalogScope):
             differ = self._different(
                 was, split_setup(self.setup_text(ctx)), brightness=brightness
             )
+        for name in sorted(ended - differ.keys()):
+            ctx.note(f"{lost_50_ohms(name.partition(' ')[0])}.")
         return [
             Left(setting=name, was=was.get(name, "not in the setup"), now=now_is)
             for name, now_is in differ.items()
@@ -952,8 +968,11 @@ class Tek2400(AnalogScope):
         for ch, change in args.channels.items():
             if change.position_div is not None:
                 self._check_position(int(ch[2]), change.position_div)
-            if ch in CHANNELS[2:] and (change.coupling or change.calibrated):
-                refuse(f"{ch} has no coupling and no VAR knob")
+            own = change.coupling or change.calibrated or change.impedance
+            if ch in CHANNELS[2:] and own:
+                refuse(f"{ch} has no coupling, no 50 ohms and no VAR knob")
+            if change.impedance == "50ohm" and change.coupling in ("ac", "gnd"):
+                refuse(f"{ch}'s 50 ohms are always DC coupled, not {change.coupling}")
         sweeps = args.sweeps
         for name, seconds, most in (
             ("a_seconds_per_div", sweeps.a_seconds_per_div, 1.5),
@@ -964,17 +983,55 @@ class Tek2400(AnalogScope):
         if sweeps.position_div is not None and abs(sweeps.position_div) > 5.46:
             refuse("the sweep's position goes from -5.46 to 5.46 divisions")
 
+    def _place(
+        self, ctx: SequenceContext, ch: str, change: AnalogChannelIn
+    ) -> str | None:
+        """Where an input's coupling goes for what was asked, or None if it's there. A
+        coupling alone doesn't switch the 50 ohms off."""
+        if change.impedance == "50ohm":
+            return "FIFty"
+        place = change.coupling.upper() if change.coupling else None
+        if change.impedance == "1Mohm" and place:
+            return place
+        now = self._impedance(ctx, ch)
+        if now != "50ohm":
+            return place
+        if change.impedance == "1Mohm":
+            return "DC"
+        if change.coupling == "dc":
+            ctx.note(f"{ch} stays at 50 ohms, which are DC coupled.")
+            return None
+        raise ToolError(
+            f"{ch}'s input is at 50 ohms, where it's always DC coupled; {unchanged(ctx)}",
+            unit=self.unit.name,
+            next_step='give "impedance": "1Mohm" too, if the circuit doesn\'t need the 50 ohms',
+        )
+
+    def _impedance(self, ctx: SequenceContext, ch: str) -> str:
+        """An input's impedance now."""
+        only = {"x": int(ch[2]), "only": "COUpling"}
+        now = self._named(ctx, "channel", ch, only).partition(":")[2]
+        if (impedance := _word(now, _IMPEDANCES)) is None:
+            raise ToolError(
+                f"couldn't read {ch}'s coupling ({now!r}); {unchanged(ctx)}",
+                unit=self.unit.name,
+            )
+        return impedance
+
     def change(self, ctx: SequenceContext, args: AnalogConfigureArgs) -> list[Accepted]:
         def coded(words: Mapping[str, str], value: str | None) -> str | None:
             return next((k for k, v in words.items() if v == value), None)
 
         sweeps, trigger = args.sweeps, args.a_trigger
-        # What was asked for, by the tool's name; the setting; what's sent; how it's read
-        wanted: list[tuple[str, Any, str, Any, Callable[[str | None], Any]]] = []
+        # What was asked for, by the tool's name; the setting; how it's read
+        wanted: list[tuple[str, Any, str, Callable[[str | None], Any]]] = []
+        to_send: dict[str, Any] = {}
 
         def want(label, value, name, sent, read) -> None:
             if value is not None:
-                wanted.append((label, value, name, sent, read))
+                wanted.append((label, value, name, read))
+                if sent is not None:
+                    to_send[name] = sent
 
         def words(table: Mapping[str, str]) -> Callable[[str | None], str | None]:
             return lambda text: _word(text, table)
@@ -1002,13 +1059,19 @@ class Tek2400(AnalogScope):
                 c.position_div,
                 _number,
             )
-            want(
-                f"{ch}.coupling",
-                c.coupling,
-                f"{ch} COUpling",
-                coded(_COUPLINGS, c.coupling),
-                words(_COUPLINGS),
-            )
+            if c.coupling or c.impedance:
+                name = f"{ch} COUpling"
+                place = self._place(ctx, ch, c)
+                want(f"{ch}.coupling", c.coupling, name, place, words(_COUPLINGS))
+                want(f"{ch}.impedance", c.impedance, name, place, words(_IMPEDANCES))
+        if args.counter is not None:
+            self._bare(ctx, "counter")  # refused by a scope that has none
+            self._counted = None
+        if args.counter not in (None, "off"):
+            modes = {name: word for word, (name, _) in _COUNTS.items()}
+            to_send |= {"COUNt MODe": modes[args.counter], "COUNt EVEnt": "ATRigger"}
+        on = "OFF" if args.counter == "off" else "COUNt"
+        want("counter", args.counter, "CTT", on, lambda _: _counter_of(now))
         for label, name in (
             ("sum_shown", "VMOde ADD"),
             ("ch2_inverted", "VMOde INVert"),
@@ -1043,25 +1106,29 @@ class Tek2400(AnalogScope):
         for label, name in (("level", "LEVel"), ("holdoff", "HOLdoff")):
             value = getattr(trigger, label)
             want(f"a_trigger.{label}", value, f"ATRigger {name}", value, _number)
-        order = list(_ENTRIES)
-        wanted_in_order = sorted(wanted, key=lambda each: order.index(each[2]))
         try:
-            ready = [
-                self._prepared(name, sent) for _, _, name, sent, _ in wanted_in_order
-            ]
+            ready = [self._prepared(n, to_send[n]) for n in _ENTRIES if n in to_send]
         except ValueError as error:
             raise ToolError(f"{error}; {unchanged(ctx)}", unit=self.unit.name) from None
-        # A refused coupling leaves the rest undone too. ``before_write`` looks once more.
-        for entry_id, sent in ready:
-            if entry_id == "channel.coupling" and self.at_50_ohms(ctx, sent["x"]):
-                raise self.keeps_50_ohms(ctx, sent["x"])
         for each in ready:
-            self._send(ctx, *each)
+            ctx.send(*each)
         now = split_setup(self.setup_text(ctx))
         return [
             Accepted(setting=label, requested=value, accepted=read(now.get(name)))
-            for label, value, name, _, read in wanted
+            for label, value, name, read in wanted
         ]
+
+
+def _counter_of(s: Mapping[str, str]) -> str | None:
+    """Which function of the counter is on, by ``configure``'s names, or the scope's word."""
+    on = s.get("CTT")
+    if on is None or on.upper() == "OFF":
+        return on and "off"
+    what = _word(s.get("COUNt MODe"), {k: name for k, (name, _) in _COUNTS.items()})
+    if not what or not _spells(on, "COUNt"):
+        return on
+    words = (s.get("COUNt EVEnt") or "").upper().startswith("WRE")
+    return f"{what} of the word recognizer" if words else what
 
 
 def _sweeps_calibrated(s: Mapping[str, str]) -> bool | None:

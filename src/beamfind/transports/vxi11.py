@@ -66,6 +66,7 @@ less, so that its own time-out still arrives here (B.4.4 and Observation B.4.6).
 
 import socket
 import struct
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -116,6 +117,11 @@ OPEN_S = 5.0
 BUS_POLL_S = 0.2  # between a stop's tries at a bus that's in use
 BUS_WAIT_S = 20.0  # how long one tries at an adapter's own link as it connects
 CONNECT_S = 3.0
+RESET_PAUSE_S = 0.2  # before the portmapper is asked again after a reset
+# An adapter's portmapper takes only so many connections at a time (bench: two), and cuts off
+# another one. So Beamfind's own take turns there, by address, for as long as one wait.
+TURN_S = 1.0
+_TURNS: dict[str, threading.Lock] = {}
 SERVER_MARGIN_S = 0.5
 KEEPALIVE_S = 10
 # What is taken from a server at most: in an answer beside its data, in how many parts,
@@ -352,7 +358,12 @@ class Vxi11Transport(Transport):
             raise TransportError("already open")
         end = self._clock() + OPEN_S
         try:
-            port = self._core_port(end)
+            try:
+                port = self._core_port(end)
+            except ConnectionResetError, BrokenPipeError:
+                # Another program was there. No link exists yet, and nothing was asked.
+                self._sleep(RESET_PAUSE_S)
+                port = self._core_port(end)
             stream = self._connected(port, end)
         except (OSError, _Untrusted) as error:
             raise self._unreachable(error) from error
@@ -386,6 +397,15 @@ class Vxi11Transport(Transport):
         return self._connect(self.address, port, min(CONNECT_S, left))
 
     def _core_port(self, end: float) -> int:
+        turn = _TURNS.setdefault(self.address, threading.Lock())
+        mine = turn.acquire(timeout=TURN_S)
+        try:
+            return self._core_port_now(end)
+        finally:
+            if mine:
+                turn.release()
+
+    def _core_port_now(self, end: float) -> int:
         stream = self._connected(_PORTMAPPER_PORT, end)
         try:
             mapper = _Program(stream, _PORTMAPPER, 2, self._clock)
