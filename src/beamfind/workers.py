@@ -1475,12 +1475,19 @@ class SequenceContext:
         if exempt or not self._item.stale_after_stop:
             return
         self._look_for_stop(text, entry_id, args)
-        self._look = partial(self._look_for_stop, text, entry_id, args)
+
+        def look_again() -> None:
+            self._look_for_stop(text, entry_id, args)
+            self._send_wall = self._worker._wall()  # it begins now, after the wait
+
+        self._look = look_again
 
     def _look_for_stop(self, text: str, entry_id: str, args: Mapping | None) -> None:
+        # The queue first: that takes the lock under which a stop is accepted.
+        waiting = self._worker._turn_off_waiting()
         if self._worker._overtaken(self._item):
             why, then = STOP_RAN, ""
-        elif waiting := self._worker._turn_off_waiting():
+        elif waiting:
             why = f"a turn-off was waiting ({waiting})"
             then = f"; once it has finished, check {self.unit.name}_status first"
         else:
@@ -1930,14 +1937,14 @@ class SequenceContext:
             contract = replace(contract, deadline_s=deadline_s)
         if contract is not None and contract.kind is ReplyKind.PROMPT:
             deadline = min(deadline, self._worker._clock() + contract.deadline_s)
-        if look is not None and hasattr(transport, "last_look"):
-            transport.last_look = look
-        self._sent = True
+        self._sent, skipped = True, self._skip_errors
         self._skip_errors = False
         # One that never leaves mustn't hide the command that was lost before it on this
         # connection.
         lost, self._in_flight = None if self._reopened else self._in_flight, text
         self._send_wall = self._worker._wall()
+        if look is not None and hasattr(transport, "last_look"):
+            transport.last_look = look  # last, since only ``send`` takes it out
         try:
             send(message, deadline)
             self._sends_returned += 1
@@ -1948,8 +1955,11 @@ class SequenceContext:
             raise DeadlineExceeded(
                 f"deadline passed before sending {text!r}"
             ) from error
-        except NotSent, Refused:  # the latter from ``last_look``
+        except NotSent:
             self._in_flight = lost
+            raise
+        except Refused:  # from ``last_look``: as if this had never been called
+            self._in_flight, self._skip_errors = lost, skipped
             raise
         except BaseException as e:
             self._note_fault(e)

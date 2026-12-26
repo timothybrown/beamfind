@@ -644,11 +644,12 @@ async def test_safe_epoch_refuses_an_older_item(make_bench):
     assert event["session_id"] == public_id(TOKEN_A)
 
 
-@pytest.mark.parametrize("stop", ["accepted", "waiting"])
+@pytest.mark.parametrize("stop", ["accepted", "waiting", "accepted at the look"])
 async def test_a_stop_while_the_link_waits_holds_a_write_back(make_bench, stop):
     """A stop that ran, or a turn-off that waits, such as the service timer's. What didn't
-    go out isn't listed as sent, or a turn-on would be reported as one that may be on."""
-    sent = []
+    go out isn't listed as sent, or a turn-on would be reported as one that may be on. What
+    did go out went after the link's wait, not before it."""
+    sent, walls = [], []
     bench = make_bench()
     worker, link = bench.worker, bench.transport
     send, link.last_look = link.send, None
@@ -657,8 +658,14 @@ async def test_a_stop_while_the_link_waits_holds_a_write_back(make_bench, stop):
         look, link.last_look = link.last_look, None
         if command == "VOLTAGE 2" and stop == "accepted":
             worker.begin_safe()
-        elif command == "VOLTAGE 2":
+        elif command == "VOLTAGE 2" and stop == "waiting":
             worker._turn_off_waiting = lambda: "the timer"
+        elif command == "VOLTAGE 2":  # it holds the lock that this one waits for
+            worker._turn_off_waiting = lambda: worker.begin_safe() and None
+        else:
+            wall = worker._wall
+            worker._wall = lambda: wall() + 0.6
+            walls.append(worker._wall())
         if look is not None:
             look()
         send(command, deadline)
@@ -668,6 +675,7 @@ async def test_a_stop_while_the_link_waits_holds_a_write_back(make_bench, stop):
     def fn(ctx):
         with ctx.optional_io(sent):
             ctx.send("source.voltage", {"volts": 1})
+            assert ctx._write_wall >= walls[0]
             ctx.send("source.voltage", {"volts": 2})
 
     with pytest.raises(Refused, match="so VOLTAGE 2 wasn't sent"):

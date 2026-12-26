@@ -147,12 +147,14 @@ def test_the_last_look_for_a_stop_comes_after_every_wait():
         if stop:
             raise RuntimeError("a stop")
 
-    link.last_look = look
+    link.last_look = lambda: look(stop=len(looks) == 1)
     with pytest.raises(RuntimeError):
         link.send("OUT1", clock.now + 9)
-    assert looks[0] > 0.6 and port.writes == [] and not link.poisoned
+    # Right after the pause, and after the silence.
+    assert looks[0] == pytest.approx(0.6) and looks[1] > 0.65
+    assert port.writes == [] and not link.poisoned
     link.send("OUT0", clock.now + 9)  # it was for the one message
-    assert port.writes == [b"OUT0"] and len(looks) == 1
+    assert port.writes == [b"OUT0"] and len(looks) == 2
 
 
 def test_a_link_is_blocked_also_without_a_poison_of_its_own():

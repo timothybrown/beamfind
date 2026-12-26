@@ -200,6 +200,8 @@ class OwonOELTransport(Transport):
         gap = self._next_send - self._clock()
         if gap > 0:
             self._sleep(gap)
+            if look is not None:  # so that a stop needn't wait for silence too
+                look()
         self._command = command
         self.poison(f"sending {command!r} broke off")
         when = _BEFORE_SEND

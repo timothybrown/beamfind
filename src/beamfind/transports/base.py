@@ -152,8 +152,9 @@ class Transport(Protocol):
 
     One that waits inside ``send``, for a pause between messages or for silence, has
     ``last_look``. The worker puts its look for a stop there right before a write, and
-    ``send`` takes it out and calls it after all its waits, as the last thing before the
-    first byte. If it raises, nothing was sent and the link is as it was.
+    ``send`` takes it out and calls it after its pause, and again after all its waits, as
+    the last thing before the first byte. If it raises, nothing was sent and the link is as
+    it was.
 
     A transport whose clear the worker may send through ``SequenceContext.clear``
     also describes it, in two attributes the worker reads with ``getattr`` (they
