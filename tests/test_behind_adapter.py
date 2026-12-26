@@ -28,7 +28,7 @@ from beamfind.sim.vxi11 import SimAnswerer, SimGateway
 from beamfind.transports.open import Vxi11
 from tests.conftest import FakeClock
 from tests.test_adapter_asks import OnTheBus
-from tests.test_server import connected, new_session, running, settle
+from tests.test_server import DRAIN_S, connected, new_session, running, settle
 from tests.test_setup_tools import edit, text
 
 pytestmark = pytest.mark.anyio
@@ -207,6 +207,7 @@ class Bus:
         self.at_the_adapter = False  # whether that's for its own link, not ours
         self.in_use = {}  # procedures that get error 11, each until then
         self.muted = False  # whether the instrument hears and does nothing
+        self.stuck = False  # whether its output comes on again after an OFF
         self.names = []  # what it answers first when it's asked who it is, None for nothing
         self.hears, self.sim.handle = self.sim.handle, self._handle
         self.when = {}  # what happens as a message with these bytes comes
@@ -236,6 +237,8 @@ class Bus:
             return
         if message != b"*IDN?\n" or not self.names:
             self.hears(message)
+            if self.stuck and self.rig.is_off(message.decode().strip()):
+                self.rig.on(self.sim)
         elif (name := self.names.pop(0)) is not None:
             self.answer(f"{name}\n")
 
@@ -372,11 +375,13 @@ async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
 @pytest.mark.parametrize("rig", RIGS)
 @pytest.mark.parametrize("stop", ["own", "bench_safe"])
 @pytest.mark.parametrize(
-    "then", ["it's free", "in use for long", "a turn-on", "the end"]
+    "then", ["it's free", "in use for long", "a turn-on", "the end", "it stays on"]
 )
-async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then):
+async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, caplog):
     """Another one keeps the bus for longer than a stop waits. Until the stop is through,
     nothing undoes it, and after that it undoes nothing."""
+    caplog.set_level("INFO")
+    was_off = "turned off at the service's stop"
     bus = Bus(rig)
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus, "none")
@@ -399,6 +404,13 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then):
         if then == "a turn-on":
             refused = text(await call(tool, **args))
             assert "so no output of out can be turned on" in refused, refused
+        if then == "it stays on":  # the last OFF counts only if it reads off
+            bus.stuck, timer = True, call.app.drivers["out"].timer
+            assert not await call.app.stop(DRAIN_S) and was_off not in caplog.text
+            assert "without confirming that CH1" in call.app.unfinished["out"]
+            for channel in timer.stopping():  # for the service's end after this
+                timer.stop_over(channel)
+            return
         for _ in range(0 if then == "the end" else 10):
             await pass_time(call, bus, 10)
             assert not (then == "a turn-on" and bus.heard(rig.is_on))
@@ -409,6 +421,7 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then):
             assert bus.live and not await standing(call)
             return
     assert not bus.live  # the service sent one more OFF as it stopped
+    assert (was_off in caplog.text) is (then == "the end")
 
 
 async def silent(bus, call):
