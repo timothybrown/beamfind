@@ -210,7 +210,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 | Model | Connects by | Driven | Bench-checked firmware |
 |---|---|---|---|
-| Keysight or Agilent 34461A | USB, ID `2a8d:1301` | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| Keysight or Agilent 34461A | USB, ID `2a8d:1301`, or its own network port (VXI-11) | Volts, ohms, frequency, continuity and diodes, from its manual | — |
 | 34460A, 34465A, 34470A | | No | — |
 
 **Nobody has tried this driver on a real 34461A.** It was written from Keysight's manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. To help get it confirmed, run its [bench sheet](bench-sheets/meter34461a.md).
@@ -219,6 +219,20 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **Its USB ID is inferred.** The manual doesn't give it. Several projects on GitHub use this one. An older Agilent 34461A probably has `0957:1a07`, which Beamfind names in `bench_scan` and doesn't use.
 - **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
+
+### HP 34401A (`hp34401a` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| HP 34401A, Agilent's and Keysight's too if it calls itself `HEWLETT-PACKARD` | A GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | Volts, ohms, frequency, continuity and diodes, from its manual | — |
+| The same over RS-232 | | Not yet | — |
+
+**Nobody has tried this driver on a real 34401A.** It was written from the manual, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry. Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter). To help get it confirmed, run its [bench sheet](bench-sheets/meter34401a.md).
+
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. `meter_status` and direct queries work. [The guide](guide/meter.md#the-hp-34401a-behind-a-network-adapter) says why, and has the input's limits.
+- **Its display stands still after any call, so it can show an old value.** Only its LOCAL key gives the panel back.
+- **A 34461A that calls itself a 34401A is refused.** Choose 34461A as its SCPI ID at its panel, and connect it by USB.
+- **Each measurement gives a 5 V pulse at the rear VM Comp connector.** No command stops that.
 
 ### HP 3456A (`hp3456a` driver)
 

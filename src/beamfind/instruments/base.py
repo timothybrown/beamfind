@@ -843,7 +843,7 @@ class Driver:
 
     - ``reached_by``: the links that lead to the instrument (``transports.open``), the
       usual one first: ``Usbtmc()``, ``Serial()``, ``Vxi11(behind_adapter=True)`` or, for
-      a network port of its own, which setup can't ask yet, ``Vxi11()``. Each has the
+      a network port of its own, ``Vxi11()``, without outputs so far. Each has the
       family's own transport if its wire isn't the plain one. With several, the fields of
       the entry in the bench file pick one. It opens the instrument for the worker, setup
       and the simulator alike.
@@ -1502,7 +1502,8 @@ class Driver:
         identity = _identity_in(
             self, reply, self.unit.name, serial_problem, self.row_problem
         )
-        if behind_adapter and shown_name(identity.firmware) != identity.firmware:
+        networked = self.unit.address is not None  # where anybody could answer
+        if networked and shown_name(identity.firmware) != identity.firmware:
             raise ToolError(
                 f"{self.unit.name}'s {self.identity_question()} gives a firmware that"
                 f" Beamfind can't show: {identity.firmware[:SHOWN_NAME]!r}",
@@ -1818,7 +1819,9 @@ def _identity_in(
             ),
             unit=unit,
             command=question,
-            next_step=next_step,
+            next_step=next_step
+            and f"{next_step}. One that was just switched on may still be starting up:"
+            " wait, then try again",
         )
     maker, model, serial, field = fields
     wrong = []

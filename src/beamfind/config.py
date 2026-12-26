@@ -320,7 +320,8 @@ class BenchConfig(_Model):
         links = [(u.address, u.link) for u in self.units.values() if u.address]
         for (address, link), entries in Counter(links).items():
             if entries > 1:
-                raise ValueError(f"two instruments have address {address}, link {link}")
+                at = address if link is None else f"{address}, link {link}"
+                raise ValueError(f"two instruments have address {at}")
         return self
 
 

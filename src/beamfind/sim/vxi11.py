@@ -14,6 +14,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from beamfind.sim.kernel import SimDevice
+
 PORTMAPPER, CORE = 100000, 395183
 PORTMAPPER_PORT = 111
 GETPORT = 3
@@ -68,6 +70,38 @@ class SimAnswerer:
             return None
         data, self._reply = self._reply[:size], self._reply[size:]
         return self.delay_s, data, not self._reply
+
+
+class SimOnLink:
+    """An instrument simulated for USBTMC, at the end of a link. ``heard`` is each message
+    that came."""
+
+    def __init__(
+        self,
+        sim: SimDevice,
+        *,
+        clock: Callable[[], float],
+        sleep: Callable[[float], None],
+    ) -> None:
+        self.sim, self._clock, self._sleep = sim, clock, sleep
+        self.heard: list[str] = []
+        self._message = b""
+
+    def hear(self, data: bytes, end: bool) -> int:
+        self._message += data
+        if end:
+            message, self._message = self._message, b""
+            self.heard.append(message.decode("ascii").strip())
+            self.sim.handle(message)
+        return 0
+
+    def say(self, size: int, wait_s: float) -> tuple[float, bytes, bool] | None:
+        until = self._clock() + wait_s
+        while (part := self.sim.next_transfer(size)) is None:
+            if self._clock() >= until:
+                return None
+            self._sleep(0.01)
+        return 0.0, *part
 
 
 @dataclass(frozen=True)

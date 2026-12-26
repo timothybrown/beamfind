@@ -286,7 +286,7 @@ model, naming its `profile`, and at least a `status` and a `read` tool, both PAS
   approvals, so it takes the family's word that it never enters or leaves current. A test over the family's
   catalog has to hold that. `src/beamfind/instruments/keysight34461a.py` is the example. The `_guard` of its base
   `NoCurrentMeter` (`_no_current.py`) asks for the function right before each setting and each measurement.
-  `_hp34401a.py`, which isn't offered yet, is on the same base.
+  `hp34401a.py` is on the same base.
 
 `src/beamfind/instruments/hp3456a.py` is the smallest `MeterDriver`. Its `read` only listens, and says that
 the readings have no unit. Its `measure` orders each reading with all its settings, and gives `take_readings` its
@@ -688,6 +688,7 @@ Nor does it start if a model that isn't from its manual has the same profile, or
 | `Serial(LineTransport)` | a serial line with plain replies, through a USB-serial cable or the instrument's own USB port |
 | `Serial()` | the same for the Fluke 45 family, which answers each line with a prompt |
 | `Vxi11(behind_adapter=True)` | an instrument on a GPIB bus, behind a network adapter |
+| `Vxi11()` | an instrument without outputs on a network port of its own that speaks VXI-11, found by the entry's `address` |
 
 - **Give a transport of your own only if the wire isn't plain,** as `Usbtmc(TekAFGTransport)` and
   `Serial(OwonOELTransport)` do. The one that's named opens the instrument for the service, for setup and for the
@@ -711,7 +712,7 @@ Nor does it start if a model that isn't from its manual has the same profile, or
   entry in the bench file and a `to_node` for setup. Beamfind opens every instrument itself, so a driver with an
   `open_transport` or a `transport_to` of its own is refused.
 - **With several links** the entry in the bench file picks one, by its fields: line settings mean a cable, `link` an
-  adapter, and otherwise it's USB. The driver keeps the rules of each. So beside a network link it declares
+  adapter, `address` alone the instrument's own network port, and otherwise it's USB. The driver keeps the rules of each. So beside a network link it declares
   `identity_sequence = IdentitySequence()`, and `again_if_silent` in it counts on the serial line only. A driver with
   USB can't have that. With USB and a serial line the simulator needs the methods of both `SimDevice` and
   `SimLineDevice`, for whichever link an entry picks.

@@ -308,7 +308,7 @@ def _one_line(text: str) -> str:
 # bench_scan
 
 NOT_SEARCHED = (
-    "bench_scan doesn't search the network. For an instrument behind a network adapter,"
+    "bench_scan doesn't search the network. For an instrument on it, or behind an adapter,"
     " call bench_identify_network with the address that the user gives."
 )
 
@@ -1398,12 +1398,24 @@ def _words_for(cls: type[Driver], driver: str, kind: Kind) -> dict[str, str] | N
     USB, which asks nobody."""
     if kind == "serial":
         return _port_words(cls, driver)
-    return network_words(cls) if kind == "adapter" else None
+    return None if kind == "usbtmc" else network_words(cls)
 
 
 def network_words(cls: type[Driver]) -> dict[str, str] | None:
-    """The same in a prompt to contact an instrument behind a network adapter, or None if
-    ``cls`` isn't for one."""
+    """The same in a prompt to contact an instrument over a network, or None if ``cls``
+    isn't for one."""
+    if "network" in kinds_of(cls):
+        return {
+            "sends": (
+                "*IDN? once, to whatever answers at this address, which should be the"
+                " instrument. Nothing else."
+            ),
+            "note": (
+                "Beamfind connects to this address on your network, whatever is there. If"
+                " another program is using the instrument, this can disturb it. The"
+                " question can put its panel in remote, which its Local key ends."
+            ),
+        }
     if "adapter" not in kinds_of(cls):
         return None
     if (listen := cls.first_listen) is None:
@@ -2042,7 +2054,9 @@ class UnitFields(ToolInput):
     stop_bits: StopBits | None = None
     flow_control: FlowControl | None = None
     address: Annotated[StrictStr, AfterValidator(ipv4)] | None = Field(
-        None, description="A network adapter's own IPv4 address"
+        None,
+        description="The IPv4 address of a network adapter, or of an instrument with a"
+        " network port of its own",
     )
     link: GpibLink | None = Field(
         None, description="An instrument's link behind that adapter, such as gpib0,1"
@@ -2426,11 +2440,7 @@ def _check_against_instrument(
             return [f"{UNCHECKED} {not_alike([cls])}"]
         identity = _check_port(app, driver, root)
         return _check_accepted(driver, identity) if adding else []
-    if kind == "network":
-        raise ToolError(
-            f"{UNCHANGED} Setup can't ask an instrument on its own network port yet."
-        )
-    if kind == "adapter":
+    if kind in ("network", "adapter"):
         identity = _check_network(app, driver)
         return _check_accepted(driver, identity) if adding else []
 
@@ -2546,32 +2556,35 @@ def _check_port(app: App, driver: Driver, root: Path) -> Identity:
 
 
 def _check_network(app: App, driver: Driver) -> Identity:
-    """Refuse the entry of an instrument behind a network adapter unless setup has heard
-    it there, through its driver, since Beamfind started, and the adapter gave the serial
+    """Refuse the entry of an instrument on a network unless setup has heard it there,
+    through its driver, since Beamfind started, and it, or its adapter, gave the serial
     number that the entry names. It opens nothing."""
     entry = driver.unit
-    assert entry.address is not None and entry.link is not None
+    assert entry.address is not None
     said = app.network_answers.get((entry.address, entry.link))
     if said is None or said[0] != type(driver).model:
         raise ToolError(
-            f"{UNCHANGED} Beamfind adds an instrument behind a network adapter, or moves"
-            " it to another address or link, only once it has heard it there. It hasn't"
-            f" heard {entry.link} at {entry.address} through the {entry.driver} driver"
+            f"{UNCHANGED} Beamfind adds an instrument on a network, or moves it to"
+            " another address or link, only once it has heard it there. It hasn't"
+            f" heard {entry.link or 'it'} at {entry.address} through the {entry.driver} driver"
             " since it started, or the last try there failed.",
             next_step="call bench_identify_network with this address, link and driver,"
             " then try again",
         )
     _, adapter, instrument = said
+    name, who = "gateway_serial", "adapter"
+    if entry.link is None:
+        name, who = "instrument_serial", "instrument"
     try:
         if instrument is not None:
             check_adapter(entry, adapter)
         return driver.check_identity(adapter if instrument is None else instrument)
     except ToolError as e:
         raise ToolError(
-            f"{UNCHANGED} The entry's gateway_serial is {entry.gateway_serial!r}, and the"
-            f" adapter at {entry.address} answered {said[1].strip()!r}.",
-            next_step="copy gateway_serial from add in bench_identify_network's result."
-            " For another adapter, remove the instrument and add it again",
+            f"{UNCHANGED} The entry's {name} is {getattr(entry, name)!r}, and the"
+            f" {who} at {entry.address} answered {said[1].strip()!r}.",
+            next_step=f"copy {name} from add in bench_identify_network's result."
+            f" For another {who}, remove the instrument and add it again",
         ) from e
 
 
@@ -3476,8 +3489,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " instrument must be plugged in: its entry is refused if it isn't what the"
                 " instrument says it is. If it hasn't said so since it was plugged in, the"
                 " add asks it once, as bench_identify does. An instrument on a serial"
-                " cable must have answered bench_identify_port first, and one behind a"
-                " network adapter bench_identify_network. To remove"
+                " cable must have answered bench_identify_port first, and one on the"
+                " network, or behind an adapter there, bench_identify_network. To remove"
                 " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
