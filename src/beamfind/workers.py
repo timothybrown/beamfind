@@ -2303,8 +2303,6 @@ class InstrumentWorker:
         self._link_proved = False
         # The outputs whose service timer is pending or due, in words; the App sets it.
         self.standing_timers: Callable[[], str] = lambda: ""
-        # How it's reached, if nobody has tried that (``link_untried``).
-        self._untried = getattr(driver, "untried", "")
         # Why every call but bench_safe's is refused (``refuse_calls``), if it is.
         self._refusal: str | None = None
 
@@ -2334,9 +2332,8 @@ class InstrumentWorker:
 
     @property
     def _accepted_by_user(self) -> bool:
-        """Whether the user accepts the instrument's commands as they are, and its link if
-        nobody has tried that."""
-        return self.unit.unconfirmed or not (self.unconfirmed or self._untried)
+        """Whether the user accepts the instrument's commands as they are."""
+        return self.unit.unconfirmed or not self.unconfirmed
 
     def start(self) -> None:
         with self._lock:
@@ -3801,16 +3798,15 @@ class InstrumentWorker:
 
     def _check_accepted(self, item: _Item) -> None:
         """Refuse a call to an identified instrument whose commands come from its manual
-        and that nobody has confirmed, or whose link nobody has tried, unless its entry
-        says that the user accepts that (``UnitConfig.unconfirmed``). Every stop goes, and
-        so do the reads of its outputs that let it be stopped, removed or left for a
-        restart."""
+        and that nobody has confirmed, unless its entry says that the user accepts that
+        (``UnitConfig.unconfirmed``). Every stop goes, and so do the reads of its outputs
+        that let it be stopped, removed or left for a restart."""
         if self._may_go(item):
             return
         assert self.state.identity is not None
         untested = f" {TURN_OFF_UNTESTED}" if self._output_bearing else ""
         raise Refused(
-            f"{self.unit.name} is {self.state.identity.to_accept(self._untried)}.{untested}"
+            f"{self.unit.name} is {self.state.identity.named}.{untested}"
             f" {self._way_to_accept()}"
         )
 
@@ -4190,7 +4186,7 @@ class InstrumentWorker:
             # itself goes to it any more, such as a hand-back.
             self._on_connect_done = False
         notice = self._driver.untested(identity)
-        if self._untried and not identity.unconfirmed:
+        if getattr(self._driver, "untried", "") and not identity.unconfirmed:
             notice = self._driver.untried_notice(identity)
         if notice is not None and not self._accepted_by_user:
             notice += f" {self._way_to_accept()}"

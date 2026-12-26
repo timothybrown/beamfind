@@ -406,14 +406,6 @@ class Identity:
             " from the manual, and nobody has confirmed them on this model and firmware"
         )
 
-    def to_accept(self, untried: str) -> str:
-        """What the user has to accept before anything but a stop goes to it, or nothing.
-        ``untried`` is ``link_untried``'s, and counts only for a confirmed model."""
-        if self.unconfirmed:
-            return self.named
-        model = f"model {self.row.idn_model} on firmware {self.firmware}"
-        return untried and f"{model}, reached {untried}. Nobody has tried it that way"
-
     @property
     def notes(self) -> list[str]:
         """What to tell the user about how this identity was read. The base has none."""

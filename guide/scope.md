@@ -26,7 +26,7 @@ The panel stays live. The fixed PROBE COMP signal stays on even after `bench_saf
 
 ## Over your network
 
-With Tektronix's DPO2CONN module (programmer manual, p. 1-2) Beamfind can reach the scope over your network in place of USB. **Nobody has tried that with Beamfind yet,** so [its entry](bench-file.md#an-instrument-on-its-own-network-port) needs `unconfirmed = true`. [Part 7 of the bench sheet](../bench-sheets/scope.md#part-7-by-its-own-network-port-10-minutes) tries it.
+With Tektronix's DPO2CONN module (programmer manual, p. 1-2) Beamfind can reach the scope over your network in place of USB. **Nobody has tried that with Beamfind yet,** and a notice says so. [Its entry](bench-file.md#an-instrument-on-its-own-network-port) has the scope's address. [Part 7 of the bench sheet](../bench-sheets/scope.md#part-7-by-its-own-network-port-10-minutes) tries it.
 
 - **Anybody on your network can control the scope,** from another program and without Beamfind's prompts. Keep it on a network you trust.
 - **Another program can change the scope's replies.** Whether it puts headers in them counts for USB and the network together (pp. 2-166 and 2-351). Beamfind turns them off as a call begins. If another program turns them on during the call, Beamfind can't use the replies: `scope_status` gives null for those values, and a recording is refused. Try again once the other program is done.

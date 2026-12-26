@@ -192,7 +192,7 @@ from beamfind.transports.discovery import (
     serial_on,
     usbtmc_on,
 )
-from beamfind.transports.open import kind_for, kind_of, kinds_of, link_untried
+from beamfind.transports.open import kind_for, kind_of, kinds_of
 from beamfind.transports.serial import OPEN_CLEAR_S, LineSettings
 from beamfind.workers import TURN_OFF_UNTESTED, Authority, Cancelled
 
@@ -1136,7 +1136,6 @@ class _OnUsb:
     app: App
     named: DeviceToAsk | UsbDevice
 
-    kind: ClassVar = "usbtmc"
     answer: ClassVar = AskedDevice
     line: ClassVar[None] = None  # no line settings: its answer on record stands for it
     settings: ClassVar[None] = None
@@ -1176,7 +1175,6 @@ class _OnPort:
     app: App
     args: IdentifyPortArgs
 
-    kind: ClassVar = "serial"
     reports_no_serial: ClassVar = "its cable reports no USB serial number"
     another: ClassVar = "another cable"
     if_unusable: ClassVar = f"the user can ask for support at {SUPPORT_FORM}"
@@ -1768,8 +1766,8 @@ def _identify_one(
     problem = _cant_be_added(asking, found, entry)
     if problem is None:
         notes += _may_be_filed(app, found, entry)
-    if problem is None:
-        notes += _to_ask(driver, identity, asking.kind)
+    if problem is None and identity.unconfirmed:
+        notes.append(f"It's {identity.named}. {_ask_about_manual(driver)}")
     return answer(
         outcome="identified",
         maker=identity.row.idn_maker,
@@ -1780,9 +1778,7 @@ def _identify_one(
         channels=list(identity.row.channel_names()),
         suggested_name=_suggested_name(driver, taken),
         add=entry if problem is None else None,
-        add_also_needs=[]
-        if problem is not None
-        else _still_to_give(driver, identity, asking.kind),
+        add_also_needs=[] if problem is not None else _still_to_give(driver, identity),
         errors_read_and_removed=found.errors,
         notes=notes if problem is None else [*notes, problem],
     )
@@ -1798,18 +1794,11 @@ def _product(app: App, named: DeviceToAsk | UsbDevice) -> str | None:
     return _sysfs_text(directory / "product") or None
 
 
-def _to_ask(driver: type[Driver], identity: Identity, kind: Kind) -> list[str]:
-    """What the user has to accept before the instrument is added over this kind of link."""
-    what = identity.to_accept(link_untried(driver, kind))
-    link = not identity.unconfirmed
-    return [f"It's {what}. {_ask_about_manual(driver, link=link)}"] if what else []
-
-
-def _still_to_give(driver: type[Driver], identity: Identity, kind: Kind) -> list[str]:
+def _still_to_give(driver: type[Driver], identity: Identity) -> list[str]:
     """What an entry needs that only the user knows, or decides."""
     limits = [] if driver.limits_model is None else ["limits"]
     jack = ["current_jack"] if getattr(driver, "current_jacks", None) else []
-    line = ["unconfirmed"] if _to_ask(driver, identity, kind) else []
+    line = ["unconfirmed"] if identity.unconfirmed else []
     return ["wiring", "wiring_date", *limits, *jack, *line]
 
 
@@ -2120,8 +2109,7 @@ class UnitFields(ToolInput):
         None,
         description=(
             "True only if the user accepts that the commands come from the manual and"
-            " nobody has confirmed them on this model and firmware, or that nobody has"
-            " tried the link that it's reached by. It stays, and covers"
+            " nobody has confirmed them on this model and firmware. It stays, and covers"
             " a later firmware that nobody has confirmed. Leave it out unless Beamfind"
             " asks for it. An entry without it holds false, and false takes it out."
         ),
@@ -2437,33 +2425,32 @@ UNCHANGED = "The bench file is unchanged."
 UNCHECKED = "Beamfind didn't check this entry against the instrument."
 
 
-def _ask_about_manual(driver: type[Driver], *, link: bool = False) -> str:
-    """``ASK_ABOUT_MANUAL``, with what matters most about one with outputs. ``link`` if
-    it's only the link that nobody has tried."""
+def _ask_about_manual(driver: type[Driver]) -> str:
+    """``ASK_ABOUT_MANUAL``, with what matters most about one with outputs."""
     if not driver.output_bearing:
         return ASK_ABOUT_MANUAL
-    each = "" if link else " Every turn-on will ask them, and no grant covers it."
-    return f"{TURN_OFF_UNTESTED} {ASK_ABOUT_MANUAL}{each}"
+    each = "Every turn-on will ask them, and no grant covers it."
+    return f"{TURN_OFF_UNTESTED} {ASK_ABOUT_MANUAL} {each}"
 
 
 def _check_accepted(driver: Driver, identity: Identity) -> list[str]:
     """Refuse a new entry that leaves out ``unconfirmed = true`` where its instrument
     needs it, or gives it where it doesn't: there it would answer a question that hasn't
     been asked yet, such as the next firmware's. Returns notes for the result."""
-    given, what = driver.unit.unconfirmed, identity.to_accept(driver.untried)
-    if what and not given:
+    given = driver.unit.unconfirmed
+    if identity.unconfirmed and not given:
         raise ToolError(
-            f"{UNCHANGED} This is {what}.",
-            next_step=_ask_about_manual(type(driver), link=not identity.unconfirmed),
+            f"{UNCHANGED} This is {identity.named}.",
+            next_step=_ask_about_manual(type(driver)),
         )
-    if given and not what:
+    if given and not identity.unconfirmed:
         row = identity.row
         raise ToolError(
             f"{UNCHANGED} The {row.idn_maker} {row.idn_model} on firmware"
             f" {identity.firmware} doesn't need `unconfirmed`.",
             next_step="leave it out of after",
         )
-    if not identity.unconfirmed or driver.bench_sheet is None:
+    if not given or driver.bench_sheet is None:
         return []
     each = ", and they approve every turn-on" if driver.output_bearing else ""
     return [BENCH_TEST_OFFER.format(each, driver.unit.name)]
