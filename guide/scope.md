@@ -24,6 +24,15 @@ Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divid
 
 The panel stays live. The fixed PROBE COMP signal stays on even after `bench_safe` (Tektronix user manual 077-0724-00, p. 38). Beamfind saves the setup before the first change in a [lease](safety.md#sharing-the-bench-leases-and-the-front-panel) and restores it only on request.
 
+## Over your network
+
+With Tektronix's DPO2CONN module (programmer manual, p. 1-2) Beamfind can reach the scope over your network in place of USB. **Nobody has tried that with Beamfind yet,** so [its entry](bench-file.md#an-instrument-on-its-own-network-port) needs `unconfirmed = true`. [Part 7 of the bench sheet](../bench-sheets/scope.md#part-7-by-its-own-network-port-10-minutes) tries it.
+
+- **Anybody on your network can control the scope,** from another program and without Beamfind's prompts. Keep it on a network you trust.
+- **Another program can change the scope's replies.** Whether it puts headers in them counts for USB and the network together (pp. 2-166 and 2-351). Beamfind turns them off as a call begins. If another program turns them on during the call, Beamfind can't use the replies: `scope_status` gives null for those values, and a recording is refused. Try again once the other program is done.
+- **After a hang there's no USB reset.** Beamfind closes the connection, and its next call opens a new one and asks the scope who it is. If that doesn't help, switch the scope off and on.
+- **A long recording takes longer.** One owner's 125,000 points of 2 bytes took about 3 s with another program.
+
 ## While the scope is armed
 
 **After `scope_arm`, leave the scope's panel alone until `scope_fetch` finishes.** This goes for analog channels and digital lines. The fetch is refused if the timebase, a trigger setting that Beamfind reads, or a setting of a channel or line you armed changed in between. Some changes aren't noticed, and the record is then returned as if nothing had changed. Among them:

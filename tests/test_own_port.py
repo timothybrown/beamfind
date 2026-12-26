@@ -9,6 +9,7 @@ import pytest
 
 from beamfind import daemon, network_setup
 from beamfind.sim.keysight34461a import Sim34461A
+from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.sim.vxi11 import SimGateway
 from beamfind.transports.vxi11 import Vxi11Transport
 from tests.conftest import FakeClock
@@ -152,18 +153,34 @@ BY_USB = DVM.replace(f'address = "{ADDRESS}"', 'usb_serial = "MY1234567"')
     ("in_the_file", "says"),
     [
         ("", None),
+        ("", "scope"),
         (BY_USB, "remove that entry and add it again"),
         (DVM.replace(ADDRESS, "192.0.2.21"), "Change dvm's address"),
         ("", "can't show"),
         ("", "doesn't support the 34465A"),
         ("", f"menu shows {ADDRESS}"),
     ],
-    ids=["new", "there by USB", "moved", "words for Claude", "another model", "nobody"],
+    ids=[
+        "new",
+        "a scope",
+        "there by USB",
+        "moved",
+        "words for Claude",
+        "another model",
+        "nobody",
+    ],
 )
 async def test_setup_asks_it_once_and_offers_what_the_entry_takes(
     tmp_path, monkeypatch, in_the_file, says
 ):
-    b = on_a_port(FakeClock())
+    b, driver = on_a_port(FakeClock()), "keysight34461a"
+    rest = {"wiring_date": "2026-12-26", "current_jack": "none"}
+    rest["wiring"] = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
+    if says == "scope":  # confirmed, and nobody has tried it here
+        says, driver = None, "tek_mso2000"
+        rest = {"wiring_date": "2026-12-26", "wiring": {"CH1": "nothing"}}
+        b.meter = OnTheBus(SimMSO2000(serial=SERIAL, clock=b.clock.monotonic), b.clock)
+        b.server.devices[PORT] = b.meter
     if says == "can't show":
         b.meter.sim.identity = WORDS
     if says is not None and "34465A" in says:
@@ -178,12 +195,10 @@ async def test_setup_asks_it_once_and_offers_what_the_entry_takes(
     async with served(path) as (app, client):
         monkeypatch.setattr(app, "scan_root", tmp_path / "sys")
         rows = edited(await client.call_tool("bench_scan"))["supported"]
-        ways = {r["connects_by"]: r for r in rows if r["driver"] == "keysight34461a"}
+        ways = {r["connects_by"]: r for r in rows if r["driver"] == driver}
         call = {name: ways["network"][name] for name in ("sends", "note")}
-        call |= {"address": ADDRESS, "driver": "keysight34461a"}
-        rest = {"wiring_date": "2026-12-26", "current_jack": "none"}
-        rest["wiring"] = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
-        entry = {"driver": "keysight34461a", "address": ADDRESS, **rest}
+        call |= {"address": ADDRESS, "driver": driver}
+        entry = {"driver": driver, "address": ADDRESS, **rest}
         entry |= {"instrument_serial": SERIAL, "unconfirmed": True}
         unasked = await edit(client, "meter2", after=entry)
         refusal = "the same instrument" if in_the_file else "only once it has heard it"
