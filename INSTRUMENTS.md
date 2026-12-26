@@ -112,6 +112,21 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 - **An input at 50 Ω is shown and never switched.** It takes 5 V rms and no more.
 - **Not supported:** recording in InstaVu, FastFrame, Hi Res, Envelope or Peak Detect, any trigger but edge in `scope_configure`, and every other TDS model.
 
+### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
+
+| Model | Analog channels | Bandwidth | Connects by | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `2445B` | 4 | 150 MHz | Option 10, and a GPIB adapter that speaks VXI-11 and answers `*IDN?` itself | — |
+| `2455B` | 4 | 250 MHz | The same | — |
+| `2465B` | 4 | 400 MHz | The same | — |
+| `2467B` | 4 | 400 MHz | The same | — |
+
+**Nobody has tried this driver on a real scope yet.** Its commands come from Tektronix's guide for Option 10, and what it relies on was measured on one 2465B with firmware FV10 (2026-12-25). Claude [adds it with you](guide/bench-file.md#an-instrument-behind-a-network-adapter), and asks whether you accept that (`unconfirmed = true`). [Its page](guide/tek-2465b.md) says what to look out for, and the [bench sheet](bench-sheets/scope-2465b.md) would confirm it.
+
+- **These are analog scopes, with no recording and no screenshot.** Beamfind reads and sets them, reads and places cursors, and has the scope make its own measurements.
+- **An input at 50 Ω is shown and never switched.** It takes 5 V rms and no more.
+- **Not supported:** the 2445, 2465, 2445A to 2467, and a scope without Option 10.
+
 ## Meters
 
 ### Fluke 45 family (`fluke45` driver)

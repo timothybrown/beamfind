@@ -137,6 +137,22 @@ async def test_the_adapter_and_then_the_instrument_say_who_they_are_once(tmp_pat
         assert len(b.adapter.heard) == b.meter.heard.count("*IDN?") == 2
 
 
+async def test_a_report_has_the_instruments_answer_and_not_the_adapters(tmp_path):
+    """Also where both have the same serial number, such as 0."""
+    who = f"Keysight Technologies,34461A,{SERIAL},A.03.03-03.15-03.03-00.52-04-01"
+    async with bench(tmp_path, lambda b: setattr(b.meter.sim, "identity", who)) as b:
+        await b.call("meter_status")
+        ask = {
+            "instrument": "meter",
+            "parts": "1",
+            "mismatch": "None",
+            "result": "Fine",
+        }
+        ask |= {"safety_problem": False, "began": "2026-01-01T00:00:00Z"}
+        report = text(await b.call("bench_report", **ask))
+        assert "1x  *IDN?  ->  34461A" in report
+
+
 @pytest.mark.parametrize("wrong", ["adapter", "model"])
 async def test_nothing_but_the_question_goes_to_the_wrong_one(tmp_path, wrong):
     async with bench(tmp_path) as b:

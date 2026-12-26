@@ -1,0 +1,90 @@
+# What the simulator in src/beamfind/sim/tek_2400.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The bench is one 2465B with firmware
+# FV10, the counter and the word recognizer, behind a GPIB adapter. The pages are those of the
+# 24X5B/2467B Option 10 Instrument Interfacing Guide, 070-6859-00. What neither says is marked
+# as a guess.
+
+Identity: ID? gives the make, the model, a version and the firmware of each part and option,
+and no serial number. Settled on the bench (2026-12-25).
+
+The 2445B, 2455B and 2467B do the same. The 2445B and 2455B end at 10 ns a division (p. 6-4).
+Not yet settled on the bench.
+
+A reply ends with a semicolon and the bus's end signal, with no line feed. A line feed after a
+command is ignored. Settled on the bench (2026-12-25). With its terminator set to LF it adds CR LF
+(p. 4-2), which nobody has seen.
+
+Replies have short names and the path. LONgform and PATh change that (pp. 6-19, 6-21). It says
+WARN, LONG and STA where the guide's tables have WARning, LONgform and START. Settled on the bench
+(2026-12-25) for the short form with the path.
+
+With nothing to say it sends one byte, FF. So does a question that it refuses, and the
+reason waits for EVEnt?: 101 for a header it doesn't know, 204 for a cursor reading that
+doesn't fit the mode, 254 for the counter's when it's off. Settled on the bench (2026-12-25).
+
+The other refusals: 103 for a wrong argument, 104 without its colon, 105 for what should be a
+number, 106 for a missing argument, 205 out of range (p. B-3). Which of them it gives for what is a
+guess. Not yet settled on the bench.
+
+EVEnt? gives the most serious event first, and only the newest of each of three levels is
+kept (p. 6-14). Which code is in which level is a guess from the categories on p. B-2, with the
+options' own events as a fourth level. Not yet settled on the bench.
+
+A new message throws an unread reply away, also one that was read in part and also on a new
+connection. A read without a new question gets the rest. Settled on the bench (2026-12-25).
+
+Times: a short reply took 0.1 to 2.2 s, and SETtings? 2.2 to 4.0 s. Here they always take the
+longest. Settled on the bench (2026-12-25).
+
+A volts-per-division between two steps becomes the next higher one, with event 550. Settled on the
+bench (2026-12-25). Guess: seconds per division do the same.
+
+The A sweep takes B with it. Settled on the bench (2026-12-25). A B sweep slower than A takes A with
+it (p. 6-4).
+
+A channel's position goes in steps of 0.0025882 divisions, which gives every value that the
+bench saw, and a volts cursor in steps of 0.0007, a guess. A value that was read comes back as it was.
+Settled on the bench (2026-12-25) for the positions and that a value comes back.
+
+With the A trigger in AUTOLevel its level changes from one reading to the next. Right after
+a set it's what was set. Settled on the bench (2026-12-25). By how much is a guess.
+
+The cursors' readings: divisions times the scale, or one over it, with no name and no unit.
+CPERTime reads back as PERT with the A sweep alone. Settled on the bench (2026-12-25). Guess:
+CTIMe reads back as TIM.
+
+With a VAR knob out of its detent a reading is a ratio: five divisions are 100 percent. Only the
+readout says so, with RATIO. For the A sweep ASEcdiv is then a value between the steps, and for a
+channel VARiable isn't 0. Settled on the bench (2026-12-25). Guess: in place of a frequency it's
+degrees, 360 for five divisions.
+
+A measurement takes 3 to 11 s, for each kind the longest that was seen, and up to 90 s with
+MINFreq at HZ10 (p. 6-28), which nobody has tried. Meanwhile the reply doesn't come, and short
+reads go on without spoiling it. Settled on the bench (2026-12-25) for the short times.
+
+A measurement changes the channel's scale and position, both sweeps, the horizontal position
+and the brightness of the readout. RISe and FALl change the brightness of the traces too, FALl the
+slope of both triggers, and TIMe the B trigger's level. It leaves all of that so. Commands
+with the values from before bring everything back. Settled on the bench (2026-12-25). How
+it chooses the new values is a guess.
+
+During a measurement it takes no message (p. 6-28). That the adapter then says that nobody
+listens is a guess. Not yet settled on the bench.
+
+A measurement's numbers have no names: FREquency gives the frequency and the period, VOLts
+peak-to-peak, average, highest and lowest, WIDth the high time and its share in percent, then the low
+time and its share. Settled on the bench (2026-12-25).
+
+Without a signal FREquency gives 1.0E+99 twice, and VOLts 1.0E+97 for three numbers and a real one
+for the average. No event says so. Settled on the bench (2026-12-25). Guess: the others give
+1.0E+99 for each number.
+
+With READOut OFF the top row is empty. A guess. Not yet settled on the bench.
+
+With the B sweep shown, alone or beside A, the SEC/DIV VAR knob turns B's time and not A's
+(p. 5-14 of the operators manual, 070-6860-00). Not yet settled on the bench.
+
+CTIMe and CPERTime get event 204 while both sweeps are shown (p. 6-11). With B alone they go by B's
+time. TIMe and PERTime are then between two delays, and go by A's (p. 7-13). Not yet settled on the
+bench.
