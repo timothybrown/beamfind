@@ -478,7 +478,7 @@
       "id": "autozero",
       "header": "[SENSe:]ZERO:AUTO",
       "page": "123", "group": "Measurement Configuration",
-      "description": "Controls whether each reading takes a zero of its own, which doubles its time. ONCE takes one now, and reads back as off.",
+      "description": "Controls whether each reading of DC volts and 2-wire ohms takes a zero of its own, which doubles its time. 4-wire ohms and ratio always do (p. 59). ONCE takes one now, and reads back as off.",
       "pattern": "[SENSe:]ZERO:AUTO",
       "set": {
         "wire": "ZERO:AUTO", "effect": "CONFIGURE",
@@ -495,7 +495,7 @@
       "id": "math",
       "header": "CALCulate:STATe",
       "page": "124", "group": "Math Operations",
-      "description": "Reads whether the math operation is on. It can only be switched off here, which clears a null value (p. 38).",
+      "description": "Reads whether the math operation is on. It can only be switched off here, which clears what null, min-max and dB have stored (pp. 38 to 40), and dB and dBm readings are in volts again.",
       "pattern": "CALCulate:STATe",
       "set": {
         "wire": "CALCulate:STATe", "effect": "CONFIGURE",
@@ -668,7 +668,7 @@
       "id": "trigger.delay",
       "header": "TRIGger:DELay",
       "page": "131", "group": "Triggering",
-      "description": "Reads the delay in seconds between the trigger and each reading.",
+      "description": "Reads the wait in seconds before each reading. While it's automatic, that's probably the one in use.",
       "pattern": "TRIGger:DELay",
       "query": {
         "wire": "TRIGger:DELay?", "effect": "PASSIVE",
@@ -744,7 +744,7 @@
       ]
     },
     {
-      "refused": "never sent because it chooses a function, current too, and sets its range, filter, trigger and math to their defaults (p. 112): use <unit>_configure",
+      "refused": "never sent because it chooses a function, current too, and sets the filter, the trigger and more to their defaults, with math off (p. 112): use <unit>_configure",
       "commands": [
         "CONFigure:VOLTage:DC", "CONFigure:VOLTage:DC:RATio", "CONFigure:VOLTage:AC",
         "CONFigure:CURRent:DC", "CONFigure:CURRent:AC", "CONFigure:RESistance",
@@ -753,7 +753,7 @@
       ]
     },
     {
-      "refused": "never sent because it chooses a function, current too, sets its range, filter, trigger and math to their defaults (p. 112) and starts a measurement: use <unit>_configure and <unit>_read",
+      "refused": "never sent because it chooses a function, current too, sets the filter, the trigger and more to their defaults, with math off (p. 112), and starts a measurement: use <unit>_configure and <unit>_read",
       "commands": [
         "MEASure:VOLTage:DC?", "MEASure:VOLTage:DC:RATio?", "MEASure:VOLTage:AC?",
         "MEASure:CURRent:DC?", "MEASure:CURRent:AC?", "MEASure:RESistance?",
@@ -797,6 +797,18 @@
       "refused": "never sent because a self-test takes about 15 s and overwrites the stored readings (p. 86). The user can start one at the panel with the leads off",
       "commands": [
         "*TST?"
+      ]
+    },
+    {
+      "refused": "never sent because it empties the error list and the event registers (pp. 144 and 172), which another program may count on",
+      "commands": [
+        "*CLS"
+      ]
+    },
+    {
+      "refused": "never sent because reading it clears it (pp. 141 and 143), and another program may count on it",
+      "commands": [
+        "*ESR?", "STATus:QUEStionable:EVENt?"
       ]
     },
     {
