@@ -421,8 +421,8 @@ class SimLine34401A(Sim34401A):
         if header not in ("SYST:LOC", "SYST:REM"):
             super()._set(header, argument, text)
             return
-        self.remote = header == "SYST:REM"
-        if self.current and not self.remote:  # the panel goes on measuring
+        was, self.remote = self.remote, header == "SYST:REM"
+        if self.current and was and not self.remote:  # the panel measures again
             self.touched.append(text)
 
 

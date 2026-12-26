@@ -12,6 +12,7 @@ from beamfind.instruments.base import ToolError, check_driver
 from beamfind.instruments.hp34401a import HP34401A, HPConfigureArgs
 from beamfind.sim.hp34401a import IDENTITY, Sim34401A, SimLine34401A
 from beamfind.transports.base import AmbiguousIO
+from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
 
@@ -309,8 +310,16 @@ async def test_over_rs232_only_its_name_is_asked_until_it_is_known(
         assert "511" in notes(await rig.status())
 
 
-@pytest.mark.parametrize("hold", ["free", "held"])
-@pytest.mark.parametrize("function", ["VOLT:DC", "CURR:DC"])
+@pytest.mark.parametrize(
+    ("function", "hold"),
+    [
+        ("VOLT:DC", "free"),
+        ("CURR:DC", "free"),
+        ("VOLT:DC", "held"),
+        ("CURR:DC", "held"),
+        ("VOLT:DC", "held, then current at the panel"),
+    ],
+)
 async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
     tmp_path, function, hold
 ):
@@ -320,7 +329,7 @@ async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
     async with rig_for(tmp_path, on_a_line) as rig:
         sim = rig.sim
         await rig.status()  # behind what follows a new connection
-        sim.function, rig.hold = function, hold
+        sim.function, rig.hold = function, hold[:4]
 
         async def refused(call, match):
             with pytest.raises(ToolError, match=match) as error:
@@ -346,13 +355,15 @@ async def test_over_rs232_each_call_takes_the_panel_once_and_gives_it_back(
             ), lines
             assert sim.remote is not back and sim.touched == [] and not sim.errors
             assert ("Press its LOCAL key" in notes(result)) is current
-        # Once the session lets the meter go, the panel comes back the same way.
+        # Then the session lets the meter go. Nothing is asked, and nothing takes the panel.
+        if "panel" in hold:
+            sim.panel(function="CURR:DC")
         rig.hold, start = "free", len(rig.lines)
         rig.worker.request_hand_back()
         await rig.settle()
-        let_go = [REMOTE, "FUNCtion?", BACK] if hold == "held" else []
-        assert rig.since(start) == ([] if current else let_go)
+        assert rig.since(start) == ([] if current or hold == "free" else [BACK])
         assert sim.remote is current and sim.touched == []
+        assert rig.health is Health.OK
 
 
 @pytest.mark.parametrize("baud", [9600, 1200])
@@ -383,3 +394,17 @@ async def test_over_rs232_no_reply_is_the_one_before_and_no_line_is_lost(
         sim.remote = True
         sim.receive_bytes(b"TRIG:DEL?\n", rig.clock.monotonic())
         assert (await rig.read()).readings[0].value == sim.signal["VOLT:DC"]
+        # The function from before a call that lost its reply doesn't count as the session
+        # lets go: somebody chose current, and the call took the panel.
+        rig.hold = "held"
+        await configure(rig, range=10)
+        sim.panel(function="CURR:DC")
+        sim.late["SYST:ERR"] = 12.0
+        with pytest.raises(AmbiguousIO):
+            await rig.status()
+        rig.clock.sleep(5)
+        await rig.settle()  # on a new connection
+        rig.hold, start = "free", len(rig.lines)
+        rig.worker.request_hand_back()
+        await rig.settle()
+        assert rig.since(start) == [] and sim.remote and sim.touched == []

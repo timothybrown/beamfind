@@ -49,7 +49,8 @@ every setting as it was). Not yet settled on the bench.
 Remote over RS-232: in local it answers *IDN? (guess), READ? gives error 550 (p. 178), and it
 drops anything else unheard (guess: the manual calls what happens then unpredictable, p. 153).
 SYSTem:REMote puts it in remote and SYSTem:LOCal gives the panel back, which then measures by
-itself again (guess), also in current. Not yet settled on the bench.
+itself again (guess), also in current. Guess: in local SYSTem:LOCal changes nothing, in
+current either. Not yet settled on the bench.
 
 Lines over RS-232: a message ends with a line feed (p. 151) and a reply with CR and LF (p. 159).
 Guess: a line that begins within 0.25 s after a setting is lost and leaves -410, as owners

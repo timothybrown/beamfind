@@ -176,6 +176,8 @@ class HP34401A(NoCurrentMeter):
         if self._by_line:
             self.gives_back, self.not_given_back = True, KEPT_IN_REMOTE
             self.absent_next_step = CHECK_THE_LINE
+        # The function by its last name since SYSTem:REMote went out. None is unknown.
+        self._named: str | None = None
         self._opened = False  # whether the port has been opened since the last call
         self._behind = False  # whether *IDN? got an old reply
         self._math: str | None = None  # what's on: "" for nothing, None for unknown
@@ -287,20 +289,31 @@ class HP34401A(NoCurrentMeter):
         return [e for e in found if not e.startswith(("-410,", "-420,"))]
 
     def _take(self, ctx: SequenceContext) -> None:
+        self._named = None
         with ctx.framing():
             ctx.send("remote")
 
+    def _function(self, ctx: SequenceContext) -> str | None:
+        self._named = None  # also if no answer comes
+        self._named = super()._function(ctx)
+        return self._named
+
     def hand_back(self, ctx: SequenceContext) -> None:
-        """Somebody may have pressed LOCAL since the last call, and in local the meter may
-        not answer which function it's in. In current the panel is theirs already, or stays
-        in remote as the last result said, so nothing is sent."""
-        if self._by_line and not self._kept_remote:
-            if self._seen is not None and self._seen.function not in self.functions:
-                self._kept_remote = True
-                ctx.record_remote("unknown")
-                return
-            self._take(ctx)
-        super().hand_back(ctx)
+        """Over RS-232 it asks nothing. In local the meter may not answer, and would then
+        count as absent, only because somebody pressed LOCAL. The port is Beamfind's alone,
+        and in remote no other key works (p. 153). So either the meter is still in the
+        function that it named last, or the panel is the user's already, where SYSTem:LOCal
+        should change nothing. In current, or if the function isn't known, nothing goes
+        out."""
+        if not self._by_line:
+            super().hand_back(ctx)
+        elif not self._kept_remote:
+            self._kept_remote = self._named not in self.functions
+            ctx.record_remote("unknown")
+            if not self._kept_remote:
+                with ctx.framing():
+                    ctx.send("local")
+                ctx.record_remote("local")
 
     def _find_place(self, ctx: SequenceContext) -> None:
         """Ask for the version, and listen on until it comes. Where only the old reply was
