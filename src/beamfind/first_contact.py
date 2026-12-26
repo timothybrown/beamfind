@@ -215,7 +215,7 @@ def first_contact(
             sequence, lambda: ask(identify), lambda: transport.clear(deadline)
         )
         if sequence.twice:
-            _same_again(reply, lambda: ask(identify))
+            _same_again(drivers, reply, lambda: ask(identify))
         # Nothing but *IDN? goes to an instrument these drivers don't know.
         driver, identity = _known_to(drivers, reply)
         if errors is not None:
@@ -244,8 +244,11 @@ def first_contact(
             log.warning("closing a first contact: %s", _describe(error))
 
 
-def _same_again(reply: str, ask: Callable[[], str]) -> None:
-    """Refuse an instrument that doesn't say the same when it's asked again."""
+def _same_again(
+    drivers: Sequence[type[Driver]], reply: str, ask: Callable[[], str]
+) -> None:
+    """Refuse an instrument that isn't the same when it's asked again. A stray byte that
+    its driver reads past is no other answer."""
     try:
         again = ask()
     except AmbiguousIO as error:
@@ -253,7 +256,8 @@ def _same_again(reply: str, ask: Callable[[], str]) -> None:
             "It answered *IDN? once and not again. Beamfind asks it again after a fault,"
             " before a stop, so it can't use this one."
         ) from error
-    if again != reply:
+    first, second = (known_from(drivers, each) for each in (reply, again))
+    if (first and first.identity) != (second and second.identity):
         raise ToolError(
             f"It gave two different answers to *IDN?: {reply!r} and {again!r}.",
             next_step="Have the user check the cable, then ask it again.",

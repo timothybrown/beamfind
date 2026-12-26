@@ -184,8 +184,9 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
     ],
 )
 def test_who_it_is_and_who_is_refused_by_name(name, serial):
-    """Setup asks twice, and takes only one that says the same both times."""
-    for again in ("the same", "nothing", "another"):
+    """Setup asks twice, and takes only one that says the same both times. A stray byte
+    behind the second name says nothing else."""
+    for again in ("the same", "a stray byte", "nothing", "another"):
         clock = FakeClock()
         sim = SimKoradKA(clock=clock.monotonic, sides=Sides(tail="none"))
         sim.sides = Sides(tail="none", name_once=again == "nothing")
@@ -200,6 +201,8 @@ def test_who_it_is_and_who_is_refused_by_name(name, serial):
             if again == "another":
                 sim.name = "KORADKA3005PV9.9"
 
+            elif again == "a stray byte":
+                sim.name = name + "\x02"
         ask = partial(
             first_contact, [KoradKA], lambda link=link: link, audit=audit,
             clock=clock.monotonic,
