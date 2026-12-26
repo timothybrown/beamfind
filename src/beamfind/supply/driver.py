@@ -735,10 +735,16 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
 
     def _timer_problem(self) -> str | None:
         """Why no output may be turned on or changed live: nothing would turn it off at
-        its deadline."""
-        if self.timer is not None and not self.timer.is_stopped():
-            return None
+        its deadline, or an earlier stop could still turn it off."""
         unit = self.unit.name
+        if self.timer is not None and not self.timer.is_stopped():
+            if not (left := self.timer.stopping()):
+                return None
+            return (
+                f"A stop of {left} hasn't been read off yet, and Beamfind goes on with it, so"
+                f" no output of {unit} can be turned on or changed live. bench_status says"
+                " when that's over."
+            )
         return (
             f"{unit}'s service timer has stopped, so no output can be turned on or changed"
             f" live until the service restarts. Turn off what's on with {unit}_output_off"

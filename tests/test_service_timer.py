@@ -142,6 +142,27 @@ def test_a_slow_write_never_leaves_an_older_end_record(tmp_path):
     assert written == ["begun", ["CH1", "CH2"], ["CH1"], ["CH1", "CH2"]]
 
 
+def test_a_stop_stands_until_it_is_read_off(tmp_path):
+    """A turn-on that was under way as it was asked for doesn't end it, and the timer
+    leaves it alone while its own call runs. No journal has it."""
+    book = make_book(tmp_path, FakeClock())
+    plan = book.plan(["CH1"], 600)
+    book.begin("op-1", plan)
+    going = book.stop_asked(["CH1"])
+    book.settle("op-1", "done")
+    assert book.stopping() == "CH1" and not book.claim_due() and not book.notices()
+    assert "goes on trying to turn off CH1" in going(["CH1"])[0] and book.notices()
+    assert [claim.channel for claim in book.claim_due()] == ["CH1"]
+    assert book.pending_op("CH1") == "op-1"
+    assert book.verified_off("CH1", book.before_off("CH1"))
+    assert book.stopping()  # until the call, or the timer's own, trusts what was read
+    assert going([]) == [] and book.earliest("CH1") is None
+    assert book.write_end_record() is None
+    assert json.loads(book.path.read_text())["ended"][0]["op_id"] == "op-1"
+    book.stopped()  # then nothing would go on with one
+    assert book.stop_asked(["CH1"])(["CH1"]) == []
+
+
 def test_an_unreadable_timer_keeps_the_instrument_busy(tmp_path):
     book = make_book(tmp_path, FakeClock())
     book.restore(None, why="can't read it")

@@ -188,6 +188,12 @@ async def pass_time(call, bus, seconds):
     await settle(call.app)
 
 
+async def standing(call):
+    """The timer's notices of CH1 in bench_status."""
+    [unit] = (await call("bench_status")).structured_content["units"]
+    return [n for n in unit["notices"] if "Service timer" in n and "CH2" not in n]
+
+
 async def turned_on(call, bus, timer_s=300):
     """The approved call, ready to send."""
     tool, args = bus.rig.set_up
@@ -202,14 +208,24 @@ async def turned_on(call, bus, timer_s=300):
 @pytest.mark.parametrize("stop", ["own", "bench_safe"])
 @pytest.mark.parametrize(
     "trouble",
-    ["in use", "in use at the link", "in use at the answer", "held", "too long"],
+    [
+        "in use",
+        "in use at the link",
+        "in use at the answer",
+        "held",
+        "long",
+        "turned on",
+    ],
 )
 async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
     bus = Bus(rig)
     async with bench(bus) as call:
         assert not (await call("status")).is_error
+        tool, args = await turned_on(call, bus, "none")
         rig.on(bus.sim)
         off = rig.stop if stop == "own" else "bench_safe"
+        refused = text(await call(rig.stop, channels=["CH9"]))
+        assert "Nothing was sent" in refused and "goes on" not in refused
         connection = call.app.workers["out"].state.generation
         now = bus.clock.monotonic()
         if trouble.startswith("in use"):
@@ -218,18 +234,35 @@ async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
         elif trouble == "held":  # at the first question, and once more at the OFF
             bus.hold(25)
             bus.when[rig.off_bytes] = lambda: bus.hold(10)
+        elif trouble == "long":  # longer than another instrument's slow measurement
+            bus.hold(100)
         else:
-            bus.hold(200)
+            bus.in_use[WRITE] = now + 1e6
         said = text(await call(off))
         took = bus.clock.monotonic() - now
-        if trouble == "too long":
-            assert bus.live and "may be on" in said, said
-            bus.hold(0)
-            await call(off)
+        if trouble in ("long", "turned on"):
+            assert bus.live and '"CH1":"off"' not in said, said
+            assert "goes on trying to turn off CH1" in said, said
+            [notice] = await standing(call)
+            assert "a stop of out CH1 was asked for" in notice
+            bus.in_use.clear()
+            if trouble == "turned on":  # while it goes on nothing undoes it
+                refused = text(await call(tool, **args))
+                assert (
+                    "goes on with it, so no output of out can be turned on" in refused
+                )
+            for _ in range(10):
+                await pass_time(call, bus, 10)
+            assert not bus.live and not await standing(call)
+            if trouble == "turned on":  # and once it's over, it undoes nothing
+                assert not (await call(tool, **args)).is_error
+                for _ in range(10):
+                    await pass_time(call, bus, 10)
+                assert bus.live
         else:
             assert took < 40 and "may be on" not in said, said
             assert call.app.workers["out"].state.generation == connection
-        assert not bus.live and len(bus.heard(rig.is_off)) == 1
+            assert not bus.live and len(bus.heard(rig.is_off)) == 1
 
 
 async def silent(bus, call):
@@ -332,6 +365,11 @@ async def test_no_odd_answer_to_who_is_there_holds_a_stop_back(
             assert unit["outputs"]["CH1"] == "unknown"
         said = text(await call(rig.stop))
         assert not bus.live and ('"CH1":"off"' in said) is counts, said
+        assert ("goes on trying" in said) is not counts, said
+        bus.names = []
+        bus.sim._replies.clear()
+        for _ in range(3):  # and if it doesn't count, the stop goes on until one does
+            await pass_time(call, bus, 10)
 
 
 @pytest.mark.parametrize("rig", RIGS)
@@ -451,6 +489,8 @@ async def test_a_new_connection_has_proved_nothing(bench, rig):
         for tool in ("status", rig.stop):
             assert (await call(tool)).is_error
         assert set(other.heard) == {"*IDN?"}
+        bus.server.devices[LINK] = bus.device
+        await pass_time(call, bus, 10)  # the stop has gone on, and ends here
 
 
 @pytest.mark.parametrize(

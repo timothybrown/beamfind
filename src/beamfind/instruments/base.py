@@ -1250,6 +1250,12 @@ class Driver:
         after = f"{TURN_OFF_FALLBACK}. If it can't confirm off: {panel}"
         return " ".join([after, *self.fixed_outputs().values()])
 
+    def stop_asked(self, outputs: list[str]) -> Callable[[list[str]], list[str]]:
+        """Behind a network adapter ``TimerBook.stop_asked``. Else nothing goes on."""
+        book = getattr(self, "timer", None)
+        behind = book is not None and self.unit.link is not None
+        return book.stop_asked(outputs) if behind else lambda left: []
+
     async def own_stop(
         self,
         call: CallContext,
@@ -1287,6 +1293,8 @@ class Driver:
         ]
 
         only = f", not only {listed(named)}" if named else ""
+        whole = named or [*by_name.values()]
+        over = None  # until it's accepted
         again = False
         connection = 0  # as this stop was asked for; 0 for none yet
 
@@ -1351,6 +1359,7 @@ class Driver:
                     next_step="name one of those, or leave channels out to stop them all",
                 )
             connection = call.app.workers[unit].state.generation
+            over = self.stop_asked(whole)
             with anyio.CancelScope(shield=True):
                 try:
                     report = await submit()
@@ -1369,11 +1378,14 @@ class Driver:
                 )
                 for note in getattr(error, "__notes__", ()):
                     raised.add_note(note)
-            for line in (*(missing if named else ()), self.stop_failed()):
+            going = over(whole) if over else []
+            for line in (*(missing if named else ()), self.stop_failed(), *going):
                 raised.add_note(line)
             if raised is error:
                 raise
             raise raised from error
+        left = [o for o in whole if report.outputs.get(o) != "off"]
+        report.notes[:0] = over(left)  # first, since a long answer is cut
         report.notes.extend(missing)
         try:
             holds, grants = await self._ways_back_on(call)

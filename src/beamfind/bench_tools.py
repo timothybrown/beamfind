@@ -1476,7 +1476,10 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
     reports: dict[str, SafeReport] = {}
 
     async def turn_off(name: str) -> None:
-        reports[name] = await _turn_off(app, name, authority)
+        over = app.drivers[name].stop_asked(output_names(app, name))
+        report = reports[name] = await _turn_off(app, name, authority)
+        left = [o for o, live in report.outputs.items() if live != "off"]
+        report.notes[:0] = over(left)
 
     journal = app.journal
     with anyio.CancelScope(shield=True):  # turning off goes on if the caller leaves
