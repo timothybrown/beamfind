@@ -408,8 +408,7 @@ class Identity:
 
     def to_accept(self, untried: str) -> str:
         """What the user has to accept before anything but a stop goes to it, or nothing.
-        ``untried`` is ``link_untried``'s, and says nothing new of one that nobody has
-        confirmed."""
+        ``untried`` is ``link_untried``'s, and counts only for a confirmed model."""
         if self.unconfirmed:
             return self.named
         model = f"model {self.row.idn_model} on firmware {self.firmware}"

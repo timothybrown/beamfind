@@ -383,8 +383,7 @@ class SupportedModels(BaseModel):
 
     driver: str
     connects_by: str = Field(
-        description="USB, serial cable or network. A driver can have two rows for a"
-        " network: sends names the adapter in the one for a call with link"
+        description="USB, serial cable or network. For one with link, sends names it"
     )
     models: list[str]
     from_manual: list[str] | None = Field(

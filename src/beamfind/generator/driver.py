@@ -1373,8 +1373,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return self.timer
 
     def _stop_goes_on(self) -> str | None:
-        """Why nothing goes on or changes live while an earlier stop could still turn it
-        off."""
+        """Why nothing goes on or changes live: an earlier stop could still end it."""
         if not (left := self.timer.stopping()):
             return None
         return (
