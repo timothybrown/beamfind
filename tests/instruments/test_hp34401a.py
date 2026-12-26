@@ -57,8 +57,6 @@ async def test_an_old_reply_is_never_taken_for_a_new_one(tmp_path, unread, heade
         # Another program's, from before the first call on the connection.
         sim.hear(b"TRIG:DEL?\n", True)
         assert (await rig.read()).readings[0].value == 5
-        if header == "SYST:VERS":
-            rig.driver._place_due = True
         sim.late[header] = 25.0
         with pytest.raises(AmbiguousIO):
             await rig.read()
@@ -74,14 +72,14 @@ async def test_an_old_reply_is_never_taken_for_a_new_one(tmp_path, unread, heade
             assert "-410" not in notes(result) and "-420" not in notes(result)
             values.append(result.readings[0].value)
         assert set(values) == {7.0} and len(values) >= 3
-        # What another program leaves between two calls costs one of them at most.
+        # What another program leaves between two calls spoils no answer and no hold.
+        rig.hold = "held"
+        await rig.read()
+        sim.hear(b"FUNC?\n", True)
+        assert (await rig.query("RES:RANG?")).reply.strip() == "+1.00000000E+03"
         sim.hear(b"TRIG:DEL?\n", True)
-        for _ in range(2):
-            try:
-                values = [r.value for r in (await rig.read()).readings]
-            except ToolError:
-                values = None
-        assert values == [7.0]
+        assert (await rig.read()).readings[0].value == 7
+        assert rig.worker.takeovers() == 0
 
 
 async def test_which_names_it_takes(tmp_path):

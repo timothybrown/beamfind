@@ -5,12 +5,11 @@ it out of current: another range can change the shunt that a circuit in its one 
 runs through (p. 217), and another function probably does.
 
 **A reply that nobody read may come out in front of the next one** (pp. 115 and 157), and a
-trigger delay looks like a reading. Beamfind sends no clear over VXI-11. So before the first
-call on a connection ``_find_place`` asks for the SCPI version, which nothing else looks
-like, and listens on until it comes. It does so again after a call in which the function made
-no sense, since another program on the bus can leave a reply there too. If ``*IDN?`` got an
-old reply, its own is still to come, and the worker ends a connection where that answers
-another question. So then Beamfind listens first.
+trigger delay looks like a reading. Beamfind sends no clear over VXI-11, and another program
+on the bus can leave a reply between two calls. So at the start of each call ``_find_place``
+asks for the SCPI version, which nothing else looks like, and listens on until it comes. If
+``*IDN?`` got an old reply, its own is still to come, and the worker ends a connection where
+that answers another question. So then Beamfind listens first.
 
 Over GPIB no command gives the panel back (p. 178), so each result says that the LOCAL key
 does. The meter can't say what its last reading was either.
@@ -138,8 +137,7 @@ class HP34401A(NoCurrentMeter):
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
         super().__init__(unit, sleep=sleep)
-        self._place_due = True  # whether an old reply may be in front
-        self._behind = False  # whether *IDN? got one
+        self._behind = False  # whether *IDN? got an old reply
         self._math: str | None = None  # what's on: "" for nothing, None for unknown
 
     @staticmethod
@@ -193,20 +191,14 @@ class HP34401A(NoCurrentMeter):
 
     # Its place in the replies
 
-    def on_connect(self, ctx: SequenceContext) -> None:
-        super().on_connect(ctx)
-        self._place_due = True
-
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
     ) -> list[str]:
-        due = self._place_due
-        if due:
+        if turning_off or ctx.remote_hold() != "taken_back":  # else nothing is sent
             self._find_place(ctx)
         found = super().begin_write(ctx, turning_off=turning_off)
-        self._place_due = self._seen is None or self._seen.function is None
         # An old reply leaves -410, and listening in vain -420 (p. 177). Neither is news.
-        return [e for e in found if not (due and e.startswith(("-410,", "-420,")))]
+        return [e for e in found if not e.startswith(("-410,", "-420,"))]
 
     def _find_place(self, ctx: SequenceContext) -> None:
         """Ask for the version, and listen on until it comes. Where only the old reply was
