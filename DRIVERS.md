@@ -193,6 +193,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(TekScope)`, model
   `tek_mso2000`, and `tek_tds.py` beside it `TekTDS(TekScope)`, model `tek_tds`, for a scope behind a
   network adapter. `TekScope` (`_tek_scope.py`) is the `CountingScope` with what both speak alike.
+- `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
+  that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
+  the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`. Every family

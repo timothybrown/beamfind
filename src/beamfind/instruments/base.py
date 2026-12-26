@@ -2075,6 +2075,11 @@ def _check_identity_sequence(cls: type[Driver], name: str) -> None:
     A driver that declares none may use the names of setup's hooks for its own."""
     sequence = declared_sequence(cls)
     if sequence is None:
+        if cls.identity_question() != IDENTITY:  # with another driver's sequence
+            raise TypeError(
+                f"{name} would ask {cls.identity_question()} by a sequence that it only"
+                " inherits: declare its own identity_sequence"
+            )
         return
     check_hooks(cls, Driver, ("found_identity", "identity_fields", "line_problem"))
     problems = []

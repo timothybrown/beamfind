@@ -1,0 +1,2047 @@
+{
+  "model": "tek_2400",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "2465B IG",
+  "notes": "The commands are from Tektronix's guide for the 2445B, 2455B, 2465B and 2467B with Option 10. A setting is named by a second word, as in CH1 VOLts:0.1. To change something, use <unit>_configure where it can, since that reads back what the scope made of it.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "ID?",
+      "page": "6-15",
+      "group": "System",
+      "description": "Reads the model, its firmware and that of each option. It has no serial number.",
+      "pattern": "ID",
+      "query": {
+        "wire": "ID?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ID?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "channel",
+      "header": "CH1",
+      "page": "6-1",
+      "group": "Vertical",
+      "description": "Reads a channel's volts per division, its variable knob, position and coupling, or one of them. The probe's factor is given only when it's asked for.",
+      "pattern": "CH<x>",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "query": {
+        "wire": "CH{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "COUpling",
+              "POSition",
+              "VARiable",
+              "VOLts",
+              "PRObe",
+              "INVert"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "CH1?": "2465B IG p. 6-1",
+            "CH2?": "2465B IG p. 6-2",
+            "CH3?": "2465B IG p. 6-2",
+            "CH4?": "2465B IG p. 6-2",
+            "CH1? COUPLING": "2465B IG p. 6-1",
+            "CH1? POSITION": "2465B IG p. 6-1",
+            "CH1? VARIABLE": "2465B IG p. 6-1",
+            "CH1? VOLTS": "2465B IG p. 6-1",
+            "CH1? PROBE": "2465B IG p. 6-1",
+            "CH2? COUPLING": "2465B IG p. 6-2",
+            "CH2? POSITION": "2465B IG p. 6-2",
+            "CH2? VARIABLE": "2465B IG p. 6-2",
+            "CH2? VOLTS": "2465B IG p. 6-2",
+            "CH2? PROBE": "2465B IG p. 6-2",
+            "CH2? INVERT": "2465B IG p. 6-2",
+            "CH3? POSITION": "2465B IG p. 6-2",
+            "CH3? VOLTS": "2465B IG p. 6-2",
+            "CH3? PROBE": "2465B IG p. 6-2",
+            "CH4? POSITION": "2465B IG p. 6-2",
+            "CH4? VOLTS": "2465B IG p. 6-2",
+            "CH4? PROBE": "2465B IG p. 6-2"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.scale",
+      "header": "CH1 VOLts:",
+      "page": "6-1",
+      "group": "Vertical",
+      "description": "A channel's volts per division, the probe included. Between two steps the scope takes the higher one and reports an event.",
+      "pattern": "CH<x> VOLts",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x} VOLts:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts_per_div",
+            "type": "number",
+            "unit": "V",
+            "min": 0.002,
+            "max": 5000,
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "CH1 VOLts:": "2465B IG p. 6-1",
+            "CH2 VOLts:": "2465B IG p. 6-2",
+            "CH3 VOLts:": "2465B IG p. 6-2",
+            "CH4 VOLts:": "2465B IG p. 6-2"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.position",
+      "header": "CH1 POSition:",
+      "page": "6-1",
+      "group": "Vertical",
+      "description": "Where a channel's zero is, in divisions from the center: up to 11 either way on CH1 and CH2, 4 on CH3 and CH4.",
+      "pattern": "CH<x> POSition",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "CH{x} POSition:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -11,
+            "max": 11
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "CH1 POSition:": "2465B IG p. 6-1",
+            "CH2 POSition:": "2465B IG p. 6-2",
+            "CH3 POSition:": "2465B IG p. 6-2",
+            "CH4 POSition:": "2465B IG p. 6-2"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.coupling",
+      "header": "CH1 COUpling:",
+      "page": "6-1",
+      "group": "Vertical",
+      "description": "A channel's input coupling. The 50 ohm input takes far less voltage than the others, so only the user switches it, at the scope.",
+      "pattern": "CH<x> COUpling",
+      "infixes": {
+        "x": [
+          1,
+          2
+        ]
+      },
+      "set": {
+        "wire": "CH{x} COUpling:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "AC",
+              "DC",
+              "GND"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "CH1 COUpling:": "2465B IG p. 6-1",
+            "CH2 COUpling:": "2465B IG p. 6-2"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.variable",
+      "header": "CH1 VARiable:",
+      "page": "6-1",
+      "group": "Vertical",
+      "description": "A channel's variable volts per division, from 0 to 10. At 0 its scale is calibrated.",
+      "pattern": "CH<x> VARiable",
+      "infixes": {
+        "x": [
+          1,
+          2
+        ]
+      },
+      "set": {
+        "wire": "CH{x} VARiable:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "amount",
+            "type": "number",
+            "min": 0,
+            "max": 10
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "CH1 VARiable:": "2465B IG p. 6-1",
+            "CH2 VARiable:": "2465B IG p. 6-2"
+          }
+        }
+      }
+    },
+    {
+      "id": "channel.invert",
+      "header": "CH2 INVert:",
+      "page": "6-2",
+      "group": "Vertical",
+      "description": "Turns CH2 upside down.",
+      "pattern": "CH<x> INVert",
+      "infixes": {
+        "x": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "CH{x} INVert:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "refused": "never sent because it's another name for VMOde INVert"
+      }
+    },
+    {
+      "id": "display",
+      "header": "VMOde",
+      "page": "6-2",
+      "group": "Vertical",
+      "description": "Reads which channels are shown, and the bandwidth limit, the chopping and CH2's inversion, or one of them.",
+      "pattern": "VMOde",
+      "query": {
+        "wire": "VMOde?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "CHOp",
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4",
+              "ADD",
+              "INVert",
+              "BWLimit"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "VMOde?": "2465B IG p. 6-3",
+            "VMOde? CHOP": "2465B IG p. 6-3",
+            "VMOde? CH1": "2465B IG p. 6-3",
+            "VMOde? CH2": "2465B IG p. 6-3",
+            "VMOde? CH3": "2465B IG p. 6-3",
+            "VMOde? CH4": "2465B IG p. 6-3",
+            "VMOde? ADD": "2465B IG p. 6-3",
+            "VMOde? INVERT": "2465B IG p. 6-3",
+            "VMOde? BWLIMIT": "2465B IG p. 6-3"
+          }
+        }
+      }
+    },
+    {
+      "id": "display.channel",
+      "header": "VMOde CH1:",
+      "page": "6-2",
+      "group": "Vertical",
+      "description": "Shows a channel. With all of them off the scope shows CH1.",
+      "pattern": "VMOde CH<x>",
+      "infixes": {
+        "x": [
+          1,
+          4
+        ]
+      },
+      "set": {
+        "wire": "VMOde CH{x}:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "VMOde CH1:",
+            "VMOde CH2:",
+            "VMOde CH3:",
+            "VMOde CH4:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "display.add",
+      "header": "VMOde ADD:",
+      "page": "6-2",
+      "group": "Vertical",
+      "description": "Shows the sum of CH1 and CH2.",
+      "pattern": "VMOde ADD",
+      "set": {
+        "wire": "VMOde ADD:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "VMOde ADD:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "display.invert",
+      "header": "VMOde INVert:",
+      "page": "6-2",
+      "group": "Vertical",
+      "description": "Turns CH2 upside down.",
+      "pattern": "VMOde INVert",
+      "set": {
+        "wire": "VMOde INVert:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "VMOde INVert:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "display.chop",
+      "header": "VMOde CHOp:",
+      "page": "6-2",
+      "group": "Vertical",
+      "description": "Shows several channels in one sweep by switching between them, or each in a sweep of its own.",
+      "pattern": "VMOde CHOp",
+      "set": {
+        "wire": "VMOde CHOp:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "VMOde CHOp:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "display.bandwidth",
+      "header": "VMOde BWLimit:",
+      "page": "6-2",
+      "group": "Vertical",
+      "description": "Limits the bandwidth of all channels.",
+      "pattern": "VMOde BWLimit",
+      "set": {
+        "wire": "VMOde BWLimit:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "VMOde BWLimit:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal",
+      "header": "HORizontal",
+      "page": "6-4",
+      "group": "Horizontal",
+      "description": "Reads both sweeps' seconds per division, the magnifier, the position and the trace separation, or one of them.",
+      "pattern": "HORizontal",
+      "query": {
+        "wire": "HORizontal?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "ASEcdiv",
+              "BSEcdiv",
+              "MAGnify",
+              "POSition",
+              "TRACEsep"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "HORizontal?": "2465B IG p. 6-5",
+            "HORizontal? ASECDIV": "2465B IG p. 6-5",
+            "HORizontal? BSECDIV": "2465B IG p. 6-5",
+            "HORizontal? MAGNIFY": "2465B IG p. 6-5",
+            "HORizontal? POSITION": "2465B IG p. 6-5",
+            "HORizontal? TRACESEP": "2465B IG p. 6-5"
+          }
+        }
+      }
+    },
+    {
+      "id": "horizontal.a_scale",
+      "header": "HORizontal ASEcdiv:",
+      "page": "6-4",
+      "group": "Horizontal",
+      "description": "The A sweep's seconds per division, without the magnifier: from 5 ns to 1.5 s, on the 2445B and 2455B from 10 ns. The B sweep is never slower than A, so it can change too.",
+      "pattern": "HORizontal ASEcdiv",
+      "set": {
+        "wire": "HORizontal ASEcdiv:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds_per_div",
+            "type": "number",
+            "unit": "s",
+            "min": 5e-09,
+            "max": 1.5,
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HORizontal ASEcdiv:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.b_scale",
+      "header": "HORizontal BSEcdiv:",
+      "page": "6-4",
+      "group": "Horizontal",
+      "description": "The B sweep's seconds per division, without the magnifier: from 5 ns to 0.15 s, on the 2445B and 2455B from 10 ns. A slower B sweep than A changes A too.",
+      "pattern": "HORizontal BSEcdiv",
+      "set": {
+        "wire": "HORizontal BSEcdiv:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "seconds_per_div",
+            "type": "number",
+            "unit": "s",
+            "min": 5e-09,
+            "max": 0.15,
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HORizontal BSEcdiv:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.magnify",
+      "header": "HORizontal MAGnify:",
+      "page": "6-4",
+      "group": "Horizontal",
+      "description": "Magnifies the sweep ten times.",
+      "pattern": "HORizontal MAGnify",
+      "set": {
+        "wire": "HORizontal MAGnify:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HORizontal MAGnify:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.position",
+      "header": "HORizontal POSition:",
+      "page": "6-4",
+      "group": "Horizontal",
+      "description": "Where the sweep starts, in divisions from the left edge of the screen.",
+      "pattern": "HORizontal POSition",
+      "set": {
+        "wire": "HORizontal POSition:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -5.46,
+            "max": 5.46
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HORizontal POSition:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.separation",
+      "header": "HORizontal TRACEsep:",
+      "page": "6-4",
+      "group": "Horizontal",
+      "description": "How far the B sweep is shown below the A sweep, in divisions.",
+      "pattern": "HORizontal TRACEsep",
+      "set": {
+        "wire": "HORizontal TRACEsep:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -4,
+            "max": 0
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HORizontal TRACEsep:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "horizontal.mode",
+      "header": "HMOde",
+      "page": "6-5",
+      "group": "Horizontal",
+      "description": "Which sweeps are shown: A, B, both, or CH1 across in place of time. B alone needs a B sweep that's faster than A.",
+      "pattern": "HMOde",
+      "set": {
+        "wire": "HMOde",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "ALTernate",
+              "ASWeep",
+              "BSWeep",
+              "XY"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HMOde"
+          ]
+        }
+      },
+      "query": {
+        "wire": "HMOde?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HMOde?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.a",
+      "header": "ATRigger",
+      "page": "6-6",
+      "group": "Trigger",
+      "description": "Reads the A trigger's settings, or one of them. The signal's peaks and the two lights, READY and TRIG'D, are given only when they're asked for. Set to INIt50, it finds the peaks and puts the level halfway.",
+      "pattern": "ATRigger",
+      "set": {
+        "wire": "ATRigger",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "action",
+            "type": "enum",
+            "values": [
+              "INIt50"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "ATRigger": "2465B IG p. 6-7"
+          }
+        }
+      },
+      "query": {
+        "wire": "ATRigger?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "BENdsa",
+              "COUpling",
+              "HOLdoff",
+              "LEVel",
+              "MODe",
+              "SLOpe",
+              "SOUrce",
+              "MAXimum",
+              "MINImum",
+              "READY",
+              "TRIGD"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "ATRigger?": "2465B IG p. 6-7",
+            "ATRigger? BENDSA": "2465B IG p. 6-7",
+            "ATRigger? COUPLING": "2465B IG p. 6-7",
+            "ATRigger? HOLDOFF": "2465B IG p. 6-7",
+            "ATRigger? LEVEL": "2465B IG p. 6-7",
+            "ATRigger? MODE": "2465B IG p. 6-7",
+            "ATRigger? SLOPE": "2465B IG p. 6-7",
+            "ATRigger? SOURCE": "2465B IG p. 6-7",
+            "ATRigger? MAXIMUM": "2465B IG p. 6-7",
+            "ATRigger? MINIMUM": "2465B IG p. 6-8",
+            "ATRigger? READY": "2465B IG p. 6-8",
+            "ATRigger? TRIGD": "2465B IG p. 6-8"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.a.mode",
+      "header": "ATRigger MODe:",
+      "page": "6-6",
+      "group": "Trigger",
+      "description": "How the A trigger waits: with a baseline, finding the level itself, only for the signal, or for a single sweep.",
+      "pattern": "ATRigger MODe",
+      "set": {
+        "wire": "ATRigger MODe:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "AUTOBaseline",
+              "AUTOLevel",
+              "NORmal",
+              "SGLseq"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ATRigger MODe:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.a.source",
+      "header": "ATRigger SOUrce:",
+      "page": "6-6",
+      "group": "Trigger",
+      "description": "The A trigger's source. VERtical follows the channels shown.",
+      "pattern": "ATRigger SOUrce",
+      "set": {
+        "wire": "ATRigger SOUrce:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4",
+              "LINe",
+              "VERtical"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ATRigger SOUrce:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.a.coupling",
+      "header": "ATRigger COUpling:",
+      "page": "6-6",
+      "group": "Trigger",
+      "description": "The A trigger's coupling.",
+      "pattern": "ATRigger COUpling",
+      "set": {
+        "wire": "ATRigger COUpling:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "AC",
+              "DC",
+              "HFRej",
+              "LFRej",
+              "NOIserej"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ATRigger COUpling:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.a.level",
+      "header": "ATRigger LEVel:",
+      "page": "6-6",
+      "group": "Trigger",
+      "description": "The A trigger's level, in volts, or as a bare number from -10 to 10 with LINe. It's limited to 18 divisions on CH1 and CH2, 9 on CH3 and CH4.",
+      "pattern": "ATRigger LEVel",
+      "set": {
+        "wire": "ATRigger LEVel:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "level",
+            "type": "number",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ATRigger LEVel:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.a.slope",
+      "header": "ATRigger SLOpe:",
+      "page": "6-7",
+      "group": "Trigger",
+      "description": "The edge the A trigger waits for.",
+      "pattern": "ATRigger SLOpe",
+      "set": {
+        "wire": "ATRigger SLOpe:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "slope",
+            "type": "enum",
+            "values": [
+              "MINUs",
+              "PLUs"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ATRigger SLOpe:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.a.b_ends",
+      "header": "ATRigger BENdsa:",
+      "page": "6-7",
+      "group": "Trigger",
+      "description": "Ends the A sweep where the B sweep ends.",
+      "pattern": "ATRigger BENdsa",
+      "set": {
+        "wire": "ATRigger BENdsa:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ATRigger BENdsa:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.a.holdoff",
+      "header": "ATRigger HOLdoff:",
+      "page": "6-7",
+      "group": "Trigger",
+      "description": "The wait before the next sweep, from 0, the shortest, to 10.",
+      "pattern": "ATRigger HOLdoff",
+      "set": {
+        "wire": "ATRigger HOLdoff:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "amount",
+            "type": "number",
+            "min": 0,
+            "max": 10
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "ATRigger HOLdoff:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.b",
+      "header": "BTRigger",
+      "page": "6-8",
+      "group": "Trigger",
+      "description": "Reads the B trigger's settings, or one of them. Set to INIt50, it finds the signal's peaks and puts the level halfway.",
+      "pattern": "BTRigger",
+      "set": {
+        "wire": "BTRigger",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "action",
+            "type": "enum",
+            "values": [
+              "INIt50"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "BTRigger": "2465B IG p. 6-9"
+          }
+        }
+      },
+      "query": {
+        "wire": "BTRigger?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "COUpling",
+              "LEVel",
+              "MODe",
+              "SLOpe",
+              "SOUrce"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "BTRigger?": "2465B IG p. 6-10",
+            "BTRigger? COUPLING": "2465B IG p. 6-10",
+            "BTRigger? LEVEL": "2465B IG p. 6-10",
+            "BTRigger? MODE": "2465B IG p. 6-10",
+            "BTRigger? SLOPE": "2465B IG p. 6-10",
+            "BTRigger? SOURCE": "2465B IG p. 6-10"
+          }
+        }
+      }
+    },
+    {
+      "id": "trigger.b.mode",
+      "header": "BTRigger MODe:",
+      "page": "6-8",
+      "group": "Trigger",
+      "description": "Whether the B sweep runs right after the delay or waits for its trigger.",
+      "pattern": "BTRigger MODe",
+      "set": {
+        "wire": "BTRigger MODe:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "RUN",
+              "TRIGGERAble"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "BTRigger MODe:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.b.source",
+      "header": "BTRigger SOUrce:",
+      "page": "6-9",
+      "group": "Trigger",
+      "description": "The B trigger's source. VERtical follows the channels shown.",
+      "pattern": "BTRigger SOUrce",
+      "set": {
+        "wire": "BTRigger SOUrce:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "CH1",
+              "CH2",
+              "CH3",
+              "CH4",
+              "VERtical"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "BTRigger SOUrce:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.b.coupling",
+      "header": "BTRigger COUpling:",
+      "page": "6-9",
+      "group": "Trigger",
+      "description": "The B trigger's coupling.",
+      "pattern": "BTRigger COUpling",
+      "set": {
+        "wire": "BTRigger COUpling:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "coupling",
+            "type": "enum",
+            "values": [
+              "AC",
+              "DC",
+              "HFRej",
+              "LFRej",
+              "NOIserej"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "BTRigger COUpling:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.b.level",
+      "header": "BTRigger LEVel:",
+      "page": "6-9",
+      "group": "Trigger",
+      "description": "The B trigger's level in volts, limited to 18 divisions on CH1 and CH2, 9 on CH3 and CH4.",
+      "pattern": "BTRigger LEVel",
+      "set": {
+        "wire": "BTRigger LEVel:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "volts",
+            "type": "number",
+            "unit": "V",
+            "nr3": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "BTRigger LEVel:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "trigger.b.slope",
+      "header": "BTRigger SLOpe:",
+      "page": "6-10",
+      "group": "Trigger",
+      "description": "The edge the B trigger waits for.",
+      "pattern": "BTRigger SLOpe",
+      "set": {
+        "wire": "BTRigger SLOpe:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "slope",
+            "type": "enum",
+            "values": [
+              "MINUs",
+              "PLUs"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "BTRigger SLOpe:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "delay",
+      "header": "DELAy",
+      "page": "6-11",
+      "group": "Delay and Delta",
+      "description": "The B sweep's delay after A starts, in divisions of the A sweep.",
+      "pattern": "DELAy",
+      "set": {
+        "wire": "DELAy",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -0.05,
+            "max": 9.95
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DELAy"
+          ]
+        }
+      },
+      "query": {
+        "wire": "DELAy?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DELAy?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors",
+      "header": "DELTa",
+      "page": "6-11",
+      "group": "Delay and Delta",
+      "description": "Reads which cursors or delays are on, and whether they move together.",
+      "pattern": "DELTa",
+      "query": {
+        "wire": "DELTa?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "MODe",
+              "TRACKing"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "DELTa?": "2465B IG p. 6-12",
+            "DELTa? MODE": "2465B IG p. 6-12",
+            "DELTa? TRACKING": "2465B IG p. 6-12"
+          }
+        }
+      }
+    },
+    {
+      "id": "cursors.mode",
+      "header": "DELTa MODe:",
+      "page": "6-11",
+      "group": "Delay and Delta",
+      "description": "Turns on cursors for time (CTIMe), frequency (CPERTime) or volts. TIMe and PERTime use two delays in place of cursors while the B sweep is shown.",
+      "pattern": "DELTa MODe",
+      "set": {
+        "wire": "DELTa MODe:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "mode",
+            "type": "enum",
+            "values": [
+              "OFF",
+              "CPERTime",
+              "CTIMe",
+              "PERTime",
+              "TIMe",
+              "VOLts"
+            ]
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DELTa MODe:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.tracking",
+      "header": "DELTa TRACKing:",
+      "page": "6-12",
+      "group": "Delay and Delta",
+      "description": "Moves both cursors together.",
+      "pattern": "DELTa TRACKing",
+      "set": {
+        "wire": "DELTa TRACKing:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DELTa TRACKing:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.time",
+      "header": "DTIme",
+      "page": "6-12",
+      "group": "Delay and Delta",
+      "description": "Reads where the time cursors are, in divisions: the first from the left edge, the second from the first.",
+      "pattern": "DTIme",
+      "query": {
+        "wire": "DTIme?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "REFerence",
+              "DELTa"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DTIme?",
+            "DTIme? REFERENCE",
+            "DTIme? DELTA"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.time.reference",
+      "header": "DTIme REFerence:",
+      "page": "6-12",
+      "group": "Delay and Delta",
+      "description": "The first time cursor, in divisions from the left edge.",
+      "pattern": "DTIme REFerence",
+      "set": {
+        "wire": "DTIme REFerence:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -0.05,
+            "max": 9.95
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DTIme REFerence:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.time.delta",
+      "header": "DTIme DELTa:",
+      "page": "6-12",
+      "group": "Delay and Delta",
+      "description": "The second time cursor, in divisions from the first. Both have to stay between -0.05 and 9.95.",
+      "pattern": "DTIme DELTa",
+      "set": {
+        "wire": "DTIme DELTa:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -10,
+            "max": 10
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DTIme DELTa:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.time.value",
+      "header": "TDELta?",
+      "page": "6-12",
+      "group": "Delay and Delta",
+      "description": "The time cursors' reading, with no unit: seconds, hertz, percent or degrees, as the cursors' mode and the variable knob make it.",
+      "pattern": "TDELta",
+      "query": {
+        "wire": "TDELta?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "TDELta?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.volts",
+      "header": "DVOlts",
+      "page": "6-13",
+      "group": "Delay and Delta",
+      "description": "Reads where the volts cursors are, in divisions: the first from the center, the second from the first.",
+      "pattern": "DVOlts",
+      "query": {
+        "wire": "DVOlts?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "REFerence",
+              "DELTa"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DVOlts?",
+            "DVOlts? REFERENCE",
+            "DVOlts? DELTA"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.volts.reference",
+      "header": "DVOlts REFerence:",
+      "page": "6-13",
+      "group": "Delay and Delta",
+      "description": "The first volts cursor, in divisions from the center.",
+      "pattern": "DVOlts REFerence",
+      "set": {
+        "wire": "DVOlts REFerence:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -4,
+            "max": 4
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DVOlts REFerence:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.volts.delta",
+      "header": "DVOlts DELTa:",
+      "page": "6-13",
+      "group": "Delay and Delta",
+      "description": "The second volts cursor, in divisions from the first. Both have to stay within 4 divisions of the center.",
+      "pattern": "DVOlts DELTa",
+      "set": {
+        "wire": "DVOlts DELTa:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "divisions",
+            "type": "number",
+            "unit": "div",
+            "min": -8,
+            "max": 8
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "DVOlts DELTa:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cursors.volts.value",
+      "header": "VDELta?",
+      "page": "6-13",
+      "group": "Delay and Delta",
+      "description": "The volts cursors' reading, with no unit: volts, or percent with the variable knob turned.",
+      "pattern": "VDELta",
+      "query": {
+        "wire": "VDELta?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "VDELta?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "event",
+      "header": "EVEnt?",
+      "page": "6-14",
+      "group": "System",
+      "description": "Reads the most serious event that's waiting, and takes it off the list. 0 means none.",
+      "pattern": "EVEnt",
+      "query": {
+        "wire": "EVEnt?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "internal": "read only by the worker, since it takes the event it reads off the list. Each result shows them",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "EVEnt?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.power_cycles",
+      "header": "CYCles?",
+      "page": "6-14",
+      "group": "System",
+      "description": "How often the scope has been turned off and on.",
+      "pattern": "CYCles",
+      "query": {
+        "wire": "CYCles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "CYCles?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.hours",
+      "header": "HRSon?",
+      "page": "6-15",
+      "group": "System",
+      "description": "About how many hours the scope has been on.",
+      "pattern": "HRSon",
+      "query": {
+        "wire": "HRSon?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HRSon?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.help",
+      "header": "HELp",
+      "page": "6-14",
+      "group": "System",
+      "description": "Lists the commands that the scope takes now.",
+      "pattern": "HELp",
+      "query": {
+        "wire": "HELp?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "HELp?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.long_names",
+      "header": "LONgform",
+      "page": "6-19",
+      "group": "System",
+      "description": "Whether replies have the commands' long names.",
+      "pattern": "LONgform",
+      "query": {
+        "wire": "LONgform?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "LONgform?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.names",
+      "header": "PATh",
+      "page": "6-21",
+      "group": "System",
+      "description": "Whether replies carry the names of what they give.",
+      "pattern": "PATh",
+      "set": {
+        "wire": "PATh",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "internal": "sent only by the driver, which needs the names in replies",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "PATh"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.warnings",
+      "header": "WARning",
+      "page": "6-27",
+      "group": "System",
+      "description": "Whether warnings ask for service.",
+      "pattern": "WARning",
+      "query": {
+        "wire": "WARning?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "WARning?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.service_requests",
+      "header": "RQS",
+      "page": "6-22",
+      "group": "System",
+      "description": "Whether the scope asks for service on an event.",
+      "pattern": "RQS",
+      "query": {
+        "wire": "RQS?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "RQS?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "system.complete",
+      "header": "OPC",
+      "page": "6-20",
+      "group": "System",
+      "description": "Whether the scope asks for service when a counter reading or a diagnostic is done.",
+      "pattern": "OPC",
+      "query": {
+        "wire": "OPC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "OPC?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "screen.intensity",
+      "header": "INTEnsity",
+      "page": "6-16",
+      "group": "System",
+      "description": "Reads how bright the traces and the readout are, from 0 to 255.",
+      "pattern": "INTEnsity",
+      "query": {
+        "wire": "INTEnsity?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "SWEep",
+              "READOut"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "INTEnsity?",
+            "INTEnsity? SWEEP",
+            "INTEnsity? READOUT"
+          ]
+        }
+      }
+    },
+    {
+      "id": "screen.intensity.traces",
+      "header": "INTEnsity SWEep:",
+      "page": "6-16",
+      "group": "System",
+      "description": "How bright the traces are, from 0 to 255.",
+      "pattern": "INTEnsity SWEep",
+      "set": {
+        "wire": "INTEnsity SWEep:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "level",
+            "type": "number",
+            "min": 0,
+            "max": 255
+          }
+        ],
+        "internal": "only <unit>_setup_restore sends it. Set the brightness at the scope",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "INTEnsity SWEep:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "screen.intensity.readout",
+      "header": "INTEnsity READOut:",
+      "page": "6-16",
+      "group": "System",
+      "description": "How bright the readout is, from 0 to 255.",
+      "pattern": "INTEnsity READOut",
+      "set": {
+        "wire": "INTEnsity READOut:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "level",
+            "type": "number",
+            "min": 0,
+            "max": 255
+          }
+        ],
+        "internal": "only <unit>_setup_restore sends it. Set the brightness at the scope",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "INTEnsity READOut:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "screen.readout",
+      "header": "READOut",
+      "page": "6-21",
+      "group": "System",
+      "description": "Shows the scale factors on the screen.",
+      "pattern": "READOut",
+      "set": {
+        "wire": "READOut",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "on",
+            "type": "bool"
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "READOut"
+          ]
+        }
+      },
+      "query": {
+        "wire": "READOut?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "READOut?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "screen.top_row",
+      "header": "MESsage",
+      "page": "6-19",
+      "group": "System",
+      "description": "Reads the readout's top row as text.",
+      "pattern": "MESsage",
+      "set": {
+        "wire": "MESsage",
+        "effect": "CONFIGURE",
+        "refused": "never sent because it writes over the readout"
+      },
+      "query": {
+        "wire": "MESsage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": {
+            "MESsage?": "2465B IG p. 6-20"
+          }
+        }
+      }
+    },
+    {
+      "id": "setup.text",
+      "header": "SETtings?",
+      "page": "6-24",
+      "group": "System",
+      "description": "Reads the whole setup as commands. With the A sweep's variable knob turned it can be wrong about both sweeps.",
+      "pattern": "SETtings",
+      "query": {
+        "wire": "SETtings?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 4096,
+        "deadline_s": 10.0,
+        "internal": "use <unit>_setup_snapshot",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "SETtings?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "measure.value",
+      "header": "VALue?",
+      "page": "6-30",
+      "group": "Parametric Measurement",
+      "description": "Makes one of the scope's own measurements and gives its numbers. The scope changes its scales for it, and answers nothing else for up to a minute and a half. WIDth gives the high time, its percent, the low time and its percent. The table on p. 6-30 has another order, and this one is a real scope's.",
+      "pattern": "VALue",
+      "query": {
+        "wire": "VALue?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 100.0,
+        "args": [
+          {
+            "name": "what",
+            "type": "enum",
+            "values": [
+              "FREquency",
+              "WIDth",
+              "VOLts",
+              "RISe",
+              "FALl",
+              "TIMe"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which puts the settings back",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "VALue? FREQUENCY",
+            "VALue? WIDTH",
+            "VALue? VOLTS",
+            "VALue? RISE",
+            "VALue? FALL",
+            "VALue? TIME"
+          ]
+        }
+      }
+    },
+    {
+      "id": "measure.setup",
+      "header": "MSETup",
+      "page": "6-28",
+      "group": "Parametric Measurement",
+      "description": "Reads how the scope makes its measurements, or one part of that.",
+      "pattern": "MSETup",
+      "query": {
+        "wire": "MSETup?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "UNITs",
+              "AUTOSetup",
+              "MINFreq",
+              "START",
+              "STOP"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": {
+            "MSETup?": "2465B IG p. 6-29",
+            "MSETup? UNITS": "2465B IG p. 6-29",
+            "MSETup? AUTOSETUP": "2465B IG p. 6-29",
+            "MSETup? MINFREQ": "2465B IG p. 6-29",
+            "MSETup? START": "2465B IG p. 6-29",
+            "MSETup? STOP": "2465B IG p. 6-29"
+          }
+        }
+      }
+    },
+    {
+      "id": "measure.slowest",
+      "header": "MSETup MINFreq:",
+      "page": "6-28",
+      "group": "Parametric Measurement",
+      "description": "The lowest frequency that measurements look for, 50 or 10 Hz. With 10 one can take a minute and a half.",
+      "pattern": "MSETup MINFreq",
+      "set": {
+        "wire": "MSETup MINFreq:",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "lowest",
+            "type": "enum",
+            "values": [
+              "HZ50",
+              "HZ10"
+            ]
+          }
+        ],
+        "internal": "use <unit>_measure, which says how long it can take",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "MSETup MINFreq:"
+          ]
+        }
+      }
+    },
+    {
+      "id": "counter",
+      "header": "CTT",
+      "page": "6-34",
+      "group": "Counter/Timer/Trigger",
+      "description": "Reads which function of the counter is on.",
+      "pattern": "CTT",
+      "query": {
+        "wire": "CTT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": {
+            "CTT?": "2465B IG p. 6-35"
+          }
+        }
+      }
+    },
+    {
+      "id": "counter.count",
+      "header": "COUNt",
+      "page": "6-34",
+      "group": "Counter/Timer/Trigger",
+      "description": "Reads what the counter counts, and whether it gives a frequency, a period or a total.",
+      "pattern": "COUNt",
+      "query": {
+        "wire": "COUNt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "only",
+            "type": "enum",
+            "values": [
+              "EVEnt",
+              "MODe"
+            ],
+            "optional": true
+          }
+        ],
+        "manual_by_profile": {
+          "tek_2400b": [
+            "COUNt?",
+            "COUNt? EVENT",
+            "COUNt? MODE"
+          ]
+        }
+      }
+    },
+    {
+      "id": "counter.ready",
+      "header": "CTRdy?",
+      "page": "6-33",
+      "group": "Counter/Timer/Trigger",
+      "description": "Whether the counter has a new reading: 1 or 0.",
+      "pattern": "CTRdy",
+      "query": {
+        "wire": "CTRdy?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "manual_by_profile": {
+          "tek_2400b": [
+            "CTRdy?"
+          ]
+        }
+      }
+    },
+    {
+      "id": "counter.reading",
+      "header": "CTSend?",
+      "page": "6-33",
+      "group": "Counter/Timer/Trigger",
+      "description": "Gives the counter's reading once, then clears it.",
+      "pattern": "CTSend",
+      "query": {
+        "wire": "CTSend?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 5.0,
+        "args": [
+          {
+            "name": "when",
+            "type": "enum",
+            "values": [
+              "IMMediate"
+            ]
+          }
+        ],
+        "internal": "use <unit>_read, which asks first whether there's a reading, since each is given only once",
+        "manual_by_profile": {
+          "tek_2400b": [
+            "CTSend? IMMEDIATE"
+          ]
+        }
+      }
+    },
+    {
+      "refused": "never sent because it replaces the user's settings. Use <unit>_configure, or <unit>_setup_restore for a saved setup",
+      "commands": [
+        "AUTOSetup",
+        "INIt",
+        "RECall"
+      ]
+    },
+    {
+      "refused": "never sent because the setups kept in the scope are the user's, and one that's sent there is lost for good. Beamfind keeps its setups on its own machine",
+      "commands": [
+        "SAVe",
+        "LOAdseq"
+      ]
+    },
+    {
+      "refused": "never sent because it's a calibration or a diagnostic. Run it at the scope",
+      "commands": [
+        "BALance",
+        "CALibrate",
+        "GO",
+        "LOOping",
+        "NORmal",
+        "STEp",
+        "STOp",
+        "TESt"
+      ]
+    },
+    {
+      "refused": "never sent because the scope's panel should stay the user's, locked or not",
+      "commands": [
+        "LOCk",
+        "UNLock"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind keeps a setup as text and puts it back with the commands for its settings. Use <unit>_setup_snapshot and <unit>_setup_restore",
+      "commands": [
+        "LLSet"
+      ]
+    },
+    {
+      "refused": "never sent because it's the readout's top row in the scope's own code, and sending it writes over that row. MESsage? reads it as text",
+      "commands": [
+        "LLMessage"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use service requests, and the button that causes this one is the user's",
+      "commands": [
+        "PID",
+        "SWRQS"
+      ]
+    },
+    {
+      "refused": "never sent because it measures without giving the numbers. Use <unit>_measure",
+      "commands": [
+        "MEAsure"
+      ]
+    },
+    {
+      "refused": "never sent because it's another name for EVEnt?",
+      "commands": [
+        "ERRor?"
+      ]
+    }
+  ]
+}

@@ -154,16 +154,23 @@ class Serial:
 @dataclass(frozen=True)
 class Vxi11:
     """A network, by the address in the entry. So far that's an adapter which says who it
-    is, with the instrument behind it (``behind_adapter``)."""
+    is, with the instrument behind it (``behind_adapter``). ``late_s`` is how much later
+    than asked it may give a read up (``Vxi11Transport``)."""
 
     behind_adapter: bool = False
+    late_s: float = 0.0
     kind: ClassVar[Literal["vxi11"]] = "vxi11"
 
     def to_unit(self, cls: type[Driver], unit: UnitConfig, **how: Any) -> Transport:
         assert unit.address is not None and unit.link is not None
         answers = cls.first_listen is None
         return Vxi11Transport(
-            unit.address, unit.link, adapter=ADAPTER, answers=answers, **how
+            unit.address,
+            unit.link,
+            adapter=ADAPTER,
+            answers=answers,
+            late_s=self.late_s,
+            **how,
         )
 
 

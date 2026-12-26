@@ -85,7 +85,8 @@ class SimGateway:
     ``locks`` is ``"offered"``, or the error code that a request for a lock gets from a
     server without any. ``locked_by_another`` names the links that another program has
     locked. ``fragment`` splits every answer into parts of that many bytes, and
-    ``trickle_s`` is how long each byte of one takes to come, or 0 for all at once. ``spoil``
+    ``trickle_s`` is how long each byte of one takes to come, or 0 for all at once.
+    ``late_s`` is how much later than asked it gives up a read, for a link by name. ``spoil``
     changes the next core answer's bytes, once: None in place of bytes is silence."""
 
     def __init__(
@@ -108,6 +109,7 @@ class SimGateway:
         self.silent_ports: set[int] = set()  # they accept, and never answer
         self.fragment: int | None = None
         self.trickle_s = 0.0
+        self.late_s: dict[str, float] = {}
         self.spoil: Callable[[bytes], bytes | None] | None = None
         self.calls: list[SimCall] = []
         self.connections: list[SimStream] = []
@@ -247,7 +249,7 @@ class SimGateway:
         else:
             said = self.devices[link].say(size, timeout_s)
         if said is None:
-            return timeout_s, results(IO_TIMEOUT)
+            return timeout_s + self.late_s.get(link, 0.0), results(IO_TIMEOUT)
         delay, data, ended = said
         at = data.find(LF) + 1 if stop else 0
         if at and at < len(data):
