@@ -1,5 +1,6 @@
 """A driver that more than one link leads to: the entry in the bench file picks one."""
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport, _without_class_requests
 from tests.conftest import FakeClock
 from tests.instruments.test_rigol_dp import BENCH
-from tests.test_adapter_asks import Answers, behind_one, reachable
+from tests.test_adapter_asks import LINK, Answers, behind_one, reachable
 from tests.test_adapter_asks import installed as by_adapter
 from tests.test_app_swap import write_bench
 from tests.test_identify_port import FTDI, ask, cables  # noqa: F401
@@ -276,6 +277,65 @@ async def test_setup_asks_at_the_link_that_the_tool_is_for(
         asked = await ask(client, "1-3", "answers", **words)
         assert asked["outcome"] == "no_answer", asked
         assert cables.log == ["open, raised", b"*IDN?\n", b"*IDN?\n", "close"]
+
+
+def in_the_file(serial="1234567", **link):
+    """An entry ``gen`` by USB, a cable or an adapter, with limits if it has outputs."""
+    known = link | ({} if "link" in link else {"instrument_serial": serial})
+    limits = "limits.CH1 = { high = 1, low = -1, load = 50 }"
+    limits = "" if "usb_vid" in link else limits
+    lines = "\n".join(f"{name} = {json.dumps(value)}" for name, value in known.items())
+    return (
+        f'\n[units.gen]\ndriver = "answers"\nwiring_date = 2026-12-26\n{lines}\n{limits}\n'
+        'wiring = { volts = "nothing", current = "nothing", vm_comp = "nothing" }\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("cls", "filed", "link", "note", "add"),
+    [
+        (AnyWay, in_the_file(usb_serial="A1"), LINK, "remove that entry", "so first"),
+        (AnyWay, in_the_file(usb_serial="A1"), None, "remove that entry", "the same"),
+        (AnyWay, in_the_file(**NETWORK), None, "`gen` before", ""),
+        # Every one of these gives 0 for its serial number, so it may be another.
+        (LineOrBus, in_the_file("0", **CABLE | LINE, usb_serial="A1"), LINK, "", ""),
+    ],
+    ids=["by USB, then GPIB", "by USB, then its port", "by GPIB first", "no serial"],
+)
+async def test_setup_sees_one_that_is_in_the_file_by_another_link(
+    tmp_path, monkeypatch, cls, filed, link, note, add
+):
+    """Two entries for one instrument could undo each other's limits. ``note`` is what
+    setup says, and ``add`` why the add is refused, if it is."""
+    b = behind_one(FakeClock())
+    path = by_adapter(write_bench(tmp_path), cls.__name__, "tests.test_links")
+    path.write_text(path.read_text() + filed)
+    said = b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9\n"
+    rest, more = GENERATOR, {"shown": ["CH1 −1 V to +1 V at 50 Ω"]}
+    if cls is LineOrBus:
+        said, more = b"Keysight Technologies,34461A,0,1.0\n", {}
+        wiring = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
+        rest = {"wiring": wiring, "unconfirmed": True}
+    b.server.devices[link or "inst0"] = SimAnswerer({b"*IDN?\n": said})
+    async with served(path) as (app, client):
+        call = await reachable(monkeypatch, b, app)(client.call_tool) | {"link": link}
+        rows = edited(await client.call_tool("bench_scan"))["supported"]
+        [row] = [
+            row
+            for row in rows
+            if (row["driver"], row["connects_by"]) == ("answers", "network")
+            and ("the adapter" in row["sends"]) is (link is not None)
+        ]
+        call |= {name: row[name] for name in ("sends", "note")}
+        asked = edited(await client.call_tool("bench_identify_network", call))
+        assert note in " ".join(asked["notes"]) and asked["model"], asked
+        assert (asked["add"] is None) is bool(add), asked
+        own = {"link": link, "gateway_serial": asked["adapter_serial"]}
+        own = own if link else {"instrument_serial": "1234567"}
+        after = {"driver": "answers", "address": call["address"], **own, **rest}
+        after["wiring_date"] = "2026-12-26"
+        added = await edit(client, "gen2", after=after, **more)
+        assert added.is_error is bool(add) and add in text(added), text(added)
 
 
 @pytest.mark.parametrize(

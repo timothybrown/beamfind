@@ -48,9 +48,11 @@ from beamfind.setup_tools import (
     _PROMPT_ONLY,
     COPY_INTO_AFTER,
     UNSUPPORTED,
+    _may_be_filed,
     _still_to_give,
     _suggested_name,
     _to_ask,
+    filed_by_serial,
     frozen,
     network_words,
 )
@@ -327,10 +329,11 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         notes.append(TAKES_YOUR_WORD)
     if moved:
         change = f"Change {moved}'s address with bench_file_edit."
-        if app.file_config.units[moved].address is None:
+        filed = app.file_config.units[moved]
+        if filed.address is None or filed.link != args.link:
             change = "To use it here, remove that entry and add it again."
         whose = (
-            "" if args.link is None else ", whose adapter had another address before"
+            "" if filed.link is None else ", whose adapter had another address before"
         )
         notes.append(f"It's `{moved}`{whose}, so don't add it again. {change}")
         return answer("identified", heard=found.heard, model=model, firmware=firmware)
@@ -338,6 +341,7 @@ def _identify(app: App, session: str, args: IdentifyNetworkArgs) -> AskedNetwork
         notes.append(f"It can't be added: {UNSUPPORTED.format(identity.row.idn_model)}")
         return answer("identified", heard=found.heard, model=model, firmware=firmware)
     kind = "network" if args.link is None else "adapter"
+    notes += _may_be_filed(app, asked) if args.link is None else []
     notes += _to_ask(cls, identity, kind)
     return answer(
         "identified",
@@ -369,7 +373,7 @@ def _same_instrument(
     identity: Identity,
 ) -> str | None:
     """The entry that has this adapter and link at another address, or this instrument
-    itself, there or on USB."""
+    itself on another link."""
 
     def same(entry: UnitConfig) -> bool:
         if link is None:
@@ -377,7 +381,8 @@ def _same_instrument(
             return known == (cls, identity.serial)
         return (entry.gateway_serial, entry.link) == (serial, link)
 
-    return next((n for n, u in app.file_config.units.items() if same(u)), None)
+    there = next((n for n, u in app.file_config.units.items() if same(u)), None)
+    return there or filed_by_serial(app, cls, identity.serial)
 
 
 async def _bench_identify_network(

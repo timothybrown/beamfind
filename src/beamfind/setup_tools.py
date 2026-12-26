@@ -1860,19 +1860,19 @@ def _cant_be_added(
 
 
 def _may_be_filed(
-    app: App, found: FirstContact, entry: NewEntry | NewSerialEntry
+    app: App, found: FirstContact, entry: NewEntry | NewSerialEntry | None = None
 ) -> list[str]:
     """For an instrument that only its cable tells from another of its kind: a note on each
-    entry that may be the same one, moved to another port or cable."""
+    entry that may be the same one. For any, the same on each entry behind an adapter."""
     known = known_by_cable(found.driver, found.identity.serial)
-    if not (known and isinstance(entry, NewSerialEntry)):
-        return []
+    known = known and isinstance(entry, NewSerialEntry)
     notes = []
     for name, filed in app.file_config.units.items():
         cls = app.driver_classes.get(filed.driver)
-        if cls is not found.driver or not filed.usb_vid:
+        if cls is not found.driver or not (filed.link or (known and filed.usb_vid)):
             continue  # another's, or one on another link
         where = f"with the cable whose USB serial is {filed.usb_serial}"
+        where = "behind an adapter" if filed.link else where
         step = f"remove `{name}` before you add this one"
         if filed.usb_port is not None:
             where = f"at USB port {filed.usb_port}"
@@ -1884,6 +1884,15 @@ def _may_be_filed(
             f"The bench file has `{name}` {where}. If this is that {what}, {step}."
         )
     return notes
+
+
+def filed_by_serial(app: App, cls: type[Driver], serial: str) -> str | None:
+    """The entry that gives this serial number for one of ``cls``' instruments."""
+    for name, filed in app.file_config.units.items():
+        known = app.driver_classes.get(filed.driver), filed.instrument_serial
+        if known == (cls, serial) and not known_by_cable(cls, serial):
+            return name
+    return None
 
 
 def _serial_taken(config: BenchConfig, serial: str) -> str | None:
@@ -2491,6 +2500,9 @@ def _check_against_instrument(
         return _check_accepted(driver, identity) if adding else []
     if kind in ("network", "adapter"):
         identity = _check_network(app, driver)
+        cls = app.driver_classes.get(entry.driver, cls)  # not as loaded for this check
+        if entry.link and (same := filed_by_serial(app, cls, identity.serial)):
+            raise ToolError(f"{UNCHANGED} It's `{same}`, so first remove that entry.")
         return _check_accepted(driver, identity) if adding else []
 
     def finds(device: UsbDevice | None) -> bool:
