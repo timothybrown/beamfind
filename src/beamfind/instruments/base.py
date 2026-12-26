@@ -855,6 +855,11 @@ class Driver:
       for a driver without outputs.
     - ``named_ids``: USB IDs (``"2a8d:0101"``) that the driver doesn't serve, each with
       what bench_scan says about such a device. Nothing is sent to it.
+    - ``over_network``: a class with outputs can turn them off behind a network adapter,
+      where a stop may have to wait for the bus. A class may say so once it passes
+      ``tests/test_behind_adapter.py``, with a rig of its own there. There the worker
+      takes for a stop only what comes on the route "safe". So a class whose turn-on sends
+      an OFF of its own (``taking_energy_away``) needs that counted first;
     - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
       instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
       only the identity query goes out on open.
@@ -941,6 +946,7 @@ class Driver:
     limits_model: ClassVar[LimitsModel | None] = None
     reached_by: ClassVar[tuple[Link, ...]] = ()  # every driver names its own
     allow_usb_port: ClassVar[bool] = False
+    over_network: ClassVar[bool] = False
     serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
     menu_speeds: ClassVar[Mapping[str, tuple[int, ...]]] = {}
@@ -1964,8 +1970,8 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     """How the instrument is reached, which only ``reached_by`` says. A serial driver has
     a framing, no USB IDs of its own (a unit's are its cable's) and no status byte
     (RS-232 has none); a USBTMC driver has no line framing. One behind a network adapter
-    has neither, one model, which nothing but the bench file names, and so no
-    outputs."""
+    has neither. If it can't say who it is, it has one model, which nothing but the bench
+    file names, and no outputs."""
     for opener in ("open_transport", "transport_to"):
         if not inherits(cls, Driver, opener):
             raise TypeError(
@@ -2001,13 +2007,19 @@ def _check_transport(cls: type[Driver], name: str) -> None:
             raise TypeError(
                 f"{name} is reached over a network, so for now nothing else can lead to it"
             )
-        if cls.output_bearing or cls.limits_model is not None:
-            raise TypeError(
-                f"{name} has outputs, so it can't be behind a network adapter: Beamfind"
-                " would only have the user's word for which instrument it turns on"
-            )
         # One that answers *IDN? is asked once on each connection, and says its model.
         asked = _asks_once(declared_sequence(cls))
+        if cls.output_bearing or cls.limits_model is not None:
+            if not asked:
+                raise TypeError(
+                    f"{name} has outputs and can't say who it is, so for now it can't be"
+                    " behind a network adapter"
+                )
+            if not cls.over_network:
+                raise TypeError(
+                    f"{name} has outputs, and its class doesn't say over_network: nobody"
+                    " has shown that it can turn them off behind a network adapter"
+                )
         unset = ("vid", "line_framing", "no_class_requests")
         unset = unset if asked else (*unset, "identity_sequence")
         given = [each for each in unset if getattr(cls, each) is not None]
@@ -2457,6 +2469,7 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         ),
     ),
     "allow_usb_port": ("True or False", lambda v: type(v) is bool),
+    "over_network": ("True or False", lambda v: type(v) is bool),
     "serial_preview_settings": (
         "None or a mapping with the cable IDs and line settings in SERIAL_FIELDS",
         lambda v: (

@@ -1,0 +1,427 @@
+"""What a class with outputs has to show before it may say ``over_network``: that a stop gets
+through a GPIB bus that others use, behind an adapter that speaks VXI-11.
+
+Each class adds a rig and no test. The first is a made-up supply: the simulated DP800 at the
+end of the bus. The adapter carries out one request at a time, so all others wait. One whose
+own time is over by then is dropped, with error 15."""
+
+import asyncio
+import struct
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from beamfind import daemon
+from beamfind.instruments.base import IdentitySequence, check_driver
+from beamfind.instruments.rigol_dp800 import RigolDP800
+from beamfind.sim.rigol_dp800 import SimRigolDP800
+from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+from beamfind.transports.open import Vxi11
+from tests.conftest import FakeClock
+from tests.test_adapter_asks import OnTheBus
+from tests.test_server import connected, new_session, running, settle
+from tests.test_setup_tools import edit, text
+
+pytestmark = pytest.mark.anyio
+ADDRESS, LINK, SERIAL = "192.0.2.10", "gpib0,5", "0123456789ABCDEF"
+WRITE, READ, CREATE = 11, 12, 10  # VXI-11's procedures
+
+
+class SupplyOnBus(RigolDP800):
+    model = "onbus"
+    over_network = True
+    reached_by = (Vxi11(behind_adapter=True),)
+    vid = None
+    models = tuple(replace(row, pid=None) for row in RigolDP800.models)
+    no_class_requests = None
+    identity_sequence = IdentitySequence()
+
+
+SUPPLY = SimpleNamespace(
+    cls="SupplyOnBus",
+    limits="""[units.out.limits]
+CH1 = { volts = 10, amps = 1 }
+CH2 = { volts = 8, amps = 1 }
+[units.out.wiring]
+CH1 = "nothing"
+""",
+    sim=lambda clock: SimRigolDP800("DP821", serial="0", clock=clock.monotonic),
+    on=lambda sim: sim._switch_one("CH1", True),
+    live=lambda sim: sim.channel("CH1").output,
+    set_up=("configure", {"channel": "CH1", "volts": 5, "amps": 0.5}),
+    turn_on=("output_on", {"channels": ["CH1"]}),
+    stop="output_off",
+    on_bytes=b"CH1,ON",
+    off_bytes=b"CH1,OFF",
+    asks_on=b"OUTPut? CH1",
+    is_on=lambda message: message.upper().endswith("CH1,ON"),
+    is_off=lambda message: message.upper().endswith("CH1,OFF"),
+    another="RIGOL TECHNOLOGIES,DS1054Z,0,00.04.04",
+    # Its own name, but for the firmware that a bad line has spoiled
+    spoiled="RIGOL TECHNOLOGIES,DP821,0,00.\xff1.17",
+    # Another one there: with other outputs, and with the same
+    others=("DP832", "DP821A"),
+    another_there=lambda clock, model: SimRigolDP800(
+        model, serial="0", clock=clock.monotonic
+    ),
+)
+RIGS = [pytest.param(SUPPLY, id="supply")]
+
+
+class Bus:
+    """The adapter with the instrument at its end, and what else goes on there."""
+
+    def __init__(self, rig):
+        self.clock, self.rig = FakeClock(), rig
+        self.sim = rig.sim(self.clock)
+        self.device = OnTheBus(self.sim, self.clock)
+        says = f"ACME,GPIB adapter,{SERIAL},1.0\n".encode()
+        self.server = SimGateway(
+            {"inst0": SimAnswerer({b"*IDN?\n": says}), LINK: self.device},
+            clock=self.clock.monotonic,
+            sleep=self.clock.sleep,
+        )
+        self.free_at = 0.0  # when others are through with the bus
+        self.at_the_adapter = False  # whether that's for its own link, not ours
+        self.in_use = {}  # procedures that get error 11, each until then
+        self.muted = False  # whether the instrument hears and does nothing
+        self.names = []  # what it answers first when it's asked who it is, None for nothing
+        self.hears, self.sim.handle = self.sim.handle, self._handle
+        self.when = {}  # what happens as a message with these bytes comes
+        self.core, self.server._core = self.server._core, self._core
+
+    def _core(self, stream, procedure, arguments):
+        for part in [part for part in self.when if part in arguments]:
+            self.when.pop(part)()
+        now = self.clock.monotonic()
+        name = b"inst0" if self.at_the_adapter else LINK.encode()
+        ours = procedure != CREATE or name in arguments
+        if ours and now < self.in_use.get(procedure, 0):
+            return 0.0, struct.pack(">I", 11) + bytes(12)
+        if procedure in (WRITE, READ):
+            link = stream.links.get(struct.unpack_from(">I", arguments)[0])
+            wait = self.free_at - self.clock.monotonic()
+            if link == LINK and wait > 0:
+                at = ">2I" if procedure == WRITE else ">3I"
+                own = struct.unpack_from(at, arguments)[-1] / 1000
+                if own < wait:
+                    return own, struct.pack(">I", 15) + bytes(8)
+                self.clock.sleep(wait)
+        return self.core(stream, procedure, arguments)
+
+    def _handle(self, message):
+        if self.muted:
+            return
+        if message != b"*IDN?\n" or not self.names:
+            self.hears(message)
+        elif (name := self.names.pop(0)) is not None:
+            self.answer(f"{name}\n")
+
+    def answer(self, line):
+        self.sim._replies.append((self.clock.now, line.encode("latin-1")))
+
+    def hold(self, seconds):
+        self.free_at = self.clock.monotonic() + seconds
+
+    @property
+    def live(self):
+        return self.rig.live(self.sim)
+
+    def heard(self, which):
+        return [message for message in self.device.heard if which(message)]
+
+
+@pytest.fixture(name="bench")
+def bench_fixture(tmp_path):
+    @asynccontextmanager
+    async def start(bus):
+        path = tmp_path / "bench.toml"
+        path.write_text(
+            f'state_dir = "{tmp_path / "state"}"\n[units.out]\ndriver = "onbus"\n'
+            f'address = "{ADDRESS}"\nlink = "{LINK}"\ngateway_serial = "{SERIAL}"\n'
+            f"unconfirmed = true\nwiring_date = 2026-12-25\n{bus.rig.limits}\n"
+        )
+        folder = tmp_path / daemon.DRIVERS_FOLDER
+        folder.mkdir(exist_ok=True)
+        cls = bus.rig.cls
+        (folder / "onbus.py").write_text(
+            f"from tests.test_behind_adapter import {cls}\n\n"
+            f'class DropIn({cls}):\n    model = "onbus"\n'
+            f"    identity_sequence = {cls}.identity_sequence\n"
+        )
+        app = daemon.build_app(
+            path,
+            drivers_dir=folder,
+            simulate=True,
+            sims={"out": bus.server},
+            monotonic=bus.clock.monotonic,
+            boot=bus.clock.monotonic,
+            sleep=bus.clock.sleep,
+            wall=bus.clock.wall,
+            hand_back_poll_s=None,
+        )
+        session = new_session()
+        async with running(app, session), connected(app, "legacy", session) as client:
+            await settle(app)
+
+            async def call(tool, **args):
+                name = tool if tool.startswith("bench_") else f"out_{tool}"
+                result = await client.call_tool(name, args)
+                await settle(app)
+                return result
+
+            def disconnect():
+                if (link := app.workers["out"]._transport) is not None:
+                    link._core.stream.ended = True
+
+            call.app, call.client, call.disconnect = app, client, disconnect
+            yield call
+
+    return start
+
+
+async def turned_on(call, bus, timer_s=300):
+    """The approved call, ready to send."""
+    tool, args = bus.rig.set_up
+    done = await call(tool, **args)
+    assert not done.is_error, text(done)
+    tool, args = bus.rig.turn_on
+    seen = await call(f"preview_{tool}", timer_s=timer_s, **args)
+    return tool, seen.structured_content["arguments"]
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("stop", ["own", "bench_safe"])
+@pytest.mark.parametrize(
+    "trouble",
+    ["in use", "in use at the link", "in use at the answer", "held", "too long"],
+)
+async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        assert not (await call("status")).is_error
+        rig.on(bus.sim)
+        off = rig.stop if stop == "own" else "bench_safe"
+        connection = call.app.workers["out"].state.generation
+        now = bus.clock.monotonic()
+        if trouble.startswith("in use"):
+            step = {"link": CREATE, "answer": READ}.get(trouble.split()[-1], WRITE)
+            bus.in_use[step] = now + (1.5 if step == READ else 3)
+        elif trouble == "held":  # at the first question, and once more at the OFF
+            bus.hold(25)
+            bus.when[rig.off_bytes] = lambda: bus.hold(10)
+        else:
+            bus.hold(200)
+        said = text(await call(off))
+        took = bus.clock.monotonic() - now
+        if trouble == "too long":
+            assert bus.live and "may be on" in said, said
+            bus.hold(0)
+            await call(off)
+        else:
+            assert took < 40 and "may be on" not in said, said
+            assert call.app.workers["out"].state.generation == connection
+        assert not bus.live and len(bus.heard(rig.is_off)) == 1
+
+
+async def silent(bus, call):
+    """It was so as the service started. Nothing but a stop asks it again."""
+    assert (await call("status")).is_error
+    asked = len(bus.device.heard)
+    assert (await call("status")).is_error
+    assert len(bus.device.heard) == asked
+
+
+async def lost(bus, call):
+    bus.muted = True
+    assert (await call("status")).is_error
+
+
+async def lost_and_held(bus, call):
+    await lost(bus, call)
+    bus.hold(10)
+
+
+async def away(bus, call):
+    bus.server.reachable = False
+    call.disconnect()
+    said = text(await call(bus.rig.stop))
+    assert "If it can't confirm off" in said and bus.live, said
+    bus.server.reachable = True
+
+
+async def adapter_in_use(bus, call):
+    call.disconnect()
+    bus.at_the_adapter = True
+    bus.in_use[CREATE] = bus.clock.monotonic() + 3
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("trouble", [silent, lost, lost_and_held, away, adapter_in_use])
+async def test_a_stop_gets_through_after_trouble(bench, rig, trouble):
+    bus = Bus(rig)
+    bus.muted = trouble is silent
+    async with bench(bus) as call:
+        await call("status")
+        rig.on(bus.sim)
+        await trouble(bus, call)
+        bus.muted = False
+        said = text(await call(rig.stop))
+        assert not bus.live, said
+        # It has said who it is, so every call may ask it again.
+        call.disconnect()
+        again = await call("status")
+        assert not again.is_error, text(again)
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize(
+    ("replies", "counts"),
+    [
+        (["spoiled"], True),
+        (["spoiled"] * 99, False),
+        (["another"], True),
+        ([None], True),  # cut off
+        ([None] * 99, False),  # though it hears, and does what it's told
+        (["ON\n"], False),  # to an older question, so each one after it is one behind
+    ],
+    ids=["garbled", "garbled for good", "another", "none", "never", "an old answer"],
+)
+async def test_no_odd_answer_to_who_is_there_holds_a_stop_back(
+    bench, rig, replies, counts
+):
+    """The connection has proved who is there, so the OFF goes first. After an odd answer
+    the stop goes on as after a lost reply, on a new connection. Without the right name
+    there, an off says nothing."""
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        await call("status")
+        bus.names = [rig.spoiled]  # any other call sends nothing, and may come again
+        assert (await call("status")).is_error
+        assert not (await call("status")).is_error
+        rig.on(bus.sim)
+        if replies == ["ON\n"]:
+            bus.answer(*replies)
+        else:
+            bus.names = [getattr(rig, str(name), name) for name in replies]
+        said = text(await call(rig.stop))
+        assert not bus.live and ('"CH1":"off"' in said) is counts, said
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("there", ["garbled", "another", "nobody"])
+async def test_a_timer_goes_on_until_its_instrument_is_back(bench, rig, there):
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        tool, args = await turned_on(call, bus, timer_s=30)
+        assert not (await call(tool, **args)).is_error and bus.live
+        reply = {"garbled": rig.spoiled, "another": rig.another}.get(there)
+        said = {} if reply is None else {b"*IDN?\n": f"{reply}\n".encode("latin-1")}
+        real, bus.server.devices[LINK] = bus.server.devices[LINK], SimAnswerer(said)
+        call.disconnect()
+
+        async def pass_time():
+            bus.clock.sleep(10)
+            call.app.drivers["out"].timer._on_change()  # as time does for the service
+            await asyncio.sleep(0.05)
+            await settle(call.app)
+
+        for _ in range(12):
+            await pass_time()
+        assert bus.live
+        [unit] = (await call("bench_status")).structured_content["units"]
+        assert unit["outputs"]["CH1"] == "unknown"
+        bus.server.devices[LINK] = real
+        for _ in range(2):
+            await pass_time()
+        assert not bus.live
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("how", ["held", "in use", "held before"])
+async def test_no_turn_on_comes_late(bench, rig, how):
+    """Another instrument takes the bus just as the approved turn-on is sent."""
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        tool, args = await turned_on(call, bus)
+        now = bus.clock.monotonic
+
+        def taken():
+            if how == "held":
+                bus.hold(40)
+            else:
+                bus.in_use[WRITE] = now() + 3
+
+        if how == "held before":  # at a question on the way there
+            bus.when[rig.asks_on] = lambda: bus.hold(25)
+        else:
+            bus.when[rig.on_bytes] = taken
+        began = now()
+        said = text(await call(tool, **args))
+        assert now() - began < (35 if how == "held before" else 15)
+        ended = [each["status"] for each in call.app.journal.operations()]
+        if how == "held":  # handed over, so nobody knows
+            assert "may be on" in said and "bus was busy" in said, said
+        else:
+            assert ended in ([], ["failed"]) and "may be on" not in said, said
+        bus.hold(0)
+        bus.in_use.clear()
+        assert not (await call(rig.stop)).is_error
+        assert not bus.live and not bus.heard(rig.is_on)
+
+
+@pytest.mark.parametrize("rig", RIGS)
+@pytest.mark.parametrize("what", ["own", "bench_safe", "turn-on", "status"])
+@pytest.mark.parametrize("fits", [False, True])
+async def test_somebody_put_another_one_there(bench, rig, what, fits):
+    """The adapter stays, and the one before may still be on. ``fits``: the new one could be
+    the one in the bench file, by its outputs. Then it's taken from the next call on."""
+    bus = Bus(rig)
+    async with bench(bus) as call:
+        tool, args = await turned_on(call, bus)
+        if what != "turn-on":
+            await call(tool, **args)
+            assert bus.live
+            tool, args = {"own": rig.stop}.get(what, what), {}
+        there = rig.another_there(bus.clock, rig.others[fits])
+        ours, other = bus.device, OnTheBus(there, bus.clock)
+        bus.server.devices[LINK] = other
+        rig.on(there)
+        state = call.app.workers["out"].state
+        connection = state.generation
+        result = await call(tool, **args)
+        assert state.generation > connection or not fits  # which ends every cover
+        said, stops = text(result), what in ("own", "bench_safe")
+        assert '"all_off":true' not in said, said
+        assert bool(other.heard and rig.is_off(other.heard[0])) is stops, other.heard
+        assert not any(map(rig.is_on, other.heard))
+        if fits:
+            assert "it was a" in said and "check it at its panel" in said.lower(), said
+        if what != "status":
+            [unit] = (await call("bench_status")).structured_content["units"]
+            assert unit["outputs"]["CH1"] == "unknown"
+        # Nor does a new address in the bench file leave this one's timer behind.
+        moved = {"before": {"link": LINK}, "after": {"link": "gpib0,6"}}
+        assert "remove the entry" in text(await edit(call.client, "out", **moved))
+        again = await call(rig.stop)
+        assert not again.is_error is fits and not rig.live(there) is (fits or stops)
+        bus.server.devices[LINK] = ours
+        await call(rig.stop)
+
+
+@pytest.mark.parametrize(
+    ("changes", "says"),
+    [
+        ({"identity_sequence": None}, "can't say who it is"),
+        ({"over_network": False}, "doesn't say over_network"),
+    ],
+)
+def test_a_class_says_that_it_can(changes, says):
+    check_driver(SupplyOnBus)
+    sequence = {"identity_sequence": IdentitySequence()}
+    with pytest.raises(TypeError, match=says):
+        check_driver(
+            type("Bad", (SupplyOnBus,), {"model": "bad", **sequence, **changes})
+        )
