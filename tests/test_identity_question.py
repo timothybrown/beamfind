@@ -15,10 +15,15 @@ from tests.test_app_swap import write_bench
 from tests.test_setup_tools import edited, served, text
 
 pytestmark = pytest.mark.anyio
-# As long as a Tektronix 2465B's
-WHO = "ID KT/34461A,V81.1,SYS:FV10,BB:FV02,CTT:FV01,GPIB:FV04;"
+# As long as a Tektronix 2465B's, but with a serial number
+WHO = "ID KT/34461A,V81.1,SYS:FV10,BB:FV02,SN:KT1234567,GPIB:FV04;"
 TAIL = "461A,V81.1,CTT:FV01,GPIB:FV04;"  # with three commas, as *IDN?'s answer has
-REPORT = {"instrument": "meter", "parts": "1", "mismatch": "None", "result": "matched"}
+REPORT = {
+    "instrument": "meter",
+    "parts": "1",
+    "mismatch": "None",
+    "result": "KT1234567 matched",
+}
 REPORT |= {"safety_problem": False, "began": "2026-01-01T00:00:00Z"}
 QUESTION = IdentitySequence(question="ID?")
 
@@ -37,9 +42,10 @@ class Named(asks.Answers):
     @classmethod
     def identity_fields(cls, reply):
         maker, rest = reply.removeprefix("ID ").rstrip(";").split("/")
-        model, version, *_ = rest.split(",")
+        model, version, *parts = rest.split(",")
         maker = "Keysight Technologies" if maker == "KT" else maker
-        return [maker, model, "none", version]
+        serial = next((p[3:] for p in parts if p.startswith("SN:")), "none")
+        return [maker, model, serial, version]
 
 
 @pytest.fixture(autouse=True)
@@ -92,8 +98,10 @@ async def test_the_adapter_is_asked_as_ever_and_the_instrument_its_own_question(
             assert "was asked ID? once" in text(status)
             return
         # What the adapter answered isn't counted against the instrument in a report.
-        report = (await b.call("bench_report", **REPORT)).structured_content["report"]
-        assert "V81.1" in report and "aren't shown" not in report
+        report = (await b.call("bench_report", **REPORT)).structured_content
+        assert "aren't shown" not in report["report"]
+        assert "ID?  ->  34461A, (serial number left out), V81.1" in report["report"]
+        assert "KT1234567" not in str(report)
         # Once it has said who it is, a reply that makes no sense doesn't end that. Another
         # instrument's does.
         for reply, asked_again in (
@@ -143,3 +151,7 @@ async def test_only_behind_an_adapter_and_as_its_catalog_has_it(tmp_path, monkey
     }
     with pytest.raises(TypeError, match="only an instrument behind a network adapter"):
         check_driver(type("ByUsb", (Keysight34461A,), by_usb))
+    asks_id = type("AsksId", (Keysight34461A,), {"identity_sequence": QUESTION})
+    del by_usb["identity_sequence"]
+    with pytest.raises(TypeError, match="declare its own identity_sequence"):
+        check_driver(type("ByUsb", (asks_id,), by_usb))

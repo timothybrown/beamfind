@@ -72,6 +72,7 @@ rendered (``catalog.scpi.render``), never the text as typed.
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -89,6 +90,7 @@ from beamfind.catalog.model import (
     Form,
     for_unit,
     is_request,
+    match_header,
 )
 from beamfind.catalog.scpi import (
     CommandRefused,
@@ -666,6 +668,26 @@ def _hit(
     )
 
 
+def _by_header(catalog: Catalog, index: list[IndexEntry]) -> dict[str, Entry]:
+    """Each line of the index with its entry. One entry can stand for several lines, such as
+    ``VMOde CH<x>`` for ``VMOde CH1:`` and ``VMOde CH2:``, and names only the first."""
+    found = {entry.header: entry for entry in catalog.entries}
+    for line in index:
+        header = line.header.rstrip(":")
+        if line.header not in found and re.fullmatch(r"\w+\d|\w+ \w+\d", header):
+            entry = next(
+                (
+                    e
+                    for e in catalog.entries
+                    if match_header(e.pattern, header) is not None
+                ),
+                None,
+            )
+            if entry is not None:
+                found[line.header] = entry
+    return found
+
+
 async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     app = call.app
     unit = _unit(app, args.instrument)
@@ -691,7 +713,7 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
             f"no word of at least {MIN_WORD} letters or digits was given, so nothing"
             " was searched for"
         )
-    by_header = {entry.header: entry for entry in catalog.entries}
+    by_header = _by_header(catalog, index)
     descriptions = {header: entry.description for header, entry in by_header.items()}
     worker = app.workers[unit]
     profile = worker.state.profile

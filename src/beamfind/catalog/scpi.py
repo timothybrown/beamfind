@@ -30,7 +30,7 @@ from beamfind.catalog.model import (
     Catalog,
     Entry,
     Form,
-    match_pattern,
+    match_header,
     pattern_nodes,
     short_form,
 )
@@ -114,10 +114,9 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
     kind: Kind = "query" if typed.endswith("?") else "set"
     header = typed.removesuffix("?")
 
-    words = header.split(":")
     matches = []
     for entry in catalog.entries:
-        infixes = match_pattern(entry.pattern, words)
+        infixes = match_header(entry.pattern, header)
         if infixes is not None:
             matches.append((entry, infixes))
     if not matches:
@@ -153,8 +152,9 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
             )
     try:
         args = _arguments(typed, form, arg_text)
-        if form.glued and (exact := render(form, infixes | args)) != body:
-            raise CommandRefused(f"{_shown(body)} has to be written as {exact}")
+        exact = any(arg.decimals is not None for arg in form.args)
+        if exact and (only := render(form, infixes | args)) != body:
+            raise CommandRefused(f"{_shown(body)} has to be written as {only}")
     except CommandRefused as e:
         e.internal = form.internal
         raise
@@ -289,9 +289,8 @@ def _refused_reason(entry: Entry, kind: Kind) -> str | None:
 def _split_glued(catalog: Catalog, body: str) -> tuple[str, str, str] | None:
     """A command and the value glued to it by a colon, if the catalog has such a set."""
     parts = body.rpartition(":")
-    words = parts[0].split(":")
     glued = [e.pattern for e in catalog.entries if e.set is not None and e.set.glued]
-    found = any(match_pattern(pattern, words) is not None for pattern in glued)
+    found = any(match_header(pattern, parts[0]) is not None for pattern in glued)
     return parts if found else None
 
 

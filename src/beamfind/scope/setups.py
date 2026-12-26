@@ -43,6 +43,10 @@ from beamfind.stores import (
 
 log = logging.getLogger(__name__)
 
+# Builder's number: a sequence that reads the setup (SET?: 3.22 s on the bench,
+# its read deadline 15 s) and stores it, as a type may do before the first change.
+SETUP_SEQUENCE_S = 30.0
+
 SetupReason = Literal["before the first change", "asked for"]
 REASONS: tuple[str, ...] = get_args(SetupReason)
 _SETUP_ID = re.compile(r"s-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
