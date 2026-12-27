@@ -940,15 +940,21 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 forced = self._triggers(
                     ctx, armed, args.timeout_s, args.if_no_trigger, stop=False
                 )
-                self._armed = None
                 out = self._screen(ctx, armed.channels, *keep, (armed, forced))
+                # Only now, so that a fetch that failed can be tried again.
+                self._armed = None
                 if out.recording == "new" and not forced:
                     out.notes.append(
                         "The trigger came after the arm. What caused it isn't known."
                     )
                 return out
+            unit = self.unit.name
             raise ToolError(
-                why, unit=self.unit.name, next_step=f"use {self.unit.name}_arm first"
+                why,
+                unit=unit,
+                next_step="a recording may still be on the scope: to see it, use"
+                f' {unit}_capture with record="on_screen". Use {unit}_arm only after that,'
+                " since it replaces what the scope holds",
             )
 
         most = SCREEN_S + args.timeout_s + 4 * LONGEST_S

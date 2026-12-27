@@ -5,6 +5,7 @@ says by what the simulator knows of it."""
 import itertools
 import json
 import re
+from unittest.mock import Mock
 
 import pytest
 from scope.conformance import CHECKS, run_conformance
@@ -721,8 +722,8 @@ async def test_the_wait_begins_once_the_part_before_the_trigger_is_full(bench):
         assert true_of(sim, out, began).by == "trigger" and out["recording"] == "new"
 
 
-async def test_an_arm_waits_for_the_event_and_the_fetch_has_it(bench):
-    async with bench() as (call, sim, _, _, clock):
+async def test_an_arm_waits_for_the_event_and_the_fetch_has_it(bench, monkeypatch):
+    async with bench() as (call, sim, _, app, clock):
         await ready(call, sim, clock, Signal("level", 0.0, noise=2), sweep="NORM")
         armed = clock.now
         assert (await call("scope_arm"))["waiting"] is True
@@ -730,11 +731,15 @@ async def test_an_arm_waits_for_the_event_and_the_fetch_has_it(bench):
         assert "The scope still waits" in said and sim.running
         clock.sleep(600)  # longer than a write keeps the scope reserved
         sim.put("CHAN1", Signal("step", 2.0, 0.0, at=clock.now + 0.5, noise=2))
+        with monkeypatch.context() as disk:  # it's full, and the event is still there
+            disk.setattr(app.capture_store, "check_space", Mock(side_effect=OSError))
+            assert "store failure" in await call("scope_fetch", fails=True)
         out = await call("scope_fetch")
         assert true_of(sim, out, armed).by == "trigger" and out["recording"] == "new"
         assert "What caused it isn't known" in out["notes"][-1]
         assert out["channels"]["CH1"]["max"] == pytest.approx(2, abs=0.3)
-        assert "arm first" in await call("scope_fetch", fails=True)  # it's taken
+        said = await call("scope_fetch", fails=True)  # it's taken
+        assert "nothing is armed" in said and 'record="on_screen"' in said
 
 
 async def test_an_arm_that_doesnt_wait_or_is_over_gives_nothing(bench):
@@ -754,4 +759,4 @@ async def test_an_arm_that_doesnt_wait_or_is_over_gives_nothing(bench):
             else:
                 app.workers["scope"].state.generation += 1
             said = await call("scope_fetch", fails=True, timeout_s=1)
-            assert "arm first" in said and len(app.capture_store.list()) == 1
+            assert 'record="on_screen"' in said and len(app.capture_store.list()) == 1
