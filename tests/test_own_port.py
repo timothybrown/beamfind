@@ -176,16 +176,25 @@ async def test_an_output_whose_port_died_is_not_off_until_the_supply_says_so(
     sim, hears = b.meter.sim, b.meter.sim.handle
     async with bench(tmp_path, SUPPLY, b, confirms=False):
         await b.call("out_configure", channel="CH1", volts=1)
-        seen = await b.call("out_preview_output_on", channels=["CH1"], timer_s=60)
-        args = seen.structured_content["arguments"]
-        assert HANGS in args["notes"]
+        for timer in ("none", 60):
+            on = {"channels": ["CH1"], "timer_s": timer}
+            seen = await b.call("out_preview_output_on", **on)
+            args = seen.structured_content["arguments"]
+            assert HANGS in args["notes"] and "take 30 seconds" in args["notes"][1]
         assert not (await b.call("out_output_on", **args)).is_error
-        sim.handle = lambda message: None
-        b.server.reachable = dead == "opens a link"
+        if dead == "opens a link":
+            sim.handle = lambda message: None
+        else:
+            b.server.reachable = False
+            b.server.hang_up()
         stopped = await b.call("bench_safe")
-        said = f"{text(stopped)} {stopped.structured_content}"
-        assert '"all_off":false' in said and "Use the power switch. If" in said, said
-        assert "at its panel" not in said, said  # which may be dead too
+        said = str(stopped.structured_content)
+        assert "'outputs': {'CH1': 'unknown'" in said, said
+        way = "Use the power switch. If the network port hangs, the keys may too."
+        way += "" if dead == "opens a link" else " Then check that"  # and not before it
+        assert way in said and "at its panel" not in said, said
+    left = b.app.unfinished["out"]  # of the timer and of the stop
+    assert "CH1 (due at" in left and ") and CH2 is off" in left, left
     async with bench(tmp_path, SUPPLY, b):
         await pass_time(b, b, 60)
         [unit] = (await b.call("bench_status")).structured_content["units"]

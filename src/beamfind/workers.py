@@ -3786,10 +3786,13 @@ class InstrumentWorker:
 
     def _by_hand(self) -> str:
         """How to stop an instrument that Beamfind can't."""
-        way = "Stop it at its panel, or switch its power off."
-        if getattr(self._driver, "own_port", None) and self._driver.on_own_port:
-            way = ""  # its panel may be dead too
-        return f"{way} {self._driver.panel_stop()}".strip()
+        way = "Stop it at its panel, or switch its power off. "
+        return f"{'' if self._port_hangs else way}{self._driver.panel_stop()}".rstrip()
+
+    @property
+    def _port_hangs(self) -> bool:
+        """Whether its own network port is known to, and then its panel may be dead too."""
+        return bool(getattr(self._driver, "own_port", "")) and self._driver.on_own_port
 
     def _may_go(self, item: _Item) -> bool:
         """Whether an instrument whose commands the user hasn't accepted takes this."""
@@ -3855,11 +3858,14 @@ class InstrumentWorker:
                 raise
             generation = self.state.generation
             if item.writes:
+                by_hand = ", stop at the panel."
+                if self._port_hangs:
+                    by_hand = f": {self._by_hand()}"
                 # A unit with outputs: say what still turns them off (the turn-off
                 # rule); one without has none to turn off.
                 turning_off = (
                     ". Try bench_safe to stop all switchable outputs. Check that they"
-                    " read off. If that fails, stop at the panel."
+                    f" read off. If that fails{by_hand}"
                     if self._output_bearing
                     else ""
                 )
@@ -4651,7 +4657,9 @@ class InstrumentWorker:
         if health is Health.QUARANTINED and self._reopens:
             return A_STOP_OPENS_IT
         if health is Health.ABSENT and self.unit.address and not self.unit.link:
-            return f"{OWN_PORT_STEP.format(self.unit.address)}. The next call connects again"
+            first = f"{self._by_hand()} Then " if self._port_hangs else ""
+            look = OWN_PORT_STEP.format(self.unit.address)
+            return f"{first}{look}. The next call connects again"
         if health is Health.ABSENT and self._driver.absent_next_step is not None:
             return self._driver.absent_next_step
         return NEXT_STEPS[health]

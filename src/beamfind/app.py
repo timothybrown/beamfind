@@ -1190,7 +1190,8 @@ class App:
             channels = driver.unit.limits
             if name in clean_stops:
                 pending = _overdue(book, channels, ahead=True)
-                pending = pending or " and ".join(book.stopping())
+                stops = [c for c in book.stopping() if book.view(c) is None]
+                pending = " and ".join(filter(None, [pending, *stops]))
                 if not pending and name not in self.unfinished:
                     continue
                 message = (
