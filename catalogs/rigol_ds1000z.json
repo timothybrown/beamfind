@@ -99,7 +99,7 @@
       "set": {
         "wire": ":SINGle",
         "effect": "CONFIGURE",
-        "internal": "Beamfind takes no new record on this scope yet. Press SINGLE at the scope, then read the screen with <unit>_capture",
+        "internal": "use <unit>_capture or <unit>_arm. A Single on its own could replace a record that somebody is reading",
         "manual_by_profile": {"ds1000z": [":SINGle"]}
       }
     },
@@ -113,7 +113,7 @@
       "set": {
         "wire": ":TFORce",
         "effect": "CONFIGURE",
-        "internal": "Beamfind doesn't force a trigger on this scope yet. Press FORCE at the scope",
+        "internal": "to force a trigger, use <unit>_capture with if_no_trigger",
         "manual_by_profile": {"ds1000z": [":TFORce"]}
       }
     },

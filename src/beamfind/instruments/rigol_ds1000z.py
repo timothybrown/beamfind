@@ -497,6 +497,12 @@ class RigolDS1000Z(UncountedScope):
     def stop(self, ctx: SequenceContext) -> None:
         ctx.send("acquire.stop")
 
+    def single(self, ctx: SequenceContext) -> None:
+        ctx.send("acquire.single")
+
+    def force(self, ctx: SequenceContext) -> None:
+        ctx.send("trigger.force")
+
     def stop_after(self, ctx: SequenceContext) -> StopAfter | None:
         sweep = self._word(ctx, "trigger.sweep", _SWEEPS)
         if sweep is None:

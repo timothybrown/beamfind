@@ -604,3 +604,165 @@ async def test_a_direct_query_that_doesnt_apply_isnt_sent(bench):
             said = await call("command_query", fails=True, **ask)
             assert "wasn't sent" in said and text not in tap.received[mark:], said
             sim.panel_set(**was)
+
+
+# A new recording. The simulator numbers its own, so what a result calls new is checked
+# against the one that the points came from.
+
+STEP = Signal("step", 2.0, 0.0, at=1e9, noise=2)  # it never comes
+SQUARE = Signal("square", 2.0, 0.0, hz=333, noise=2)
+
+
+async def ready(call, sim, clock, signal=SQUARE, **settings):
+    await call("scope_status")  # the first result begins with the notice
+    sim.panel_set(**({"time_scale": 1e-3, "level": 1.0} | settings))
+    sim.put("CHAN1", signal)
+    clock.sleep(1)
+
+
+def true_of(sim, out, began):
+    """What a result says of its recording, or what it should have said."""
+    record = sim.reads[-1].record
+    if out["recording"] == "new":
+        assert record.began >= began and record.filled == (0, record.settings.points)
+        causes = {
+            "trigger": "trigger or Force key",
+            "force command": "forced by Beamfind",
+        }
+        assert out["trigger"] == causes[record.by]
+        assert out["notes"][0].startswith("This is a new recording")
+    else:
+        assert out["trigger"] == "not known" and "can't tell whether" in out["notes"][0]
+    assert "Nobody has tried this way on a real one yet" in out["notes"][1]
+    return record
+
+
+@pytest.mark.parametrize("sweep", ["AUTO", "NORM", "SING"])
+@pytest.mark.parametrize("scale", [1e-3, 0.5])
+@pytest.mark.parametrize("comes", [True, False])
+async def test_a_new_recording_by_its_trigger_or_forced(bench, sweep, scale, comes):
+    """Also on a scope that has never triggered, with nothing on its screen yet."""
+    async with bench() as (call, sim, _, app, clock):
+        if sweep != "AUTO":
+            sim.panel_set(sweep="NORM", level=1.0)  # and nothing has crossed that
+        if sweep == "SING":
+            sim.panel_single()
+        await ready(call, sim, clock, STEP, time_scale=scale)
+        assert (sim.memory is None) is (sweep != "AUTO")
+        sim.put("CHAN1", SQUARE if comes else STEP)
+        began = clock.now
+        out = await call("scope_capture", timeout_s=3, if_no_trigger="force")
+        record = true_of(sim, out, began)
+        assert out["recording"] == "new" and record.by != "auto"
+        assert (out["trigger"] == "trigger or Force key") is comes
+        assert app.capture_store.get(out["capture_id"]).label != "reused"
+        assert not sim.running and "in its single mode" in " ".join(out["notes"])
+
+
+def stop(sim):
+    sim.panel_run_stop()
+
+
+@pytest.mark.parametrize(
+    "act,why",
+    [
+        (stop, "the same as before"),
+        (lambda sim: sim.panel_set("CHAN1", offset=1.0), "CH1 offset from 0 V to 1 V"),
+        (None, "different points for one recording"),
+    ],
+)
+async def test_what_isnt_new_is_never_called_so(bench, act, why):
+    """Somebody at the panel while it waits, or a scope whose points change by themselves."""
+    async with bench() as (call, sim, tap, _, clock):
+        await ready(call, sim, clock)
+        sim.panel_run_stop()
+        clock.sleep(2)
+        sim.put("CHAN1", STEP)
+        done = []
+
+        def before(message):
+            asks = message == ":TRIGger:STATus?" and not done
+            if (
+                act
+                and asks
+                and sim.running
+                and clock.now > sim.acquisitions[-1].ready + 2
+            ):
+                done.append(act(sim))
+
+        tap.before = before
+        if act is None:
+            count = itertools.count()
+            tap.rewrite = lambda message: (
+                (lambda reply: reply[:20] + bytes([next(count)]) + reply[21:])
+                if message == DATA
+                else None
+            )
+        out = await call("scope_capture", if_no_trigger="force")
+        true_of(sim, out, clock.now)
+        assert out["recording"] == "not known" and why in out["notes"][0]
+        assert out["channels"]["CH1"]["points"] == 1200  # and it's given all the same
+
+
+async def test_the_same_points_twice_are_given_with_the_doubt(bench):
+    async with bench() as (call, sim, _, _, clock):
+        await ready(call, sim, clock, Signal("level", 0.5))
+        out = await call("scope_capture", timeout_s=1, if_no_trigger="force")
+        assert (
+            "the same as before" in out["notes"][0] and out["recording"] == "not known"
+        )
+
+
+async def test_nothing_triggers_and_the_next_call_works(bench):
+    async with bench() as (call, sim, tap, app, clock):
+        await ready(call, sim, clock, STEP, sweep="NORM")
+        said = await call("scope_capture", fails=True, timeout_s=2)
+        assert "nothing triggered in 2 s. The scope is stopped" in said
+        assert not sim.running and app.capture_store.list() == []
+        sim.put("CHAN1", SQUARE)  # and a channel that no recording has yet
+        await call("scope_configure", channels={"CH2": {"enabled": True}})
+        out = await call("scope_capture")
+        assert out["recording"] == "new" and [*out["channels"]] == ["CH1", "CH2"]
+        assert "isn't there yet" in await call("scope_capture", True, points="memory")
+        sim.panel_set(time_scale=5.0)
+        assert "at most" in await call("scope_capture", fails=True)
+        sim.panel_set(time_scale=1e-3, sweep="AUTO")
+        sim.panel_record(True)  # which takes Single and Stop out of action
+        assert "didn't stop" in await call("scope_capture", fails=True)
+        assert tap.received.count("*IDN?") == 1  # no connection was lost
+
+
+async def test_an_arm_waits_for_the_event_and_the_fetch_has_it(bench):
+    async with bench() as (call, sim, _, _, clock):
+        await ready(call, sim, clock, Signal("level", 0.0, noise=2), sweep="NORM")
+        armed = clock.now
+        assert (await call("scope_arm"))["waiting"] is True
+        said = await call("scope_fetch", fails=True, timeout_s=1)
+        assert "The scope still waits" in said and sim.running
+        clock.sleep(600)  # longer than a write keeps the scope reserved
+        sim.put("CHAN1", Signal("step", 2.0, 0.0, at=clock.now + 0.5, noise=2))
+        out = await call("scope_fetch")
+        assert true_of(sim, out, armed).by == "trigger" and out["recording"] == "new"
+        assert "What caused it isn't known" in out["notes"][-1]
+        assert out["channels"]["CH1"]["max"] == pytest.approx(2, abs=0.3)
+        assert "arm first" in await call("scope_fetch", fails=True)  # it's taken
+
+
+async def test_an_arm_that_doesnt_wait_or_is_over_gives_nothing(bench):
+    async with bench(late_stop_s=1.4, stale_s=0.0) as (call, sim, _, app, clock):
+        sim.reply_delay_s = 0.001
+        await ready(call, sim, clock, time_scale=0.1)  # it triggers, and tells late
+        assert "doesn't wait: it triggered at once" in await call(
+            "scope_arm", fails=True
+        )
+        for end in ("configure", "reconnection"):
+            sim.put("CHAN1", STEP)
+            await call("scope_arm")
+            if end == "configure":
+                await call("scope_capture", record="on_screen")  # which ends nothing
+                assert "still waits" in await call("scope_fetch", True, timeout_s=1)
+                await call("scope_configure", trigger={"level": 0.5})
+            else:
+                app.workers["scope"].state.generation += 1
+            said = await call("scope_fetch", fails=True, timeout_s=1)
+            assert "arm first" in said and len(app.capture_store.list()) == 1

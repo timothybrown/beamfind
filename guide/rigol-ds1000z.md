@@ -11,13 +11,33 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
 | `scope_status` | Reads the channels, the time, the trigger and what the scope is doing |
 | `scope_configure` | Sets channels, time, record length, an edge trigger and the acquisition mode, and lets the scope run or stops it |
 | `scope_screenshot` | Gives you a picture of the screen |
-| `scope_capture` | With `record="on_screen"`, saves the points that are on the screen now, 1,200 for each channel. Then `capture_window` and `capture_info` read them |
+| `scope_capture` | Takes one new recording, or with `record="on_screen"` saves what's on the screen now. Either way it's the points of the screen, 1,200 for each channel. Then `capture_window` and `capture_info` read them |
+| `scope_arm`, `scope_fetch` | For an event that Claude causes, such as a supply's turn-on: arm the scope, cause the event, fetch the recording |
 
-**It can't take a new recording by itself yet,** or wait for an event that Claude causes. Let the scope run, or press **SINGLE** at the scope, and then have Claude read the screen. It can't read the scope's whole memory either, only what the screen shows.
+**It can't read the scope's whole memory yet,** only what the screen shows.
+
+## Is a recording really new?
+
+**The scope has nothing that would tell, so Beamfind makes its best guess.** It has the scope take one recording by force, reads it, has the scope wait for its trigger, and reads the screen again. Noise makes two real recordings differ. So if the points are different, it calls the recording new. If they aren't, it says that it can't tell, and gives you the points all the same.
+
+| What happens | What you get |
+|---|---|
+| Somebody presses **RUN/STOP** at the scope during the recording | A mix of new and older points, **called new.** Every result says that this can happen |
+| The scope triggers very early, before the part ahead of the trigger is full | The first points can be older ones, **and it's called new.** Whether these scopes do that, we don't know |
+| A clean signal that repeats exactly, or a flat line without noise | "Can't tell", though it's new |
+| Somebody presses **RUN/STOP** while the scope still waits | Probably the points of the forced recording, with "can't tell". We don't know whether the scope keeps those |
+| Somebody turns a knob meanwhile | "Can't tell", and which setting changed |
+| Somebody presses **FORCE** | Called "trigger or Force key": the scope doesn't say which |
+
+- **So leave the panel alone** while Beamfind records.
+- **A recording takes about 4 seconds at least.** The scope has to stay stopped for 2 seconds before Beamfind believes it, and the forced one comes first. A slow one takes up to four times its length. Above 30 seconds Beamfind refuses it.
+- **What was on the screen before is gone,** since the forced recording replaces it. To keep it, read it first with `record="on_screen"`.
+- **Nothing triggered?** After `timeout_s` (10 s) Beamfind says so and stops the scope. With `if_no_trigger="force"` it triggers the scope itself. After an arm the scope goes on waiting instead, until somebody changes a setting, takes another recording or stops it. An arm holds for as long as you like, but only for the session that made it, and until the scope reconnects.
+- **Afterwards the scope is stopped, in its single mode.** To let it go on, ask Claude to run it with a trigger mode, such as auto.
 
 ## Read this first
 
-- **How old the points on the screen are isn't known,** nor what triggered them. The scope has nothing that would tell. Every result says so.
+- **How old the points on the screen are isn't known,** nor what triggered them, if you read them with `record="on_screen"`. Every result says so.
 - **If somebody stops the scope while it's recording,** the screen can show an older recording behind the new points.
 - **Compare the first numbers with the scope's screen,** its scales and the probe's ratio above all.
 - **Trigger Out on the back can pulse** if somebody left a pass/fail test running at the panel (PG p. 2-114). Beamfind doesn't switch it.
@@ -36,7 +56,7 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
        run=true)
    ```
 
-4. Then `scope_configure(run=false)` and `scope_capture(record="on_screen")`. Claude can now measure the signal in the saved points.
+4. Then `scope_capture()`. Claude can now measure the signal in the saved points.
 
 ## Settings
 
