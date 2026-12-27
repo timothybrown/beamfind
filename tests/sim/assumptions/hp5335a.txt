@@ -22,6 +22,10 @@ bench (2026-12-23) for one counter on firmware 1.0.
 Firmware 1.1 can send one byte more, left over from the last measurement (add. p. 6). Guess:
 always, and at the front. Not yet settled on the bench.
 
+Asked with PQ while a measurement is under way, it sends that reading first, as the bench's
+counter did with a slow gate (2026-12-26). Guess: the settings never come then. Not yet
+settled on the bench.
+
 A reading that nobody listens for when it's done is dropped, and a new measurement begins
 (p. 3-34). Settled on the bench (2026-12-23) for one counter: after a change of frequency
 the next reading was always the new one.
