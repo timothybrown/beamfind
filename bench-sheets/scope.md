@@ -90,7 +90,7 @@ scope_configure(
 
 - **Expect:** each `accepted` value matches its `requested` value, or is the nearest step your scope has.
 - **Ask:** "What does the screen show for CH1's volts per division, the time per division, and the trigger's source and level?"
-- **If not:** **Note it**. If the scope refuses the probe ratio, leave `probe_ratio` out, call it again and write down what the scope shows for the probe.
+- **If not:** **Note it**. If the scope refuses the probe ratio, leave `probe_ratio` out, call it again and write down what the scope shows for the probe. <!-- untested: mso2000-probe-ratio -->
 
 **6. Connect the signal.**
 - **Ask:** "Move the probe's tip to PROBE COMP, and leave its ground lead on the ground terminal. What do you see? If the trace isn't all on screen, turn CH1's vertical position knob until it is." Beamfind can move it too, with `position_div` in `scope_configure`.
@@ -168,7 +168,7 @@ scope_configure(
 - **Ask:** "Do you see D0 on the screen, switching, with the name COMP?"
 - **If not:** check the lead, then **Note it**.
 
-**16. Record it.** Wait at least 5 seconds after step 15. Then `scope_capture(channels=["D0"])`
+**16. Record it.** Wait at least 5 seconds after step 15. <!-- untested: mso2000-lines-wait --> Then `scope_capture(channels=["D0"])`
 - **Expect:** `trigger` is `triggered`. In `digital.summary`, D0 has about 20 `transitions` in 10 ms, and `fraction_high` is about 0.5.
 - **Ask:** "Did the scope stop with D0 on the screen?"
 - **If not:** if the scope stops answering, **Stop**. Otherwise **Note it**.
@@ -203,7 +203,7 @@ scope_configure(
 Only with Tektronix's DPO2CONN module in the scope. It can't be in the bench file twice, so remove its USB entry first, or do this part alone. This part has two approval prompts, for asking the scope who it is and for changing the bench file. Read the scope's IPv4 address in its network menu, and [what else can control it](../guide/scope.md#over-your-network): anybody on your network can.
 
 **21. Add it.** Leave the USB cable out. Have Claude ask the scope with `bench_identify_network`, with the address and no link, and add it.
-- **Expect:** its model, and the serial number on its label. After the restart, `scope_status()` reads the settings on the screen, and a notice says that nobody has tried the scope this way.
+- **Expect:** its model, and the serial number on its label. After the restart, `scope_status()` reads the settings on the screen, and a notice says that nobody has tried the scope this way. <!-- untested: mso2000-network -->
 - **If not:** if nothing answers, look in the scope's network menu for **OK Accept Settings** and press it. One owner had to.
 
 **22. Record and look.** Steps 5 to 7, then `scope_screenshot()`

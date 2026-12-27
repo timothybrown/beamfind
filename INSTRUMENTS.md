@@ -85,7 +85,7 @@ The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **No
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
 
-The `tek_mso2000` driver uses USBTMC, or VXI-11 [over your network](guide/scope.md#over-your-network) with Tektronix's DPO2CONN module, which nobody has tried yet. The [scope tools](guide/scope.md#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4), and the [digital lines](#digital-lines-on-the-mso-models) on the MSO models.
+The `tek_mso2000` driver uses USBTMC, or VXI-11 [over your network](guide/scope.md#over-your-network) with Tektronix's DPO2CONN module, which nobody has tried yet. <!-- untested: mso2000-network --> The [scope tools](guide/scope.md#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4), and the [digital lines](#digital-lines-on-the-mso-models) on the MSO models.
 
 | Model | Analog channels | Bandwidth | Bench-checked firmware |
 |---|---:|---:|---|

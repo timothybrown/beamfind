@@ -178,7 +178,7 @@ current = "nothing"
 vm_comp = "nothing"
 ```
 
-- **For a Tektronix scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`, and `unconfirmed` too, since the scopes' driver has been confirmed over USB. Nobody has tried it over the network yet, and a notice says so.
+- **For a Tektronix scope,** `driver` is `"tek_mso2000"` and `[units.scope.wiring]` is as over USB. Leave out `current_jack`, and `unconfirmed` too, since the scopes' driver has been confirmed over USB. Nobody has tried it over the network yet, and a notice says so. <!-- untested: mso2000-network -->
 - **For a Rigol DHO800 or DHO900,** `driver` is `"rigol_dho800"`, with `unconfirmed = true` and `[units.scope.wiring]` as over USB. Leave out `current_jack`.
 - **For a generator,** `driver` is `"tek_afg"` or `"tek_afg3000"`, and its limits and wiring are [as over USB](#generator-wiring-and-limits). Leave out `current_jack`. An AFG3021B needs `unconfirmed = true`, as over USB. An AFG2021 takes none, since its driver has been confirmed over USB. Nobody has tried it over the network yet, its turn-off included: a notice says so, and you stay near its panel.
 - **For a Siglent SDG,** [its entry](#a-siglent-sdg) is further up. We suggest its network port over USB.

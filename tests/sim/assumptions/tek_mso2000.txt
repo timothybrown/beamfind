@@ -122,6 +122,7 @@ and RPB for DIG. For digital WAVFrm? require SINGULAR_YT and FULL (Prog p. B-2).
 SimNotModelled for any other combination since the bench never fetched one. Reject
 widths other than 4 with 528. Single-line sources raise SimNotModelled. The unqualified
 LEVel? is modelled only for digital edge sources. Not yet settled on the bench.
+untested: mso2000-lines-off
 
 Digital samples: infer Dn at bit n for every line, enabled or not (Prog pp. 2-130 to
 2-131, only D0 and D8 isolated on 2026-12-21). Leave bits 16 to 31 zero, including the
