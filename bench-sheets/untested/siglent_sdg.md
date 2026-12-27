@@ -10,7 +10,7 @@
   - `C1:BSWV FRQ,2000` and `C1:BSWV AMP,2`, then `C1:BSWV?`: did it take both?
   - With CH1 on, `C1:BSWV WVTP,SQUARE` and `C1:OUTP OFF`, then `C1:OUTP?`: is it off?
   - With both on, `C1:OUTP OFF` and `C2:OUTP OFF`, then `C1:OUTP?` and `C2:OUTP?`: are both off?
-- **If it turns out fine:** If no OFF got lost, take out `off_gap_s`, and the page's point on it. No other generator sets it, so the class and DRIVERS.md can lose it too. If no setting got lost either, take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. Beamfind still reads the channel after each setting, since the generator cuts a value off without a word.
+- **If it turns out fine:** If no OFF got lost, take `off_gap_s` out of the driver, and the page's point on it. Rigol's DG1000Z sets it too, so the class and DRIVERS.md keep it until `dg1000z-off-gap` is settled as well. If no setting got lost either, take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. Beamfind still reads the channel after each setting, since the generator cuts a value off without a word.
 
 ## sdg-shape-off-only
 

@@ -23,7 +23,7 @@
 - **What settles it:** No step yet. It takes a small program, with nothing but a scope connected. Each of these goes out without a pause in between, ten times from the same start:
   - With both on, `:OUTP1 OFF` and `:OUTP2 OFF`, then half a second later `:OUTP1?` and `:OUTP2?`: are both off?
   - With CH1 on, `:SOUR1:FUNC SQU` and `:OUTP1 OFF`, then half a second later `:OUTP1?`: is it off?
-- **If it turns out fine:** Take `off_gap_s` out of the driver, and the first half of the doubt out of `unsure`.
+- **If it turns out fine:** Take `off_gap_s` out of the driver, and the first half of the doubt out of `unsure`. The Siglent's driver sets it too, so the class and DRIVERS.md keep it until `sdg-off-gap` is settled as well.
 
 ## dg1000z-rear-sockets
 
