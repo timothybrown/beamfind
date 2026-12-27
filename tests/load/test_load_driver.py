@@ -387,6 +387,18 @@ FREELY = "With the input on, this session may set"
             "The load itself should shut off at 0.25 A or 1000.001 V, or above 1.5 W.",
             2,
         ),
+        (
+            {
+                "levels": Levels(5.5, 0.11, 0.605),
+                "at_level": (),
+                "holds": {"amps", "watts"},
+            },
+            (
+                "The load itself should shut off above 5.5 V. At 0.11 A or 0.605 W it"
+                " doesn't shut off: it holds there, and goes on drawing."
+            ),
+            2,
+        ),
         ({}, "Shutoff can take a second.", 3),
         ({}, "Current can go higher before then, so limit it at the source.", 4),
         (

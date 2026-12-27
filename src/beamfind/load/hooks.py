@@ -23,6 +23,9 @@ class LoadHooks(ABC):
     trips_at_level: ClassVar[frozenset[str]]
     # How many steps a constant-current setpoint stays under the current trip level.
     cc_margin_steps: ClassVar[int]
+    # The quantities at whose shutoff setting the load only holds: it draws no more than
+    # that, stays on, and never shuts off for it.
+    holds: ClassVar[frozenset[str]] = frozenset()
     # What the class is sending that the family otherwise refuses: the trip levels, or
     # the turn-on. Only an approved, committed turn-on sets it (``_energizing``).
     energizing: Literal["levels", "input"] | None = None

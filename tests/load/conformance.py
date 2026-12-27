@@ -63,6 +63,29 @@ BY_HAND = {
 }
 
 
+def _in_ascii(data: bytes) -> str:
+    return data.decode("ascii").strip()
+
+
+@dataclass(frozen=True)
+class Numbers:
+    """What differs from one make to the next in the simulated model's own numbers. Its
+    steps for amps and watts have to be 0.001, and its volts and amps above the bench
+    file's limits."""
+
+    watts: int  # its rating
+    volts_step: float
+    ohms: tuple[float, float]
+    ohms_step: str
+    past_ohms: tuple[float, float]  # one just under them, and one just over
+    off_an_ohms_step: str
+    # A resistance that draws 1 to 2 mA from 5 V, that current and one step more, in amps.
+    few_amps: tuple[float, float, float]
+    # Its shutoff settings and its setpoints as it's switched on, in cc.
+    levels: dict[str, float]
+    setpoints: dict[str, float]
+
+
 @dataclass(frozen=True)
 class Adapter:
     family: type[LoadDriver]
@@ -115,14 +138,17 @@ class Adapter:
     set_source: Callable  # the source's volts, and the most amps it gives
     other_mode: bytes  # a mode other than cc
     program_reply: bytes  # a test program selected
+    numbers: Numbers
+    # What was sent, as the texts above have it.
+    words: Callable[[bytes], str] = _in_ascii
 
 
 class Tap:
     """The simulated load, with every command recorded, chosen replies in place of
     its own, and something to do right after a command arrives."""
 
-    def __init__(self, sim):
-        self.sim = sim
+    def __init__(self, sim, words=_in_ascii):
+        self.sim, self.words = sim, words
         self.received: list[str] = []
         self.times: list[float] = []
         self.answers: dict[str, list[bytes | None]] = {}
@@ -141,7 +167,7 @@ class Tap:
         self.sim.port_opened(now)
 
     def receive_bytes(self, data, now):
-        command = data.decode("ascii").strip()
+        command = self.words(data)
         self.received.append(command)
         self.times.append(now)
         # The last answer stays, so a repeated query gets it again. None is the load's
@@ -170,7 +196,7 @@ class Rig:
         self.adapter = adapter
         self.clock = clock = FakeClock()
         self.sim = adapter.make_sim(clock=clock.monotonic, serial="1234567")
-        self.tap = Tap(self.sim)
+        self.tap = Tap(self.sim, adapter.words)
         path = write_bench(tmp_path, adapter.bench)
         self.app = build_app(
             path,
@@ -987,14 +1013,14 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     assert data["serial"] == "1234567" and data["firmware"] == r.sim.firmware
     assert data["input"] == r.live == "off" and data["input_reason"] is None
     assert data["mode"] == "cc" and data["test_program"] == "normal"
-    assert data["setpoints"] == {"cc": 0, "cv": 0, "cr": 1000, "cp": 0}
+    assert data["setpoints"] == r.adapter.numbers.setpoints
     assert data["readings"] == {"volts": 0, "amps": 0, "watts": 0}
     assert data["trip_flags"] == {"ovp": False, "ocp": False, "opp": False}
     assert data["short"] == data["remote_sense"] == "off"
-    assert data["levels"] == {"volts": 155, "amps": 22, "watts": 320}
+    assert data["levels"] == r.adapter.numbers.levels
     assert data["limits"] == r.driver.limit_lines()[0]
     assert any(
-        "last read 22 A, above the 2 A bench limit. The next load_input_on sets it. If"
+        f"last read {r.adapter.numbers.levels['amps']} A, above the 2 A bench limit. The next load_input_on sets it. If"
         " INPUT is on now, use load_input_off first." in n
         for n in data["notices"]
     )
@@ -1077,10 +1103,10 @@ async def status_reports_unknown_for_what_it_could_not_read(r):
     data = result.structured_content
     assert data["input"] == r.live == "unknown" and data["input_reason"]
     assert data["mode"] is data["test_program"] is None
-    assert data["setpoints"] == {"cc": 0, "cv": None, "cr": 1000, "cp": 0}
+    assert data["setpoints"] == r.adapter.numbers.setpoints | {"cv": None}
     assert r.sent.count(a.setpoints["cv"]) == 2
     assert data["short"] == data["remote_sense"] == "unknown"
-    assert data["levels"] == {"amps": None, "volts": 155, "watts": 320}
+    assert data["levels"] == r.adapter.numbers.levels | {"amps": None}
     assert all(value is None for value in data["readings"].values())
     assert all(value is None for value in data["trip_flags"].values())
     r.tap.answers.clear()
@@ -1137,7 +1163,8 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
 async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(r):
     a = r.adapter
     await r.reserve()
-    for mode, value in (("cv", 30), ("cr", 0.05), ("cp", 300), ("cc", 2)):
+    (least, most), watts = a.numbers.ohms, a.numbers.watts
+    for mode, value in (("cv", 30), ("cr", least), ("cp", watts), ("cc", 2)):
         first = [] if a.is_remote(r.sim) else [a.remote]
         r.mark()
         result = await r.tool("load_configure", mode=mode, setpoint=value)
@@ -1152,7 +1179,7 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     assert not (await r.tool("load_configure", mode="cr")).is_error
     assert r.sent == [a.input, a.select["cr"], a.mode]
     r.mark()
-    result = await r.tool("load_configure", setpoint="0.05")
+    result = await r.tool("load_configure", setpoint=str(least))
     assert not result.is_error, text(result)
     assert r.sent == [a.input, a.mode, a.set_value["cr"], a.setpoints["cr"]]
 
@@ -1163,9 +1190,10 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     )
     r.tap.answers[a.set_value["cr"]] = [b""]
     r.tap.answers[a.short] = [a.on_reply]
-    assert not (await r.tool("load_configure", setpoint=7500)).is_error
-    refused = await r.tool("load_configure", setpoint=0.05)
-    assert refused.is_error and "7500" in text(refused) and "0.05" in text(refused)
+    assert not (await r.tool("load_configure", setpoint=most)).is_error
+    refused = await r.tool("load_configure", setpoint=least)
+    assert refused.is_error
+    assert str(most) in text(refused) and str(least) in text(refused)
     assert advice in text(refused)
     r.tap.answers.clear()
 
@@ -1181,15 +1209,15 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
 
 
 async def configure_refuses_a_setpoint_past_the_bench_limits(r):
-    a = r.adapter
+    a, its = r.adapter, r.adapter.numbers
     for mode, value, allowed in (
         ("cc", 2.001, "2 A"),
         ("cv", 30.001, "30 V"),
-        ("cp", 300.001, "300 W"),
-        ("cr", 0.04, "0.05"),
-        ("cr", 7500.01, "7500"),
+        ("cp", its.watts + 0.001, f"{its.watts} W"),
+        ("cr", its.past_ohms[0], str(its.ohms[0])),
+        ("cr", its.past_ohms[1], str(its.ohms[1])),
         ("cc", "0.0001", "0.001"),
-        ("cr", "0.055", "0.01"),
+        ("cr", its.off_an_ohms_step, its.ohms_step),
         ("cc", "1e-1", "decimal"),
         ("cc", "1 A", "decimal"),
         ("cc", "0.1000000000000000001", "0.001"),
@@ -1542,7 +1570,8 @@ async def limits_lower_tightens_publishes_and_ends_the_loads_grants(r):
     data = result.structured_content
     assert data["before"] == before and data["after"] == after
     assert data["change"] == (
-        f"load INPUT up to 30 V, 2 A and 300 W (the {r.driver.row.idn_model}'s rating)"
+        f"load INPUT up to 30 V, 2 A and {r.adapter.numbers.watts} W"
+        f" (the {r.driver.row.idn_model}'s rating)"
         " → up to 30 V, 2 A and 30 W"
     )
     [op] = r.app.journal.operations()
@@ -1634,9 +1663,13 @@ async def protection_notices_follow_the_limits_in_force(r):
     assert refused.is_error and "load_input_off" in text(refused)
     notices = (await r.status())["notices"]
     assert any("current shutoff" in n and "may be disabled" in n for n in notices)
-    assert any("power shutoff" in n and "320" in n for n in notices)
+    # One that starts above the model's rating is told, too.
+    watts, level = a.numbers.watts, a.numbers.levels["watts"]
+    rated, set_to = f"{watts} W", f"{level:g} W"
+    assert any("power shutoff" in n and set_to in n for n in notices) is (level > watts)
     assert not any("voltage shutoff" in n for n in notices)
-    for part in ("1 V", "0.5 V", "0 A", "may be disabled", "320 W", "300 W"):
+    told = (set_to, rated) if level > watts else ()
+    for part in ("1 V", "0.5 V", "0 A", "may be disabled", *told):
         assert part in text(refused), text(refused)
 
     # Once off, the same lower changes what the last 1 V reading means.
@@ -1656,7 +1689,7 @@ async def protection_notices_follow_the_limits_in_force(r):
     assert r.sent == [a.identify]
     assert not any("voltage shutoff" in n for n in notices)
     assert any("may be disabled" in n for n in notices)
-    assert any("320 W" in n and "300 W" in n for n in notices)
+    assert any(set_to in n and rated in n for n in notices) is (level > watts)
 
     # A new connection to the same model has no readings of its own yet.
     await r.unplug()
@@ -1736,7 +1769,7 @@ async def limits_raise_needs_the_prompt_and_its_change_line(r):
     original = path.read_bytes()
     args = await _raise_args(r, amps=2.000001)
     change = args["change"]
-    rating = f"300 W (the {r.driver.row.idn_model}'s rating)"
+    rating = f"{r.adapter.numbers.watts} W (the {r.driver.row.idn_model}'s rating)"
     assert change == (
         f"load INPUT up to 30 V, 2 A and {rating} → up to 30 V, 2.000001 A and {rating}"
     )
@@ -1806,7 +1839,7 @@ async def only_a_committed_raise_changes_the_file_and_clears_the_notice(r):
     with patch.object(r.app.bench_file, "commit", side_effect=failure):
         refused = await r.tool("load_limits_raise", **args)
     assert refused.is_error and "file changed" in text(refused)
-    assert "INPUT up to 30 V, 2 A and 300 W" in text(refused)
+    assert f"INPUT up to 30 V, 2 A and {r.adapter.numbers.watts} W" in text(refused)
     assert notice in r.app.hand_raised["load"] and "cleared" not in text(refused)
     [op] = r.app.journal.operations()
     assert op["status"] == "failed" and op["outcome_detail"]["file"] == "unchanged"
@@ -1841,7 +1874,7 @@ async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False)
     args = await _raise_args(r, amps=5, watts="none")
     assert args["change"] == (
         "load INPUT up to 30 V, 2 A and 30 W → up to 30 V, 5 A and"
-        f" 300 W (the {r.driver.row.idn_model}'s rating)"
+        f" {r.adapter.numbers.watts} W (the {r.driver.row.idn_model}'s rating)"
     )
     observed = r.state.snapshot_at
     if held:

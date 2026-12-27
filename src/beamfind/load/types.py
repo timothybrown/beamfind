@@ -93,8 +93,8 @@ class ConfigureResult(ToolResult):
 
 # The same help for the preview's arguments and the call's: it may be all that shows
 # beside a number.
-MAX_VOLTS = "Voltage shutoff setting in volts"
-MAX_AMPS = "Current shutoff setting in amps"
+MAX_VOLTS = "Voltage limit set in the load, in volts"
+MAX_AMPS = "Current limit set in the load, in amps"
 TIMER = (
     'Seconds before Beamfind tries to stop the load, from 10, or "none" for no timer'
 )
@@ -196,6 +196,9 @@ class Measurements:
     trip_flags: dict[str, bool | None] = field(
         default_factory=lambda: dict.fromkeys(TRIPS)
     )
+    # The quantities that the load says it's holding at its own setting. It hasn't
+    # tripped, so their trip flags read False.
+    holding: tuple[str, ...] = ()
 
     def values(self) -> dict[str, float | None]:
         return {quantity: getattr(self, quantity) for quantity in QUANTITIES}

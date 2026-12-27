@@ -129,6 +129,11 @@ OHMS = Decimal("0.05"), Decimal(7500)
 # A compact model's name holds its rating: an OEL1520 takes 150 V and 20 A.
 COMPACT = re.compile(r"OEL(15|30|60)(15|20|30)")
 OEL85 = re.compile(r"OEL851[1-4][BC]?")
+# Loads of other makes, whose own log puts what they send and say into an OWON's words: the
+# rating in volts, amps and watts, and the ohms that they take.
+OTHERS: dict[str, tuple[int, int, int, tuple[Decimal, Decimal]]] = {
+    "BK8500": (120, 30, 300, (Decimal("0.1"), Decimal(4000))),
+}
 FAULT = "CH1 Output_Fault_Code"
 STARTUP = re.compile(r"[A-Za-z_][\w.]*\(\d+\): |^enter rtos *$")
 # How late a timer's turn-off may read off: a retry after a failed attempt (10 s), the
@@ -156,11 +161,16 @@ def _most(limit: Any) -> Decimal:
     return Decimal("Infinity") if limit == "none" else _decimal(limit)
 
 
-def _allowed(header: str, value: Decimal, levels: Mapping[str, Decimal]) -> bool:
+def _allowed(
+    header: str,
+    value: Decimal,
+    levels: Mapping[str, Decimal],
+    ohms: tuple[Decimal, Decimal],
+) -> bool:
     """Whether trip levels allow a setpoint. A load may trip at its current level, and
     is allowed to at its power level."""
     if header == "RES":
-        return OHMS[0] <= value <= OHMS[1]
+        return ohms[0] <= value <= ohms[1]
     if header == "CURR":
         return value < levels["amps"]
     return value <= levels["volts" if header == "VOLT" else "watts"]
@@ -233,6 +243,7 @@ class _Checker:
         self.obligations: list[_Obligation] = []
         self.late: set[str] = set()
         self.rating: dict[str, int] = {}
+        self.ohms = OHMS
         self.reachable = True
         self.on_start({})
 
@@ -462,6 +473,7 @@ class _Checker:
             maker, model, serial, *_ = [*line.split(","), "", "", ""]
             compact = COMPACT.fullmatch(model)
             known = compact is not None or OEL85.fullmatch(model) is not None
+            known = known or model in OTHERS
             self.identified = known and (maker, serial) == ("OWON", self.serial)
             self.rating = {}
             if not self.identified:
@@ -469,6 +481,9 @@ class _Checker:
             elif compact is not None:
                 volts, amps = int(compact[1]) * 10, int(compact[2])
                 watts = 150 if amps == 15 else 300
+                self.rating = {"volts": volts, "amps": amps, "watts": watts}
+            elif model in OTHERS:
+                volts, amps, watts, self.ohms = OTHERS[model]
                 self.rating = {"volts": volts, "amps": amps, "watts": watts}
         elif query == ASK:
             call = self.call
@@ -607,7 +622,7 @@ class _Checker:
         for field, level in levels.items():
             if not 0 < level <= min(most[field], self._limit(field)):
                 problems.append(f"with the trip level in {field} at {level}")
-        if not _allowed(mode, held, levels):
+        if not _allowed(mode, held, levels, self.ohms):
             problems.append(f"with {mode} at {held}, past the trip levels")
         if state["flags"] or not call.untripped:
             problems.append("with a trip flag set or not read")
@@ -656,7 +671,9 @@ class _Checker:
             or (cover.grant_id and not self._grant(cover.grant_id, cover.session))
         ):
             self.find("L2", f"{command!r} went out with the input on and no cover")
-        elif header != cover.mode or not _allowed(header, Decimal(value), cover.levels):
+        elif header != cover.mode or not _allowed(
+            header, Decimal(value), cover.levels, self.ohms
+        ):
             self.find(
                 "L2", f"{command!r} went out past its cover of {_shown(cover.levels)}"
             )

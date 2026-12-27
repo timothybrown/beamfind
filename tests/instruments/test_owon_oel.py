@@ -1,10 +1,11 @@
 """The OEL1520's adapter for the load class's checks."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from beamfind.config import load_bench_bytes
+from beamfind.config import ChannelLimit, load_bench_bytes
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.owon_oel import OwonOELFamily
 from beamfind.sim.owon_oel import SimOwonOEL
@@ -12,7 +13,7 @@ from beamfind.transports import discovery
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.owon_oel import OwonOELTransport
-from tests.load.conformance import CHECKS, Adapter, load_rig, run_conformance
+from tests.load.conformance import CHECKS, Adapter, Numbers, load_rig, run_conformance
 from tests.test_server import text
 
 # The adapter's bench file entry.
@@ -107,6 +108,17 @@ ADAPTER = Adapter(
     set_source=lambda sim, volts, amps: sim.set_source(volts, amps),
     other_mode=b"voltage\n",
     program_reply=b"3\n",
+    numbers=Numbers(
+        watts=300,
+        volts_step=0.001,
+        ohms=(0.05, 7500),
+        ohms_step="0.01",
+        past_ohms=(0.04, 7500.01),
+        off_an_ohms_step="0.055",
+        few_amps=(5000, 0.001, 0.002),
+        levels={"volts": 155, "amps": 22, "watts": 320},
+        setpoints={"cc": 0, "cv": 0, "cr": 1000, "cp": 0},
+    ),
 )
 
 
@@ -178,6 +190,41 @@ async def test_unchecked_models_and_firmware_get_the_notice(tmp_path):
                     "notices"
                 ]
             )
+
+
+@pytest.mark.anyio
+async def test_a_load_that_holds_says_so_after_each_reading_and_in_a_grant(
+    tmp_path, monkeypatch
+):
+    """The OWON plays one: it says that it's at its amps, and stays on."""
+    read = OwonOELFamily.read_measurements
+
+    def holding(driver, ctx):
+        return replace(read(driver, ctx), holding=("amps",))
+
+    monkeypatch.setattr(OwonOELFamily, "holds", frozenset({"amps", "watts"}))
+    monkeypatch.setattr(OwonOELFamily, "read_measurements", holding)
+    async with load_rig(ADAPTER, tmp_path) as r:
+        says = "The load is at its own 0.11 A setting. It holds there, and goes on drawing."
+        off = (await r.tool("load_status")).structured_content
+        assert not any("holds there" in note for note in off["notes"])
+        assert says in (await r.input_on())["notes"]
+        for name, asked in (("status", {}), ("configure", {"setpoint": 0.05})):
+            result = (await r.tool(f"load_{name}", **asked)).structured_content
+            assert says in result["notes"] and result["input"] == "on", name
+        r.tap.answers["CURR:PROT?"] = [b"ERR\n"]  # so not the setting from before
+        notes = (await r.tool("load_status")).structured_content["notes"]
+        assert says.replace("0.11 A", "current") in notes, notes
+        r.tap.answers["MEAS:ALL:INFO?"] = [b"8.000,0.110,0.880,ON,OFF,OFF\n"]
+        tripped = (await r.tool("load_status")).structured_content
+        assert tripped["input"] == "on" and tripped["trip_flags"]["ovp"]
+        assert not any("holds there" in note for note in tripped["notes"])
+        [line] = [
+            n
+            for n in r.driver.grant_notes({"INPUT": ChannelLimit(volts=5, amps=1)})
+            if "shut off:" in n
+        ]
+        assert "load: at its amps or watts setting it doesn't shut off" in line
 
 
 @pytest.mark.anyio
