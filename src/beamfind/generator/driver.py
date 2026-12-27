@@ -649,6 +649,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 f"{problem} None of these settings was sent.", unit=self.unit.name
             )
 
+    def _next_off(
+        self, changes: dict[str, Setting], current: ChannelStatus
+    ) -> list[str]:
+        """What can go out before the generator has to be read for the rest."""
+        first = self.comes_first(changes, current.settings)
+        return self._off_order(changes, current) if first is None else [first]
+
     def _off_order(
         self, changes: dict[str, Setting], current: ChannelStatus
     ) -> list[str]:
@@ -751,12 +758,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             }
             side_effects = moved & {"amplitude", "offset", "high", "low"}
             unexpected = moved - side_effects
-            rest = {
-                name: value
-                for name, value in changes.items()
-                if self.waveform_first and "shape" in changes and name != "shape"
-            }
-            order = ["shape"] if rest else self._off_order(changes, current)
+            rest, order = changes.copy(), self._next_off(changes, current)
             # The display can hide which end goes first at the smallest swing.
             # Either order keeps every step between the old and new ends, so
             # one the generator refused, changing nothing, is tried the other way.
@@ -796,7 +798,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 moved = moved_settings(row, previous, current.settings) - {name}
                 side_effects.update(moved & expected)
                 unexpected.update(moved - expected)
-                if current.settings[name] is None:
+                if current.settings.get(name) is None:
                     raise ToolError(
                         f"{name} could not be read back. Check {self.unit.name}_status."
                     )
@@ -805,9 +807,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         f"{name} did not read back as requested. Sent {value!r}, "
                         f"read {current.settings[name]!r}. Check {self.unit.name}_status."
                     )
-                if name == "shape" and rest:
-                    self.require_range(rest, current, "Only the shape was set.")
-                    order += self._off_order(rest, current)
+                del rest[name]
+                if rest and index == len(order):
+                    verb = "was" if len(order) == 1 else "were"
+                    only = f"Only the {listed(order)} {verb} set."
+                    self.require_range(rest, current, only)
+                    order += self._next_off(rest, current)
             notes = list(found)
             # The one rule every check uses: the peaks as the generator displays
             # them, at its resolution. What was sent may have digits the
@@ -2275,12 +2280,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
             problem = None
             if current.output != "on":
                 problem = f"{channel} read {current.output} after {name}"
-            elif current.settings[name] is None or not self.setting_matches(
+            elif current.settings.get(name) is None or not self.setting_matches(
                 name, value, current.settings
             ):
                 problem = (
                     f"{name} did not read back as requested: sent {value!r}, read"
-                    f" {current.settings[name]!r}"
+                    f" {current.settings.get(name)!r}"
                 )
             elif other is not None and current.settings.get(other) is None:
                 problem = f"{channel}'s {other} end read unknown after {name}"

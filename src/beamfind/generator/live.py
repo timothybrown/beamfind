@@ -243,6 +243,18 @@ def _hertz(value: float) -> str:
     return f"{_number(value)} Hz"
 
 
+def _sweep(settings: Settings) -> str:
+    ends = f"{_hertz(settings['sweep_start'])} to {_hertz(settings['sweep_stop'])}"
+    words = [f"sweep {ends} in {seconds_text(settings['sweep_time'])}"]
+    if settings["sweep_mode"] == "manual":
+        words[0] += " on request"
+    if settings["sweep_spacing"] != "linear":
+        words.append(settings["sweep_spacing"])
+    if settings["sweep_direction"] != "up":
+        words.append(settings["sweep_direction"])
+    return ", ".join(words)
+
+
 def describe(
     row: GeneratorModelRow, settings: Settings, nominal: Levels, load: Load
 ) -> str:
@@ -251,9 +263,12 @@ def describe(
     names is read; its peaks are the displayed ones."""
     shape = settings.get("shape")
     parts = [str(shape)]
-    if shape != "dc" and isinstance(settings.get("frequency"), int | float):
+    modes = {key: word for key, word in _MODES if settings.get(key) is True}
+    if row.names_sweep and modes.pop("sweep", None):
+        parts.append(_sweep(settings))
+    elif shape != "dc" and isinstance(settings.get("frequency"), int | float):
         parts[0] += f" {_hertz(settings['frequency'])}"
-    modes = [word for key, word in _MODES if settings.get(key) is True]
+    modes = [*modes.values()]
     if settings.get("noise_add") is True:
         modes.append("noise added")
     if modes:

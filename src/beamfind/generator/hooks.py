@@ -83,6 +83,11 @@ class GeneratorHooks(ABC):
     def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
         """Preflight the command and return the normalized value that will be sent."""
 
+    def comes_first(self, changes: dict[str, Setting], current: Settings) -> str | None:
+        """The one of ``changes`` that brings values of its own, so that the rest can only
+        be judged and put in order once it's read, or None."""
+        return "shape" if self.waveform_first and "shape" in changes else None
+
     @abstractmethod
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
