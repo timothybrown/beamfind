@@ -13,6 +13,10 @@ from beamfind.workers import SequenceContext
 
 
 class GeneratorHooks(ABC):
+    # Seconds between one channel's first OFF of a stop and the next one's, for a family
+    # that can lose one that comes too soon after another. The first waits for nothing.
+    off_gap_s = 0.0
+
     @abstractmethod
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
         """On or off as read, else unknown. Never infer it from other state."""

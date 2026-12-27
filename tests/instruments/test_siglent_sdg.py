@@ -1,20 +1,33 @@
 """Siglent's SDG generators on the generator class, over their simulator. So far Beamfind
-only reads them and turns them off."""
+only reads them and turns them off. The generator check judges every test that uses
+``sdg_rig``, each channel by a log in its own words (``sdg_log``)."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from sdg_log import SDGLog
 
 from beamfind import app as app_module
 from beamfind import daemon
 from beamfind.instruments._siglent_sdg import SiglentSDG
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.siglent_sdg import AM, BURST, MODELS, SWEEP, SimSiglentSDG
+from beamfind.sim.vxi11 import SimGateway, SimOnLink
+from beamfind.transports.base import NotSent
+from beamfind.transports.vxi11 import OWN_PORT
 from tests.conftest import FakeClock
+from tests.generator.test_timer import turn_on as start_timer
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
-from tests.test_server import connected, new_session, running, settle, text
+from tests.test_server import (
+    connected,
+    new_session,
+    running,
+    settle,
+    text,
+    wait_for,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -43,18 +56,23 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
     monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     clock = FakeClock()
     sim = SimSiglentSDG(clock=clock.monotonic, **how)
+    log = SDGLog(sim, "gen", serial="1234567", wall=clock.wall)
     tap = DeviceTap(sim)
+    times = {"clock": clock.monotonic, "sleep": clock.sleep}
+    server = SimGateway({OWN_PORT: SimOnLink(tap, **times)}, **times)
     app = daemon.build_app(
         write_bench(tmp_path, BENCH.format(port=PORTS[port])),
         drivers_dir=tmp_path / "drivers",
         simulate=True,
-        sims={"gen": tap},
+        sims={"gen": tap if port == "usb" else server},
         monotonic=clock.monotonic,
         boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,
     )
+    attach = app._attach_drivers
+    monkeypatch.setattr(app, "_attach_drivers", lambda: (attach(), log.watch(app)))
     session = new_session()
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
@@ -63,13 +81,47 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
             result = await client.call_tool(name, arguments)
             await settle(app)
             data = result.structured_content or {}
+            log.reported(name, data)
             return SimpleNamespace(error=result.is_error, text=text(result), data=data)
 
         def live():
             channels = app.workers["gen"].state.snapshot["channels"]
             return {name: channel["live"] for name, channel in channels.items()}
 
-        yield SimpleNamespace(app=app, sim=sim, tap=tap, call=call, live=live)
+        def timed(name, seconds):
+            """Somebody turned it on at the panel, and Beamfind turns it off then."""
+            sim.panel_output(name)
+            book, op = app.drivers["gen"].timer, f"op {name}"
+            detail = start_timer(book, op, seconds, channels=(name,)).detail()
+            log.note("intent", op_id=op, effect="CONFIGURE", detail=detail)
+
+        async def wait(seconds):
+            """What comes due with that also finishes."""
+            book = app.drivers["gen"].timer
+            clock.sleep(seconds)
+            book._changed()
+
+            def finished():
+                wake = book.next_wake()
+                with book._lock:
+                    claimed = any(one.in_flight for one in book._channels.values())
+                return not claimed and (wake is None or wake > clock.now)
+
+            await wait_for(finished)
+            await settle(app)
+
+        def reached(yes):
+            """Whether its link is there. The generator goes on by itself."""
+            sim.gone, server.reachable = not yes, yes
+            if not yes:
+                server.hang_up()
+
+        yield SimpleNamespace(
+            app=app, sim=sim, tap=tap, log=log, clock=clock, call=call, live=live,
+            timed=timed, wait=wait, reached=reached, timer=app.drivers["gen"].timer,
+        )  # fmt: skip
+    findings = log.check()
+    assert not findings, "\n".join(findings)
 
 
 @pytest.mark.parametrize("port", PORTS)
@@ -158,11 +210,16 @@ async def test_only_a_whole_answer_for_the_channel_asked_counts(
         assert (f"answered {question} with" in found.text) is odd
         if odd or "modulation" in known:
             assert channel["output"] != "off" or channel["peaks"] is None
-        # The other channel's own answer still counts, and a direct one for either too.
+        # The other channel's own answer still counts, and a direct one for either too,
+        # which says nothing of the other.
         assert found.data["channels"]["CH2"]["output"] == "on"
-        for query in ("C2:OUTP?", "C1:OUTP?"):
+        own = known.get("output", "off")
+        for query, live in (
+            ("C2:OUTP?", {"CH1": "unknown", "CH2": "on"}),
+            ("C1:OUTP?", {"CH1": own, "CH2": "unknown"}),
+        ):
             await r.call("command_query", instrument="gen", command=query)
-            assert r.live() == {"CH1": known.get("output", "off"), "CH2": "on"}
+            assert r.live() == live
 
 
 @pytest.mark.parametrize("newer", [False, True])
@@ -224,3 +281,228 @@ async def test_peaks_and_what_couples_the_channels(
             "mode" in panel and isinstance(panel, dict) and panel["mode"] == BURST
         )
         assert channel["external_inputs"]["burst"] is external
+
+
+OFF = ["C1:OUTP OFF", "C2:OUTP OFF"]
+READ = ["C1:OUTP?", "C2:OUTP?"]
+
+
+def said_of(found):
+    """Each output as a stop reports it."""
+    return found.data.get("outputs") or found.data["units"]["gen"]["outputs"]
+
+
+@pytest.mark.parametrize("port", PORTS)
+@pytest.mark.parametrize("stop", ["gen_output_off", "bench_safe"])
+@pytest.mark.parametrize("behind", [None, "C1:BSWV FRQ,2000", "C2:OUTP ON"])
+async def test_both_outputs_go_off_though_an_off_can_get_lost(
+    tmp_path, monkeypatch, port, stop, behind
+):
+    """The first is lost behind something that still runs, and the second comes later."""
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        for name in r.sim.channels:
+            r.sim.panel_output(name)
+        assert not (await r.call("gen_status")).error
+        r.tap.received.clear()
+        if behind:
+            r.sim.handle(behind.encode())
+        found = await r.call(stop)
+        assert said_of(found) == {"CH1": "off", "CH2": "off"}, found.text
+        assert not any(channel.on for channel in r.sim.channels.values())
+        again = [*OFF[:1], *READ[:1]] if behind else []
+        # Without a question before them, and then only what's still on.
+        assert r.tap.received == [*OFF, *READ, *again]
+        lost = [event.detail for event in r.sim.log if event.kind == "lost"]
+        assert lost == (OFF[:1] if behind else [])
+
+
+def no_answers(r):
+    r.tap.drop = lambda sent: sent.endswith("?")
+
+
+def one_lost_answer(r):
+    left = [READ[0]]
+    r.tap.drop = lambda sent: sent in left and not left.remove(sent)
+
+
+def odd_answers(r):
+    """With one more thing in them, as newer firmware once added POWERON_STATE."""
+    r.tap.rewrite = lambda sent: lambda data: data.replace(b",PLRT", b",NEW,1,PLRT")
+
+
+def no_first_off(r):
+    """The port takes nothing of CH1's first OFF."""
+    driver, left = r.app.drivers["gen"], ["CH1"]
+    send_off = driver.send_off
+
+    def refused(ctx, channel):
+        if channel in left:
+            left.remove(channel)
+            raise NotSent("another program has the port")
+        send_off(ctx, channel)
+
+    driver.send_off = refused
+
+
+def lost_link(r):
+    """In the pause behind CH1's first OFF, for as long as the test says."""
+    r.app.drivers["gen"].sleep = lambda seconds: r.reached(False)
+
+
+def deaf_ch2(r):
+    r.tap.drop = lambda sent: sent == OFF[1]
+
+
+FAULTS = [no_answers, one_lost_answer, odd_answers, no_first_off, lost_link, deaf_ch2]
+
+
+@pytest.mark.parametrize("port", PORTS)
+@pytest.mark.parametrize(
+    "stop,fault",
+    [(stop, fault) for stop in ("gen_output_off", "bench_safe") for fault in FAULTS[:3]]
+    + [("both timers", fault) for fault in FAULTS],
+)
+async def test_ch2_goes_off_whatever_happens_to_ch1(
+    tmp_path, monkeypatch, port, stop, fault
+):
+    """A second OFF goes only to one that reads on, so the first mustn't get lost. Only
+    its own reading then ends a channel's timer."""
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        for name in r.sim.channels:
+            r.timed(name, 60)
+        assert not (await r.call("gen_status")).error
+        fault(r)
+        began = r.clock.now + 60 * (stop == "both timers")
+        if stop == "both timers":
+            await r.wait(60)
+        else:
+            await r.call(stop)
+        if fault in (lost_link, deaf_ch2):  # what CH1 reads says nothing of CH2
+            assert r.sim.channels["CH2"].on and r.timer.view("CH2")
+            r.app.drivers["gen"].sleep, r.tap.drop = r.clock.sleep, None
+            r.tap.received.clear()
+            r.reached(True)
+            began = r.clock.now + 11
+            await r.wait(11)
+            assert next(sent for sent in r.tap.received if "OFF" in sent) == OFF[1]
+        assert not any(channel.on for channel in r.sim.channels.values())
+        [went] = [e.t for e in r.sim.log if e.new is False and e.channel == "CH2"]
+        assert went < began + 1
+        if fault in (no_answers, odd_answers):
+            assert r.live() == {"CH1": "unknown", "CH2": "unknown"}
+            assert r.timer.view("CH1") and r.timer.view("CH2")
+        r.tap.drop = r.tap.rewrite = None
+        for seconds in (60, 11):  # the first stop on a new link ends no timer
+            await r.wait(seconds)
+        assert r.live() == {"CH1": "off", "CH2": "off"}
+        assert r.timer.view("CH1") is r.timer.view("CH2") is None
+
+
+@pytest.mark.parametrize(
+    "answer,said,more",
+    [
+        (None, "on", [OFF[1], READ[1]]),
+        ("C2:OUTP OFF", "unknown", []),
+        ("C1:OUTP OFF,LOAD,HZ,PLRT,NOR", "unknown", []),
+        # A lost answer ends that connection. The stop's own second try is on a new one.
+        ("lost", "unknown", ["*IDN?", *OFF, *READ]),
+    ],
+)
+async def test_only_an_output_that_reads_on_gets_one_more_off(
+    tmp_path, monkeypatch, answer, said, more
+):
+    async with sdg_rig(tmp_path, monkeypatch, port="usb") as r:
+        for name in r.sim.channels:
+            r.sim.panel_output(name)
+        assert not (await r.call("gen_status")).error
+        r.tap.received.clear()
+        never = [OFF[1], *[READ[1]] * (answer == "lost")]
+        r.tap.drop = never.__contains__  # CH2 stays on
+        if answer:
+            r.tap.rewrite = lambda asked: (
+                (lambda data: answer.encode() + b"\n") if asked == READ[1] else None
+            )
+        found = await r.call("gen_output_off")
+        assert r.tap.received == [*OFF, *READ, *more], found.text
+        assert found.error or said_of(found) == {"CH1": "off", "CH2": said}
+        assert found.error is (answer == "lost") and r.live()["CH2"] == said
+
+
+@pytest.mark.parametrize("stop", ["its own stop", "its timer"])
+async def test_a_stop_of_one_output_leaves_the_other_and_its_timer(
+    tmp_path, monkeypatch, stop
+):
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        r.timed("CH1", 60)
+        r.timed("CH2", 100)
+        r.tap.received.clear()
+        if stop == "its timer":
+            await r.wait(60)
+        else:
+            assert (
+                said_of(await r.call("gen_output_off", channels=["CH1"]))["CH2"] == "on"
+            )
+        assert [m for m in r.tap.received if "?" not in m] == OFF[:1]
+        assert r.sim.channels["CH2"].on and not r.sim.channels["CH1"].on
+        assert r.timer.view("CH1") is None and r.timer.view("CH2")
+        # The other one goes at its own time, though its OFF is lost behind a setting.
+        r.tap.received.clear()
+        r.tap.before = lambda sent: (
+            r.sim.handle(b"C1:BSWV FRQ,2000")
+            if sent == OFF[1] and r.tap.received.count(sent) == 1
+            else None
+        )
+        await r.wait(100)
+        assert not r.sim.channels["CH2"].on and r.timer.view("CH2") is None
+        assert r.tap.received.count(OFF[1]) == 2 and OFF[0] not in r.tap.received
+
+
+@pytest.mark.parametrize("port", PORTS)
+async def test_timers_that_find_no_link_turn_both_off_once_it_is_back(
+    tmp_path, monkeypatch, port
+):
+    async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
+        r.timed("CH1", 60)
+        r.timed("CH2", 70)
+        r.log.note("unreachable", until=r.clock.wall() + 120)
+        r.reached(False)
+        await r.wait(60)
+        found = await r.call("gen_output_off")
+        assert "off" not in str(found.data.get("outputs")), found.text
+        await r.wait(60)
+        assert all(channel.on for channel in r.sim.channels.values())
+        r.reached(True)
+        r.tap.received.clear()
+        await r.wait(11)
+        assert not any(channel.on for channel in r.sim.channels.values())
+        assert r.timer.view("CH1") is r.timer.view("CH2") is None
+        assert r.live() == {"CH1": "off", "CH2": "off"}
+        assert r.tap.received[0] == "*IDN?"
+
+
+@pytest.mark.parametrize(
+    "name,given,then",
+    [
+        ("gen_status", {}, "on"),
+        ("gen_preview_output_on", {"channels": ["CH1"]}, "on"),
+        ("gen_limits_lower", {"limits": {"CH1": {"high": 4.0}}}, "on"),
+        ("gen_output_off", {"channels": ["CH1"]}, "on"),
+        ("command_query", {"instrument": "gen", "command": "C1:OUTP?"}, "unknown"),
+        ("command_query", {"instrument": "gen", "command": "*IDN?"}, "off"),
+        ("bench_status", {}, "off"),
+    ],
+)
+async def test_an_old_off_is_never_shown_as_a_new_one(
+    tmp_path, monkeypatch, name, given, then
+):
+    """Somebody pressed CH2's key since. A call that reads no output leaves both readings
+    with their old time, which the log goes by."""
+    async with sdg_rig(tmp_path, monkeypatch) as r:
+        await r.call("gen_status")
+        assert r.live() == {"CH1": "off", "CH2": "off"}
+        r.clock.sleep(5)
+        r.sim.panel_output("CH2")
+        r.clock.sleep(5)
+        found = await r.call(name, **given)
+        assert not found.error and r.live() == {"CH1": "off", "CH2": then}, found.text
+        await r.call("bench_status")

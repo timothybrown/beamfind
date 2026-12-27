@@ -349,6 +349,9 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
 ):
     pattern, cleared, read = LINKS[link]
     sent = what_it_sends(pattern, stop)
+    # Where CH2 ignores its OFF and reads on, it gets one more and is read again.
+    if stop != "timer" and (read == OFF_ON or link.startswith("garbles")):
+        sent[-1:] = [OFF[1], OUTPUTS[1], ERRORS]
     async with acme_bench(tmp_path, monkeypatch, cls=STOPS[stop]) as b:
         b.sim.output_on = b.sim.second_on = True
         timer = b.driver.timer
@@ -397,6 +400,52 @@ async def test_after_a_lost_reply_only_a_stop_opens_it_again(
                 await timers_try(b, seconds)
         assert timer.view("CH1") is None
         assert (timer.view("CH2") is None) is not b.sim.second_on
+
+
+CHANGE = {"channel": "CH1", "change": {"frequency": 2000.0}}
+
+
+@pytest.mark.parametrize(
+    "name,given,live",
+    [
+        ("acme_configure", {"channel": "CH1", "frequency": 2000.0}, True),
+        ("acme_preview_set_live", CHANGE, True),
+        ("acme_set_live", CHANGE, True),
+        ("acme_trigger", {"channel": "CH1"}, True),
+        ("acme_limits_lower", {"limits": {"CH1": {"high": 0.9}}}, True),
+        ("acme_preview_output_on", {"channels": ["CH1"]}, False),
+        ("acme_output_on", {"channels": ["CH1"]}, False),
+        ("command_query", {"instrument": "acme", "command": "OUTPut1?"}, True),
+    ],
+)
+async def test_a_call_on_one_output_sees_that_the_other_went_off(
+    tmp_path, monkeypatch, name, given, live
+):
+    """So the other one's approval is over, though somebody turns it on again before its
+    next change. A direct question reads its own output alone, and what it didn't read
+    ends nothing. ``live``: the call's own output is on."""
+    async with acme_bench(tmp_path, monkeypatch) as b:
+
+        async def approved(tool, given):
+            tool = tool.replace("acme_", "acme_preview_")
+            return edited(await b.call(tool, **given))["arguments"]
+
+        edited(await b.call("acme_configure", channel="CH1", amplitude=0.5))
+        both = {"channels": ["CH1"] * live + ["CH2"]}
+        edited(await b.call("acme_output_on", **await approved("acme_output_on", both)))
+        if name in ("acme_set_live", "acme_output_on"):
+            given = await approved(name, given)
+        b.sim.second_on = False
+        found = await b.call(name, **given)
+        assert not found.is_error, text(found)
+        read = name != "command_query"
+        seen = b.state.snapshot["channels"]["CH2"]["live"]
+        assert seen == ("off" if read else "unknown") and b.driver.timer.view("CH2")
+        b.sim.second_on = True
+        change = {"channel": "CH2", "frequency": 3000.0}
+        changed = await b.call("acme_configure", **change)
+        assert changed.is_error is read, text(changed)
+        assert ("CH2 is on and" in text(changed)) is read
 
 
 async def test_setup_asks_the_user_and_the_add_needs_their_answer(

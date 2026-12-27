@@ -143,6 +143,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     limits_model = GENERATOR_LIMITS
     locks_panel: ClassVar[bool] = True  # whether a command locks the panel and reads it
     timer: TimerBook | None = None
+    # The sequence that the stored readings are from.
+    _recorded: SequenceContext | None = None
     # The model that identified itself last.
     _identified: GeneratorModelRow | None = None
     # The connection whose error queue was drained since the link's last clear.
@@ -681,6 +683,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> ConfigureResult:
         row = self._configured_row(self.unit)
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+            self._read_others(ctx, [channel])
             before = self._channel(ctx, channel)
             self._require_frequency(changes, before.settings)
             if changes and before.output != "off":
@@ -815,7 +818,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
         *,
         whole: bool = False,
     ) -> None:
-        """Store fresh output readings as ``output_readings.store`` does."""
+        """Store fresh output readings as ``output_readings.store`` does. The first of a
+        sequence leaves every other output unknown, since somebody may have used the
+        panel after they were read."""
+        whole = whole or self._recorded is not ctx
+        self._recorded = ctx
         observed = self.timer.wall() if self.timer else time.time()
         timed = output_readings.store(
             ctx.unit, self.unit.limits, readings, self.timer, observed, whole=whole
@@ -850,6 +857,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
             self._end_covers([channel])
         return reading
 
+    def _read_others(self, ctx: SequenceContext, channels: Iterable[str]) -> None:
+        """The outputs that a call on ``channels`` isn't about, before it goes on. One that
+        isn't on any more loses its cover. With one output there are no others."""
+        for ch in self.unit.limits:
+            if ch not in channels:
+                self.output_now(ctx, ch)
+
     def _forget(self, ctx: SequenceContext, channel: str) -> None:
         """Before a write to the channel: unknown until read again."""
         self._record(ctx, {channel: "unknown"})
@@ -861,6 +875,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             held, self._held = self._held, None
             if held is not None and held[0] is ctx:
                 ctx.unit.snapshot, ctx.unit.snapshot_at = held[1], held[2]
+                self._recorded = None  # an earlier sequence read them
                 self._covers().update(held[3])
             return
         # Every output reading, the class's own and direct ones, is the latest.
@@ -1048,7 +1063,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> SafeReport:
         """Every Beamfind turn-off. A poisoned link is cleared first, and on
         the emergency route the identity is checked before any write. Then
-        OFF goes to each channel, and every output is read afresh. Once this
+        OFF goes to each channel, ``off_gap_s`` apart, and every output is read afresh.
+        One of these channels that still reads on gets OFF once more and is read again.
+        That needs an answer, and the first OFFs don't. Once this
         sequence runs, no lease, drain, quarantine or reading stops it. Nothing
         here waits on the disk before an OFF."""
         # Any turn-off, by any route, ends the covers on its channels.
@@ -1083,20 +1100,39 @@ class GeneratorDriver(GeneratorHooks, Driver):
         verified = False
         readings: dict[str, OutputState] = {}
         read = lost = False
+
+        def send(ch: str) -> None:
+            readings[ch] = "unknown"  # until it's read after this
+            if book is not None:
+                marks[ch] = book.before_off(ch)
+            with sending():
+                self.send_off(ctx, ch)
+
+        def was_read(ch: str) -> None:
+            nonlocal verified
+            if book is not None and ch in marks and readings[ch] == "off":
+                book.verified_off(ch, marks[ch])
+                verified = True
+
         try:
             with self.write_sequence(ctx, turning_off=True) as found:
                 self._record(ctx, dict.fromkeys(channels, "unknown"))
                 for ch in channels:
-                    if book is not None:
-                        marks[ch] = book.before_off(ch)
-                    with sending():
-                        self.send_off(ctx, ch)
+                    if ch != channels[0] and self.off_gap_s:
+                        self.sleep(self.off_gap_s)
+                    send(ch)
                 try:
                     for ch in self.unit.limits:
                         readings[ch] = self.output_now(ctx, ch)
-                        if book is not None and ch in marks and readings[ch] == "off":
-                            book.verified_off(ch, marks[ch])
-                            verified = True
+                        was_read(ch)
+                    # A generator can lose an OFF that comes while it still carries out
+                    # something else. The reading has waited for that, so this one can't
+                    # get lost the same way, nor behind the next channel's.
+                    for ch in channels:
+                        if readings[ch] == "on":
+                            send(ch)
+                            readings[ch] = self.output_now(ctx, ch)
+                            was_read(ch)
                 finally:
                     self._record(ctx, readings, whole=True)
                 read = True
@@ -1150,6 +1186,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
         )
         return report.outputs.get(channel, "unknown")
 
+    def _first_off(
+        self, ctx: SequenceContext, channel: str, wait: bool, sending: Callable
+    ) -> None:
+        """The book's ``first_off``. The channel is unknown until ``turn_off_channel``
+        reads it."""
+        self._end_covers([channel])
+        self._record(ctx, {channel: "unknown"})
+        if wait and self.off_gap_s:
+            self.sleep(self.off_gap_s)
+        sending()
+        self.send_off(ctx, channel)
+
     def service_timer(self) -> TimerHooks:
         """A generator's outputs have a service timer, which every turn-on and
         live change arms: the App makes its book at start-up (``_new_timer``),
@@ -1199,6 +1247,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             on_change=on_change,
             on_update=lambda: output_readings.refresh_timers(state, self.timer),
         )
+        self.timer.first_off = self._first_off
         return self.timer
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
@@ -1767,6 +1816,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         args: PreviewOnArgs,
     ) -> PreviewOnResult:
         row = self._configured_row(self.unit)
+        self._read_others(ctx, channels)
         currents = {ch: self._channel(ctx, ch) for ch in channels}
         notes: list[str] = []
         blocked: list[str] = []
@@ -1900,6 +1950,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.report_writes_on_error(),
             self.write_sequence(ctx) as found,
         ):
+            self._read_others(ctx, channels)
             currents: dict[str, ChannelStatus] = {}
             for channel in channels:
                 current = self._channel(ctx, channel)
@@ -2392,6 +2443,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 ctx.report_writes_on_error(),
                 self.write_sequence(ctx) as found,
             ):
+                self._read_others(ctx, [channel])
                 before = self._channel(ctx, channel)
                 self._require_on(channel, before.output)
                 shown_before = self._shown_covered(ctx, channel, before, arming)
@@ -2556,6 +2608,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> PreviewSetLiveResult:
         row = self._configured_row(self.unit)
         unit = self.unit.name
+        self._read_others(ctx, [channel])
         current = self._channel(ctx, channel)
         notes: list[str] = []
         blocked: list[str] = []
@@ -2645,6 +2698,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """A manual trigger is judged as a live write: on a live channel only
         under this session's cover, from a signal inside it."""
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+            self._read_others(ctx, [channel])
             before = self._channel(ctx, channel)
             if before.output != "off":
                 cover = self._require_cover(ctx, channel, before.output, arming)
@@ -2691,6 +2745,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         def read() -> tuple[LimitTables, LimitTables, str]:
             before, after = self._lower_policies(args.limits)
             change = format_change(row, unit, before, after)
+            self._read_others(ctx, after)
             for ch, policy in after.items():
                 output = self.output_now(ctx, ch)
                 if output == "off":
