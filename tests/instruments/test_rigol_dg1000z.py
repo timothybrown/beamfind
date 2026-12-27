@@ -215,6 +215,8 @@ LIVE = [
     ("held duty", of(shape="PULSE"), of(frequency=1e6, pulse_duty=30.0),
      "PULSe:DCYCle 30; FREQuency 1000000"),
     ("held width", WIDE, of(frequency=1e6, pulse_duty=30.0), "Give pulse_width in place"),
+    ("too short", of(shape="PULSE"), of(frequency=1e6, pulse_width=5e-8),
+     "Give pulse_duty in place of pulse_width, or turn CH1 off first."),
     ("not held", of(shape="PULSE"), of(frequency=2e3, pulse_width=1e-4),
      "pulse_width reads 5e-05 now, not 0.0001: a later setting moved it. Nothing more"),
 ]  # fmt: skip

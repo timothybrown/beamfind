@@ -284,17 +284,24 @@ class TwoChannelGenerator(GeneratorDriver):
     def live_problem(
         self, channel: str, changes: dict[str, Setting], settings: Settings
     ) -> str | None:
-        """A width that's kept while the frequency goes up could fill the period."""
+        """A width that's kept while the frequency goes up could fill the period, and a duty
+        cycle that's kept could leave next to nothing."""
         if found := [name for name in self.off_only if name in changes]:
             return (
                 f"Turn {channel} off to change its {listed(found)}, or leave that out to"
                 " change the rest."
             )
         up = changes.get("frequency", 0.0) > (settings.get("frequency") or 0.0)
-        if up and "pulse_duty" in changes and settings.get("pulse_hold") != "duty":
+        kept = settings.get("pulse_hold") == "duty"
+        if up and not kept and "pulse_duty" in changes:
             return (
                 "In between, the pulse could be high almost all the time. Give pulse_width"
                 f" in place of pulse_duty, or turn {channel} off first."
+            )
+        if up and kept and "pulse_width" in changes:
+            return (
+                "In between, the pulse could be too short. Give pulse_duty in place of"
+                f" pulse_width, or turn {channel} off first."
             )
         return None
 
