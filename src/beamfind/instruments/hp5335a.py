@@ -578,6 +578,7 @@ class HP5335A(MeterDriver):
     ) -> CounterMeasureResult:
         self._let_it_finish()
         self._check_it_is_one(ctx)
+        ctx.check_cancelled()  # that may have taken 10 s, and 50 ohms is next
         try:
             self._send(ctx, self._settings(args))
             if args.level is not None:

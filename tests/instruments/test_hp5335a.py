@@ -1,18 +1,29 @@
 """HP's 5335A behind a network adapter, through the real service, the real VXI-11
 transport and a pretend adapter in memory."""
 
+import asyncio
+import threading
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
 
 from beamfind import daemon
+from beamfind.instruments.base import CallContext
 from beamfind.instruments.hp5335a import _own_reading, _parse
 from beamfind.sim.hp5335a import Signal, sim_adapter
 from beamfind.sim.vxi11 import SimAnswerer
+from beamfind.workers import Authority
 from tests.conftest import FakeClock
 from tests.test_benchfile import write_bench
-from tests.test_server import connected, new_session, running, settle, text
+from tests.test_server import (
+    connected,
+    current_session,
+    new_session,
+    running,
+    settle,
+    text,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -276,6 +287,34 @@ async def test_a_slow_gate_doesnt_fail_the_first_call(tmp_path):
         b.counter.panel(GA=6.45, FN=1)
         b.counter.connect("A", Signal(1000, -1, 3.3))
         assert values(await b.measure(count=1)) == [(1000, "Hz")]
+
+
+async def test_a_call_given_up_in_its_first_wait_puts_no_50_ohms_on(tmp_path):
+    async with bench(tmp_path) as b:
+        b.counter.connect("A", None)
+        waits, go_on = threading.Event(), threading.Event()
+
+        def sleep(seconds):
+            if seconds > 1:
+                waits.set()
+                assert go_on.wait(5)
+            b.clock.sleep(seconds)
+
+        b.server.sleep = sleep
+        info = current_session.get()
+        who = Authority(info.token, info.label, "none")
+        tool = b.app.registry.get("counter_measure")
+        asked = tool.input_model(max_v=3.3, impedance="50ohm")
+        call = asyncio.create_task(
+            tool.handler(CallContext(info, b.app, who, None), asked)
+        )
+        assert await asyncio.to_thread(waits.wait, 5)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        go_on.set()
+        await settle(b.app)
+        assert b"AZ1" not in b"".join(b.counter.written)
 
 
 async def test_what_may_be_wrong_with_a_number_is_said(tmp_path):
