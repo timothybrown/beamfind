@@ -697,6 +697,29 @@ def test_after_a_wrong_name_only_an_off_goes_first(monkeypatch, before, steps, f
         assert (not found) is (fine and allowed), found
 
 
+@pytest.mark.parametrize(
+    ("stops", "steps", "finds"),
+    [
+        (True, ["open", *OFF_ALL, *OFF_ALL, "*IDN?", *EVERY], ""),
+        (True, ["open", *OFF_ALL, STATE], "before this supply"),  # that needs its name
+        (False, ["open", OFF], "before this supply"),  # and so does any other call
+    ],
+)
+def test_a_known_cable_lets_only_a_stops_off_go_first(monkeypatch, stops, steps, finds):
+    own = {name for name, table in supply_check.TABLES.items() if "BY_CABLE" in table}
+    assert own == supply_check.KORADS.keys() and not supply_check.BY_CABLE
+    for allowed in (True, False):
+        monkeypatch.setattr(supply_check, "BY_CABLE", allowed)
+        story = Story()
+        if stops:
+            story.stop(*steps, says={"outputs": OFFS})
+        else:
+            story.call("status", *steps)
+        found = story.log.check()
+        wanted = finds if allowed else "before this supply"
+        assert any(wanted in one for one in found) if wanted else not found, found
+
+
 # For an excuse: the call, what it asks, what somebody at the panel then changes, and what
 # the call goes on to send. For S1 the question is part of the last look, before the ON.
 SENDS_OCP = ["intent", f"{OCP}0.9"]

@@ -844,6 +844,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         and the text that the person approves."""
         lines = {one.output: self.policy(one.output)["high_voltage_v"] for one in found}
         port = [self.own_port] if self.own_port and self.on_own_port else []
+        port += [self.off_caveat] if self.off_caveat else []
         words = self.words
         if self.on_own_port:
             later = words.comes_on.replace("15 seconds", f"{OWN_PORT_S:g} seconds")
@@ -1538,6 +1539,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             notes.append(problem)
         if self._in_remote() in ctx.unit.notices:
             notes.append(self._in_remote())
+        if self.off_caveat and "off" in readings.values():
+            notes.append(self.off_caveat)
         return SafeReport(
             unit=self.unit.name,
             outputs=readings,

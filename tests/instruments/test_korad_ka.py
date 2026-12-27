@@ -10,15 +10,20 @@ import pytest
 from korad_log import answer_in_its_words
 from supply_check import KORADS
 
+from beamfind import daemon
+from beamfind.config import ConfigError
 from beamfind.first_contact import AnswerRefused, NoFullAnswer, first_contact
-from beamfind.instruments._korad_ka import REFUSED, KoradKA, Said, judged
+from beamfind.instruments.korad_ka import LINE, REFUSED, KoradKA, Said, judged
+from beamfind.setup_tools import _OnPort
 from beamfind.sim.korad_ka import NOTHING, BadLine, Load, Sides, SimKoradKA
 from beamfind.sim.serial_port import SimSerialPort
+from beamfind.transports.discovery import UsbDevice
 from beamfind.transports.line import LineTransport
 from beamfind.transports.serial import LineSettings
 from tests.conftest import FakeClock
 from tests.instruments.korad_play import BATTERY, Player, any_supply
-from tests.instruments.korad_rig import korad_rig
+from tests.instruments.korad_rig import BENCH, korad_rig
+from tests.test_benchfile import write_bench
 
 pytestmark = pytest.mark.anyio
 STOPS = ["psu_output_off", "bench_safe"]
@@ -59,6 +64,9 @@ def test_only_four_answers_that_agree_say_off(answers, live, why):
         assert ("power button" in reason[1]) is ("such as a battery" not in reason[0])
 
 
+OFF_SAYS = "with a meter yet. After a turn-off, look at its OUT light or a meter."
+
+
 async def turned_on(r):
     await r.call("psu_configure", channel="CH1", volts=5, amps=0.5)
     assert (await r.turn_on(timer_s="none")).data["outputs"] == {"CH1": "on"}
@@ -73,9 +81,9 @@ async def turned_on(r):
         (False, [], 0, "STATUS?", 0.35),  # a call that has more to ask gives way
         (False, [], 0, "IOUT1?", 0.35),
         (False, [], 0, "VSET1:6.00", 0.35),
-        (True, [], 0, None, 1.0),  # after a lost answer it asks who's there first
-        (True, ["*IDN?"], 0, None, 1.5),
-        (True, [], 1, None, 1.5),
+        (True, [], 0, None, 0.35),  # after a lost answer too: who's there comes after
+        (True, ["*IDN?"], 0, None, 0.35),
+        (True, [], 1, None, 0.35),
     ],
 )
 async def test_a_stop_goes_out_at_once_and_twice(
@@ -102,7 +110,10 @@ async def test_a_stop_goes_out_at_once_and_twice(
         assert "'CH1': 'off'" in said and not r.sim.on, said
         assert "gave 5.00 V as last read on, and 0.00 now" in said, said
         # That sentence has just told what it read.
-        assert "didn't read the voltage" not in said
+        assert "didn't read the voltage" not in said and OFF_SAYS in said
+        # Who it is was asked behind both, and before anything that counts.
+        after = [text for _, text in r.sent if text != "OUT0"]
+        assert behind or after[0] == "*IDN?", r.sent
 
 
 @pytest.mark.parametrize("stop", STOPS)
@@ -113,18 +124,29 @@ async def test_a_stop_that_fails_says_why_and_what_helps(
     sides = Sides(volts_while_off="terminals")
     async with korad_rig(tmp_path, monkeypatch, sides=sides, serial=serial) as r:
         await turned_on(r)
-        r.sim.gone = True
+        name = r.sim.name
+        other = name.replace("1234567", "7654321").replace("V2.0", "V1.3")
+        # Swapped on the same connection: a call that isn't a stop sends nothing more.
+        r.sim.name = other
+        r.sent.clear()
+        failed = await r.call("psu_set_live", **LIVE, timer_s=60.0, volts=6.0)
+        assert "isn't the supply" in failed.text, failed.text
+        assert {text for _, text in r.sent} == {"*IDN?"}
+        r.sim.name, r.sim.gone = name, True
         found = await r.call(stop)
         said = f"{found.text} {found.data}"
         assert "unknown" in said and "power button, which always works" in said
-        # Another one at its port gets nothing but the question who it is.
-        name, r.sim.gone = r.sim.name, False
-        r.sim.name = name.replace("1234567", "7654321").replace("V2.0", "V1.3")
+        # Another one at its port gets the OFF, and then its name says that nothing counts.
+        r.sim.name, r.sim.gone = other, False
         r.sent.clear()
         assert "unknown" in str(vars(await r.call(stop)))
-        assert {text for _, text in r.sent} == {"*IDN?"}
-        # Any call asks one that's silent at first for its name once more.
-        r.sim.name, r.clean, r.lose = name, False, ["*IDN?"]
+        assert {text for _, text in r.sent} == {"OUT0", "*IDN?"}
+        # The stop goes on until the right one is back. Any call asks one that's silent at
+        # first for its name once more.
+        r.sim.name = name
+        await r.wait(10)
+        assert not r.sim.on and r.app.workers["psu"].state.health.value == "ok"
+        r.clean, r.lose = False, ["*IDN?"]
         found = await r.call("psu_status")
         assert not found.error and ("gives no serial" in found.text) is (serial is None)
         r.sim.connect(BATTERY)
@@ -134,8 +156,36 @@ async def test_a_stop_that_fails_says_why_and_what_helps(
         assert "power button, which" not in said and "bench_safe" not in found.text
         r.odd = ["STATUS?"]  # and that isn't the next read's reason
         assert "battery" not in (await r.call("psu_status")).text
+        r.sim.connect(NOTHING)
+        await r.wait(11)
+        r.sim.connect(BATTERY)
         found = await r.call("psu_preview_output_on", channels=["CH1"])
         assert HELD in (why := found.data["blocked"]) and "only after a turn-on" in why
+        # A stop alone brings one back that was away.
+        r.sim.connect(NOTHING)
+        r.sim.gone = True
+        assert (await r.call("psu_status")).error
+        r.sim.gone = False
+        await r.call(stop)
+        assert r.app.workers["psu"].state.health.value == "ok"
+
+
+def test_only_one_without_a_number_can_be_in_the_bench_file(tmp_path):
+    """Their timers and the journal go by the name, on whatever cable they are."""
+    entry = BENCH.format(serial="KORAD/KA3005P/V2.0")
+    two = entry + entry.replace("units.psu", "units.psu2").replace('"1-2"', '"1-3"')
+    with pytest.raises(ConfigError, match="psu2 and psu would have the same name"):
+        daemon.check_bench(write_bench(tmp_path, two), drivers_dir=None)
+    # Nor does the number that its USB port gives tell it from another.
+    port, number = 'usb_port = "1-2"', 'usb_serial = "NT2009101400"'
+    with pytest.raises(ConfigError, match="needs usb_port"):
+        path = write_bench(tmp_path, entry.replace(port, number))
+        daemon.check_bench(path, drivers_dir=None)
+    device = UsbDevice("1-2", "0416", "5011", "NT2009101400", 7)
+    identity = KoradKA.found_identity("KORADKA3005PV2.0")
+    asked = _OnPort(None, SimpleNamespace(**LINE, other_speeds=[]))
+    new = asked.entry(device, SimpleNamespace(driver=KoradKA, identity=identity))
+    assert (new.usb_port, new.usb_serial) == ("1-2", None)
 
 
 def test_the_log_keeps_a_garbled_name_as_it_came():
@@ -219,6 +269,7 @@ async def test_a_setting_is_read_back_before_the_next_and_an_on_goes_out_once(
         for word in ("within reach of its power button", "within about 4 seconds"):
             assert word in said, said
         assert "above the set volts" in said and "keys may be dead" in said, said
+        assert OFF_SAYS in said, said
         for lost in ("OUT1", None):
             r.sent.clear()
             r.lose = [lost] * (lost is not None)

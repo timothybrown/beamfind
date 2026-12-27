@@ -11,10 +11,7 @@ from types import SimpleNamespace
 import supply_check
 from korad_log import KoradLog
 
-from beamfind import app as app_module
 from beamfind import daemon
-from beamfind.instruments._korad_ka import KoradKA
-from beamfind.instruments.loader import load_drivers
 from beamfind.server import current_session
 from beamfind.sim.korad_ka import SimKoradKA
 from tests.conftest import FakeClock
@@ -215,8 +212,6 @@ class Rig:
 
 @asynccontextmanager
 async def korad_rig(tmp_path, monkeypatch, *, bench=BENCH, serial="1234567", **how):
-    drivers = load_drivers(None) | {KoradKA.model: KoradKA}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     clock = FakeClock()
     sim = SimKoradKA(clock=clock.monotonic, serial=serial, **how)
     named = "/".join(sim.name.replace("KORAD", "KORAD ").replace("PV", "P V").split())

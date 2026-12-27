@@ -965,6 +965,10 @@ class Driver:
     # What we'd like to know from a real one, after "We aren't sure yet": for a driver
     # from the manual alone.
     unsure: ClassVar[str | None] = None
+    # Whether only its serial cable and its make and model tell which one it is. Nobody would
+    # notice another one in its place, so it's asked at the start of each call. A stop sends
+    # its OFF first and asks right after, and goes on until it has read off.
+    known_by_its_cable: ClassVar[bool] = False
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
     turn_off_suffix: ClassVar[str] = "output_off"
@@ -1291,10 +1295,11 @@ class Driver:
         return " ".join([after, *self.fixed_outputs().values()])
 
     def stop_asked(self, outputs: list[str]) -> Callable[[list[str]], list[str]]:
-        """Over a network ``TimerBook.stop_asked``. Else nothing goes on."""
+        """Over a network, or for one that's known by its cable, ``TimerBook.stop_asked``.
+        Else nothing goes on."""
         book = getattr(self, "timer", None)
-        goes_on = book is not None and self.unit.address is not None
-        return book.stop_asked(outputs) if goes_on else lambda left: []
+        goes_on = self.unit.address is not None or self.known_by_its_cable
+        return book.stop_asked(outputs) if book and goes_on else lambda left: []
 
     async def own_stop(
         self,
