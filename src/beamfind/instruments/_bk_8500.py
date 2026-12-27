@@ -1,0 +1,454 @@
+"""BK Precision's 8500 electronic loads, on a serial line that carries frames.
+
+Nobody on the project has one. Every command is from BK's 8500 manual, version 032218,
+which M cites here, and so is all that's said of what the load does.
+
+One answer (0x5F, M pp. 68 and 69) has the input, the panel's lock, the readings and the
+load's warnings. The input counts as off only if that answer says so and no current flows.
+Above its volts the load turns its input off. At its amps or watts it only holds (M pp. 43
+and 44), so those two bits aren't trips.
+
+``FramedLoad`` is for all loads that speak this protocol. A family on it adds its models and
+the facts that differ (``BK8500``)."""
+
+import time
+from collections.abc import Callable, Mapping
+from decimal import Decimal
+from functools import partial
+from typing import Any, Final, NamedTuple
+
+from beamfind.catalog.model import Form
+from beamfind.config import UnitConfig
+from beamfind.instruments.base import (
+    IdentitySequence,
+    OutputState,
+    ToolError,
+    ask_identity,
+)
+from beamfind.load.driver import LoadDriver
+from beamfind.load.limits import LoadModelRow
+from beamfind.load.types import QUANTITIES, Measurements, Mode
+from beamfind.sim.bk_8500 import SimBK8500
+from beamfind.transports.base import (
+    ContractViolation,
+    DeadlineExceeded,
+    InstrumentRefused,
+    Transport,
+)
+from beamfind.transports.bk_8500 import (
+    BAUDS,
+    FRAME_BYTES,
+    LINE_FRAMING,
+    BK8500Transport,
+)
+from beamfind.transports.open import Serial
+from beamfind.words import listed
+from beamfind.workers import IDN_ENTRY, Refused, SequenceContext
+
+STATE: Final = "measure.all"
+_LINE: Final = {
+    "data_bits": 8,
+    "parity": "none",
+    "stop_bits": 1,
+    "flow_control": "none",
+}
+# By the maker's numbers (M p. 56).
+_MODES: tuple[Mode, ...] = ("cc", "cv", "cp", "cr")
+# Each setting's entry, its argument, and how many of the maker's units make one.
+_SETTINGS: Final = {
+    "cc": ("current", "amps", 10_000),
+    "cv": ("voltage", "volts", 1000),
+    "cp": ("power", "watts", 1000),
+    "cr": ("resistance", "ohms", 1000),
+    "volts": ("voltage.protection", "volts", 1000),
+    "amps": ("current.protection", "amps", 10_000),
+    "watts": ("power.protection", "watts", 1000),
+}
+_LEVEL_WIRES: Final = ("X22", "X24", "X26")
+# The function that 0x5E gives (M p. 68). SHORT is asked about on its own.
+_PROGRAMS: Final = ("normal", "normal", "transient", "list", "battery")
+# Less than this isn't taken for current, or less than 1 % of the rating if that's more.
+STILL_A: Final = 0.05
+# The readings are renewed at a rate that the manual doesn't give (M p. 13). So a stop that
+# still reads a current looks once more after this long.
+SECOND_LOOK_S: Final = 0.5
+
+
+class State(NamedTuple):
+    """What 0x5F says (M pp. 68 and 69)."""
+
+    volts: float
+    amps: float
+    watts: float
+    remote: bool
+    on: bool
+    warnings: int  # the low byte
+
+
+REVERSED, OVER_VOLTS, AT_AMPS, AT_WATTS, TOO_HOT = 1, 2, 4, 8, 16
+
+
+def _whole(data: bytes) -> int:
+    """The lowest byte first. The manual gives no sign, and a small number under 0 would
+    otherwise read as a huge current."""
+    return int.from_bytes(data, "little", signed=True)
+
+
+def state_in(reply: str) -> State:
+    data = bytes.fromhex(reply)
+    volts, amps, watts = (_whole(data[n : n + 4]) for n in (0, 4, 8))
+    readings = volts / 1000, amps / 10_000, watts / 1000
+    return State(*readings, bool(data[12] & 4), bool(data[12] & 8), data[13])
+
+
+class FramedLoad(LoadDriver):
+    """What the loads that speak in these frames share."""
+
+    vid = None
+    catalog_file = "bk_8500.json"
+    checked_text = None
+    untested_sentence = (
+        "Know how to stop the load at its panel, and watch it the first time its input"
+        " turns on."
+    )
+    unsure = (
+        "how fast it shuts off above its volts, what its input reads after that, or whether"
+        " it then comes on again by itself"
+    )
+    local_key = "Local"
+    reached_by = (Serial(BK8500Transport),)
+    allow_usb_port = True  # the load itself gives a serial number
+    line_framing = LINE_FRAMING
+    trips_at_level = frozenset()
+    off_lag_s = 1.5  # a guess
+    cc_margin_steps = 1
+    limits_first = True  # its limits cap its settings (M pp. 13, 43 and 72)
+    looks_last = True  # nobody says that it answers less in local
+    panel_way = ""  # how to turn the input off at the panel
+
+    # The sequence whose last set the load refused, and how it said so.
+    _refused = None
+
+    @staticmethod
+    def simulator(
+        unit: UnitConfig,
+        state_file: object,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SimBK8500:
+        return SimBK8500(serial=unit.instrument_serial, baud=unit.baud, clock=clock)
+
+    def unit_problem(self, unit: UnitConfig) -> str | None:
+        return self.line_problem(
+            {name: getattr(unit, name) for name in ("baud", *_LINE)}
+        )
+
+    @classmethod
+    def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
+        wrong = [name for name, value in _LINE.items() if fields[name] != value]
+        if fields["baud"] not in BAUDS:
+            wrong.insert(0, "baud")
+        if wrong:
+            return (
+                f"these loads need {listed([str(baud) for baud in BAUDS], 'or')} baud, 8"
+                " data bits, no parity, 1 stop bit and no flow control. Correct"
+                f" {listed(wrong)}"
+            )
+        return None
+
+    # Who it is
+
+    @classmethod
+    def identity_fields(cls, reply: str) -> list[str]:
+        """M p. 69: 5 characters for the model, the firmware with its low byte first, and
+        10 characters for the serial number. It names no maker, so that's the family's."""
+        data = bytes.fromhex(reply)
+        name, serial = (
+            part.rstrip(b"\0 ").decode("ascii") for part in (data[:5], data[7:17])
+        )
+        if not (name + serial).isprintable():
+            return []
+        maker = cls.models[0].idn_maker
+        return [maker, name, serial, f"{data[6]:x}.{data[5]:02x}"]
+
+    def read_identity(self, ctx: SequenceContext) -> str:
+        return ask_identity(self.identity_sequence, partial(ctx.query, IDN_ENTRY))
+
+    # Its answers
+
+    def _ask_for(self, ctx: SequenceContext, entry: str) -> str | None:
+        """The answer, or None if none that counts came. Only a link that failed raises."""
+        try:
+            return ctx.query(entry)
+        except InstrumentRefused as error:
+            ctx.note(str(error))
+            return None
+        except ContractViolation, DeadlineExceeded, Refused:
+            return None
+
+    def _number(self, ctx: SequenceContext, setting: str) -> float | None:
+        entry, _, scale = _SETTINGS[setting]
+        reply = self._ask_for(ctx, f"{entry}.read")
+        return None if reply is None else _whole(bytes.fromhex(reply)[:4]) / scale
+
+    def _choice(self, ctx: SequenceContext, entry: str) -> int:
+        """The answer's one byte, or one that is no choice anywhere."""
+        reply = self._ask_for(ctx, entry)
+        return 0xFF if reply is None else bytes.fromhex(reply)[0]
+
+    def read_input(self, ctx: SequenceContext) -> str | None:
+        """Behind a stop's OFF a current gets a second look, since the reading can lag."""
+        reply = self._ask_for(ctx, STATE)
+        stopping = self._framing is ctx and self._purpose == "stop"
+        if stopping and reply is not None and self._draws_while_off(state_in(reply)):
+            self.sleep(SECOND_LOOK_S)
+            reply = self._ask_for(ctx, STATE)
+        return reply
+
+    def reads_input(self, entry_id: str) -> bool:
+        return entry_id == STATE
+
+    def _draws_while_off(self, said: State) -> bool:
+        rated = 0 if self.row is None else self.row.amps
+        flows = abs(said.amps) >= max(STILL_A, rated / 100)
+        return said.remote and not said.on and flows
+
+    def input_state(self, reply: str) -> OutputState:
+        """Unknown in local, where a key can change it at any time, and with a current that
+        an input that's off shouldn't draw."""
+        said = state_in(reply)
+        if not said.remote:
+            return "unknown"
+        if said.on:
+            return "on"
+        return "unknown" if self._draws_while_off(said) else "off"
+
+    def why_unknown(self, reply: str) -> str | None:
+        said = state_in(reply)
+        if not said.remote:
+            return "The panel has control, so the input is unknown."
+        if self._draws_while_off(said):
+            return (
+                f"It says that its input is off, but it still draws {said.amps:g} A."
+                " Disconnect the source."
+            )
+        return None
+
+    def found_local(self, reply: str) -> bool:
+        return not state_in(reply).remote
+
+    def _sample(self, ctx: SequenceContext, reply: str) -> Measurements:
+        """At a limit where it holds it hasn't tripped. Reversed volts are no reading of the
+        source, and without one no turn-on goes out."""
+        said = state_in(reply)
+        at = [
+            quantity
+            for quantity, bit in (("amps", AT_AMPS), ("watts", AT_WATTS))
+            if said.warnings & bit
+        ]
+        flags: dict[str, bool | None] = {
+            "ovp": bool(said.warnings & OVER_VOLTS),
+            "ocp": "amps" in at and "amps" not in self.holds,
+            "opp": "watts" in at and "watts" not in self.holds,
+            "otp": bool(said.warnings & TOO_HOT),
+        }
+        self._notice(
+            ctx,
+            f"{self.unit.name} may turn its input on again by itself after a shutoff",
+            f". Turn it off with {self.unit.name}_input_off and disconnect the source."
+            if any(flags.values())
+            else None,
+        )
+        volts = None if said.warnings & REVERSED else said.volts
+        holding = tuple(quantity for quantity in at if quantity in self.holds)
+        return Measurements(volts, said.amps, said.watts, flags, holding)
+
+    def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
+        if (reply := self._ask_for(ctx, STATE)) is None:
+            return None
+        if state_in(reply).warnings & REVERSED:
+            ctx.note(
+                "The load reports reversed voltage. Switch the source off and swap its"
+                " leads at the load."
+            )
+        return self._sample(ctx, reply)
+
+    def observe_protection(
+        self, ctx: SequenceContext, entry_id: str, reply: str
+    ) -> None:
+        if entry_id == STATE:
+            self._record_trips(ctx, self._sample(ctx, reply).trip_flags)
+        for quantity in QUANTITIES:
+            entry, _, scale = _SETTINGS[quantity]
+            if entry_id == f"{entry}.read":
+                level = _whole(bytes.fromhex(reply)[:4]) / scale
+                self._record_level(ctx, quantity, level)
+
+    def read_mode(self, ctx: SequenceContext) -> Mode | None:
+        number = self._choice(ctx, "function.read")
+        return _MODES[number] if number < len(_MODES) else None
+
+    def read_setpoint(self, ctx: SequenceContext, mode: Mode) -> float | None:
+        return self._number(ctx, mode)
+
+    def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
+        return {quantity: self._number(ctx, quantity) for quantity in QUANTITIES}
+
+    def read_short(self, ctx: SequenceContext) -> OutputState:
+        number = self._choice(ctx, "mode.read")
+        off = "off" if number < len(_PROGRAMS) else "unknown"
+        return "on" if number == 1 else off
+
+    def read_test_program(self, ctx: SequenceContext) -> str | None:
+        number = self._choice(ctx, "mode.read")
+        return _PROGRAMS[number] if number < len(_PROGRAMS) else None
+
+    def read_remote_sense(self, ctx: SequenceContext) -> OutputState:
+        number = self._choice(ctx, "system.sense.read")
+        return {0: "off", 1: "on"}.get(number, "unknown")
+
+    def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:
+        """Bytes that nobody asked for. A whole frame could be an answer that came late, and
+        then the one that was read may be older than its question."""
+        take = getattr(ctx.transport, "take_unsolicited", None)
+        strays = [text for _, text in take()] if take is not None else []
+        whole = any(len(bytes.fromhex(text)) >= FRAME_BYTES for text in strays)
+        return [f"The load sent {text} unasked." for text in strays], whole
+
+    def restarted(self, transport: Transport) -> bool:
+        """It says nothing as it starts."""
+        return False
+
+    # What goes out
+
+    def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
+        """Off is always let through. On and the shutoff settings go out only from an
+        approved, committed turn-on."""
+        if form.wire == "X21" and args.get("state") != 0 and self.energizing != "input":
+            raise ToolError(f"Only {self.unit.name}_input_on turns the input on.")
+        if form.wire in _LEVEL_WIRES:
+            if not args.get(form.args[0].name):
+                raise ToolError(
+                    f"{form.wire} wasn't sent. A shutoff setting of 0 may mean no"
+                    " protection."
+                )
+            if self.energizing != "levels":
+                raise ToolError(
+                    f"Only {self.unit.name}_input_on sets the shutoff settings."
+                )
+
+    def _switch(self, ctx: SequenceContext, entry: str, state: int) -> None:
+        """What it did is for the reading behind this to say. A refusal mustn't end a stop,
+        with the input on or the panel locked."""
+        try:
+            ctx.send(entry, {"state": state})
+        except InstrumentRefused as error:
+            ctx.note(f"T{str(error)[1:]}.")
+
+    def enter_remote(self, ctx: SequenceContext) -> None:
+        self._switch(ctx, "system.remote", 1)
+
+    def leave_remote(self, ctx: SequenceContext) -> None:
+        self._switch(ctx, "system.remote", 0)
+
+    def send_off(self, ctx: SequenceContext) -> None:
+        self._switch(ctx, "input", 0)
+
+    def send_on(self, ctx: SequenceContext) -> None:
+        if ctx.op_id is None:
+            raise Refused("The input is turned on only after the call's commit.")
+        self._switch(ctx, "input", 1)
+
+    def _set(self, ctx: SequenceContext, entry: str, name: str, value: int) -> None:
+        """A refusal waits for ``check_set``, behind the read-back."""
+        try:
+            ctx.send(entry, {name: value})
+        except InstrumentRefused as error:
+            self._refused = ctx, str(error)
+
+    def _set_number(self, ctx: SequenceContext, setting: str, value: float) -> None:
+        """In the maker's whole units, never rounded up."""
+        entry, name, scale = _SETTINGS[setting]
+        self._set(ctx, entry, name, int(Decimal(str(value)) * scale))
+
+    def set_mode(self, ctx: SequenceContext, mode: Mode) -> None:
+        self._set(ctx, "function", "mode", _MODES.index(mode))
+
+    def set_setpoint(self, ctx: SequenceContext, mode: Mode, value: float) -> None:
+        self._set_number(ctx, mode, value)
+
+    def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
+        self._set_number(ctx, quantity, value)
+
+    def check_set(self, ctx: SequenceContext, setting: str) -> None:
+        refused, self._refused = self._refused, None
+        if refused is not None and refused[0] is ctx:
+            raise ToolError(
+                f"The load returned an error after the {setting} change: {refused[1]}.",
+                next_step=f"check what the load holds with {self.unit.name}_status",
+            )
+
+    def panel_stop(self) -> str:
+        return self.panel_way
+
+
+def _row(
+    model: str, volts: float, amps: float, watts: float, step: float
+) -> LoadModelRow:
+    """M pp. 16 to 18. Each step is one that the load keeps over the whole range. Only
+    ohms and watts get coarser there, from 10 ohms and 100 W."""
+    return LoadModelRow(
+        "BK Precision",
+        model,
+        pid=None,
+        name_seen=False,
+        bench_checked=frozenset(),
+        from_manual=True,
+        volts=volts,
+        amps=amps,
+        watts=watts,
+        profile="bk",
+        volts_step=0.01,
+        amps_step=step,
+        watts_step=0.001,
+        ohms_step=0.01,
+        ohms_range=(0.1, 4000),
+    )
+
+
+class BK8500(FramedLoad):
+    model = "bk_8500"
+    models = (
+        _row("8500", 120, 30, 300, 0.001),
+        _row("8502", 500, 15, 300, 0.001),
+        _row("8510", 120, 120, 600, 0.01),
+        _row("8512", 500, 30, 600, 0.01),
+        _row("8514", 120, 240, 1200, 0.01),
+        _row("8518", 60, 240, 1200, 0.01),
+        _row("8520", 120, 240, 2400, 0.01),
+        _row("8522", 500, 120, 2400, 0.01),
+        _row("8524", 60, 240, 5000, 0.01),
+        _row("8526", 500, 120, 5000, 0.01),
+    )
+    family_label = "BK 8500"
+    identity_sequence = IdentitySequence(question="X6A?")
+    # M pp. 43 and 44. Of the four modes, p. 43 leaves out constant voltage.
+    holds = frozenset({"amps", "watts"})
+    amps_hold_in = frozenset({"cc", "cr", "cp"})
+    # M p. 43 has the 5 %, and nobody gives a time.
+    trip_time = (
+        "a time that its manual doesn't give, and the volts can go about 5% above their"
+        " setting first"
+    )
+    instructions_paragraph = (
+        "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
+        " with input_off, bench_safe or the panel. It shuts itself off only above its volts"
+        " setting. At its amps or watts setting it holds, and goes on drawing."
+    )
+    # M pp. 9, 11 and 12.
+    panel_way = (
+        "Press Shift, then Local, to unlock the panel. Then press On/Off once if the"
+        " display doesn't show OFF. If unsure, disconnect the source."
+    )

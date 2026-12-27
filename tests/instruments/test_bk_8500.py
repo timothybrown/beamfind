@@ -1,0 +1,357 @@
+"""BK's 8500 loads on the load class, over their simulated line. The load check judges every
+test that uses the rig, from a log in its own words (``bk_log``)."""
+
+import random
+from functools import partial
+
+import pytest
+from bk_log import answers_in_its_words, in_its_words
+from load_check import assert_load_safe
+
+from beamfind.config import ChannelLimit
+from beamfind.instruments._bk_8500 import BK8500
+from beamfind.instruments.base import ToolError
+from tests.instruments.bk_8500_rig import ADAPTER, INPUT, MEASURE, use_bk
+from tests.load.conformance import CHECKS, load_rig, run_conformance
+from tests.test_server import settle, text, wait_for
+
+pytestmark = pytest.mark.anyio
+STOPS = ["load_input_off", "bench_safe"]
+# These can't run while nobody has confirmed the model. A lost answer then sets the load
+# aside, where the class would ask who it is, no grant covers it, and a start of the service
+# reads nothing but its name. Each runs as if it were confirmed.
+LATER = (
+    *("a_first_write_to_a_switched_off", "a_held_load_switched_off", "a_raise_"),
+    *("a_load_that_is_switched_off", "a_load_that_loses_a_reply", "a_silent_load"),
+    *("a_load_that_restarts_when_asked", "a_stop_reaches_a_load", "[absent]"),
+    *("connect_identifies", "every_stop_goes_past", "status_of_a_switched_off"),
+    *("limits_lower_refuses", "limits_lower_tightens", "_link_lost]"),
+    *("[doubtful_read]", "[ignored_turn_off]"),
+)
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("check", CHECKS)
+async def test_conformance(check, confirmed, tmp_path, monkeypatch):
+    if not confirmed and any(part in check for part in LATER):
+        return
+    use_bk(monkeypatch, confirmed=confirmed)
+    await run_conformance(ADAPTER, tmp_path=tmp_path, only=check)
+
+
+NAMES = {row.idn_model: (row.volts, row.amps, row.watts) for row in BK8500.models}
+
+
+@pytest.mark.parametrize(
+    "name,serial,why",
+    [
+        *((name, "1234567", None) for name in NAMES),
+        *(
+            (name, "1234567", "isn't one this")
+            for name in ("8500B", "8512+", "850", "")
+        ),
+        ("8500", "", "the bench file can't hold"),
+        ("8500", "12\x0145", "isn't how a BK 8500 answers"),
+        ("85\xff0", "1234567", "isn't how a BK 8500 answers"),
+    ],
+)
+def test_who_it_is_and_who_is_refused_by_name(name, serial, why):
+    """Five characters of the name, and none of them is guessed at (M p. 69)."""
+    said = name.encode("latin-1").ljust(5, b"\0") + b"\x03\x02"
+    reply = (said + serial.encode("latin-1").ljust(10, b"\0")).ljust(22, b"\0").hex(" ")
+    if why is None:
+        found = BK8500.found_identity(reply)
+        assert (found.row.idn_model, found.serial) == (name, serial)
+        assert found.firmware == "2.03" and found.unconfirmed
+    else:
+        with pytest.raises(ToolError, match=why):
+            BK8500.found_identity(reply)
+    # M pp. 16 to 18.
+    ratings = (
+        "120 30 300, 500 15 300, 120 120 600, 500 30 600, 120 240 1200, 60 240 1200,"
+    )
+    ratings += " 120 240 2400, 500 120 2400, 60 240 5000, 500 120 5000"
+    assert [" ".join(map(str, each)) for each in NAMES.values()] == ratings.split(", ")
+
+
+HOLDS = "it doesn't shut off: it holds there, and goes on drawing."
+
+
+async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
+    tmp_path, monkeypatch
+):
+    use_bk(monkeypatch)
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.sim.set_source(5, 2)
+        shuts = "The load itself should shut off above 5.5 V. At"
+        unsaid = "Its manual doesn't say that it holds at 0.11 A in this mode, so more can flow."
+        for mode, value, says in (
+            ("cr", 10, f"{shuts} 0.11 A or 0.605 W {HOLDS}"),
+            ("cv", 4, f"{shuts} 0.605 W {HOLDS} {unsaid}"),
+        ):
+            call = await r.arguments(mode=mode, setpoint=value, max_amps=0.11)
+            assert says in call["notes"], call["notes"]
+        assert (
+            "Shutoff can take a time that its manual doesn't give, and the volts can go"
+            " about 5% above their setting first." in call["notes"]
+        )
+        [line] = [
+            note
+            for note in r.driver.grant_notes({"INPUT": ChannelLimit(volts=5, amps=1)})
+            if HOLDS in note
+        ]
+        assert "doesn't say that it holds at its amps in cv, so more can flow" in line
+        found = await r.input_on(mode="cr", setpoint=10, max_amps=0.11)
+        assert "The load is at its own 0.11 A setting. It holds" in str(found["notes"])
+        await r.tool("load_input_off")
+
+        # Those limits stay in the load, and cap a setting. Nothing but a turn-on moves them.
+        r.mark()
+        refused = text(await r.tool("load_configure", mode="cc", setpoint=0.5))
+        assert "No setting was sent" in refused and "is 0.11 A now" in refused, refused
+        assert "give 0.5 A to load_preview_input_on" in refused
+        assert all(sent.endswith("?") for sent in r.sent), r.sent
+        for entry, args in (
+            ("input", {"state": 1}),
+            ("current.protection", {"amps": 9}),
+        ):
+            with pytest.raises(ToolError, match="Only load_input_on"):
+                await r.submit(lambda ctx, e=entry, a=args: ctx.send(e, a), writes=True)
+        # Its readings say more about the input than the answer before them.
+        call = await r.arguments(mode="cc", setpoint=0.5)
+        came_off = {INPUT: [b"<on>"], MEASURE: [b"<off>"]}
+        r.tap.after[ADAPTER.on] = lambda sim: r.tap.answers.update(came_off)
+        found = (await r.tool("load_input_on", **call)).structured_content
+        assert found["outputs"] == {"INPUT": "off"} == {"INPUT": r.live}
+        r.tap.answers = {}
+        assert (await r.tool("load_status")).structured_content["cover"] is None
+
+
+@pytest.mark.parametrize("stop", STOPS)
+async def test_off_needs_the_input_off_and_no_current(tmp_path, monkeypatch, stop):
+    use_bk(monkeypatch)
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.sim.set_source(5, 1.2)
+        await r.input_on()
+        r.sim.shorted = True
+        r.clock.sleep(1)
+        found = await r.tool(stop)
+        for part in (
+            "It says that its input is off, but it still draws 1.2 A. Disconnect the",
+            BK8500.panel_way,
+        ):
+            assert part in text(found), text(found)
+        assert r.live == "unknown" and not r.state.off_verified
+        status = (await r.tool("load_status")).structured_content
+        assert status["input"] == "unknown" and "1.2 A" in status["input_reason"]
+        r.sim.shorted = False
+        await r.tool("bench_release", instruments=["load"])
+        for answers, live in (
+            ({INPUT: [b"<still>", None]}, "off"),  # its readings were behind
+            ({INPUT: [b"<off>"], MEASURE: [b"<on>"]}, "on"),  # it came on again
+            ({INPUT: [b"<off>"], MEASURE: [b"<still>"]}, "unknown"),
+            ({"X20 1": [b"<no>"]}, "unknown"),  # the OFF goes out all the same
+        ):
+            r.tap.answers = answers
+            r.mark()
+            found = await r.tool(stop)
+            assert r.live == live and ADAPTER.off in r.sent, (answers, text(found))
+            assert (BK8500.panel_way in text(found)) is (live != "off")
+        r.tap.answers = {}
+        assert not (await r.tool(stop)).is_error and r.live == "off"
+        # The load check sees such an answer too, and any frame that has no words there.
+        (_, says), _ = answers_in_its_words(r.tap.changed("still", INPUT, 0x5F))
+        assert (says, in_its_words("X55 0")) == ("OFF at 1.2 A", "X55 0")
+
+
+@pytest.mark.parametrize(
+    "answer,why,note",
+    [
+        (
+            "hot",
+            "shut itself off for high temperature",
+            "again by itself after a shutoff",
+        ),
+        ("trip", "shut itself off for high voltage", "again by itself after a shutoff"),
+        (
+            "reversed",
+            "source's voltage couldn't be read",
+            "reversed voltage. Switch the",
+        ),
+    ],
+)
+async def test_no_turn_on_while_it_warns(tmp_path, monkeypatch, answer, why, note):
+    use_bk(monkeypatch)
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.sim.set_source(5, 2)
+        call = await r.arguments()
+        r.tap.answers[MEASURE] = [f"<{answer}>".encode()]
+        refused = await r.tool("load_input_on", **call)
+        assert refused.is_error and why in text(refused), text(refused)
+        assert ADAPTER.on not in r.sent and not r.app.journal.operations()
+        status = (await r.tool("load_status")).structured_content
+        assert note in " ".join(status["notes"] + status["notices"]), status
+        r.tap.answers.clear()
+        status = (await r.tool("load_status")).structured_content
+        assert note not in " ".join(status["notes"] + status["notices"]), status
+        await r.input_on()
+
+
+class Player:
+    """Two sessions, a person at the bench, the source and the line, each by chance."""
+
+    def __init__(self, r, rnd):
+        self.r, self.rnd, self.sim = r, rnd, r.sim
+        self.loses, self.mode, self.setting = 0.008, "cc", 0.1
+        self.steady = 0.0  # what it drew as it was last asked, if that was no news
+        receive = r.sim.receive_bytes
+
+        def received(data, now):
+            if data[2] == 0x5F:
+                news = now - self.sim._changed_at < 0.2
+                self.steady = 0.0 if news else self.sim.amps
+            if rnd.random() < self.loses:
+                self.sim.spoil_next_reply(rnd.choice(["lost", "sum", "half", "late"]))
+            receive(data, now)
+
+        r.sim.receive_bytes = received
+        source = lambda volts: self.sim.set_source(volts, rnd.choice([0.2, 2]))
+        self.acts = [
+            *(partial(source, volts) for volts in (0, 5, 5, 5, 7, 12)),
+            self.sim.panel_local,
+            self.sim.panel_on_off,
+            self.sim.panel_short,
+            lambda: setattr(self.sim, "shorted", rnd.random() < 0.3),
+            lambda: setattr(self.sim, "gone", rnd.random() < 0.3),
+            self.sim.switch_off,
+            *[self.sim.switch_on] * 3,
+        ]
+
+    async def play(self, moves=60):
+        for _ in range(moves):
+            if self.rnd.random() < 0.3:
+                self.rnd.choice(self.acts)()
+            elif self.rnd.random() < 0.2:
+                await self.wait(self.rnd.choice([1, 12, 40]))
+            else:
+                await self.call()
+            assert_load_safe(self.r.log)
+
+    async def call(self):
+        rnd, r = self.rnd, self.r
+        if rnd.random() < 0.25:  # and something happens in the middle of it
+            asked = rnd.choice([INPUT, MEASURE, "X25?", "X20 1", "X21 0", "X21 1"])
+            act = rnd.choice(self.acts)
+            r.tap.after = {asked: lambda sim: act()}
+        name = rnd.choice(["on"] * 5 + ["configure"] * 4 + ["stop"] * 3 + ["other"] * 5)
+        who = rnd.choice([r.session, r.session, r.other])
+        if name == "on":
+            if rnd.random() < 0.8:
+                await self.mend(who)
+            self.mode, self.setting = rnd.choice(
+                [
+                    ("cc", 0.1),
+                    ("cc", 1.5),
+                    ("cv", 4),
+                    ("cr", 20),
+                    ("cp", 0.5),
+                    ("cp", 9),
+                ]
+            )
+            asked = {"mode": self.mode, "setpoint": self.setting}
+            asked["timer_s"] = rnd.choice([10, 30, "none"])
+            found = await r.tool("load_preview_input_on", who, **asked)
+            if call := (found.structured_content or {}).get("arguments"):
+                await self.said(await r.tool("load_input_on", who, **call))
+                if rnd.random() < 0.3:  # its source rises, and at times falls again
+                    self.sim.set_source(12, 2)
+                    await self.said(await r.tool("load_status", who))
+                    self.sim.set_source(rnd.choice([5, 12]), 2)
+                    await self.wait(4)
+                    await self.said(await r.tool("load_status", who))
+        elif name == "configure":
+            asked = {"setpoint": round(self.setting * rnd.choice([0.5, 1, 1, 5]), 3)}
+            asked |= {"mode": self.mode} if rnd.random() < 0.6 else {}
+            await self.said(await r.tool("load_configure", who, **asked))
+        elif name == "stop":
+            await self.stop(rnd.choice(STOPS), who)
+        else:
+            name, more = rnd.choice(
+                [("load_status", {}), ("load_status", {}), ("bench_status", {})]
+                + [("bench_reclaim", {"instruments": ["load"]})] * 2
+                + [("bench_release", {"instruments": ["load"]})]
+                + [("command_query", {"instrument": "load", "command": "X5F?"})]
+            )
+            await self.said(await r.tool(name, who, **more))
+        r.tap.after = {}
+
+    async def said(self, result):
+        """Nothing says off for a load that went on drawing as it was asked."""
+        data = result.structured_content or {}
+        report = data.get("units", {}) if isinstance(data.get("units"), dict) else {}
+        said = report.get("load", data)
+        states = {(said.get("outputs") or {}).get("INPUT"), said.get("input")}
+        assert "off" not in states or self.steady < 0.3, (self.steady, text(result))
+        return states
+
+    async def stop(self, name, who=None):
+        """It ends in off, or says what else to do."""
+        states = await self.said(await self.r.tool(name, who))
+        if "off" not in states:
+            again = await self.r.tool("bench_safe")
+            if not again.structured_content["all_off"]:
+                assert BK8500.panel_way in text(again), text(again)
+        return "off" in states
+
+    async def wait(self, seconds):
+        """Let time pass, and what comes due with it finish."""
+        book, r = self.r.driver.timer, self.r
+        r.clock.sleep(seconds)
+        r.log.chance()
+        book._changed()
+
+        def finished():
+            wake = book.next_wake()
+            with book._lock:
+                claimed = any(each.in_flight for each in book._channels.values())
+            return not claimed and (wake is None or wake > r.clock.monotonic())
+
+        await wait_for(finished)
+        await settle(r.app)
+        r.log.note("tick")
+
+    async def mend(self, who):
+        """All is well again, and the panel is given back."""
+        sim = self.sim
+        sim.shorted, sim.gone = False, False
+        if sim.trip or sim.short:
+            sim.switch_off()
+        sim.switch_on()
+        sim.set_source(5, 2)
+        await self.wait(3)
+        await self.stop("bench_safe", who)
+        await self.r.tool("bench_reclaim", who, instruments=["load"])
+
+    async def end(self):
+        """And then a stop works at once."""
+        self.loses = 0
+        self.sim.switch_off()
+        await self.mend(self.r.session)
+        for _ in range(2):  # the first can still meet what the line did before
+            off = await self.stop("load_input_off")
+        assert off and not self.sim.input_on and self.sim.amps < 0.3
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+@pytest.mark.parametrize("seed", range(9))
+async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, seed, confirmed):
+    """Whatever Claude, a person, the source and the line do, in any order."""
+    use_bk(monkeypatch, confirmed=confirmed)
+    rnd = random.Random(f"{seed} {confirmed}")
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.sim.after_trip = ("off", "stays on", "comes back")[seed % 3]
+        r.sim.holds_in_cv = seed % 2 == 0
+        r.sim.set_source(5, 2)
+        player = Player(r, rnd)
+        await player.play()
+        await player.end()

@@ -14,6 +14,7 @@ These play what no manual says, or what goes wrong, and can be changed at any ti
 - ``after_trip``: what the input does once the volts have tripped it. ``"off"``: it goes
   off. ``"stays on"``: it goes on reading on, without current. ``"comes back"``: it goes
   off, and on again by itself after ``COMES_BACK_S``.
+- ``holds_in_cv``: whether its amps limit holds in constant voltage too.
 - ``shorted``: a broken transistor. It draws all the source gives, whatever the input says.
 - ``input_recall``: after a power cut the settings come back, and the input if it was on.
 - ``spoil_next_reply``: the next answer is lost, damaged, late or an old one.
@@ -93,6 +94,7 @@ class SimBK8500:
         self.model, self.serial, self.firmware = model, serial, firmware
         self.baud, self.address = baud, address
         self.after_trip: Literal["off", "stays on", "comes back"] = "off"
+        self.holds_in_cv = True
         self.input_recall = False
         self.sense = False
         self._log: list[SimEvent] = []
@@ -306,6 +308,8 @@ class SimBK8500:
         holds = None
         for name in ("CURR", "POW"):
             level = its[f"{name}:PROT"]
+            if name == "CURR" and mode == "VOLT" and not self.holds_in_cv:
+                continue
             if (amps if name == "CURR" else volts * amps) > level + 1e-9:
                 (volts, amps), holds = source.terminal(name, level), name
         return volts, amps, holds

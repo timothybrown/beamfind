@@ -47,7 +47,8 @@ least. Not yet settled on the bench.
 The most amps: in constant current, resistance and power the load holds there and its input
 stays on (M pp. 43 and 44). The menu's list says that it shuts off (M p. 13). Constant voltage
 isn't named. ITECH's manual has a limit at 110 % of the range (UM p. 41) and says nothing of a
-lower one. Guess: each holds there, in constant voltage too, which is the easier side. Not yet settled on the bench.
+lower one. Guess: each holds there, in constant voltage too, which is the easier side. In the
+other one it doesn't hold in constant voltage (holds_in_cv). Not yet settled on the bench.
 
 The most watts: the load goes into its over-power state and shows CW (M p. 44). Here too the
 menu's list says that it shuts off (M p. 13). UM p. 42 has ITECH's hold and stay on. Guess: BK's
