@@ -464,6 +464,10 @@ class RigolScope(UncountedScope, metaclass=ABCMeta):
                     f"the scope didn't take the waveform's {entry}: it reads {reply!r},"
                     f" not {reads}",
                     unit=self.unit.name,
+                    # An owner's DHO814 gave only what a slow recording had so far.
+                    next_step="stop the scope (run false), then read the screen"
+                    if entry == "stop"
+                    else None,
                 )
         preamble = self._reply(ctx, "waveform.preamble")
         details = self.channel_details(ctx, ch)
