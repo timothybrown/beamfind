@@ -200,6 +200,7 @@ from beamfind.supply.main_switch import MainSwitchSupply
 from beamfind.supply.voltage import (
     OFF_VOLTS,
     about_the_setting,
+    at_limit_line,
     voltage_left,
     voltage_unread,
 )
@@ -591,6 +592,10 @@ class ChannelStatus(BaseModel):
     )
     volts: float | None = Field(description="Measured volts")
     amps: float | None = Field(description="Measured amps")
+    regulation: Literal["CV", "CC"] | None = Field(
+        description="As the readings say: constant voltage (CV), or at its current limit"
+        " (CC). Null when it's off, unread or neither"
+    )
     vlimit: float | None = Field(description="The supply's own voltage cap")
     vlimit_on: bool | None = Field(description="Whether that cap is active")
     cap: Literal["managed", "found, not managed by Beamfind", "off", "unread"] = Field(
@@ -751,6 +756,10 @@ class OutputOnArgs(ToolInput):
 class Measured(BaseModel):
     volts: float | None
     amps: float | None
+    regulation: Literal["CV", "CC"] | None = Field(
+        description="As the readings say: constant voltage (CV), or at its current limit"
+        " (CC). Null when it's off, unread or neither"
+    )
 
 
 class TimerState(BaseModel):
@@ -986,8 +995,25 @@ def _timer_text(delay: float | None, on: bool | None) -> str:
     return f"{_shown_number(delay, 's')} ({state})"
 
 
+def _regulation(channel: dict[str, Any]) -> Literal["CV", "CC"] | None:
+    """Whether a live output holds its voltage or is at its current limit, from readings
+    that every caller has anyway. The supply's condition register says it too (p. 3-5),
+    but a lost reply to one more query could cost a turn-on its outcome. The margins are
+    builder's numbers: at 2 V and 0.1 A the bench's 2230 was within 3 mV and 1 mA."""
+    volts, amps = channel["volts"], channel["amps"]
+    volts_set, amps_set = channel["volts_set"], channel["amps_set"]
+    if channel["live"] != "on" or None in (volts, amps, volts_set, amps_set):
+        return None
+    if abs(volts - volts_set) <= 0.001 * volts_set + 0.02:
+        return "CV"
+    at_limit = amps >= 0.98 * amps_set - min(0.005, amps_set / 2)
+    return "CC" if volts < volts_set and at_limit else None
+
+
 def _measured(channel: dict[str, Any]) -> Measured:
-    return Measured(volts=channel["volts"], amps=channel["amps"])
+    return Measured(
+        volts=channel["volts"], amps=channel["amps"], regulation=_regulation(channel)
+    )
 
 
 def _timer(channel: dict[str, Any]) -> TimerState:
@@ -1014,7 +1040,7 @@ _SETTINGS_FIELDS = tuple(ChannelSettings.model_fields)
 _STATUS_FIELDS = tuple(
     name
     for name in ChannelStatus.model_fields
-    if name not in ("cap", "found_on", "no_timer", "limits", "part_of")
+    if name not in ("regulation", "cap", "found_on", "no_timer", "limits", "part_of")
 )
 
 
@@ -5271,6 +5297,20 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         except Exception:  # noqa: BLE001 - a broken record never stops a turn-off
             return ""
 
+    def _limited(self, snap: dict[str, Any]) -> list[str]:
+        """A line for each output in use that is at its current limit."""
+        found = {
+            name: self._output_reading(snap, name)
+            for name in self._outputs(snap["combine"])
+        }
+        lines = (
+            at_limit_line(
+                name, _regulation(c), c["volts"], c["volts_set"], c["amps_set"]
+            )
+            for name, c in found.items()
+        )
+        return [line for line in lines if line]
+
     def _judge_paired_member(
         self, ctx: SequenceContext, snap: dict[str, Any], *, measure: bool
     ) -> None:
@@ -5962,7 +6002,11 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             if timer_on is True:
                 self._live_since[physical] = start
         ctx.set_outcome(status, {"master": master, "live": live})
-        notes = [*self._voltage_lines(snap).values(), *self._stays_off(snap)]
+        notes = [
+            *self._voltage_lines(snap).values(),
+            *self._limited(snap),
+            *self._stays_off(snap),
+        ]
         for name in outputs:
             if name in failed:
                 notes.append(
@@ -6655,6 +6699,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 )
                 notes = [
                     *self._voltage_lines(snap).values(),
+                    *self._limited(snap),
                     *self._found_notes(ctx, found),
                 ]
                 asked = (
@@ -6839,6 +6884,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 cap = "found, not managed by Beamfind"
             channels[name] = ChannelStatus(
                 **{field: c[field] for field in _STATUS_FIELDS},
+                regulation=_regulation(c),
                 cap=cap,
                 found_on=c["live"] == "on" and name not in turned_on_by,
                 no_timer=c["live"] == "on" and c["timer_on"] is False,
@@ -6876,6 +6922,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             notices=notices,
             notes=[
                 *self._voltage_lines(snap).values(),
+                *self._limited(snap),
                 *untimed,
                 *self._found_notes(ctx, found),
             ],
@@ -6886,7 +6933,8 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
         """Read the supply's settings and check which outputs are on.
         Reports the Keithley 2220/2230's master output, POSetup and combine mode.
         For each channel it reports whether it's enabled and whether it's live,
-        its setpoints, measured volts and amps, voltage cap and output timer.
+        its setpoints, measured volts and amps, voltage cap and output timer, and
+        whether it's at its current limit, where its voltage isn't held.
         CH3 exists on 2230 models only.
         Briefly enters remote to read the true per-channel settings, then hands the
         panel back as it was. The read leaves output settings unchanged but clears

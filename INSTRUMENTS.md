@@ -70,7 +70,7 @@ The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Un
 
 ### Tektronix MSO/DPO2000 and 2000B (`tek_mso2000` driver)
 
-The `tek_mso2000` driver uses USBTMC. The [scope tools](guide/scope.md#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4), and the [digital lines](#digital-lines-on-the-mso-models) on the MSO models.
+The `tek_mso2000` driver uses USBTMC, or VXI-11 [over your network](guide/scope.md#over-your-network) with Tektronix's DPO2CONN module, which nobody has tried yet. The [scope tools](guide/scope.md#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4), and the [digital lines](#digital-lines-on-the-mso-models) on the MSO models.
 
 | Model | Analog channels | Bandwidth | Bench-checked firmware |
 |---|---:|---:|---|

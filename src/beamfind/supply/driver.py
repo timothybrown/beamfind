@@ -88,6 +88,7 @@ from beamfind.supply.types import (
     Expect,
     LimitTables,
     LowerArgs,
+    Measured,
     OutputOnArgs,
     OutputOnResult,
     OutputStatus,
@@ -101,7 +102,7 @@ from beamfind.supply.types import (
     SupplyStatus,
     Trip,
 )
-from beamfind.supply.voltage import voltage_line, voltage_unread
+from beamfind.supply.voltage import at_limit_line, voltage_line, voltage_unread
 from beamfind.transports.base import AmbiguousIO, NotSent, TransportError
 from beamfind.transports.open import kinds_of
 from beamfind.words import listed
@@ -149,6 +150,18 @@ def _check_said(cls: type[SupplyHooks]) -> None:
 
 def _lines(found: Mapping[str, OutputState], words: Mapping[str, str]) -> list[str]:
     return [f"{what} {words[live]}" for what, live in found.items() if live != "off"]
+
+
+def _limited(
+    found: Mapping[str, Measured | OutputStatus],
+    set_to: Mapping[str, tuple[float | None, float | None]],
+) -> list[str]:
+    """A line for each output that says it's in constant current."""
+    lines = (
+        at_limit_line(output, now.regulation, now.volts, *set_to[output])
+        for output, now in found.items()
+    )
+    return [line for line in lines if line]
 
 
 @equipment_class
@@ -525,9 +538,9 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
         """Read each output's switch, its settings and what it gives.
         Null readings are unknown. The notes say if an output that's off still has
-        voltage on it. This doesn't read the supply's own shutoffs: preview_output_on
-        does, and says if one tripped. With full, also read what can change an output by
-        itself. To raise limits, give after with every output's limits, changed where
+        voltage on it, or one that's on is at its current limit. This doesn't read the
+        supply's own shutoffs: preview_output_on does, and says if one tripped. With
+        full, also read what can change an output by itself. To raise limits, give after with every output's limits, changed where
         they should go up, and copy the change line into limits_raise."""
         return await self._submit(
             call,
@@ -560,6 +573,8 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         }
         self._record(ctx, {o: found.output for o, found in outputs.items()}, left)
         unsure = self._unsure({o: found.output for o, found in outputs.items()})
+        set_to = {o: (found.volts_set, found.amps_set) for o, found in outputs.items()}
+        limited = _limited(outputs, set_to)
         frozen = [ctx.frozen_notice] if ctx.frozen_notice else []
         return SupplyStatus(
             model=identity.row.idn_model,
@@ -572,7 +587,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             movers=movers,
             setup=setup,
             errors=errors,
-            notes=[*tripped, *left.values(), *unsure, *self._doubt()],
+            notes=[*tripped, *left.values(), *limited, *unsure, *self._doubt()],
         )
 
     def _found_tripped(
@@ -1107,7 +1122,12 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             measured=measured,
             timer_s=change.plan.timer_s,
             deadline=None if wall is None else _clock_text(wall),
-            notes=[*notes, *wrong, *self._unsure(readings)],
+            notes=[
+                *notes,
+                *wrong,
+                *_limited(measured, set_to),
+                *self._unsure(readings),
+            ],
         )
 
     async def _submit(

@@ -53,7 +53,8 @@ PROMPT = ReplyContract(ReplyKind.PROMPT, max_bytes=256, deadline_s=1.0)
 READY = b"=>\r\n"
 NO_ANSWER = (
     "no answer to Ctrl-C: check the meter's RS-232 settings against the bench file"
-    " (baud, data bits, parity, stop bits, flow control)"
+    " (baud, data bits, parity, stop bits, flow control). After a reset at its panel"
+    " it may be back at the factory's 9600 baud"
 )
 
 

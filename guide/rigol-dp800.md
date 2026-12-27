@@ -39,7 +39,7 @@ They start with the name your supply has in the bench file, here `supply`.
 
 | Tool | Effect | What it does |
 |---|---|---|
-| `supply_status` | PASSIVE | Read each output: on or off, its settings, what it gives and its timer. With `full`, also the supply's options and what could change an output by itself |
+| `supply_status` | PASSIVE | Read each output: on or off, its settings, what it gives and its timer. It says if one is at its current limit, where its voltage isn't held. With `full`, also the supply's options and what could change an output by itself |
 | `supply_configure` | CONFIGURE | Set the volts, the amps or both of one output that's off |
 | `supply_preview_output_on` | PASSIVE | Prepare the exact arguments for `supply_output_on`, or say what blocks it |
 | `supply_output_on` | ENERGIZE, marked | Turn on the outputs you name, and no other |

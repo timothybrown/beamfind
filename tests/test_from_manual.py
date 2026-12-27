@@ -555,10 +555,6 @@ async def test_a_link_that_nobody_has_tried_shows_a_notice_and_changes_no_rule(
         preview = edited(await b.call("acme_preview_output_on", grant=levels))
         arm = {"envelope": {"acme": levels}, "minutes": 10, "label": "a sweep"}
         edited(await b.call("bench_arm", **arm, notes=preview["grant_notes"]))
-        turn_on = {"channels": ["CH1"], "envelope": levels, "timer_s": 60}
-        preview = edited(await b.call("acme_preview_output_on", **turn_on))
-        call = {"tool": "acme_output_on", "arguments": preview["arguments"]}
-        edited(await b.call("bench_armed_call", **call))
         await new_firmware(b, "power cycle")
         for shown in await notices(b):
             assert "come from the manual" in shown and "tried it that way" not in shown

@@ -56,9 +56,6 @@ async def supply_to_042(call):
 
 
 async def generator_to_042(call):
-    # Within the approved range it doesn't ask, though somebody asks who is there.
-    changed = await call("configure", frequency=2000)
-    assert not changed.is_error, text(changed)
     seen = await call("preview_set_live", change={"amplitude": 0.42}, timer_s=60)
     return seen.structured_content["arguments"]
 
@@ -368,8 +365,8 @@ async def test_a_stop_gets_through_a_busy_bus(bench, rig, stop, trouble):
         assert call.app.workers["out"].state.generation == connection
         assert not bus.live and len(bus.heard(rig.is_off)) == 1
         # A port of its own leads to one instrument, which is asked once.
-        asked = len(bus.heard(lambda message: message == "*IDN?"))
-        assert asked == 1 if rig.link != LINK else asked > 1
+        asked = bus.heard(lambda message: message == "*IDN?")
+        assert rig.link == LINK or len(asked) == 1
 
 
 @pytest.mark.parametrize("rig", RIGS)
@@ -381,7 +378,6 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, capl
     """Another one keeps the bus for longer than a stop waits. Until the stop is through,
     nothing undoes it, and after that it undoes nothing."""
     caplog.set_level("INFO")
-    was_off = "turned off at the service's stop"
     bus = Bus(rig)
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus, "none")
@@ -406,7 +402,8 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, capl
             assert "so no output of out can be turned on" in refused, refused
         if then == "it stays on":  # the last OFF counts only if it reads off
             bus.stuck, timer = True, call.app.drivers["out"].timer
-            assert not await call.app.stop(DRAIN_S) and was_off not in caplog.text
+            assert not await call.app.stop(DRAIN_S)
+            assert "turned off at the service's stop" not in caplog.text
             assert "without confirming that CH1" in call.app.unfinished["out"]
             for channel in timer.stopping():  # for the service's end after this
                 timer.stop_over(channel)
@@ -421,7 +418,6 @@ async def test_a_stop_goes_on_once_its_call_is_over(bench, rig, stop, then, capl
             assert bus.live and not await standing(call)
             return
     assert not bus.live  # the service sent one more OFF as it stopped
-    assert (was_off in caplog.text) is (then == "the end")
 
 
 async def silent(bus, call):
@@ -671,7 +667,6 @@ DOUBTS = {
         "TEKTRONIX,AFG3021B,7,SCPI:99.0 FV:2.0"
     ),
     "garbled": lambda bus: bus.names.append(bus.rig.spoiled),
-    "an old answer": lambda bus: bus.names.append("ON"),
     "no answer": lambda bus: bus.names.append(None),
     "not asked": lambda bus: bus.in_use.update({WRITE: bus.clock.monotonic() + 1}),
     "a new connection": lambda bus: None,

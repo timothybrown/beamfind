@@ -127,6 +127,22 @@ async def test_the_shutoff_is_kept_from_a_battery_and_not_from_a_load(
         assert r.sim.now.live
 
 
+async def test_a_supply_at_its_current_limit_is_said_to_give_less(
+    tmp_path, monkeypatch
+):
+    """Every supply with a switch for each output has this from the same code."""
+    async with hp66xx_rig(tmp_path, monkeypatch) as r:
+        r.sim.connect(ohms=10)
+        await set_up(r, 5, 0.3)
+        line = (
+            "CH1 is at its current limit, 0.3 A, so its voltage isn't held: 3 V of 5 V"
+        )
+        assert line in (await r.turn_on()).text
+        assert line in (await r.call("psu_status")).text
+        r.sim.connect(ohms=100)
+        assert "current limit" not in (await r.call("psu_status")).text
+
+
 @pytest.mark.parametrize("sides", [{}, {"trip_reads_on": False}])
 async def test_after_a_trip_only_a_person_clears_it(tmp_path, monkeypatch, sides):
     """The switch may read on though the power is gone, and the clear can bring it back."""

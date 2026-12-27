@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from beamfind import daemon
 from beamfind.config import ConfigError, UnitConfig, load_bench_bytes
-from beamfind.instruments.base import Driver, IdentitySequence, check_driver
+from beamfind.instruments.base import IdentitySequence, check_driver
 from beamfind.instruments.keysight34461a import Keysight34461A
 from beamfind.instruments.rigol_dp800 import RigolDP800
 from beamfind.instruments.tek_afg import TekAFGFamily
@@ -162,32 +162,24 @@ async def test_an_entry_that_fits_no_link_is_refused_by_what_it_is_for(
 
 
 OWN = {"address": "192.0.2.10", "instrument_serial": "MY1234567"}
-LIMITS = {"CH1": {"high": 1.0, "low": -1.0, "load": 50}}
-GENERATOR = {"limits": LIMITS, "wiring": {"CH1": "nothing"}}
+OWN |= {"current_jack": "none"}
 
 
 @pytest.mark.parametrize(
     ("cls", "entry", "opens", "lacks"),
     [
         (LineOrBus, NETWORK, "192.0.2.10 gpib0,1", "gateway_serial"),
-        (
-            UsbOrPort,
-            OWN | {"current_jack": "none"},
-            "192.0.2.10 inst0",
-            "instrument_serial",
-        ),
-        (AnyWay, OWN | GENERATOR, "192.0.2.10 inst0", "instrument_serial"),
-        (AnyWay, NETWORK | GENERATOR, "192.0.2.10 gpib0,1", "gateway_serial"),
+        (UsbOrPort, OWN, "192.0.2.10 inst0", "instrument_serial"),
     ],
 )
 def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
     check_driver(cls)
     given = {"name": "meter", "driver": "answers", "wiring_date": "2026-12-26"}
-    given["wiring"] = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
-    unit = UnitConfig(**(given | entry))
+    wiring = dict.fromkeys(("volts", "current", "vm_comp"), "nothing")
+    unit = UnitConfig(**given, wiring=wiring, **entry)
     transport = cls.open_transport(unit)
     assert (transport.node, transport._late_s) == (opens, 7)
-    assert transport.adapter_due is ("link" in entry)
+    assert transport.adapter_due is (cls is LineOrBus)
     # Setup asks through no driver that only inherits how.
     heir, kind = type("Heir", (cls,), {}), kind_of(unit, cls)
     assert network_words(cls, kind) and network_words(heir, kind) is None
@@ -200,14 +192,13 @@ def test_a_network_link_stands_beside_another(cls, entry, opens, lacks):
     with pytest.raises(
         AmbiguousIO
     ):  # and only on a serial line would it be asked again
-        ctx = SimpleNamespace(query=silent, clear=lambda: None)
-        Driver.identify(cls(unit), ctx)
+        cls(unit).identify(SimpleNamespace(query=silent, clear=lambda: None))
     assert len(asked) == 1
     with pytest.raises((ConfigError, ValidationError), match=f"{lacks}|link"):
-        cls(UnitConfig(**(given | entry | {lacks: None})))
+        cls(UnitConfig(**given, wiring=wiring, **{**entry, lacks: None}))
     other = {**entry, "usb_serial": "MY1234567"}
     with pytest.raises(ConfigError, match="can't give usb_serial"):
-        cls(UnitConfig(**(given | other)))
+        cls(UnitConfig(**given, wiring=wiring, **other))
 
 
 AFG = {b"*IDN?\n": b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9\n"}

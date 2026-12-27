@@ -48,7 +48,7 @@ This table lists the 32 tools you have with the supply alone. The example bench 
 | `command_query` | PASSIVE | Send a verified query |
 | `command_set` | CONFIGURE | Send an ordinary setting. Meter tests can pass current |
 | `command_live` | ENERGIZE, marked | Send an energizing setting (none on the 2230 yet) |
-| `supply_status` | PASSIVE | Master output, combine mode, and each channel's setpoints, enable, live state, measured volts and amps, cap and timer |
+| `supply_status` | PASSIVE | Master output, combine mode, and each channel's setpoints, enable, live state, measured volts and amps, cap and timer. It says if a live output is at its current limit, where its voltage isn't held |
 | `supply_limits_lower` | CONFIGURE | Tighten bench limits or request a voltage cap |
 | `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
 | `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off, or enter or leave series or parallel mode |
