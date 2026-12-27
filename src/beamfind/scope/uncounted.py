@@ -86,6 +86,7 @@ notes first.
 """
 # How long to wait for the scope's status to follow a run or a stop. Another make showed
 # its old state for 1.4 s.
+# untested: dho800-waits
 FOLLOWS_S = 2.0
 SCREEN_S = 60.0
 LOCKS = {
@@ -109,6 +110,7 @@ NEW = (
     " before."
 )
 CANT_TELL = "Beamfind can't tell whether this is new: "
+# untested: dho800-new-recording
 UNTRIED = (
     "Nobody has tried this way on a real one yet. Part of this can be older if the scope"
     " triggered very early, or if somebody pressed Stop at the scope. After a Stop it may"
@@ -124,6 +126,7 @@ LEFT_STOPPED = (
     "The scope is stopped, in its single mode. To let it go on, set a trigger mode with"
     " run true."
 )
+# untested: dho800-screen-only
 MEMORY = (
     "reading the scope's whole memory isn't there yet: Beamfind reads the points of the"
     " screen"
@@ -484,8 +487,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
     rolls_by_itself: ClassVar[bool] = False
     # Whether a stopped one keeps to what the recording that it holds allows. Then it has to
     # run before it takes a much shorter time per division.
+    # untested: dho800-stopped-time
     stopped_keeps_its_time: ClassVar[bool] = False
     # Whether it answers with the number that it took while its record length is automatic.
+    # untested: dho800-read-back
     auto_reads_as_a_number: ClassVar[bool] = False
     _armed: _Reference | None = None
     _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it

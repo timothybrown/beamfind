@@ -2,7 +2,7 @@
 
 This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914 and DHO924 with their analog channels. They connect over the USB DEVICE port on their back or their own network port. Claude finds one on USB with `bench_scan` and [adds it with you](bench-file.md).
 
-**We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *DHO800/DHO900 Programming Guide* (PGA39106-1110, "PG" below), and some of how it reads the answers from what owners have found. We've tried them only on a simulated scope. We still have some questions, above all whether a recording that Beamfind calls new always is, and how well the scope holds up over USB. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-dho800.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+**We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *DHO800/DHO900 Programming Guide* (PGA39106-1110, "PG" below), and some of how it reads the answers from what owners have found. We've tried them only on a simulated scope. We still have some questions, above all whether a recording that Beamfind calls new always is, and how well the scope holds up over USB. <!-- untested: dho800-new-recording --> <!-- untested: dho800-usb-reads --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-dho800.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 ## What it does, and what it doesn't yet
 
@@ -14,19 +14,19 @@ This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914 and DHO92
 | `scope_capture` | Takes one new recording, or with `record="on_screen"` saves what's on the screen now. Either way it's the points of the screen, 1,000 for each channel. Then `capture_window` and `capture_info` read them |
 | `scope_arm`, `scope_fetch` | For an event that Claude causes, such as a supply's turn-on: arm the scope, cause the event, fetch the recording |
 
-**It can't read the scope's whole memory yet,** only what the screen shows. An owner found that the memory can come under the wrong channel's name.
+**It can't read the scope's whole memory yet,** only what the screen shows. An owner found that the memory can come under the wrong channel's name. <!-- untested: dho800-screen-only -->
 
 ## Is a recording really new?
 
-**Beamfind makes its best guess, as on the [Rigol DS1000Z](rigol-ds1000z.md#is-a-recording-really-new):** it forces one recording, has the scope wait for its trigger, and compares the two. What was on the screen before is gone then. The table there holds here too. **So leave the panel alone while Beamfind records.**
+**Beamfind makes its best guess, as on the [Rigol DS1000Z](rigol-ds1000z.md#is-a-recording-really-new):** it forces one recording, has the scope wait for its trigger, and compares the two. <!-- untested: dho800-new-recording --> What was on the screen before is gone then. The table there holds here too. **So leave the panel alone while Beamfind records.**
 
 **Two things are different here:**
-- **A new recording leaves the trigger mode changed.** If it was auto, Beamfind sets it to normal, since owners saw a single recording in auto end without a trigger. The result says so. To let the scope run as before, ask Claude to run it with trigger mode auto.
-- **It takes about 7 seconds at least,** 3 more than on the DS1000Z: the scope needs a moment after each setting.
+- **A new recording leaves the trigger mode changed.** If it was auto, Beamfind sets it to normal, since owners saw a single recording in auto end without a trigger. The result says so. To let the scope run as before, ask Claude to run it with trigger mode auto. <!-- untested: dho800-normal-mode -->
+- **It takes about 7 seconds at least,** 3 more than on the DS1000Z: the scope needs a moment after each setting. <!-- untested: dho800-waits -->
 
 ## Slow signals: roll
 
-**From 50 ms a division on, the scope rolls by itself** if its panel allows that (PG p. 297), and then it doesn't wait for a trigger. Beamfind refuses a new recording there. Switch roll off at the scope's panel, or take a shorter `seconds_per_div`. To read what's on the screen, stop the scope first. Its time 0 isn't a trigger then.
+**From 50 ms a division on, the scope rolls by itself** if its panel allows that (PG p. 297), and then it doesn't wait for a trigger. Beamfind refuses a new recording there. <!-- untested: dho800-roll --> Switch roll off at the scope's panel, or take a shorter `seconds_per_div`. To read what's on the screen, stop the scope first. Its time 0 isn't a trigger then.
 
 ## Read this first
 
@@ -55,7 +55,7 @@ This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914 and DHO92
 
 ## Settings
 
-- **A much shorter time per division, after a recording:** a stopped scope may not take it, since it keeps to the recording that it holds. Ask Claude to let the scope run in the same call. That recording is gone then.
+- **A much shorter time per division, after a recording:** a stopped scope may not take it, since it keeps to the recording that it holds. Ask Claude to let the scope run in the same call. That recording is gone then. <!-- untested: dho800-stopped-time -->
 - **`probe_ratio` first, or in the same call.** A new ratio can move other settings. The result lists everything else that changed.
 - **`record_length`** is 1,000, 10,000, 100,000, 1,000,000, 5,000,000, 10,000,000 or 25,000,000 points, on a DHO900 also 50,000,000, or `"auto"`. The longest need fewer channels on. If the scope takes a shorter one, that's an error that says which. It doesn't change how many points Beamfind reads.
 - **The external trigger** of a two-channel model is set at the panel. Beamfind can set its level.
@@ -64,11 +64,11 @@ This page is for the DHO802, DHO804, DHO812 and DHO814, and the DHO914 and DHO92
 
 ## USB or network
 
-**Over USB Beamfind asks for 16,384 bytes at a time.** An owner's scope lost its USB link after a larger request, until it was plugged in again. Other programs on the lab machine may ask for more: don't use them on this scope at the same time.
+**Over USB Beamfind asks for 16,384 bytes at a time.** An owner's scope lost its USB link after a larger request, until it was plugged in again. <!-- untested: dho800-usb-reads --> Other programs on the lab machine may ask for more: don't use them on this scope at the same time.
 
-**Its network port** should work too, and nobody has tried it with Beamfind. Tell Claude the IPv4 address from the scope's network settings. [More](bench-file.md#an-instrument-on-its-own-network-port).
+**Its network port** should work too, and nobody has tried it with Beamfind. <!-- untested: dho800-network --> Tell Claude the IPv4 address from the scope's network settings. [More](bench-file.md#an-instrument-on-its-own-network-port).
 
-**A DHO914 or DHO924 that `bench_scan` doesn't find over USB** may have another USB ID than the DHO800. Use its network port then, and please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose) the ID that `lsusb` shows for it.
+**A DHO914 or DHO924 that `bench_scan` doesn't find over USB** may have another USB ID than the DHO800. Use its network port then, and please [tell us](https://github.com/timothybrown/beamfind/issues/new/choose) the ID that `lsusb` shows for it. <!-- untested: dho800-dho900-usb-id -->
 
 ## If it stops answering
 
