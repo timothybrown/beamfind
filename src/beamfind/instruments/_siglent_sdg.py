@@ -500,6 +500,8 @@ class SiglentSDG(GeneratorDriver):
             sent = render(form, {"n": 1, **args}).rpartition(",")[2]
         except CommandRefused as error:
             raise Refused(error.reason) from error
+        if name == "shape":
+            return sent.lower()  # as it reads
         if name == "phase":
             return round(radians(float(sent)), 6)
         return float(sent) if isinstance(value, float) else value
