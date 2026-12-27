@@ -1369,6 +1369,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             output = self.output_now(ctx, channel)
             if output == "off":
                 continue
+            # untested: afg-cut-upload
             if self.unit.address is not None:
                 raise ToolError(
                     f"{channel} is {output}, and if an upload over the network is cut"

@@ -318,7 +318,7 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 |---|---|---|---|
 | AFG2021 | CH1 | Trigger Out | `1.1.9` |
 
-The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on one with option GL, VXI-11 [over your network or GPIB](guide/generator.md#over-your-network-or-gpib), which nobody has tried yet. The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](guide/bench-file.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
+The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on one with option GL, VXI-11 [over your network or GPIB](guide/generator.md#over-your-network-or-gpib), which nobody has tried yet. <!-- untested: afg2021-links --> The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](guide/bench-file.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
 
 - **CH1** has a [service timer](guide/generator.md#the-generator-timer). A lost link can leave CH1 on past the deadline. Know the [panel stop action](guide/generator.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
