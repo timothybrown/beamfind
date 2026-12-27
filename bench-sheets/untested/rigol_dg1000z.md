@@ -23,6 +23,13 @@
 - **What settles it:** No step yet. It takes a scope on CH1 that catches single events, and a small program: 0.5 V, 1 V, 3 V and −5 V DC, one after the other with the output on. Then the same steps with the output off in between, to see the first moment after each ON.
 - **If it turns out fine:** Let `live_problem` take the levels that stay inside one range, and add them to `may_change`. If the first moment after an ON overshoots, say so in the approval.
 
+## dg1000z-step-off-only
+
+- **What we do:** While a channel is on, a new frequency has to stay on its side of 10 MHz and of 30 MHz. Beamfind refuses one that goes past either, and says to turn the channel off.
+- **What isn't known:** Whether the generator changes its range there. The most that it gives halves at both (UG p. 5-3), and a range change made one owner's output drop out, and once go to −10 V. Nobody has said that a new frequency does that.
+- **What settles it:** No step yet. A scope on CH1 that catches single events, a sine of 0.5 Vpp, and a small program that goes from 9 to 11 MHz and back with the output on. On a DG1062Z, also from 29 to 31 MHz.
+- **If it turns out fine:** If nothing drops out or jumps, take the refusal out of `live_problem`.
+
 ## dg1000z-new-waveform
 
 - **What we do:** After a new waveform Beamfind waits half a second before it asks anything.
