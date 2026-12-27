@@ -1,0 +1,1220 @@
+{
+  "model": "rigol_dg1000z",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "guide": "DG1000Z PG",
+  "notes": "Direct commands only read. To change something, use <unit>_configure, <unit>_set_live, <unit>_output_on or <unit>_output_off. Always write the channel's number, as in :OUTPut2?, since without one the generator takes CH1. The commands are from Rigol's guide, and none has been tried here.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-30",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Reads the maker, the model, the serial number and the firmware.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": ["*IDN?"]}
+      }
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "2-31",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Answers 1 once every command before it is done. An owner got the 1 while the output didn't have its new waveform yet.",
+      "pattern": "*OPC",
+      "query": {
+        "wire": "*OPC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": ["*OPC?"]}
+      }
+    },
+    {
+      "id": "system.error",
+      "header": ":SYSTem:ERRor?",
+      "page": "2-199",
+      "group": ":SYSTem Commands",
+      "description": "Reads the number and the text of an error, and takes it off the list. A level or a frequency that was clipped isn't there.",
+      "pattern": "SYSTem:ERRor",
+      "query": {
+        "wire": ":SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "internal": "reading takes errors off the list, so only Beamfind reads them: use <unit>_status",
+        "manual_by_profile": {"dg1000z": [":SYSTem:ERRor?"]}
+      }
+    },
+    {
+      "id": "system.power_on",
+      "header": ":SYSTem:POWeron",
+      "page": "2-201",
+      "group": ":SYSTem Commands",
+      "description": "Reads what the generator starts with: the factory's settings (DEFAULT) or its last ones (LAST), which leave the outputs' switches out.",
+      "pattern": "SYSTem:POWeron",
+      "set": {
+        "wire": ":SYSTem:POWeron",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it changes what the generator starts with. Set it under Utility > System > Power On"
+      },
+      "query": {
+        "wire": ":SYSTem:POWeron?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SYSTem:POWeron?"]}
+      }
+    },
+    {
+      "id": "output.state",
+      "header": ":OUTPut[<n>][:STATe]",
+      "page": "2-58",
+      "group": ":OUTPut Commands",
+      "description": "Turns a channel's output on or off, or reads which it is. If its mode is GATED, a signal at the rear panel decides too.",
+      "pattern": "OUTPut<n>[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":OUTPut{n}",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_output_on or <unit>_output_off",
+        "manual_by_profile": {"dg1000z": [":OUTPut1", ":OUTPut2"]}
+      },
+      "query": {
+        "wire": ":OUTPut{n}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":OUTPut1?", ":OUTPut2?"]}
+      }
+    },
+    {
+      "id": "output.load",
+      "header": ":OUTPut[<n>]:LOAD",
+      "page": "2-56",
+      "group": ":OUTPut Commands",
+      "description": "The load that the levels are shown for, in whole ohms, or INF for High Z, which reads as 9.900000E+37. It doesn't change what the output gives, but every level reads differently after it (user's guide p. 2-88).",
+      "pattern": "OUTPut<n>:LOAD",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":OUTPut{n}:LOAD",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "load",
+            "type": "number",
+            "min": 1,
+            "max": 10000,
+            "words": ["INF"],
+            "unit": "ohm"
+          }
+        ],
+        "internal": "use <unit>_configure to restore the declared load or <unit>_limits_raise to change it",
+        "manual_by_profile": {"dg1000z": [":OUTPut1:LOAD", ":OUTPut2:LOAD"]}
+      },
+      "query": {
+        "wire": ":OUTPut{n}:LOAD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":OUTPut1:LOAD?", ":OUTPut2:LOAD?"]}
+      }
+    },
+    {
+      "id": "output.polarity",
+      "header": ":OUTPut[<n>]:POLarity",
+      "page": "2-58",
+      "group": ":OUTPut Commands",
+      "description": "Normal or inverted output. The offset stays as it is.",
+      "pattern": "OUTPut<n>:POLarity",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":OUTPut{n}:POLarity",
+        "effect": "CONFIGURE",
+        "args": [{"name": "polarity", "type": "enum", "values": ["NORMal", "INVerted"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":OUTPut1:POLarity", ":OUTPut2:POLarity"]}
+      },
+      "query": {
+        "wire": ":OUTPut{n}:POLarity?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":OUTPut1:POLarity?", ":OUTPut2:POLarity?"]}
+      }
+    },
+    {
+      "id": "output.mode",
+      "header": ":OUTPut[<n>]:MODE",
+      "page": "2-57",
+      "group": ":OUTPut Commands",
+      "description": "Reads whether the output is NORMAL, or GATED by a signal at the rear panel.",
+      "pattern": "OUTPut<n>:MODE",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":OUTPut{n}:MODE",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because then a signal at the rear panel lets the output's signal out or stops it. Set it under Utility > Channel Set > Output Set, with the outputs off"
+      },
+      "query": {
+        "wire": ":OUTPut{n}:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":OUTPut1:MODE?", ":OUTPut2:MODE?"]}
+      }
+    },
+    {
+      "refused": "never sent because then a signal at the rear panel lets the output's signal out or stops it. Set it under Utility > Channel Set > Output Set, with the outputs off",
+      "commands": [{":OUTPut[<n>]:GATe:POLarity": ["OUTPut<n>:GATe:POLarity", "OUTPut:GATe:POLarity"]}]
+    },
+    {
+      "refused": "never sent because it changes an output that Beamfind doesn't watch or turn off. Set it at the generator, with the outputs off",
+      "commands": [
+        {":OUTPut[<n>]:SYNC:DELay": ["OUTPut<n>:SYNC:DELay", "OUTPut:SYNC:DELay"]},
+        {":OUTPut[<n>]:SYNC:POLarity": ["OUTPut<n>:SYNC:POLarity", "OUTPut:SYNC:POLarity"]},
+        {":OUTPut[<n>]:SYNC[:STATe]": ["OUTPut<n>:SYNC[:STATe]", "OUTPut:SYNC[:STATe]"]}
+      ]
+    },
+    {
+      "id": "source.apply",
+      "header": "[:SOURce[<n>]]:APPLy?",
+      "page": "2-72",
+      "group": ":SOURce:APPLy Commands",
+      "description": "Reads a channel's waveform, frequency, amplitude, offset and phase in one answer, in quotes, with DEF for what the waveform doesn't have. The levels are for the load that's set. It doesn't show harmonics or a mode.",
+      "pattern": "SOURce<n>:APPLy",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:APPLy",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because on one DG1022Z an output turned on right behind it gave the old signal. Use <unit>_configure, or <unit>_set_live while the output is on"
+      },
+      "query": {
+        "wire": ":SOURce{n}:APPLy?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:APPLy?", ":SOURce2:APPLy?"]}
+      }
+    },
+    {
+      "refused": "never sent because on one DG1022Z an output turned on right behind it gave the old signal. Use <unit>_configure, or <unit>_set_live while the output is on",
+      "commands": [
+        {
+          "[:SOURce[<n>]]:APPLy:ARBitrary": ["SOURce<n>:APPLy:ARBitrary", "[SOURce:]APPLy:ARBitrary"]
+        },
+        {"[:SOURce[<n>]]:APPLy:DC": ["SOURce<n>:APPLy:DC", "[SOURce:]APPLy:DC"]},
+        {"[:SOURce[<n>]]:APPLy:HARMonic": ["SOURce<n>:APPLy:HARMonic", "[SOURce:]APPLy:HARMonic"]},
+        {"[:SOURce[<n>]]:APPLy:NOISe": ["SOURce<n>:APPLy:NOISe", "[SOURce:]APPLy:NOISe"]},
+        {"[:SOURce[<n>]]:APPLy:PULSe": ["SOURce<n>:APPLy:PULSe", "[SOURce:]APPLy:PULSe"]},
+        {"[:SOURce[<n>]]:APPLy:RAMP": ["SOURce<n>:APPLy:RAMP", "[SOURce:]APPLy:RAMP"]},
+        {"[:SOURce[<n>]]:APPLy:SINusoid": ["SOURce<n>:APPLy:SINusoid", "[SOURce:]APPLy:SINusoid"]},
+        {"[:SOURce[<n>]]:APPLy:SQUare": ["SOURce<n>:APPLy:SQUare", "[SOURce:]APPLy:SQUare"]},
+        {"[:SOURce[<n>]]:APPLy:TRIangle": ["SOURce<n>:APPLy:TRIangle", "[SOURce:]APPLy:TRIangle"]},
+        {"[:SOURce[<n>]]:APPLy:USER": ["SOURce<n>:APPLy:USER", "[SOURce:]APPLy:USER"]}
+      ]
+    },
+    {
+      "id": "source.function",
+      "header": "[:SOURce[<n>]]:FUNCtion[:SHAPe]",
+      "page": "2-109",
+      "group": ":SOURce:FUNCtion Commands",
+      "description": "The waveform. A frequency that's too high for a new one comes down. An owner's generator gave no answers for up to 0.35 s after a new one.",
+      "pattern": "SOURce<n>:FUNCtion[:SHAPe]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [{"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "RAMP", "PULSe", "DC"]}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FUNCtion", ":SOURce2:FUNCtion"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FUNCtion?", ":SOURce2:FUNCtion?"]}
+      }
+    },
+    {
+      "id": "source.frequency",
+      "header": "[:SOURce[<n>]]:FREQuency[:FIXed]",
+      "page": "2-97",
+      "group": ":SOURce:FREQuency Commands",
+      "description": "The frequency in hertz. The highest depends on the model and the waveform (p. 2-67). One that's too high is clipped without an error.",
+      "pattern": "SOURce<n>:FREQuency[:FIXed]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "min": 1e-06, "max": 60000000, "unit": "Hz"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FREQuency", ":SOURce2:FREQuency"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FREQuency?", ":SOURce2:FREQuency?"]}
+      }
+    },
+    {
+      "id": "source.amplitude",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-182",
+      "group": ":SOURce:VOLTage Comamnds",
+      "description": "The amplitude for the load that's set, in the unit that :SOURce1:VOLTage:UNIT? reads. Open, it goes to 20 Vpp up to 10 MHz, to 10 Vpp up to 30 MHz and to 5 Vpp above (user's guide p. 5-3). One that's too high is clipped without an error.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:VOLTage",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "amplitude",
+            "type": "number",
+            "min": 0.001,
+            "max": 20,
+            "safety": true,
+            "unit": "V"
+          }
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage", ":SOURce2:VOLTage"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage?", ":SOURce2:VOLTage?"]}
+      }
+    },
+    {
+      "id": "source.offset",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "page": "2-185",
+      "group": ":SOURce:VOLTage Comamnds",
+      "description": "The offset in volts, for the load that's set. For DC it's the level itself.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:VOLTage:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [{"name": "offset", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:OFFSet", ":SOURce2:VOLTage:OFFSet"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:VOLTage:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:OFFSet?", ":SOURce2:VOLTage:OFFSet?"]}
+      }
+    },
+    {
+      "id": "source.high",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:HIGH",
+      "page": "2-183",
+      "group": ":SOURce:VOLTage Comamnds",
+      "description": "The high level in volts, for the load that's set.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate]:HIGH",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:VOLTage:HIGH",
+        "effect": "CONFIGURE",
+        "args": [{"name": "high", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:HIGH", ":SOURce2:VOLTage:HIGH"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:VOLTage:HIGH?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:HIGH?", ":SOURce2:VOLTage:HIGH?"]}
+      }
+    },
+    {
+      "id": "source.low",
+      "header": "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate]:LOW",
+      "page": "2-184",
+      "group": ":SOURce:VOLTage Comamnds",
+      "description": "The low level in volts, for the load that's set.",
+      "pattern": "SOURce<n>:VOLTage[:LEVel][:IMMediate]:LOW",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:VOLTage:LOW",
+        "effect": "CONFIGURE",
+        "args": [{"name": "low", "type": "number", "min": -10, "max": 10, "safety": true, "unit": "V"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:LOW", ":SOURce2:VOLTage:LOW"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:VOLTage:LOW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:LOW?", ":SOURce2:VOLTage:LOW?"]}
+      }
+    },
+    {
+      "id": "source.unit",
+      "header": "[:SOURce[<n>]]:VOLTage:UNIT",
+      "page": "2-187",
+      "group": ":SOURce:VOLTage Comamnds",
+      "description": "What the amplitude is counted in: VPP, VRMS or DBM. Beamfind counts in Vpp and sets no other.",
+      "pattern": "SOURce<n>:VOLTage:UNIT",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:VOLTage:UNIT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "unit", "type": "enum", "values": ["VPP"]}],
+        "internal": "Beamfind sets Vpp by itself, as part of <unit>_configure",
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:UNIT", ":SOURce2:VOLTage:UNIT"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:VOLTage:UNIT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:UNIT?", ":SOURce2:VOLTage:UNIT?"]}
+      }
+    },
+    {
+      "id": "source.phase",
+      "header": "[:SOURce[<n>]]:PHASe[:ADJust]",
+      "page": "2-155",
+      "group": ":SOURce:PHASe Commands",
+      "description": "The phase that the waveform starts with, in degrees.",
+      "pattern": "SOURce<n>:PHASe[:ADJust]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:PHASe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "phase", "type": "number", "min": 0, "max": 360, "unit": "deg"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:PHASe", ":SOURce2:PHASe"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:PHASe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:PHASe?", ":SOURce2:PHASe?"]}
+      }
+    },
+    {
+      "id": "source.square.duty",
+      "header": "[:SOURce[<n>]]:FUNCtion:SQUare:DCYCle",
+      "page": "2-110",
+      "group": ":SOURce:FUNCtion Commands",
+      "description": "A square's duty cycle in percent. The frequency limits it (user's guide p. 5-2).",
+      "pattern": "SOURce<n>:FUNCtion:SQUare:DCYCle",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FUNCtion:SQUare:DCYCle",
+        "effect": "CONFIGURE",
+        "args": [{"name": "duty", "type": "number", "min": 0.01, "max": 99.99, "unit": "%"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FUNCtion:SQUare:DCYCle", ":SOURce2:FUNCtion:SQUare:DCYCle"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FUNCtion:SQUare:DCYCle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FUNCtion:SQUare:DCYCle?", ":SOURce2:FUNCtion:SQUare:DCYCle?"]}
+      }
+    },
+    {
+      "id": "source.ramp.symmetry",
+      "header": "[:SOURce[<n>]]:FUNCtion:RAMP:SYMMetry",
+      "page": "2-108",
+      "group": ":SOURce:FUNCtion Commands",
+      "description": "A ramp's symmetry: how much of the period it rises, in percent.",
+      "pattern": "SOURce<n>:FUNCtion:RAMP:SYMMetry",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:FUNCtion:RAMP:SYMMetry",
+        "effect": "CONFIGURE",
+        "args": [{"name": "symmetry", "type": "number", "min": 0, "max": 100, "unit": "%"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:FUNCtion:RAMP:SYMMetry", ":SOURce2:FUNCtion:RAMP:SYMMetry"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:FUNCtion:RAMP:SYMMetry?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:FUNCtion:RAMP:SYMMetry?", ":SOURce2:FUNCtion:RAMP:SYMMetry?"]}
+      }
+    },
+    {
+      "id": "source.pulse.width",
+      "header": "[:SOURce[<n>]]:PULSe:WIDTh",
+      "page": "2-159",
+      "group": ":SOURce:PULSe Commands",
+      "description": "A pulse's width in seconds, from 16 ns to the period less 32 ns.",
+      "pattern": "SOURce<n>:PULSe:WIDTh",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:PULSe:WIDTh",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "width",
+            "type": "number",
+            "min": 1.6e-08,
+            "max": 1000000,
+            "places": 10,
+            "unit": "s"
+          }
+        ],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:WIDTh", ":SOURce2:PULSe:WIDTh"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:PULSe:WIDTh?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:WIDTh?", ":SOURce2:PULSe:WIDTh?"]}
+      }
+    },
+    {
+      "id": "source.pulse.duty",
+      "header": "[:SOURce[<n>]]:PULSe:DCYCle",
+      "page": "2-156",
+      "group": ":SOURce:PULSe Commands",
+      "description": "A pulse's duty cycle in percent. It's the width in another form, and changes with the period.",
+      "pattern": "SOURce<n>:PULSe:DCYCle",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:PULSe:DCYCle",
+        "effect": "CONFIGURE",
+        "args": [{"name": "duty", "type": "number", "min": 0.001, "max": 99.999, "unit": "%"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:DCYCle", ":SOURce2:PULSe:DCYCle"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:PULSe:DCYCle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:DCYCle?", ":SOURce2:PULSe:DCYCle?"]}
+      }
+    },
+    {
+      "id": "source.pulse.rise",
+      "header": "[:SOURce[<n>]]:PULSe:TRANsition[:LEADing]",
+      "page": "2-157",
+      "group": ":SOURce:PULSe Commands",
+      "description": "A pulse's rise time in seconds, 10 to 90 %, from 10 ns to 0.625 of the width.",
+      "pattern": "SOURce<n>:PULSe:TRANsition[:LEADing]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:PULSe:TRANsition",
+        "effect": "CONFIGURE",
+        "args": [{"name": "rise", "type": "number", "min": 1e-08, "max": 625000, "places": 10, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:TRANsition", ":SOURce2:PULSe:TRANsition"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:PULSe:TRANsition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:TRANsition?", ":SOURce2:PULSe:TRANsition?"]}
+      }
+    },
+    {
+      "id": "source.pulse.fall",
+      "header": "[:SOURce[<n>]]:PULSe:TRANsition:TRAiling",
+      "page": "2-158",
+      "group": ":SOURce:PULSe Commands",
+      "description": "A pulse's fall time in seconds, 90 to 10 %, from 10 ns to 0.625 of the width.",
+      "pattern": "SOURce<n>:PULSe:TRANsition:TRAiling",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:PULSe:TRANsition:TRAiling",
+        "effect": "CONFIGURE",
+        "args": [{"name": "fall", "type": "number", "min": 1e-08, "max": 625000, "places": 10, "unit": "s"}],
+        "internal": "use <unit>_configure, or <unit>_set_live while the output is on",
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:TRANsition:TRAiling", ":SOURce2:PULSe:TRANsition:TRAiling"]}
+      },
+      "query": {
+        "wire": ":SOURce{n}:PULSe:TRANsition:TRAiling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:PULSe:TRANsition:TRAiling?", ":SOURce2:PULSe:TRANsition:TRAiling?"]}
+      }
+    },
+    {
+      "id": "source.range",
+      "header": "[:SOURce[<n>]]:VOLTage:RANGe:AUTO",
+      "page": "2-186",
+      "group": ":SOURce:VOLTage Comamnds",
+      "description": "Reads whether the generator chooses the output's range by itself (ON) or holds it (OFF).",
+      "pattern": "SOURce<n>:VOLTage:RANGe:AUTO",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:VOLTage:RANGe:AUTO",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because on hold the generator clips levels without a word, and one went to -13 V for a moment. Set it under Utility > Channel Set > Output Set, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:VOLTage:RANGe:AUTO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:VOLTage:RANGe:AUTO?", ":SOURce2:VOLTage:RANGe:AUTO?"]}
+      }
+    },
+    {
+      "id": "coupling",
+      "header": ":COUPling[:STATe]",
+      "page": "2-22",
+      "group": ":COUPling Commands",
+      "description": "Reads whether a change of one channel's frequency, phase or amplitude moves the other's: FREQ, PHASE and AMPL, each with ON or OFF.",
+      "pattern": "COUPling[:STATe]",
+      "set": {
+        "wire": ":COUPling",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because then a change of one channel changes the other. Set it under Utility > Coupling Set, with the outputs off"
+      },
+      "query": {
+        "wire": ":COUPling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":COUPling?"]}
+      }
+    },
+    {
+      "refused": "never sent because then a change of one channel changes the other. Set it under Utility > Coupling Set, with the outputs off",
+      "commands": [
+        ":COUPling:AMPL:DEViation",
+        ":COUPling:AMPL:MODE",
+        ":COUPling:AMPL:RATio",
+        ":COUPling:AMPL[:STATe]",
+        ":COUPling:FREQuency:DEViation",
+        ":COUPling:FREQuency:MODE",
+        ":COUPling:FREQuency:RATio",
+        ":COUPling:FREQuency[:STATe]",
+        ":COUPling:PHASe:DEViation",
+        ":COUPling:PHASe:MODE",
+        ":COUPling:PHASe:RATio",
+        ":COUPling:PHASe[:STATe]",
+        {
+          "[:SOURce[<n>]]:FREQuency:COUPle:MODE": ["SOURce<n>:FREQuency:COUPle:MODE", "[SOURce:]FREQuency:COUPle:MODE"]
+        },
+        {
+          "[:SOURce[<n>]]:FREQuency:COUPle:OFFSet": ["SOURce<n>:FREQuency:COUPle:OFFSet", "[SOURce:]FREQuency:COUPle:OFFSet"]
+        },
+        {
+          "[:SOURce[<n>]]:FREQuency:COUPle:RATio": ["SOURce<n>:FREQuency:COUPle:RATio", "[SOURce:]FREQuency:COUPle:RATio"]
+        },
+        {
+          "[:SOURce[<n>]]:FREQuency:COUPle[:STATe]": ["SOURce<n>:FREQuency:COUPle[:STATe]", "[SOURce:]FREQuency:COUPle[:STATe]"]
+        },
+        {
+          "[:SOURce[<n>]]:VOLTage:COUPle[:STATe]": ["SOURce<n>:VOLTage:COUPle[:STATe]", "[SOURce:]VOLTage:COUPle[:STATe]"]
+        }
+      ]
+    },
+    {
+      "id": "source.track",
+      "header": "[:SOURce[<n>]]:TRACK",
+      "page": "2-180",
+      "group": ":SOURce:TRACK Command",
+      "description": "Reads whether CH2 takes over CH1's settings: OFF, ON or INVERTED. The outputs' switches stay apart.",
+      "pattern": "SOURce<n>:TRACK",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:TRACK",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because then CH2 takes over what changes on CH1. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:TRACK?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:TRACK?", ":SOURce2:TRACK?"]}
+      }
+    },
+    {
+      "id": "system.copy",
+      "header": ":SYSTem:CSCopy",
+      "page": "2-199",
+      "group": ":SYSTem Commands",
+      "description": "Copies one channel's settings to the other, all but its switch.",
+      "pattern": "SYSTem:CSCopy",
+      "refused": "never sent because it changes every setting of the other channel. Use <unit>_configure for each channel"
+    },
+    {
+      "refused": "never sent because it starts both channels' waveforms again, the other one's too. Set it at the generator, with the outputs off",
+      "commands": [
+        {"[:SOURce[<n>]]:PHASe:INITiate": ["SOURce<n>:PHASe:INITiate", "[SOURce:]PHASe:INITiate"]},
+        {
+          "[:SOURce[<n>]]:PHASe:SYNChronize": ["SOURce<n>:PHASe:SYNChronize", "[SOURce:]PHASe:SYNChronize"]
+        }
+      ]
+    },
+    {
+      "id": "source.sum",
+      "header": "[:SOURce[<n>]]:SUM[:STATe]",
+      "page": "2-162",
+      "group": ":SOURce:SUM Commands",
+      "description": "Reads whether another waveform is added on top of the channel's own.",
+      "pattern": "SOURce<n>:SUM[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SUM",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it adds another waveform on top of the signal. Set it under Utility > Channel Set > Sum Wforms, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:SUM?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SUM?", ":SOURce2:SUM?"]}
+      }
+    },
+    {
+      "refused": "never sent because it adds another waveform on top of the signal. Set it under Utility > Channel Set > Sum Wforms, with the outputs off",
+      "commands": [
+        {"[:SOURce[<n>]]:SUM:AMPLitude": ["SOURce<n>:SUM:AMPLitude", "[SOURce:]SUM:AMPLitude"]},
+        {
+          "[:SOURce[<n>]]:SUM:INTernal:FREQuency": ["SOURce<n>:SUM:INTernal:FREQuency", "[SOURce:]SUM:INTernal:FREQuency"]
+        },
+        {
+          "[:SOURce[<n>]]:SUM:INTernal:FUNCtion": ["SOURce<n>:SUM:INTernal:FUNCtion", "[SOURce:]SUM:INTernal:FUNCtion"]
+        }
+      ]
+    },
+    {
+      "id": "source.modulation",
+      "header": "[:SOURce[<n>]]:MOD[:STATe]",
+      "page": "2-152",
+      "group": ":SOURce:MOD Commands",
+      "description": "Reads whether the channel is modulated. AM can go above the amplitude that's set.",
+      "pattern": "SOURce<n>:MOD[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:MOD",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:MOD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:MOD?", ":SOURce2:MOD?"]}
+      }
+    },
+    {
+      "id": "source.sweep",
+      "header": "[:SOURce[<n>]]:SWEep:STATe",
+      "page": "2-167",
+      "group": ":SOURce:SWEep Commands",
+      "description": "Reads whether the channel sweeps its frequency.",
+      "pattern": "SOURce<n>:SWEep:STATe",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:SWEep:STATe",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:SWEep:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:SWEep:STATe?", ":SOURce2:SWEep:STATe?"]}
+      }
+    },
+    {
+      "id": "source.burst",
+      "header": "[:SOURce[<n>]]:BURSt[:STATe]",
+      "page": "2-86",
+      "group": ":SOURce:BURSt Commands",
+      "description": "Reads whether the channel gives bursts.",
+      "pattern": "SOURce<n>:BURSt[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:BURSt",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:BURSt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:BURSt?", ":SOURce2:BURSt?"]}
+      }
+    },
+    {
+      "id": "common.trg",
+      "header": "*TRG",
+      "page": "2-36",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Starts a sweep or a burst that waits for it.",
+      "pattern": "*TRG",
+      "refused": "never sent because it starts a sweep or a burst, which Beamfind doesn't use here. Do it at the generator"
+    },
+    {
+      "refused": "never sent because it starts a sweep or a burst, which Beamfind doesn't use here. Do it at the generator",
+      "commands": [
+        {
+          "[:SOURce[<n>]]:BURSt:TRIGger[:IMMediate]": ["SOURce<n>:BURSt:TRIGger[:IMMediate]", "[SOURce:]BURSt:TRIGger[:IMMediate]"]
+        },
+        {
+          "[:SOURce[<n>]]:SWEep:TRIGger[:IMMediate]": ["SOURce<n>:SWEep:TRIGger[:IMMediate]", "[SOURce:]SWEep:TRIGger[:IMMediate]"]
+        },
+        {":TRIGger[<n>]:DELay": ["TRIGger<n>:DELay", "TRIGger:DELay"]},
+        {":TRIGger[<n>][:IMMediate]": ["TRIGger<n>[:IMMediate]", "TRIGger[:IMMediate]"]},
+        {":TRIGger[<n>]:SLOPe": ["TRIGger<n>:SLOPe", "TRIGger:SLOPe"]},
+        {":TRIGger[<n>]:SOURce": ["TRIGger<n>:SOURce", "TRIGger:SOURce"]}
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't set modulation, sweep or burst here. Set it at the generator, with the outputs off",
+      "commands": [
+        {
+          "[:SOURce[<n>]]:BURSt:GATE:POLarity": ["SOURce<n>:BURSt:GATE:POLarity", "[SOURce:]BURSt:GATE:POLarity"]
+        },
+        {
+          "[:SOURce[<n>]]:BURSt:INTernal:PERiod": ["SOURce<n>:BURSt:INTernal:PERiod", "[SOURce:]BURSt:INTernal:PERiod"]
+        },
+        {"[:SOURce[<n>]]:BURSt:MODE": ["SOURce<n>:BURSt:MODE", "[SOURce:]BURSt:MODE"]},
+        {"[:SOURce[<n>]]:BURSt:NCYCles": ["SOURce<n>:BURSt:NCYCles", "[SOURce:]BURSt:NCYCles"]},
+        {"[:SOURce[<n>]]:BURSt:PHASe": ["SOURce<n>:BURSt:PHASe", "[SOURce:]BURSt:PHASe"]},
+        {"[:SOURce[<n>]]:BURSt:TDELay": ["SOURce<n>:BURSt:TDELay", "[SOURce:]BURSt:TDELay"]},
+        {
+          "[:SOURce[<n>]]:BURSt:TRIGger:SLOPe": ["SOURce<n>:BURSt:TRIGger:SLOPe", "[SOURce:]BURSt:TRIGger:SLOPe"]
+        },
+        {
+          "[:SOURce[<n>]]:BURSt:TRIGger:SOURce": ["SOURce<n>:BURSt:TRIGger:SOURce", "[SOURce:]BURSt:TRIGger:SOURce"]
+        },
+        {
+          "[:SOURce[<n>]]:BURSt:TRIGger:TRIGOut": ["SOURce<n>:BURSt:TRIGger:TRIGOut", "[SOURce:]BURSt:TRIGger:TRIGOut"]
+        },
+        {"[:SOURce[<n>]]:BURSt:IDLE": ["SOURce<n>:BURSt:IDLE", "[SOURce:]BURSt:IDLE"]},
+        {
+          "[:SOURce[<n>]]:FREQuency:CENTer": ["SOURce<n>:FREQuency:CENTer", "[SOURce:]FREQuency:CENTer"]
+        },
+        {"[:SOURce[<n>]]:FREQuency:SPAN": ["SOURce<n>:FREQuency:SPAN", "[SOURce:]FREQuency:SPAN"]},
+        {
+          "[:SOURce[<n>]]:FREQuency:STARt": ["SOURce<n>:FREQuency:STARt", "[SOURce:]FREQuency:STARt"]
+        },
+        {"[:SOURce[<n>]]:FREQuency:STOP": ["SOURce<n>:FREQuency:STOP", "[SOURce:]FREQuency:STOP"]},
+        {
+          "[:SOURce[<n>]]:MARKer:FREQuency": ["SOURce<n>:MARKer:FREQuency", "[SOURce:]MARKer:FREQuency"]
+        },
+        {"[:SOURce[<n>]]:MARKer[:STATe]": ["SOURce<n>:MARKer[:STATe]", "[SOURce:]MARKer[:STATe]"]},
+        {
+          "[:SOURce[<n>]][:MOD]:AM[:DEPTh]": ["SOURce<n>[:MOD]:AM[:DEPTh]", "[SOURce:][MOD:]AM[:DEPTh]"]
+        },
+        {"[:SOURce[<n>]][:MOD]:AM:DSSC": ["SOURce<n>[:MOD]:AM:DSSC", "[SOURce:][MOD:]AM:DSSC"]},
+        {
+          "[:SOURce[<n>]][:MOD]:AM:INTernal:FREQuency": ["SOURce<n>[:MOD]:AM:INTernal:FREQuency", "[SOURce:][MOD:]AM:INTernal:FREQuency"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:AM:INTernal:FUNCtion": ["SOURce<n>[:MOD]:AM:INTernal:FUNCtion", "[SOURce:][MOD:]AM:INTernal:FUNCtion"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:AM:SOURce": ["SOURce<n>[:MOD]:AM:SOURce", "[SOURce:][MOD:]AM:SOURce"]
+        },
+        {"[:SOURce[<n>]][:MOD]:AM:STATe": ["SOURce<n>[:MOD]:AM:STATe", "[SOURce:][MOD:]AM:STATe"]},
+        {
+          "[:SOURce[<n>]][:MOD]:ASKey:AMPLitude": ["SOURce<n>[:MOD]:ASKey:AMPLitude", "[SOURce:][MOD:]ASKey:AMPLitude"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:ASKey:INTernal[:RATE]": ["SOURce<n>[:MOD]:ASKey:INTernal[:RATE]", "[SOURce:][MOD:]ASKey:INTernal[:RATE]"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:ASKey:POLarity": ["SOURce<n>[:MOD]:ASKey:POLarity", "[SOURce:][MOD:]ASKey:POLarity"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:ASKey:SOURce": ["SOURce<n>[:MOD]:ASKey:SOURce", "[SOURce:][MOD:]ASKey:SOURce"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:ASKey:STATe": ["SOURce<n>[:MOD]:ASKey:STATe", "[SOURce:][MOD:]ASKey:STATe"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FM[:DEViation]": ["SOURce<n>[:MOD]:FM[:DEViation]", "[SOURce:][MOD:]FM[:DEViation]"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FM:INTernal:FREQuency": ["SOURce<n>[:MOD]:FM:INTernal:FREQuency", "[SOURce:][MOD:]FM:INTernal:FREQuency"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FM:INTernal:FUNCtion": ["SOURce<n>[:MOD]:FM:INTernal:FUNCtion", "[SOURce:][MOD:]FM:INTernal:FUNCtion"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FM:SOURce": ["SOURce<n>[:MOD]:FM:SOURce", "[SOURce:][MOD:]FM:SOURce"]
+        },
+        {"[:SOURce[<n>]][:MOD]:FM:STATe": ["SOURce<n>[:MOD]:FM:STATe", "[SOURce:][MOD:]FM:STATe"]},
+        {
+          "[:SOURce[<n>]][:MOD]:FSKey[:FREQuency]": ["SOURce<n>[:MOD]:FSKey[:FREQuency]", "[SOURce:][MOD:]FSKey[:FREQuency]"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FSKey:INTernal:RATE": ["SOURce<n>[:MOD]:FSKey:INTernal:RATE", "[SOURce:][MOD:]FSKey:INTernal:RATE"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FSKey:POLarity": ["SOURce<n>[:MOD]:FSKey:POLarity", "[SOURce:][MOD:]FSKey:POLarity"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FSKey:SOURce": ["SOURce<n>[:MOD]:FSKey:SOURce", "[SOURce:][MOD:]FSKey:SOURce"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:FSKey:STATe": ["SOURce<n>[:MOD]:FSKey:STATe", "[SOURce:][MOD:]FSKey:STATe"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PM[:DEViation]": ["SOURce<n>[:MOD]:PM[:DEViation]", "[SOURce:][MOD:]PM[:DEViation]"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PM:INTernal:FREQuency": ["SOURce<n>[:MOD]:PM:INTernal:FREQuency", "[SOURce:][MOD:]PM:INTernal:FREQuency"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PM:INTernal:FUNCtion": ["SOURce<n>[:MOD]:PM:INTernal:FUNCtion", "[SOURce:][MOD:]PM:INTernal:FUNCtion"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PM:SOURce": ["SOURce<n>[:MOD]:PM:SOURce", "[SOURce:][MOD:]PM:SOURce"]
+        },
+        {"[:SOURce[<n>]][:MOD]:PM:STATe": ["SOURce<n>[:MOD]:PM:STATe", "[SOURce:][MOD:]PM:STATe"]},
+        {
+          "[:SOURce[<n>]][:MOD]:PSKey:INTernal:RATE": ["SOURce<n>[:MOD]:PSKey:INTernal:RATE", "[SOURce:][MOD:]PSKey:INTernal:RATE"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PSKey:PHASe": ["SOURce<n>[:MOD]:PSKey:PHASe", "[SOURce:][MOD:]PSKey:PHASe"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PSKey:POLarity": ["SOURce<n>[:MOD]:PSKey:POLarity", "[SOURce:][MOD:]PSKey:POLarity"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PSKey:SOURce": ["SOURce<n>[:MOD]:PSKey:SOURce", "[SOURce:][MOD:]PSKey:SOURce"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PSKey:STATe": ["SOURce<n>[:MOD]:PSKey:STATe", "[SOURce:][MOD:]PSKey:STATe"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PWM[:DEViation]:DCYCle": ["SOURce<n>[:MOD]:PWM[:DEViation]:DCYCle", "[SOURce:][MOD:]PWM[:DEViation]:DCYCle"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PWM[:DEViation][:WIDTh]": ["SOURce<n>[:MOD]:PWM[:DEViation][:WIDTh]", "[SOURce:][MOD:]PWM[:DEViation][:WIDTh]"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PWM:INTernal:FREQuency": ["SOURce<n>[:MOD]:PWM:INTernal:FREQuency", "[SOURce:][MOD:]PWM:INTernal:FREQuency"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PWM:INTernal:FUNCtion": ["SOURce<n>[:MOD]:PWM:INTernal:FUNCtion", "[SOURce:][MOD:]PWM:INTernal:FUNCtion"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PWM:SOURce": ["SOURce<n>[:MOD]:PWM:SOURce", "[SOURce:][MOD:]PWM:SOURce"]
+        },
+        {
+          "[:SOURce[<n>]][:MOD]:PWM:STATe": ["SOURce<n>[:MOD]:PWM:STATe", "[SOURce:][MOD:]PWM:STATe"]
+        },
+        {"[:SOURce[<n>]]:MOD:TYPe": ["SOURce<n>:MOD:TYPe", "[SOURce:]MOD:TYPe"]},
+        {
+          "[:SOURce[<n>]]:SWEep:HTIMe:STARt": ["SOURce<n>:SWEep:HTIMe:STARt", "[SOURce:]SWEep:HTIMe:STARt"]
+        },
+        {
+          "[:SOURce[<n>]]:SWEep:HTIMe[:STOP]": ["SOURce<n>:SWEep:HTIMe[:STOP]", "[SOURce:]SWEep:HTIMe[:STOP]"]
+        },
+        {"[:SOURce[<n>]]:SWEep:RTIMe": ["SOURce<n>:SWEep:RTIMe", "[SOURce:]SWEep:RTIMe"]},
+        {"[:SOURce[<n>]]:SWEep:SPACing": ["SOURce<n>:SWEep:SPACing", "[SOURce:]SWEep:SPACing"]},
+        {"[:SOURce[<n>]]:SWEep:STEP": ["SOURce<n>:SWEep:STEP", "[SOURce:]SWEep:STEP"]},
+        {"[:SOURce[<n>]]:SWEep:TIME": ["SOURce<n>:SWEep:TIME", "[SOURce:]SWEep:TIME"]},
+        {
+          "[:SOURce[<n>]]:SWEep:TRIGger:SLOPe": ["SOURce<n>:SWEep:TRIGger:SLOPe", "[SOURce:]SWEep:TRIGger:SLOPe"]
+        },
+        {
+          "[:SOURce[<n>]]:SWEep:TRIGger:SOURce": ["SOURce<n>:SWEep:TRIGger:SOURce", "[SOURce:]SWEep:TRIGger:SOURce"]
+        },
+        {
+          "[:SOURce[<n>]]:SWEep:TRIGger:TRIGOut": ["SOURce<n>:SWEep:TRIGger:TRIGOut", "[SOURce:]SWEep:TRIGger:TRIGOut"]
+        }
+      ]
+    },
+    {
+      "id": "source.harmonics",
+      "header": "[:SOURce[<n>]]:HARMonic[:STATe]",
+      "page": "2-113",
+      "group": ":SOURce:HARMonic Commands",
+      "description": "Reads whether the channel gives a sine with harmonics.",
+      "pattern": "SOURce<n>:HARMonic[:STATe]",
+      "infixes": {"n": [1, 2]},
+      "set": {
+        "wire": ":SOURce{n}:HARMonic",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because harmonics change how high the signal goes. Set it at the generator, with the outputs off"
+      },
+      "query": {
+        "wire": ":SOURce{n}:HARMonic?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "manual_by_profile": {"dg1000z": [":SOURce1:HARMonic?", ":SOURce2:HARMonic?"]}
+      }
+    },
+    {
+      "refused": "never sent because harmonics change how high the signal goes. Set it at the generator, with the outputs off",
+      "commands": [
+        {"[:SOURce[<n>]]:HARMonic:AMPL": ["SOURce<n>:HARMonic:AMPL", "[SOURce:]HARMonic:AMPL"]},
+        {"[:SOURce[<n>]]:HARMonic:ORDEr": ["SOURce<n>:HARMonic:ORDEr", "[SOURce:]HARMonic:ORDEr"]},
+        {"[:SOURce[<n>]]:HARMonic:PHASe": ["SOURce<n>:HARMonic:PHASe", "[SOURce:]HARMonic:PHASe"]},
+        {"[:SOURce[<n>]]:HARMonic:TYPe": ["SOURce<n>:HARMonic:TYPe", "[SOURce:]HARMonic:TYPe"]},
+        {"[:SOURce[<n>]]:HARMonic:USER": ["SOURce<n>:HARMonic:USER", "[SOURce:]HARMonic:USER"]}
+      ]
+    },
+    {
+      "id": "amplifier",
+      "header": ":PA[:STATe]",
+      "page": "2-64",
+      "group": ":PA Commands",
+      "description": "The external power amplifier PA1011: on or off. It makes the signal up to ten times as high.",
+      "pattern": "PA[:STATe]",
+      "refused": "never sent because a PA1011 can make ten times the voltage, and nobody knows whether the generator answers without one. Set it under Utility > PA Set, with the outputs off"
+    },
+    {
+      "refused": "never sent because a PA1011 can make ten times the voltage, and nobody knows whether the generator answers without one. Set it under Utility > PA Set, with the outputs off",
+      "commands": [":PA:GAIN", ":PA:OFFSet[:STATe]", ":PA:OFFSet:VALUe", ":PA:OUTPut:POLarity", ":PA:SAVE"]
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-34",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Puts everything back to the factory's settings.",
+      "pattern": "*RST",
+      "refused": "never sent because it changes every setting of both channels at once, the load included. Use <unit>_configure for the settings you want"
+    },
+    {
+      "id": "common.rcl",
+      "header": "*RCL",
+      "page": "2-33",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Loads stored settings or a stored waveform.",
+      "pattern": "*RCL",
+      "refused": "never sent because it replaces the settings of both channels at once. Use <unit>_configure for the settings you want"
+    },
+    {
+      "id": "system.preset",
+      "header": ":SYSTem:PRESet",
+      "page": "2-202",
+      "group": ":SYSTem Commands",
+      "description": "Loads the factory's settings or stored ones.",
+      "pattern": "SYSTem:PRESet",
+      "refused": "never sent because it replaces the settings of both channels at once. Use <unit>_configure for the settings you want"
+    },
+    {
+      "id": "common.sav",
+      "header": "*SAV",
+      "page": "2-34",
+      "group": "IEEE488.2 Common Commands",
+      "description": "Stores the present settings or waveform, over what's stored there.",
+      "pattern": "*SAV",
+      "refused": "never sent because it overwrites what's stored in the generator. Use its Store key"
+    },
+    {
+      "id": "system.erase",
+      "header": ":SYSTem:SECurity:IMMediate",
+      "page": "2-203",
+      "group": ":SYSTem Commands",
+      "description": "Erases all stored settings and waveforms and the network settings.",
+      "pattern": "SYSTem:SECurity:IMMediate",
+      "refused": "never sent because it erases what's stored in the generator and can cut the link"
+    },
+    {
+      "id": "system.keys",
+      "header": ":SYSTem:KLOCk",
+      "page": "2-200",
+      "group": ":SYSTem Commands",
+      "description": "Locks or unlocks a key of the front panel, the Output keys too.",
+      "pattern": "SYSTem:KLOCk",
+      "refused": "never sent because it can lock the Output keys, and nobody could unlock them at the panel"
+    },
+    {
+      "refused": "never sent because it changes what the generator starts with. Set it under Utility > System > Power On",
+      "commands": [":MEMory:STATe:RECall:AUTO"]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use the files stored in the generator. Use its Store key, with the outputs off",
+      "commands": [
+        ":MEMory:NSTates?",
+        ":MEMory:STATe:CATalog?",
+        ":MEMory:STATe:DELete",
+        ":MEMory:STATe:LOCK",
+        ":MEMory:STATe:NAME",
+        ":MEMory:STATe:VALid?",
+        ":MMEMory:CATalog[:ALL]?",
+        ":MMEMory:CATalog:DATA:ARBitrary?",
+        ":MMEMory:CATalog:STATe?",
+        ":MMEMory:CDIRectory",
+        ":MMEMory:COPY",
+        ":MMEMory:DELete",
+        ":MMEMory:LOAD[:ALL]",
+        ":MMEMory:LOAD:DATA",
+        ":MMEMory:LOAD:STATe",
+        ":MMEMory:MDIRectory",
+        ":MMEMory:RDIRectory",
+        ":MMEMory:STORe[:ALL]",
+        ":MMEMory:STORe:DATA",
+        ":MMEMory:STORe:STATe"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use this generator's stored waveforms, and an upload changes what the channel gives. Choose sine, square, ramp, pulse or dc with <unit>_configure",
+      "commands": [
+        {
+          "[:SOURce[<n>]]:FUNCtion:ARBitrary:MODE": ["SOURce<n>:FUNCtion:ARBitrary:MODE", "[SOURce:]FUNCtion:ARBitrary:MODE"]
+        },
+        {
+          "[:SOURce[<n>]]:FUNCtion:ARBitrary:SRATe": ["SOURce<n>:FUNCtion:ARBitrary:SRATe", "[SOURce:]FUNCtion:ARBitrary:SRATe"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:CATalog?": ["SOURce<n>[:TRACe]:DATA:CATalog", "[SOURce:][TRACe:]DATA:CATalog"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:COPY": ["SOURce<n>[:TRACe]:DATA:COPY", "[SOURce:][TRACe:]DATA:COPY"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:DAC16": ["SOURce<n>[:TRACe]:DATA:DAC<b>", "[SOURce:][TRACe:]DATA:DAC<b>"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:DAC": ["SOURce<n>[:TRACe]:DATA:DAC", "[SOURce:][TRACe:]DATA:DAC"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA[:DATA]": ["SOURce<n>[:TRACe]:DATA[:DATA]", "[SOURce:][TRACe:]DATA[:DATA]"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:DELete[:NAME]": ["SOURce<n>[:TRACe]:DATA:DELete[:NAME]", "[SOURce:][TRACe:]DATA:DELete[:NAME]"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:LOAD": ["SOURce<n>[:TRACe]:DATA:LOAD", "[SOURce:][TRACe:]DATA:LOAD"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:LOCK[:STATe]": ["SOURce<n>[:TRACe]:DATA:LOCK[:STATe]", "[SOURce:][TRACe:]DATA:LOCK[:STATe]"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:POINts": ["SOURce<n>[:TRACe]:DATA:POINts", "[SOURce:][TRACe:]DATA:POINts"]
+        },
+        {
+          "[:SOURce[<n>]][:TRACe]:DATA:VALue": ["SOURce<n>[:TRACe]:DATA:VALue", "[SOURce:][TRACe:]DATA:VALue"]
+        }
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use the counter here, and while it's on, CH2's Sync output is off. Use the generator's Counter key",
+      "commands": [
+        ":COUNter:AUTO",
+        ":COUNter:COUPling",
+        ":COUNter:GATEtime",
+        ":COUNter:HF",
+        ":COUNter:LEVEl",
+        ":COUNter:MEASure?",
+        ":COUNter:SENSitive",
+        ":COUNter[:STATe]",
+        ":COUNter:STATIstics:CLEAr",
+        ":COUNter:STATIstics:DISPlay",
+        ":COUNter:STATIstics[:STATe]"
+      ]
+    },
+    {
+      "refused": "never sent because it can take the clock away. Set it under Utility > System > Clk Src",
+      "commands": [":ROSCillator:SOURce", ":ROSCillator:SOURce:CURRent?", ":SYSTem:ROSCillator:SOURce"]
+    },
+    {
+      "refused": "never sent because it can cut the link. Set it under Utility > I/O Config",
+      "commands": [
+        ":LXI:IDENtify[:STATE]",
+        ":LXI:MDNS:ENABle",
+        ":LXI:MDNS:HNAMe",
+        ":LXI:MDNS:SNAMe:DESired",
+        ":LXI:MDNS:SNAMe[:RESolved]?",
+        ":LXI:RESet",
+        ":LXI:RESTart",
+        ":SYSTem:COMMunicate:GPIB[:SELF]:ADDRess",
+        ":SYSTem:COMMunicate:LAN:APPLy",
+        ":SYSTem:COMMunicate:LAN:AUTOip[:STATe]",
+        ":SYSTem:COMMunicate:LAN:CONTrol?",
+        ":SYSTem:COMMunicate:LAN:DHCP[:STATe]",
+        ":SYSTem:COMMunicate:LAN:DNS",
+        ":SYSTem:COMMunicate:LAN:DOMain",
+        ":SYSTem:COMMunicate:LAN:GATEway",
+        ":SYSTem:COMMunicate:LAN:HOSTname",
+        ":SYSTem:COMMunicate:LAN:IPADdress",
+        ":SYSTem:COMMunicate:LAN:MAC?",
+        ":SYSTem:COMMunicate:LAN:SMASk",
+        ":SYSTem:COMMunicate:LAN:STATic[:STATe]",
+        ":SYSTem:COMMunicate:LAN:UPDate",
+        ":SYSTem:COMMunicate:USB:INFormation?",
+        ":SYSTem:COMMunicate:USB[:SELF]:CLASs"
+      ]
+    },
+    {
+      "refused": "never sent because Beamfind doesn't use the generator's screen",
+      "commands": [
+        ":DISPlay:BRIGhtness",
+        ":DISPlay:CONTrast",
+        ":DISPlay:DATA?",
+        ":DISPlay:MODE",
+        ":DISPlay:SAVer:IMMediate",
+        ":DISPlay:SAVer[:STATe]",
+        ":DISPlay[:STATe]",
+        ":DISPlay:TEXT?",
+        ":DISPlay:TEXT:CLEar",
+        ":DISPlay:TEXT[:SET]",
+        ":HCOPy:SDUMp:DATA?",
+        ":HCOPy:SDUMp:DATA:FORMat"
+      ]
+    }
+  ]
+}
