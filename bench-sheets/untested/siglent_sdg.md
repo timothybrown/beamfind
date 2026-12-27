@@ -1,0 +1,97 @@
+# Siglent SDG2000X and SDG1000X (`siglent_sdg`)
+
+[How to use this list](README.md). "The sheet" is [siglent-sdg.md](../siglent-sdg.md). PG is Siglent's *SDG Series Programming Guide* (PG02_E05C), UM the *SDG2000X User Manual* (UM0202X-E02C), and DS the data sheets of the two series (EN02H and EN01I). All that we know from owners is from the SDG2000X, so a report on one series doesn't settle an entry for the other. Some of the code is in the class that the Tektronix generators use too.
+
+## sdg-off-gap
+
+- **What we do:** A stop of both channels sends CH2's OFF 0.3 s after CH1's. The notice and the page say that we aren't sure whether the generator takes every command that comes close behind another.
+- **What isn't known:** Whether an OFF can get lost. One owner's SDG2042X lost a setting that came right behind another one, twice, and none with a question in between. Nobody has seen an OFF get lost. Another owner's took up to 0.26 s for its switch.
+- **What settles it:** No step yet. Beamfind always waits, so steps 7 and 10 of the sheet only show that both go off. It takes a small program of its own, which the person at the bench runs, with nothing but a scope connected. Each of these pairs goes out without a pause in between, ten times from the same start:
+  - `C1:BSWV FRQ,2000` and `C1:BSWV AMP,2`, then `C1:BSWV?`: did it take both?
+  - With CH1 on, `C1:BSWV WVTP,SQUARE` and `C1:OUTP OFF`, then `C1:OUTP?`: is it off?
+  - With both on, `C1:OUTP OFF` and `C2:OUTP OFF`, then `C1:OUTP?` and `C2:OUTP?`: are both off?
+- **If it turns out fine:** If no OFF got lost, take out `off_gap_s`, and the page's point on it. No other generator sets it, so the class and DRIVERS.md can lose it too. If no setting got lost either, take the second half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md. Beamfind still reads the channel after each setting, since the generator cuts a value off without a word.
+
+## sdg-shape-off-only
+
+- **What we do:** The waveform changes only while the channel is off. While it's on, Beamfind refuses a new one.
+- **What isn't known:** What comes out as it changes. DC has an offset of its own, and a pulse a delay, as one owner found.
+- **What settles it:** The sheet, step 15, for a sine, a square and DC. No step yet for a ramp and a pulse.
+- **If it turns out fine:** Let `live_problem` take the changes that were clean, and correct the page and step 8 of the sheet. DC stays for a channel that's off unless its offset can be read before: the generator shows a waveform's own values only once it's chosen.
+
+## sdg-polarity-off-only
+
+- **What we do:** The polarity, too, changes only while the channel is off.
+- **What isn't known:** Whether the voltage jumps as the output turns over, and where an offset goes, which is the next entry.
+- **What settles it:** No step yet. Beamfind refuses it, so the person would do it at the panel, under Utility > Output Setup > Polarity (UM p. 108), with only the scope connected: a sine of 0.5 Vpp, once with an offset of 0 V and once with 0.5 V.
+- **If it turns out fine:** Without a jump, take the polarity out of `live_problem` and off the page, for a signal without an offset at least.
+
+## sdg-inverted-offset
+
+- **What we do:** While a channel is inverted with an offset, its peaks count as unknown. Beamfind refuses to set that, and to turn it on.
+- **What isn't known:** Where the offset goes. By the manual it stays (UM p. 108). One owner measured on an SDG2042X that it turns over too: +0.5 V came out as −0.5 V.
+- **What settles it:** No step yet. The same look as for `sdg-polarity-off-only`.
+- **If it turns out fine:** Work the peaks out by what was measured, and take the refusals out of `peaks_unknown` and `_level_problem`, and the point off the page.
+
+## sdg-coupled-refused
+
+- **What we do:** While tracking, a coupling or Wave Combine is on, Beamfind sets nothing and turns nothing on. It says that what's done to one channel may switch the other.
+- **What isn't known:** Whether CH2's output switches along with CH1's while tracking is on: the manual speaks only of CH1's settings or states (UM p. 113). And whether Wave Combine brings CH1's signal out at CH2 while CH1 is off.
+- **What settles it:** For tracking, the sheet, step 13. No step yet for Wave Combine: CH1 off, CH2 on with only the scope on it, and Wave Combine switched on for CH2 at the panel.
+- **If it turns out fine:** Say what was seen in `coupling` and on the page, in place of "maybe" and "we don't know yet". The refusal stays until Beamfind works out both channels together.
+
+## sdg-harmonics-unread
+
+- **What we do:** If the question for harmonics gets no answer, that call fails, and after a turn-off Beamfind goes on without it, until it's restarted or another firmware answers. The status and each approval then say that harmonics can't be read. A call under a grant is refused.
+- **What isn't known:** Whether every firmware answers it. An SDG2042X on 2.01.01.38R4 didn't, and its owner doesn't say with which waveform: the guide has the question for a sine only (PG p. 130). Two SDG2122X, on 39R7 and 39R7T2, did.
+- **What settles it:** The sheet, step 1, on firmware 2.01.01.38R4 with a sine on both channels.
+- **If it turns out fine:** If it's answered there too, take `_silent`, `_answers` and `unseen` out of the driver, and the sentences off the page and out of step 1 of the sheet. No other driver needs them, so the class can lose `unseen`, `_unseen` and `_require_shown`, and DRIVERS.md its sentence. The question itself stays.
+
+## sdg-5v-above-step
+
+- **What we do:** Above 20 MHz, or 10 MHz on an SDG1000X, Beamfind refuses a signal whose peaks go past ±5 V at High Z.
+- **What isn't known:** Whether that holds for the offset too. The data sheets halve only the amplitude there (DS p. 9). One owner's SDG2042X kept every level inside ±5 V.
+- **What settles it:** No step yet. Beamfind refuses it, so the person would set it at the panel, with both outputs off and nothing connected: a sine of 2 Vpp at 25 MHz and High Z, then an offset of 6 V. Which offset does the screen show?
+- **If it turns out fine:** If it's 6 V, halve only the amplitude in `_level_problem`, and correct the page's table and the sentence below it.
+
+## sdg-2mv-at-50
+
+- **What we do:** An SDG2000X's amplitude doesn't go below 2 mVpp at 50 Ω either. An SDG1000X's goes down to 1 mVpp there.
+- **What isn't known:** The real least at 50 Ω. The data sheets let it be set down to 2 mVpp at High Z, and halve their levels at 50 Ω (DS p. 9). One owner's SDG2042X showed no less than 2 mVpp at any load.
+- **What settles it:** No step yet. At the panel, with both outputs off: a load of 50 Ω and an amplitude of 1 mVpp. What does the screen show?
+- **If it turns out fine:** If an SDG2000X takes 1 mVpp, take its case out of `minimum_amplitude`, and the half sentence off the page. If an SDG1000X doesn't take it, the 2 mVpp are for both.
+
+## sdg-load-rounding
+
+- **What we do:** At a load other than 50 Ω and High Z, a level counts as taken if it reads back up to 0.3 mV off.
+- **What isn't known:** How far off it can be. On one owner's SDG2042X it was up to 0.3 mV.
+- **What settles it:** No step yet: the sheet keeps both channels at High Z. Both outputs off, three amplitudes at 75 Ω and three at 600 Ω, each read back.
+- **If it turns out fine:** Put the most that was seen in `readback_errors`, or take the allowance out if they read back exactly.
+
+## sdg-pulse-gap
+
+- **What we do:** A pulse, and the gap behind it, each get at least the data sheet's shortest width, or half of both whole edges if that's longer. A delay goes up to one period.
+- **What isn't known:** The real limits. The data sheets have only the shortest pulse and the shortest edge (DS pp. 7 and 8). The gap and the delay are from one owner's SDG2042X, the gap from a single reading. That the pulse itself needs as much is our guess.
+- **What settles it:** No step yet. At the panel, with both outputs off: a pulse of 1 kHz with edges of 10 µs. What are the shortest and the longest width that it takes?
+- **If it turns out fine:** Put the numbers that were seen in `_pulse_problem`.
+
+## sdg-network-first
+
+- **What we do:** Setup proposes the network port, and the pages warn of USB on Linux. Over USB Beamfind sends no clear and asks for no status byte, but as a stop's last resort. The notice says that we aren't sure whether USB holds up.
+- **What isn't known:** Whether USB answers reliably, and on which firmware. One owner's SDG2122X sent answers that Linux threw away, and it refused the clear. Another's SDG2042X got stuck, on messages of a kind that Beamfind doesn't send.
+- **What settles it:** The sheet, part 7, on Linux.
+- **If it turns out fine:** Once it ran well on several, take the warnings off the pages and out of the Siglent's section in `src/beamfind/guides/setup.md`, which has no tag, and offer both links alike. Take the first half of the doubt out of `unsure`, off the page and out of INSTRUMENTS.md, and look at `no_class_requests` again. In `reached_by`, `untried=True` goes for each link that the sheet has run over, the network too.
+
+## sdg-usb-ids
+
+- **What we do:** Each of the three USB IDs stands for all five models.
+- **What isn't known:** Which model has which. Owners saw two of them on an SDG2122X, `1102` and `ee38`.
+- **What settles it:** The sheet, step 16, which writes them down.
+- **If it turns out fine:** Say in INSTRUMENTS.md which model was seen with which. Once every model has been seen with one ID only, correct `_ROWS`, and `rows_for_pid` can go.
+
+## sdg-rear-sockets
+
+- **What we do:** Aux In/Out and 10 MHz In/Out count as live with both outputs off. Each approval names them, and so does each stop. The pages say to connect them only to inputs that can take 5 V.
+- **What isn't known:** Whether they give anything then, and how many volts. The manuals don't say that turning an output off stops them. For a high level on Aux In/Out, the data sheet has only the least, 3.8 V (DS p. 12).
+- **What settles it:** The sheet, step 14.
+- **If it turns out fine:** Put what was seen in `_rear` and `fixed_outputs`, on the pages, and where there's no tag: in README.md, and in the Siglent's section in `src/beamfind/guides/setup.md`. If nothing comes out of them then, `always_live` needn't name them. They stay in `cannot_switch`, since Beamfind has no command for them.

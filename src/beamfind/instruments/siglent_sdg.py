@@ -136,6 +136,7 @@ class SDGRow(GeneratorModelRow):
     def minimum_amplitude(self, load: Load) -> float:
         """DS p. 9 halves the 2 mVpp at 50 ohms. An owner's SDG2042X showed no less than 2
         at any load, so its series keeps that."""
+        # untested: sdg-2mv-at-50
         if self.profile == "sdg2000x":
             return 0.002
         return at_load(self, 0.002, "high_z", load)
@@ -155,6 +156,7 @@ class SDGRow(GeneratorModelRow):
         def error(volts: float) -> Decimal:
             shown = Decimal(str(volts))
             half_step = Decimal(5).scaleb(shown.adjusted() - 6) if shown else Decimal(0)
+            # untested: sdg-load-rounding
             exact = signal["load"] in (50, "high_z")
             return half_step + (0 if exact else Decimal("0.0003"))
 
@@ -164,6 +166,7 @@ class SDGRow(GeneratorModelRow):
 # DS pp. 7 to 9 for the ranges, and UM pp. 107 and 102 for the load. An owner read steps of 0.1 mV.
 # Owners have seen all three USB IDs, two of them on an SDG2122X. Which model has which
 # isn't known, so each stands for all (``rows_for_pid``).
+# untested: sdg-usb-ids
 _ROWS = tuple(
     SDGRow(
         idn_maker="Siglent Technologies",
@@ -205,6 +208,7 @@ _ROWS = tuple(
 
 class SiglentSDG(GeneratorDriver):
     model = "siglent_sdg"
+    # untested: sdg-network-first
     reached_by = (Vxi11(untried=True), Usbtmc(untried=True))
     models = _ROWS
     vid = "f4ec"
@@ -212,15 +216,19 @@ class SiglentSDG(GeneratorDriver):
     family_label = "Siglent SDG"
     checked_text = None
     untested_sentence = "Stay within reach of its Output keys."
+    # untested: sdg-network-first
+    # untested: sdg-off-gap
     unsure = (
         "whether its USB connection holds up, and whether it takes every command that comes"
         " close behind another"
     )
     bench_sheet = "siglent-sdg"
-    # Who didn't answer the question for harmonics, and how often that one had been away.
+    # untested: sdg-harmonics-unread
+    # The last one that didn't answer the question for harmonics.
     _silent = None
     _answers = None  # the last one that did answer it, whose later silence is a fault
     locks_panel = False  # PG p. 59 has the only such command for another series
+    # untested: sdg-off-gap
     # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
     off_gap_s = 0.3
     waveform_first = True
@@ -230,6 +238,7 @@ class SiglentSDG(GeneratorDriver):
         " output off, Beamfind sees that it's off, but not why."
     )
     identity_sequence = IdentitySequence()
+    # untested: sdg-network-first
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an SDG but a stop's last resort,"
         " since an owner's refused the clear"
@@ -246,6 +255,7 @@ class SiglentSDG(GeneratorDriver):
     ) -> SimSiglentSDG:
         return SimSiglentSDG(serial=unit.instrument_serial, clock=clock)
 
+    # untested: sdg-usb-ids
     @classmethod
     def rows_for_pid(cls, pid: str) -> tuple[ModelRow, ...]:
         return cls.models if pid.lower() in cls.pids() else ()
@@ -316,9 +326,10 @@ class SiglentSDG(GeneratorDriver):
         return settings
 
     def _harmonics(self, ctx: SequenceContext, channel: str) -> bool | None:
-        """An owner's SDG2042X gave no answer to this one. That costs the connection, so it
-        isn't asked again of the same one until that has been away."""
-        now = ctx.unit.identity, ctx.unit.away
+        """An owner's SDG2042X gave no answer to this one. That costs the connection, and
+        then a turn-off, so the same one with the same firmware isn't asked again."""
+        # untested: sdg-harmonics-unread
+        now = ctx.unit.identity
         if self._silent == now:
             return None
         self._silent = None
@@ -326,7 +337,7 @@ class SiglentSDG(GeneratorDriver):
         try:
             found = self._ask(ctx, "harmonics", ",?HARMSTATE,(ON|OFF)(?:,.+)?", channel)
         except AmbiguousIO as error:
-            if error.phase == "read" and self._answers != ctx.unit.identity:
+            if error.phase == "read" and self._answers != now:
                 self._silent = now
                 error.add_note(
                     f"{name} may not know that question. After {name}_output_off, Beamfind"
@@ -334,9 +345,10 @@ class SiglentSDG(GeneratorDriver):
                 )
             raise
         if found is not None:
-            self._answers = ctx.unit.identity
+            self._answers = now
         return found and found[1] == "ON"
 
+    # untested: sdg-harmonics-unread
     def unseen(self, channel: str, settings: Settings) -> str | None:
         if self._silent is None or settings["shape"] != "sine":
             return None
@@ -397,6 +409,7 @@ class SiglentSDG(GeneratorDriver):
     def peaks_unknown(self, settings: Settings) -> str | None:
         for name, what in _NOT_PEAKS.items():
             state = settings.get(name, False)
+            # untested: sdg-harmonics-unread
             if state is None and (name != "harmonics" or not self._silent):
                 return f"The peaks aren't known, since {name} couldn't be read."
             if state:
@@ -408,6 +421,7 @@ class SiglentSDG(GeneratorDriver):
                 f"The peaks aren't known: no answer says how high {settings['shape']} goes."
                 " Choose another waveform at the generator."
             )
+        # untested: sdg-inverted-offset
         if settings["polarity"] == "inverted" and settings["offset"]:
             return (
                 "The peaks aren't known while the output is inverted with an offset. By"
@@ -425,6 +439,7 @@ class SiglentSDG(GeneratorDriver):
         for channel in self.unit.limits:
             found = self._ask(ctx, "combine", "(ON|OFF)", channel)
             states[f"{channel}'s Wave Combine"] = found and found[1]
+        # untested: sdg-coupled-refused
         if on := [what for what, state in states.items() if state == "ON"]:
             return (
                 f"{name}'s channels depend on each other ({listed(on)}): what's done to"
@@ -608,6 +623,8 @@ class SiglentSDG(GeneratorDriver):
         """A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay,
         and where an offset goes when the output is inverted isn't known. A pulse keeps its
         width when the frequency goes up, until its duty cycle is set."""
+        # untested: sdg-shape-off-only
+        # untested: sdg-polarity-off-only
         if found := [name for name in ("shape", "polarity") if name in changes]:
             return (
                 f"Turn {channel} off to change its {listed(found)}, or leave that out to"
@@ -669,6 +686,7 @@ class SiglentSDG(GeneratorDriver):
             swing, center = after["amplitude"], after["offset"]
         if shape == "dc":
             swing = 0.0
+        # untested: sdg-inverted-offset
         inverted = after["polarity"] == "inverted"
         if (inverted and (center or asked & _ENDS)) or (
             own_dc and settings["polarity"] == "inverted"
@@ -684,6 +702,7 @@ class SiglentSDG(GeneratorDriver):
         if not (asked & _SWING or (above and old <= row.halves_hz)):
             return None
         load = settings["load"]
+        # untested: sdg-5v-above-step
         peak = at_load(row, row.open_peak_v / (1 + above), "high_z", load)
         shown = {"load": load, "amplitude": swing or 0.0, "offset": center or 0.0}
         amplitude, offset = map(float, row.readback_errors(shown))
@@ -722,6 +741,7 @@ class SiglentSDG(GeneratorDriver):
         period = 1 / hz
         if "pulse_duty" in asked:
             width = period * after["pulse_duty"] / 100
+        # untested: sdg-pulse-gap
         least = max(row.min_pulse_s, 0.625 * sum(edges)) * (1 - 1e-6)
         if not least <= width <= period - least:
             return (
@@ -729,6 +749,7 @@ class SiglentSDG(GeneratorDriver):
                 f" these edges it and the gap behind it take at least {least:.6g} s each."
                 " Give a pulse_width that fits."
             )
+        # untested: sdg-pulse-gap
         if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):
             return f"The pulse's delay can be up to one period, {period:.6g} s."
         return None
@@ -742,6 +763,7 @@ class SiglentSDG(GeneratorDriver):
             " means OFF. If unsure, switch off the generator."
         )
 
+    # untested: sdg-rear-sockets
     def _rear(self) -> dict[str, str]:
         """UM pp. 121 to 123 and 116 to 118. The manuals don't say that turning an output off
         stops any of them."""
@@ -757,6 +779,7 @@ class SiglentSDG(GeneratorDriver):
 
     def fixed_outputs(self) -> dict[str, str]:
         """DS p. 12, which has only the lowest that a pulse can be, 3.8 V."""
+        # untested: sdg-rear-sockets
         volts = {
             "AUX_OUT": "logic pulses, so expect up to 5 V",
             "CLOCK_OUT": "up to 3.3 Vpp",
@@ -766,5 +789,6 @@ class SiglentSDG(GeneratorDriver):
             for key, text in self._rear().items()
         }
 
+    # untested: sdg-rear-sockets
     def always_live(self) -> list[str]:
         return list(self._rear().values())

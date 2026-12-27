@@ -44,10 +44,10 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
    On a scope with four channels, switch CH3 and CH4 off, too. **Expect:** each `accepted` is what was asked, or close to it. **If the record length wasn't taken, that's an answer that we need: write it down.**
 5. `scope_screenshot()`. **Expect:** a steady square wave, with these settings. **Ask** the person whether the scope's screen shows the same.
-6. `scope_capture()`. **Expect:** `new`, and the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** its `capture_id`, the numbers and all its notes.
+6. `scope_capture()`. **Expect:** `new`, and the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** its `capture_id`, the numbers and all its notes. <!-- untested: sds800-volts -->
 7. `capture_window(capture_id="<from step 6>", channel="CH1", start_s=-0.0005, stop_s=0.0005)`. **Expect:** a rising edge at 0 s.
-8. **Which way does the time move?** `scope_configure(timebase={"offset_s": 0.002}, trigger={"mode": "auto"}, run=true)`. **Ask:** "Is the trigger's mark now left or right of the middle?" **Expect:** left, by two divisions. Then `scope_capture()`, and `capture_window` as in step 7. **Expect:** the edge is still at 0 s, and no note says that the times may be wrong. Then `offset_s` 0 again.
-9. **Volts at other settings.** Three times `scope_configure` with `trigger={"mode": "auto"}, run=true` and then `scope_capture()`: with `scale_per_div` 2, with `offset` 0, and, only if the probe is at 10X, with `probe_ratio` 1 and `scale_per_div` 0.1. **Expect:** the volts of step 6 for the first two, and a tenth of them for the third, since Beamfind is told the wrong ratio there. Then the settings of step 4 again.
+8. **Which way does the time move?** `scope_configure(timebase={"offset_s": 0.002}, trigger={"mode": "auto"}, run=true)`. **Ask:** "Is the trigger's mark now left or right of the middle?" **Expect:** left, by two divisions. Then `scope_capture()`, and `capture_window` as in step 7. **Expect:** the edge is still at 0 s, and no note says that the times may be wrong. <!-- untested: sds800-delay-sign --> Then `offset_s` 0 again.
+9. **Volts at other settings.** Three times `scope_configure` with `trigger={"mode": "auto"}, run=true` and then `scope_capture()`: with `scale_per_div` 2, with `offset` 0, and, only if the probe is at 10X, with `probe_ratio` 1 and `scale_per_div` 0.1. **Expect:** the volts of step 6 for the first two, and a tenth of them for the third, since Beamfind is told the wrong ratio there. <!-- untested: sds800-volts --> Then the settings of step 4 again.
 
 **That's the short version.** To end here, go to [Put it back](#put-it-back).
 
@@ -55,24 +55,25 @@ The rules in the [DS1000Z sheet](scope-ds1000z.md#rules-for-claude) hold here to
 
 **The scope can't say so, and Beamfind compares two recordings.** The panel stays alone, but where a step says otherwise.
 
-10. `scope_capture()` five times. **Expect:** each time `recording` is `new` and `trigger` is `trigger or Force key`. **If one says `not known`, write down its first note.**
+10. `scope_capture()` five times. **Expect:** each time `recording` is `new` and `trigger` is `trigger or Force key`. **If one says `not known`, write down its first note.** <!-- untested: sds800-new-recording --> <!-- untested: sds800-read-twice -->
 11. **No trigger.** `scope_configure(trigger={"level": 3.8, "mode": "normal"}, run=true)`, which the signal never reaches: **if it does,** take a higher level. Then `scope_capture(timeout_s=5)`. **Expect: refused,** nothing triggered, and the scope is stopped. Then `scope_capture(timeout_s=2, if_no_trigger="force")`. **Expect:** `forced by Beamfind`, and a square wave. **Write down** what `command_query(instrument="scope", command=":TRIGger:MODE?")` says now.
-12. **At the scope:** `scope_capture(timeout_s=20)`, and the person watches the scope. Beamfind first forces one recording of its own, and then the scope waits. **Once it has waited for about 3 seconds,** the person presses **Run/Stop** once. **Write down** what comes. We expect that there's no recording, or `not known`. If it says `new`, that's what we most need to know.
+12. **At the scope:** `scope_capture(timeout_s=20)`, and the person watches the scope. Beamfind first forces one recording of its own, and then the scope waits. **Once it has waited for about 3 seconds,** the person presses **Run/Stop** once. **Write down** what comes. We expect that there's no recording, or `not known`. If it says `new`, that's what we most need to know. <!-- untested: sds800-new-recording -->
 13. **An event.** The person takes the probe's tip off and holds it to its own ground clip. `scope_configure(trigger={"level": 1})`, `scope_arm()`. The person puts the tip on the test signal, then `scope_fetch()`. **Expect:** `new`, with the first edge at 0 s.
 14. `scope_configure(timebase={"seconds_per_div": 0.1}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. **Expect:** `new`. **Write down** how long it took. Then `seconds_per_div` 0.001.
 
 ## Part 4: the rest
 
-15. **The panel after a read. At the scope:** the person turns CH1's scale knob one step and back. **Ask:** "Does the panel work? Are the channels that were off still off?"
-16. **A long recording.** `scope_configure(timebase={"record_length": 1000000}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. **Expect:** `new`. **Write down** its `points` and how long it took. Then `scope_status()`. **Expect:** the scope still answers. Then `record_length` 10000.
+15. **The panel after a read. At the scope:** the person turns CH1's scale knob one step and back. **Ask:** "Does the panel work? Are the channels that were off still off?" <!-- untested: sds800-panel-lock -->
+16. **A long recording.** `scope_configure(timebase={"record_length": 1000000}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. **Expect:** `new`. **Write down** its `points` and how long it took. <!-- untested: sds800-most-points --> Then `scope_status()`. **Expect:** the scope still answers. Then `record_length` 10000.
 17. **From fast to slow.** `scope_configure(timebase={"seconds_per_div": 0.000001}, trigger={"mode": "auto"}, run=true)` and `scope_capture()`. Then `scope_configure(timebase={"seconds_per_div": 0.001})`, without `run`, and `scope_capture()` again. **Expect:** `new`, both times.
 18. `scope_configure(channels={"CH2": {"enabled": true}}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. **Expect:** both channels, CH2 about 0 V.
 19. `scope_configure(acquisition={"mode": "peak"})`, then `sample`. **Expect:** each is taken.
 20. **At the scope:** the person turns the zoom on. `scope_capture()`. **Expect: refused,** and it says that the zoom is on. Then the zoom off again.
-21. **A trace that leaves the screen.** `scope_configure(channels={"CH1": {"scale_per_div": 0.5, "offset": 0}}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. The top of the wave is now above the screen, or close to it. **Write down** the highest volts and `clipped`. Then `scale_per_div` 1 again.
-22. **A knob after the stop.** `scope_capture()`, then **at the scope** the person turns CH1's scale one step. `scope_capture(record="on_screen")`. **Write down** whether the volts are still those of the capture before, and all its notes.
+21. **A trace that leaves the screen.** `scope_configure(channels={"CH1": {"scale_per_div": 0.5, "offset": 0}}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. The top of the wave is now above the screen, or close to it. **Write down** the highest volts and `clipped`. <!-- untested: sds800-cut-off --> Then `scale_per_div` 1 again.
+22. **A knob after the stop.** `scope_capture()`, then **at the scope** the person turns CH1's scale one step. `scope_capture(record="on_screen")`. **Write down** whether the volts are still those of the capture before, and all its notes. <!-- untested: sds800-old-settings -->
 23. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
+24. **Its faster way to read. At the scope:** the person looks for WAV ACC in the SERVICE menu, and switches it on if it's there. Then `scope_capture()`. **Expect:** `new`. **Ask:** "Is WAV ACC off now? Does the screen show any message?" **Expect:** off, and no message. **Write down** the answers, or that there's no WAV ACC, and the firmware. <!-- untested: sds800-cache-off -->
 
 ## Put it back
 
-24. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.
+25. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), and call `bench_report`.

@@ -21,14 +21,17 @@ settings gives one reading: after 0.04 s at 1 power line cycle, 0.34 s at 10 and
 From power-on it measures by itself too (p. 3-8). Guess: Hold chosen at the panel also ends
 the measurement under way. Chosen by a message it doesn't, which is the stricter guess for
 one that follows with an order of its own. Not yet settled on the bench.
+untested: hp3456a-quick-first
 
 A single trigger starts a measurement under way anew (p. 3-8 for the key). Guess: the code
 T3 does the same, as the examples of the program memory show it (p. 3-28). The pretend meter
 can also ignore it then, as p. 3-8 has it of an external one. Not yet settled on the bench.
+untested: hp3456a-quick-first
 
 A finished reading waits until somebody reads it, for any time, and later ones are lost
 meanwhile. The manual says only that readings can be lost if they aren't fetched in time
 (p. 3-27). Guess, the stricter one: the oldest stays. Not yet settled on the bench.
+untested: hp3456a-may-be-old
 
 A message to the meter doesn't drop a finished reading that nobody has fetched: it goes out
 before anything newer. It can come spoilt then, with one or two wrong characters: 3 of 61
@@ -47,6 +50,7 @@ times out of 29. With T3 or T1 it never did. Settled on the bench (2026-12-25) f
 
 Being read leaves the panel to the user: only a message to the meter puts it in remote.
 Guess, from IEEE 488.1. Not yet settled on the bench.
+untested: hp3456a-panel-free
 
 Its adapter answers *IDN? at inst0 with four fields, the serial number third. One real
 VXI-11 adapter did. Settled on the bench (2026-12-24) for that adapter.
@@ -64,6 +68,7 @@ autozero off in a shifted function puts an error on the display (p. 3-4). Guess:
 is measured until a message that's valid. If Hold came before it, the last reading comes once
 more. If a real one ignored the code and measured all the same, the
 reading would be in other settings than asked. Not yet settled on the bench.
+untested: hp3456a-refused-code
 
 A number stored in a register holds until another is stored: power line cycles, digits,
 readings for each trigger, and the delay, where a negative number means the meter's own

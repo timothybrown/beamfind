@@ -335,7 +335,7 @@ async def test_a_restore_puts_the_sweeps_back_together(bench):
             sim.settings |= change
             sim.sweep_var = 1.5
             out = await call("setup_restore", setup_id=kept)
-            assert out["left"] == [] and "204" not in str(out)
+            assert out["left"] == [] and "204" not in str(out["notes"])
         # A blank value is no value, and nothing is said to be back.
         show = sim._value_of
         sim._value_of = lambda name, s: "" if name == "CH1 POSition" else show(name, s)

@@ -37,7 +37,7 @@ The scope reads the probe's ratio from the probe, so `probe_ratio` can't be set.
 | `trigger.holdoff_s` | 250 ns to 12 s (PM p. 2-287). Otherwise the scope chooses it. `holdoff_by` in the status says who does |
 | `acquisition.averages` | Any number from 2 to 10,000 (PM p. 2-51) |
 
-- **A record is as long as its points.** There are 50 points a division, so 50,000 points at 1 ms a division last 1 s, a hundred times the screen. The scope's Fit to Screen squeezes a long record onto the screen. Beamfind refuses a new recording while it's on.
+- **A record is as long as its points.** There are 50 points a division, so 50,000 points at 1 ms a division last 1 s, a hundred times the screen. The scope's Fit to Screen squeezes a long record onto the screen. Beamfind refuses a new recording while it's on. <!-- untested: tek-tds-fit-to-screen -->
 - **`position_div` goes from -5 to 5** (PM p. 2-74).
 - **A new scale moves the trigger level a little.** On the bench 248 mV became 238 mV. The result says so. Give the level in the same call or a later one.
 
@@ -51,7 +51,7 @@ One acquisition fills a record from these times a division up:
 | 2 | 50 ns | 25 ns | 25 ns |
 | 3 or 4 | 100 ns | 50 ns | 50 ns |
 
-The 784C's were measured, and the others follow from their sample rates (070-9874-02, p. 2-10). For anything faster there are two ways:
+The 784C's were measured, and the others follow from their sample rates (070-9874-02, p. 2-10). <!-- untested: tek-tds-fast-limits --> For anything faster there are two ways:
 
 - **For one event,** have Claude send `ACQuire:REPEt OFF` with `command_set`. Each acquisition is a record then. The scope works out the points between its samples, and the result says so. A detail between two samples isn't real.
 - **For a signal that repeats,** let the scope run, stop it, and read it with `scope_capture(record="on_screen")`.
@@ -69,9 +69,9 @@ The 784C's were measured, and the others follow from their sample rates (070-987
 
 ## Screenshots and setups
 
-- **The scope has no PNG,** so Beamfind takes its bitmap and makes one. While that's read, the scope shows a message that a hard copy is in progress. It isn't in the picture, and nothing is printed. The TDS 540C is black and white, and nobody has seen its picture come through yet.
+- **The scope has no PNG,** so Beamfind takes its bitmap and makes one. While that's read, the scope shows a message that a hard copy is in progress. It isn't in the picture, and nothing is printed. The TDS 540C is black and white, and nobody has seen its picture come through yet. <!-- untested: tek-tds-540c-picture -->
 - **`scope_setup_restore` sends only the settings that differ,** each by its own command, and leaves the scope stopped. If a setting still differs, it says so. Beamfind has no command for some, such as cursors, math and colors.
 
 ## Not supported
 
-`scope_configure` sets an edge trigger on a channel or the power line. For other triggers and the auxiliary input use the panel: `scope_status` shows their type. Beamfind starts no calibration, never locks the panel and doesn't touch the scope's disks. Other TDS models are refused, since nobody has checked whether they take the same commands.
+`scope_configure` sets an edge trigger on a channel or the power line. For other triggers and the auxiliary input use the panel: `scope_status` shows their type. Beamfind starts no calibration, never locks the panel and doesn't touch the scope's disks. Other TDS models are refused, since nobody has checked whether they take the same commands. <!-- untested: tek-tds-other-models -->

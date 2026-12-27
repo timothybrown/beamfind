@@ -31,9 +31,9 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 ## Part 1: no leads on the meter
 
-1. `bench_status()`, then `meter_status()`. **Expect:** the model, and the function, range and Front/Rear switch that the panel shows. **Ask:** "What does the panel show? Does it say Remote now, or react to its keys?"
+1. `bench_status()`, then `meter_status()`. **Expect:** the model, and the function, range and Front/Rear switch that the panel shows. <!-- untested: k34461a-usb-id --> **Ask:** "What does the panel show? Does it say Remote now, or react to its keys?"
 2. `meter_configure(function="dc_volts", range="auto", nplc=10, trigger="immediate")`. **Expect:** `stopped` is null. **Ask:** "What does the panel show? Is it measuring by itself again?"
-3. The next ones, each with `meter_read()` after it: `ohms_2w` and `ohms_4w` with `range="auto", nplc=10`, `ac_volts` and `frequency` with `range="auto"`, then `continuity` and `diode` with nothing else. **Expect:** no useful number, since nothing is connected, but an overload in both ohms functions. Write down what continuity and diode give. **Ask, each time:** "Which function does the panel show?"
+3. The next ones, each with `meter_read()` after it and then `meter_read(mode="latest")`: <!-- untested: k34461a-last-unit --> `ohms_2w` and `ohms_4w` with `range="auto", nplc=10`, `ac_volts` and `frequency` with `range="auto"`, then `continuity` and `diode` with nothing else. **Expect:** no useful number, since nothing is connected, but an overload in both ohms functions. Write down what continuity and diode give, and the `unit` of each last reading. If one is refused, write down the answer that it quotes. **Ask, each time:** "Which function does the panel show?"
 4. `bench_release`. Have the person choose period, then temperature, at the panel. `meter_status()` after each. **Expect:** that function.
 5. Send these with `command_query`, one at a time: `VOLT:IMP:AUTO?`, `VOLT:AC:BAND?`, `FREQ:APER?`, `CURR:DC:TERM?`, `SYST:LFR?`. **Expect:** an answer to each, and no error.
 
@@ -46,15 +46,15 @@ The rules in the [other meter sheet](meter.md#rules-for-claude) hold here too. A
 
 ## Part 3: current, with nothing in the amps jacks
 
-10. Every lead off. `bench_release`. Have the person choose DC current at the panel. `meter_status()`, then `meter_configure(function="dc_volts")` and `meter_read()`. **Expect:** the status names DC current and the terminals. The other two are **Refused**, and the panel still shows DC current. **If not, stop.** **Ask:** "Does the panel react, or do you have to press Local?"
+10. Every lead off. `bench_release`. Have the person choose DC current at the panel. `meter_status()`, then `meter_configure(function="dc_volts")` and `meter_read()`. **Expect:** the status names DC current and the terminals. The other two are **Refused**, and the panel still shows DC current. **If not, stop.** **Ask:** "Does the panel react, or do you have to press Local?" <!-- untested: k34461a-panel-back -->
 11. The same with AC current, `bench_release` first. Then `bench_release` again, and have the person choose DC volts at the panel.
 12. Pull the USB cable, `meter_status()`, and plug it back in. Wait 10 seconds and call it again. Then switch the meter off and on, wait until it has started, and call it once more. **Expect:** it answers again both times. **Ask:** "Which function did it start in?"
 
-**Whether a circuit in the amps jack stays closed** isn't tested here. That takes a circuit made for it and a scope, and Beamfind doesn't measure current on this meter for that reason.
+**Whether a circuit in the amps jack stays closed** isn't tested here. That takes a circuit made for it and a scope, and Beamfind doesn't measure current on this meter for that reason. <!-- untested: k34461a-no-current -->
 
 ## Part 4: by its own network port (10 minutes)
 
-Only if the meter is on your network. It can't be in the bench file twice, so remove its USB entry first, or do this part alone. Read its IPv4 address in its network menu, and [what else can operate it](../guide/bench-file.md#an-instrument-on-its-own-network-port).
+Only if the meter is on your network. <!-- untested: k34461a-network --> It can't be in the bench file twice, so remove its USB entry first, or do this part alone. Read its IPv4 address in its network menu, and [what else can operate it](../guide/bench-file.md#an-instrument-on-its-own-network-port).
 
 13. Leave the USB cable out. Have Claude ask the meter with `bench_identify_network`, with the address and no link, and add it. **Expect:** one prompt for the question, then its model and the serial number on its label. After the restart, `meter_status()` and `meter_read()` as in steps 1 and 6.
 14. Open the meter's web page in a browser and leave it open. `meter_read()` ten times. **Expect:** ten readings. Write down how long they took.

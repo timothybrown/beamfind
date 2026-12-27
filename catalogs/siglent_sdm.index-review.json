@@ -1,0 +1,17 @@
+{
+  "alphabetical": 185,
+  "group_tables": 185,
+  "corrections": {},
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-27",
+  "notes": {
+    "method": "Written by hand from the text of Siglent's SDM Series Digital Multimeter Programming Guide EN02A, chapters 1 to 9 (pp. 15 to 138). Each page is the one printed at the foot, where the command's heading stands. A script wrote the files.",
+    "choices": "A header printed with a choice of words in braces, such as AC or DC, is listed once for each word. ROUTe:CHANnel stands for both of its headings (pp. 131 and 132), and ROUTe:FREQuency and ROUTe:PERiod have the optional word of their questions.",
+    "headers": "As the headings print them, without the stray blanks in some. The two FILTer commands (pp. 75 and 106) have their colon behind the bracket, and their patterns have it inside. The UDEFine commands and LAN:TYPE stand only in the lists on pp. 91 and 115, *TRG and *WAI only in other commands' text.",
+    "models": "The guide covers the SDM3045X, SDM3055 and SDM3065X. AZ, BANDwidth and APERture are for the SDM3065X, FILTer is for the other two, and ROUTe is for a meter with a scanner card (p. 125).",
+    "discrepancies": "The page of READ? (p. 21) describes R?. What READ? does is on p. 43. The answers to ROUTe:STATe? and ROUTe:SCAN? are 0 or 1 in the table and ON in the example (p. 126). At 60 Hz the panel calls two speeds 0.6 and 0.006 (p. 84). SYSTem:ERRor? and SYSTem:LOCal aren't in the guide."
+  }
+}

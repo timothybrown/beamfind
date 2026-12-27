@@ -22,24 +22,15 @@ from typing import Any, ClassVar
 from beamfind.config import UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._no_current import (
-    _VALUE,
     ConfigureArgs,
     ConfigureResult,
     Function,
-    NoCurrentMeter,
     StatusResult,
+    TruevoltLike,
     _number,
-    _switch,
 )
 from beamfind.instruments.base import CallContext, Identity, IdentitySequence, tool
-from beamfind.meter.types import (
-    MeterConfiguration,
-    MeterModelRow,
-    ReadArgs,
-    Reading,
-    ReadResult,
-    StatusArgs,
-)
+from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
 from beamfind.sim.keysight34461a import Sim34461A
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.workers import SequenceContext
@@ -70,6 +61,7 @@ def _row(cls: type[MeterModelRow], maker: str, model: str, pid: str | None = Non
 
 # The names are at pp. 265 and 266: newer firmware can still give Agilent's. The guide
 # has no USB ID. Several projects on GitHub use this one for a 34461A.
+# untested: k34461a-usb-id
 ROWS = (
     _row(MeterModelRow, KEYSIGHT, "34461A", "1301"),
     _row(MeterModelRow, AGILENT, "34461A", "1301"),
@@ -77,15 +69,17 @@ ROWS = (
     _row(_NamedRow, AGILENT, "34460A"),
 )
 
+# untested: k34461a-no-current
 NOT_GIVEN_BACK = (
     "Beamfind doesn't give the meter's panel back now, since that might start it measuring"
     " by itself. Press Local at the meter when the circuit can take it."
 )
 
 
-class Keysight34461A(NoCurrentMeter):
+class Keysight34461A(TruevoltLike):
     model = "keysight34461a"
     # VXI-11 is on from the factory (p. 403).
+    # untested: k34461a-network
     reached_by = (Usbtmc(), Vxi11(untried=True))
     models = ROWS
     vid = "2a8d"
@@ -97,6 +91,7 @@ class Keysight34461A(NoCurrentMeter):
         "Check the first readings against another meter. Before hazardous voltages, the"
         " manual asks for a full self-test at the panel with every lead off (p. 15)."
     )
+    # untested: k34461a-no-current
     unsure = "whether a circuit in its amps jack stays closed as the function changes"
     # No instructions_paragraph: a bench with every family has no room for one more
     # (``beamfind.server``), so the tools' descriptions say it all.
@@ -107,6 +102,7 @@ class Keysight34461A(NoCurrentMeter):
     )
     local_key = "Local"  # p. 150
     identity_sequence = IdentitySequence()
+    # untested: k34461a-usb-clear
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to a 34461A, since nobody has seen"
         " what one does there"
@@ -114,13 +110,13 @@ class Keysight34461A(NoCurrentMeter):
     wiring_keys = frozenset({"volts", "current", "vm_comp"})
     current_jacks = frozenset({"3A", "10A", "none"})
     # From the same reports as the 34461A's own ID.
+    # untested: k34461a-usb-id
     named_ids: ClassVar[Mapping[str, str]] = {
         "2a8d:0101": "It's probably a Keysight 34465A, which Beamfind doesn't support yet.",
         "0957:1a07": "It's probably an older 34461A, from Agilent. Beamfind knows only the"
         " newer USB ID, 2a8d:1301.",
     }
     not_given_back = NOT_GIVEN_BACK
-    last_reading_step = 'read with mode "latest" gives the last reading'
     diode_open = "5 V across the diode test"  # p. 244. p. 78 says 5 V.
     pulse = "3.3 V"  # p. 457
     jack_conducts = "may still conduct to LO, whatever the meter shows"  # p. 18
@@ -154,6 +150,7 @@ class Keysight34461A(NoCurrentMeter):
             return f"Beamfind doesn't support the {row.idn_model} yet"
         return None
 
+    # untested: k34461a-panel-back
     def connection_notes(self, identity: Identity) -> list[str]:
         note = (
             "Asking the meter who it is may have put its panel in remote. The next call"
@@ -163,24 +160,6 @@ class Keysight34461A(NoCurrentMeter):
         return [note]
 
     # What its base asks for
-
-    def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
-        scaled = _switch(ctx.query("scaling"))
-        if not scaled:
-            return {"scaling": "off" if scaled is False else None}
-        names = {"DB": "dB", "DBM": "dBm"}
-        kind = names.get(ctx.query("scaling.function").strip())
-        waits = kind != "dBm" and _switch(ctx.query("scaling.auto"))
-        return {"scaling": kind, "scaling_waits": waits}
-
-    def _null(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
-        if kind.null is None:
-            return {"null": False}
-        now: dict[str, Any] = {"null": _switch(ctx.query(f"{kind.null}.null"))}
-        if now["null"]:
-            now["null_value"] = _number(ctx.query(f"{kind.null}.null.value"))
-            now["null_waits"] = _switch(ctx.query(f"{kind.null}.null.auto"))
-        return now
 
     def _amps(self, ctx: SequenceContext, kind: Function) -> dict[str, Any]:
         chosen = _number(ctx.query(f"{kind.ranges}.terminals"))
@@ -193,36 +172,6 @@ class Keysight34461A(NoCurrentMeter):
             "range": 10.0 if fixed else None,
             "autorange": False if fixed else None,
         }
-
-    def read_sample(
-        self,
-        ctx: SequenceContext,
-        before: MeterConfiguration,
-        latest: bool,
-        index: int,
-        wall: Callable[[], float],
-    ) -> tuple[list[Reading], MeterConfiguration]:
-        """``latest`` is the meter's last measurement (p. 252), in current too."""
-        if not latest:
-            return super().read_sample(ctx, before, latest, index, wall)
-        now = self._seen
-        assert now is not None
-        reply = ctx.query("data.last")
-        read_at = wall()
-        match = _VALUE.fullmatch(reply.strip())
-        if match is None:
-            ctx.poison(f"{reply!r} isn't one reading")
-        reading = self._reading(
-            now,
-            match[1],
-            unit=match[2],
-            range_code=None,
-            read_at=read_at,
-            acquisition="latest",
-            may_be_arbitrarily_old=True,
-            sample_index=index,
-        )
-        return [reading], before
 
     # The tools
 

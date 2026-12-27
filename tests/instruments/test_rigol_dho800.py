@@ -87,6 +87,18 @@ async def test_only_the_models_that_it_knows(bench, unit_config, name, why):
         out = await call("command_query", fails=len(channels) < 4, **ask)
         assert len(channels) == 4 or "no CH4" in out
         assert (":CHANnel4:SCALe?" in tap.received) is (len(channels) == 4)
+        mark = len(tap.received)
+        for tool, args in (
+            ("scope_capture", {"channels": ["CH4"]}),
+            ("scope_capture", {"channels": ["CH4"], "record": "on_screen"}),
+            ("scope_arm", {"channels": ["CH4"]}),
+            ("scope_configure", {"channels": {"CH4": {"offset": 0}}, "run": False}),
+            ("scope_configure", {"trigger": {"source": "CH4", "mode": "normal"}}),
+        ):
+            if len(channels) < 4:
+                said = await call(tool, fails=True, **args)
+                assert "CH4" in said and "internal" not in said
+                assert tap.received[mark:] == []
 
 
 def judged(app, sim, out, began):
@@ -263,6 +275,7 @@ async def test_a_setting_is_taken_or_the_error_says_what_the_scope_took(
         ({"xy": True}, "its time mode is XY"),
         ({"zoom": True}, "its zoom is on"),
         ({"type": "ULTR"}, "its UltraAcquire mode is on"),
+        ({"type": "AVER"}, "is in average mode"),
         ({"time_scale": 0.05}, "is in roll mode"),
         ({"time_mode": "ROLL"}, "is in roll mode"),
     ],

@@ -33,9 +33,11 @@ Amps jack: guess: anything that measures in a current function, chooses or leave
 sets anything in one or gives the panel back in one disturbs the circuit in the jack. The
 manual says only that the jack is at about LO's voltage unless a fuse is open (p. 18). Not
 yet settled on the bench.
+untested: k34461a-no-current
 
 Remote: guess: every message puts the meter in remote, *IDN? too. Page 81 says so of its
 two larger sisters. Not yet settled on the bench.
+untested: k34461a-panel-back
 
 Local: SYST:LOC and the Local key give the panel back (pp. 150 and 397), and that clears
 the stored readings (pp. 98 and 99). Guess: the panel then measures again by itself, so a
@@ -46,7 +48,9 @@ Stored readings: every setting clears them (p. 252). Page 99 says that a range d
 Only the last one is kept here. Not yet settled on the bench.
 
 Last reading: DATA:LAST? gives a number and a unit, or 9.91E37 with a unit if there is
-none (p. 252). Guess: the units other than VDC. Not yet settled on the bench.
+none (p. 252). Guess: the units other than VDC, none for a ratio, and the function's own
+unit also with dB or dBm on. Not yet settled on the bench.
+untested: k34461a-last-unit
 
 READ?: it clears the stored readings, measures and answers once every reading is done (p.
 202). With an external or bus trigger, or a count without end, it never answers here (pp.

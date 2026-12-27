@@ -98,6 +98,7 @@ class HP66xx(SeparateSwitchSupply):
     bench_sheet = "hp66xx"
     checked_text = None
     untested_sentence = "Stay within reach of its power switch."
+    # untested: hp66xx-read-back
     unsure = "whether its settings read back just as they were sent"
     absent_next_step = (
         "check that the supply and the adapter are on and that the GPIB cable is in. Under"
@@ -107,6 +108,7 @@ class HP66xx(SeparateSwitchSupply):
     )
     identity_sequence = IdentitySequence()
     words = SupplyWords(
+        # untested: hp66xx-relays
         comes_on=(
             "After your Yes, power comes on at once. If something holds its terminals"
             " above the volts you set, such as a battery, the supply takes current from"
@@ -128,11 +130,13 @@ class HP66xx(SeparateSwitchSupply):
         "it shuts the output off when that reaches the amps you set, after a delay that's"
         " 0.08 s unless somebody changed it",
     )
+    # untested: hp66xx-clear
     no_clear = (
         "Turn {output} off, disconnect the circuit and find the cause. Then press Local"
         " and Shift, Prot Clr at the supply. Power may come on by that, so turn {output}"
         " off once more before you connect anything."
     )
+    # untested: hp66xx-trip-state
     trip_reads_on = True
     keys_return = "Its keys stay locked after Beamfind's last question to it, until you press Local."
 
@@ -288,6 +292,7 @@ class HP66xx(SeparateSwitchSupply):
         cap = self._cap(output, "volts", self.policy(output)) if live == "off" else None
         if cap is not None and level > cap:
             level = cap
+            # untested: hp66xx-relays
             if self._options is None or RELAYS in self._options:
                 return (
                     "Beamfind doesn't set the over-voltage shutoff of a supply that has"
@@ -343,6 +348,7 @@ class HP66xx(SeparateSwitchSupply):
             states["The relays' swap of plus and minus"] = swapped
         return states
 
+    # untested: hp66xx-clear
     def restarters(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """A clear can, even after an OFF. So a stop says that there's something to clear."""
         bits = self._bits(ctx, "status.questionable")

@@ -371,6 +371,7 @@ class SupplyRow(ModelRow):
 # on a unit. G models are served over USB like the others.
 _MAKER = "Keithley instruments"
 _NONE: frozenset[str] = frozenset()
+# untested: keithley-2220-usb-id
 KEITHLEY_ROWS: tuple[SupplyRow, ...] = (
     SupplyRow(_MAKER, "2230-30-1", "2230", True, frozenset({"1.15-1.03"}), LAYOUT_2230),
     SupplyRow(_MAKER, "2230G-30-1", "2230", True, _NONE, LAYOUT_2230),
@@ -961,6 +962,7 @@ def due_text(wall: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S", moment)
 
 
+# untested: keithley-timer-was-off
 def _timer_off_reason(seen: LiveSince | None) -> str:
     """Why set_live credits no time live: what showed the channel's timer off (or
     not on) last (fix round 2)."""
@@ -3952,6 +3954,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     f"recovery sent {self._name(ctx)} a USBTMC clear: every output had been"
                     " read off in this sequence"
                 )
+            # untested: keithley-clear-live
             elif identity.bench_checked:
                 ctx.note(
                     f"recovery sent {self._name(ctx)} a USBTMC clear with outputs possibly on,"
@@ -4108,6 +4111,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 next_step=f"nothing was sent; use {self._instead()}; {STILL_OFF}",
             )
 
+    # untested: keithley-paired-queries
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """Refuse a direct query naming channel 2, by its CH2 argument or by an infix
         of 2 (ISUMMARY2), unless this call's own open framing holds a combine reading
@@ -4460,6 +4464,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                     # How the two controls relate is a bench question (Task 30), so
                     # both are sent; CHANNEL:OUTPUT is only ever sent OFF. A channel
                     # whose selection fails is skipped, not the rest (R36(d)).
+                    # untested: keithley-off-by-both
                     for name in () if alone else channels:
                         try:
                             self._select(ctx, name)
@@ -4853,6 +4858,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             ctx.send("source.current", {"amps": amps})
             self._setting_readbacks.add((channel, "amps"))
 
+    # untested: keithley-combine-lowers
     def _lower_for_combine(
         self, ctx: SequenceContext, channels: dict, target: str
     ) -> list[str]:
@@ -6262,6 +6268,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
             if contradicted(store.get(channel)):
                 store.pop(channel, None)  # it went off and on again since
         elapsed: float | None = None
+        # untested: keithley-timer-was-off
         if seen is None or not (seen.confirmed or seen.timer_on is True):
             delay, basis = float(max(timer_s - 1, 1)), "timer_s"
         else:

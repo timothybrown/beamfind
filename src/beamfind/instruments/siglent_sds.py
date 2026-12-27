@@ -81,6 +81,7 @@ _SOURCES |= {"LINE": "line", "EX": "external", "EX5": "external/5"}
 _TYPE = re.compile("[A-Z][A-Z0-9]*")  # p. 734 has 24 of them
 _STATUS = {word.upper(): word for word in ("Arm", "Ready", "Auto", "Trig'd", "Stop")}
 _STATUS["ROLL"] = "Roll"  # p. 733
+_STATUS["FSTOP"] = "FStop"  # not in the guide: another program takes it for stopped
 _SEND = {
     "slope": {"rising": "RISing", "falling": "FALLing", "either": "ALTernate"},
     "mode": {"auto": "AUTO", "normal": "NORMal"},
@@ -98,16 +99,15 @@ DIVISIONS = 10  # p. 1037
 FASTEST = 2e9  # samples a second, with one channel on
 DIGITS = 7  # what a number needs to read back as it was sent
 # Owners lost commands for up to 0.5 s after a new time base.
+# untested: sds800-waits
 AFTER_TIMEBASE_S = 0.6
 
-CACHE = (
-    "The scope was set to give points from a cache, which may not be those of its latest"
-    " recording. Beamfind switched that off, and can't switch it on again."
-)
+# untested: sds800-delay-sign
 TIMES = (
     "The times of the points or the time offset may be wrong: the scope's own numbers for"
     " them don't agree. Compare an edge with the scope's screen."
 )
+# untested: sds800-panel-lock
 STILL_LOCKED = (
     "Reading the points locked the scope's panel, and Beamfind couldn't unlock it."
 )
@@ -189,6 +189,8 @@ class SiglentSDS(UncountedScope):
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
+    # untested: sds800-new-recording
+    # untested: sds800-volts
     unsure = (
         "whether a recording that it calls new always is, and whether its volts are right"
         " at each setting"
@@ -198,12 +200,15 @@ class SiglentSDS(UncountedScope):
     probe_ratios = (1e-6, 1e6)  # p. 92
     any_ratio = True
     # How near a setting has to read back. The scope's own grid isn't known.
+    # untested: sds800-read-back
     codes_per_div = 50
+    # untested: sds800-old-settings
     points_are = (
         "Each channel is the scope's own samples. If its settings were changed since the"
         " recording, by hand or while the scope waited, its volts and times can be wrong."
     )
     bytes_a_point = 2
+    # untested: sds800-most-points
     most_points = 1_250_000
     absent_next_step = ABSENT_NEXT_STEP
     no_class_requests = (
@@ -366,6 +371,7 @@ class SiglentSDS(UncountedScope):
         """The time of the screen's middle, from the trigger. The guide contradicts itself on
         which way the delay goes (pp. 687, 1035). An owner measured it on an SDS814X HD:
         above 0 is later, and it's the time of the reference point."""
+        # untested: sds800-delay-sign
         delay, beside = self._real(ctx, "timebase.delay"), self._beside(ctx)
         return None if None in (delay, beside) else delay + beside
 
@@ -405,6 +411,7 @@ class SiglentSDS(UncountedScope):
             )
         if change.seconds_per_div is not None:
             ctx.send("timebase.scale", {"seconds_per_div": change.seconds_per_div})
+            # untested: sds800-waits
             self.sleep(AFTER_TIMEBASE_S)
         if change.delay_s is not None:
             if (beside := self._beside(ctx)) is None:
@@ -514,7 +521,7 @@ class SiglentSDS(UncountedScope):
         return self._word(ctx, "trigger.status", _STATUS)
 
     def says_stopped(self, word: str) -> bool:
-        return word == "Stop"  # p. 731
+        return word in ("Stop", "FStop")  # p. 731
 
     def _acquires(self, ctx: SequenceContext) -> tuple[str | None, str]:
         """The type, and the number that two of them come with (p. 55)."""
@@ -570,6 +577,7 @@ class SiglentSDS(UncountedScope):
 
     def _check_on(self, ctx: SequenceContext, ch: str) -> None:
         """Right before each question about its points, which could switch it on."""
+        # untested: sds800-channel-off
         if not self.channel_on(ctx, ch):
             raise ToolError(
                 f"{ch} is off, so it isn't on the screen", unit=self.unit.name
@@ -601,6 +609,7 @@ class SiglentSDS(UncountedScope):
         with ctx.busy(70, f"reading {ch}'s points"):
             self._check_on(ctx, ch)
             reply = ctx.query_bytes("waveform.data")
+        # untested: sds800-panel-lock
         # An owner's scope locked its panel at a read.
         if lock == "unlocked" and self.panel_lock_state(ctx) != "unlocked":
             self.panel_release(ctx)
@@ -624,6 +633,7 @@ class SiglentSDS(UncountedScope):
         if None in (*settings, scale_s, details.unit):
             raise ToolError(f"couldn't read {ch}'s settings", unit=self.unit.name)
         half = scale_s * DIVISIONS / 2
+        # untested: sds800-volts
         volts, offset = said.scale * said.probe, said.offset * said.probe
         fits = said.points == points and math.isclose(volts, settings[0], rel_tol=0.01)
         fits &= abs(offset - settings[1]) <= 0.01 * (abs(offset) + volts)
@@ -636,6 +646,7 @@ class SiglentSDS(UncountedScope):
             )
         # P. 1036, as the same owner found it. The table on p. 1032 has it otherwise. If the
         # preamble's delay isn't the middle's time, say so.
+        # untested: sds800-delay-sign
         if offset_s is not None and abs(said.delay_s - offset_s) > said.step_s / 2:
             self.doubt(TIMES)
         import numpy as np
@@ -656,16 +667,11 @@ class SiglentSDS(UncountedScope):
 
     def _ask_for(self, ctx: SequenceContext, n: int, points: int) -> None:
         """Say which points the next read gives. Other programs' settings stay in force."""
-        if self._word(ctx, "waveform.cache", _SWITCH) is not False:
-            ctx.send("waveform.cache", {"state": "OFF"})
-            if self._word(ctx, "waveform.cache", _SWITCH) is not False:
-                raise ToolError(
-                    "couldn't switch the scope's cache off, so its points may be older"
-                    " ones",
-                    unit=self.unit.name,
-                )
-            ctx.note(CACHE)
-        # Not read back: older firmware may not know it, and then it's the default.
+        # With the cache on, the points may not be the latest (p. 1023). These two aren't
+        # read back: older firmware may not know them, and then they're as they should be.
+        # The first is new in this edition (p. 20), and a question can cost the connection.
+        # untested: sds800-cache-off
+        ctx.send("waveform.cache", {"state": "OFF"})
         ctx.send("waveform.order", {"order": "LSB"})
         for entry, name, value in (
             ("source", "source", f"C{n}"),
@@ -710,6 +716,7 @@ class SiglentSDS(UncountedScope):
         """The guide doesn't say where a signal is cut off. The scope's range is the 8
         divisions of its screen, and the codes go a little further, so what's at the
         screen's edge or beyond isn't taken for a reading."""
+        # untested: sds800-cut-off
         edge = min(round(4 * float(raw.preamble["CODES_PER_DIV"])), 32752)
         inverted = {"1": True, "0": False}.get(raw.preamble["INVERTED"])
         return SampleMeaning((-edge, edge), raw.preamble["UNIT"], inverted)

@@ -565,6 +565,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             if full:
                 movers = _lines(self.movers(ctx, list(outputs)), MOVES)
                 setup = self.connected(ctx).setup
+            # untested: hp66xx-trip-state
             tripped = self._found_tripped(ctx, outputs) if self.trip_reads_on else []
             errors = self.collect_errors(ctx)
             if full and self._odd is None:
@@ -665,6 +666,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         held = {"volts": volts, "amps": amps}
         for quantity, value in targets.items():
             got = held[quantity]
+            # untested: hp66xx-read-back
             if got is None or Decimal(str(got)) != value:
                 now = "nothing that can be read" if got is None else f"{got:g}"
                 raise ToolError(
@@ -807,6 +809,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     def _ready(self, ctx: SequenceContext, output: str) -> Ready:
         """An output as a turn-on needs it: off, and set to what may go on."""
         live, unit = self._read_now(ctx, output), self.unit.name
+        # untested: hp66xx-trip-state
         if live == "on" and self.trip_reads_on:
             trips = self._trips(ctx, output)
             self._refuse_unread(output, *self._as_read(trips))

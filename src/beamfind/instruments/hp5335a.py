@@ -116,6 +116,7 @@ SETUP_S = 8.0
 BEYOND_GATE_S = 5.0
 # One command takes the counter 25 to 75 ms (p. 3-33), and auto trigger needs 3 s
 # (p. 3-36). Nobody may listen before that: it may hang the counter.
+# untested: hp5335a-listen-early
 COMMAND_S = 0.06
 AUTO_S = 3.0
 
@@ -445,6 +446,7 @@ class HP5335A(MeterDriver):
     def _send(self, ctx: SequenceContext, codes: list[str]) -> None:
         """Send device commands as one message, and wait until the counter has done them."""
         ctx.send_codes([f"code.{code.lower()}" for code in codes])
+        # untested: hp5335a-listen-early
         self.sleep(COMMAND_S * len(codes) + (AUTO_S if "AU1" in codes else 0))
         ctx.check_cancelled()
 
@@ -546,6 +548,7 @@ class HP5335A(MeterDriver):
         for line in self._warning():
             ctx.note(line)
 
+    # untested: hp5335a-listen-early
     def _let_it_finish(self) -> None:
         """After a call that broke off, wait as long as its commands can take."""
         if self._busy:

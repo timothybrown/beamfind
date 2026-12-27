@@ -1,0 +1,52 @@
+# Rigol DS1000Z (`rigol_ds1000z`)
+
+[How to use this list](README.md). "The sheet" is [scope-ds1000z.md](../scope-ds1000z.md). PG is Rigol's *MSO1000Z/DS1000Z Programming Guide*, PGA19110-1110. Much of the code is in the class that the DHO800 and the SDS800X HD use too.
+
+## ds1000z-new-recording
+
+- **What we do:** Each new recording comes with a note that nobody has tried this way on a real scope. The notice and the page say that we aren't sure how the scope shows that a recording is new, and its table has two things that we don't know.
+- **What isn't known:** Whether a recording that Beamfind calls new always is: what the scope keeps after a Stop in the wait, and whether it triggers before the part ahead of the trigger is full.
+- **What settles it:** The sheet, parts 3 and 4, step 16 above all. For the early trigger no step yet.
+- **If it turns out fine:** Take the doubt out of `unsure` and off the page, and for this scope the first sentence of `UNTRIED` in `scope/uncounted.py`. If part 3 shows that the trigger's position belongs to the recording, that could replace the comparison, which is a task of its own.
+
+## ds1000z-read-twice
+
+- **What we do:** Before a new recording Beamfind reads the forced one twice, and calls nothing new if the two reads differ.
+- **What isn't known:** Whether a stopped scope always gives the same points for one recording.
+- **What settles it:** The sheet, step 8.
+- **If it turns out fine:** Read it once: take `steady` out of `_reference` and `_judge` in `scope/uncounted.py`. That's one of three reads less for each recording.
+
+## ds1000z-average
+
+- **What we do:** With average on, Beamfind refuses a new recording, and the page says why. What's on the screen can still be read.
+- **What isn't known:** Whether the scope begins a new average with each Single. If it goes on with the old one, a new recording would be a mix of the one that Beamfind forced and the real one.
+- **What settles it:** No step yet, since Beamfind refuses it. It takes a program of its own: average 16 on a flat line, a Single and a force, then a Single that one step triggers. The step has its full height if the average began anew.
+- **If it turns out fine:** Take `average` out of `_reference` in `scope/uncounted.py`, and the sentence off the page.
+
+## ds1000z-waits
+
+- **What we do:** Beamfind believes that the scope has stopped only once it has said so for 2 s. So a recording takes about 4 s at least.
+- **What isn't known:** For how long the scope can still show its old state after a start. Owners found 0.1 to 0.2 s. The 2 s are from another make, which did so for 1.4 s.
+- **What settles it:** No step yet. Steps 14 and 19 of the sheet can show that 2 s are enough, not that less would be.
+- **If it turns out fine:** Shorten `FOLLOWS_S` in `scope/uncounted.py`, which the other two scopes use as well, and correct the seconds on the page.
+
+## ds1000z-no-answer
+
+- **What we do:** The page and several messages say that the scope may have nothing to send if it waits, if its screen was cleared, or for a channel that was switched on after the stop.
+- **What isn't known:** What it sends then. One owner got no answer while it waited, and another's program counts on the recording from before. For a channel that was off, one got noise.
+- **What settles it:** The sheet, steps 12 and 29.
+- **If it turns out fine:** If something always comes, take the words out of `ABSENT_NEXT_STEP` here and off the page. The class's own words stay for the DHO800, which has them too.
+
+## ds1000z-screen-only
+
+- **What we do:** Beamfind reads only the 1,200 points of the screen, and refuses `points="memory"`.
+- **What isn't known:** What the memory's points mean. The guide gives no formula for their volts (PG p. 2-228), and owners found different times for the first one.
+- **What settles it:** No step yet. Beamfind can't read the memory, so it takes a program of its own.
+- **If it turns out fine:** Reading the memory can be built. That's a task of its own.
+
+## ds1000z-stopped-length
+
+- **What we do:** The page says that a stopped scope may take a new record length only as it starts, and a refusal says to call again with the scope running.
+- **What isn't known:** Whether it does that. The guide doesn't say.
+- **What settles it:** No step yet: the sheet sets the length only on a running scope.
+- **If it turns out fine:** If a stopped scope takes it, take the sentence off the page. The refusal's words are for all three scopes and stay.

@@ -24,13 +24,13 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 ## Before the first call
 
 - **At the scope, once:** a probe from CH1 to PROBE COMP, nothing on the other inputs. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
-- **On the lab machine:** `lsusb`, and write down the line with `0699:`. Its second number is the product number, which Tektronix's manuals leave out.
+- **On the lab machine:** `lsusb`, and write down the line with `0699:`. Its second number is the product number, which Tektronix's manuals leave out. <!-- untested: tds2000-usb-ids -->
 
 ## Part 1: read it
 
 1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that nobody has confirmed the driver.
 2. `bench_reserve(instruments=["scope"], minutes=90, purpose="Bench sheet", label="TDS2000 sheet")`, then `scope_setup_snapshot()`. **Write down** the setup's `id`.
-3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture. The channels that are on, their scales, the probe's ratio, the time a division, and the trigger's source and level are the same in both. **Write down** how long the picture took. **If there's no picture,** write down the message and go on: the manual says two things about pictures from a TBS1000B. Compare with the scope's own screen from then on.
+3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture. The channels that are on, their scales, the probe's ratio, the time a division, and the trigger's source and level are the same in both. **Write down** how long the picture took. **If there's no picture,** write down the message and go on: the manual says two things about pictures from a TBS1000B. <!-- untested: tds2000-picture --> Compare with the scope's own screen from then on.
 
 ## Part 2: set it
 
@@ -52,7 +52,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## Part 3: record it
 
-7. `scope_capture(channels=["CH1"])`. **Expect:** `triggered`, about 0 V to 5 V, 2,500 points, none clipped. **If it says that the count didn't go to 0,** the scope doesn't work as the manual reads: write that down, and stop there. If the volts are off by 2 V, or by a large factor, **that's a serious bug: write down** the capture's `id`, and stop after step 8.
+7. `scope_capture(channels=["CH1"])`. **Expect:** `triggered`, about 0 V to 5 V, 2,500 points, none clipped. **If it says that the count didn't go to 0,** the scope doesn't work as the manual reads: write that down, and stop there. <!-- untested: tds2000-count --> If the volts are off by 2 V, or by a large factor, **that's a serious bug: write down** the capture's `id`, and stop after step 8.
 8. `capture_window(capture_id="<from step 7>", channel="CH1", start_s=-0.0001, stop_s=0.0001)`. **Expect:** a rising edge at 0 s, within two samples (2 µs each).
 9. `scope_configure(timebase={"delay_s": 0.001})`, then steps 7 and 8 again. **Expect:** the edge at 0 s again, and more of the recording after it than before.
 10. **No trigger, so no recording.** `scope_configure(timebase={"delay_s": 0}, trigger={"level_v": 8})`, which the signal never reaches. **If `accepted` is lower than 5.5,** say so and take `volts_per_div` 2 for this step. Then `scope_capture(channels=["CH1"], timeout_s=5)`. **Expect:** it says that no trigger came, and keeps nothing. **This is the step that matters most:** the square wave of step 9 here would be an old recording taken for a new one.
@@ -63,7 +63,7 @@ It takes about 30 minutes, and parts 1 to 3 alone about 15. No step has an appro
 ## Part 4: the rest
 
 12. `scope_configure(trigger={"level_v": 8})`, `scope_arm(channels=["CH1"])`, `scope_screenshot()`, then `scope_fetch(timeout_s=2, if_no_trigger="force")`. **Expect:** the arm waits, also after the picture, and the fetch says `forced`. Then `level_v` 2.5 again.
-13. `scope_configure(timebase={"seconds_per_div": 0.000001})`, then `scope_capture(channels=["CH1"])` five times. **Expect:** five recordings, each with the edge at 0 s. This is where a recording is over before the first look.
+13. `scope_configure(timebase={"seconds_per_div": 0.000001})`, then `scope_capture(channels=["CH1"])` five times. **Expect:** five recordings, each with the edge at 0 s. This is where a recording is over before the first look. <!-- untested: tds2000-count -->
 14. `scope_configure(timebase={"seconds_per_div": 0.0005}, trigger={"mode": "normal"})`, then two captures. **Expect:** both work, as with `auto` before. Then `{"mode": "auto"}`.
 15. `scope_configure(acquisition={"mode": "average", "averages": 16})`, then a capture. **Expect:** the square wave with the volts of step 7, to within 0.2 V. Then `scope_configure(acquisition={"mode": "sample"})`.
 16. `scope_configure(timebase={"seconds_per_div": 0.1}, run=true)`, then `scope_status()`. **Expect:** `trigger_state` is `scan`. Then a capture with `timeout_s=5`. **Expect:** `triggered`. Then `scope_configure(run=true)`, wait 3 seconds, `scope_configure(run=false)` and `scope_capture(channels=["CH1"], record="on_screen")`. **Expect: refused,** since the screen may be from scan mode. Then `seconds_per_div` 0.0005, with `run=true`.

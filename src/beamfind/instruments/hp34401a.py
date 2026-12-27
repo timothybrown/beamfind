@@ -67,6 +67,7 @@ _VERSION = re.compile(r".*(?:19|20)\d\d\.\d", re.DOTALL)  # p. 90, and what's in
 _READING = re.compile(r"[+-]\d\.\d{8}E[+-]\d\d")  # p. 159, an overload too
 # Chosen here, the manual gives none: how many old replies there may be, and how long to
 # listen for one.
+# untested: hp34401a-old-reply
 OLD_MAX = 5
 _OLD = ReplyContract(ReplyKind.LINE, deadline_s=1.0)
 
@@ -76,16 +77,20 @@ _SLOW = (300, 600)  # the meter has these too, but a call would run out of time
 _FRAMES = ((8, "none"), (7, "even"), (7, "odd"))
 # Owners lost lines that came 15 to 50 ms after a setting, or 275 ms after a beep. The
 # manual gives no time.
+# untested: hp34401a-line-pause
 _PAUSE_S = 0.3
 # What opening the port can leave in the error list: a byte that made no sense (p. 173), or
 # one that came in badly (p. 178).
+# untested: hp34401a-port-noise
 _NOISE = re.compile(r"(?:-101|\+?51[123]),.*")
 
+# untested: hp34401a-either-answer
 _TOP_AC = 750.0  # pp. 17 and 18. A real one may read back as 1000.
 _AC_VOLTS = (0.1, 1.0, 10.0, 100.0, _TOP_AC)
 _MATH = {"NULL": "null", "DB": "dB", "DBM": "dBm", "AVER": "min-max", "LIM": "limits"}
 
 
+# untested: hp34401a-no-current
 KEPT_IN_REMOTE = (
     "Beamfind doesn't give the meter's panel back now, since the meter would start measuring"
     " by itself. Its display may show an old value. Press its LOCAL key when the circuit can"
@@ -125,6 +130,7 @@ class HP34401A(NoCurrentMeter):
         ),
     )
     vid = None
+    # untested: hp34401a-links
     reached_by = (
         Vxi11(behind_adapter=True, untried=True),
         Serial(LineTransport, untried=True),
@@ -138,6 +144,7 @@ class HP34401A(NoCurrentMeter):
     family_label = "HP 34401A"
     checked_text = None
     untested_sentence = "Check the first readings against another meter."
+    # untested: hp34401a-amps-jack
     unsure = "what its amps jack does while the meter is in another function"
     absent_next_step = (
         "check that the meter and the adapter are on, that the GPIB cable is in, and that"
@@ -147,6 +154,7 @@ class HP34401A(NoCurrentMeter):
         " settings"
     )
     local_key = "LOCAL"
+    # untested: hp34401a-name-again
     identity_sequence = IdentitySequence(again_if_silent=True)
     wiring_keys = frozenset({"volts", "current", "vm_comp"})
 
@@ -157,6 +165,7 @@ class HP34401A(NoCurrentMeter):
         for name, kind in FUNCTIONS.items()
         if name != "TEMP"
     }
+    # untested: hp34401a-either-answer
     spelled: ClassVar[Mapping[str, str]] = {
         "VOLT": "VOLT:DC",
         "VOLT:RAT": "VOLT:DC:RAT",
@@ -172,6 +181,7 @@ class HP34401A(NoCurrentMeter):
     diode_open = "1.2 V across the diode test, as with many LEDs"
     pulse = "5 V"  # p. 83
     # By the service guide's circuit diagram. Nobody has measured it.
+    # untested: hp34401a-amps-jack
     jack_conducts = "probably conducts to LO in every function"
 
     def __init__(
@@ -300,6 +310,7 @@ class HP34401A(NoCurrentMeter):
                 self._find_place(ctx)
         found = super().begin_write(ctx, turning_off=turning_off)
         if self._by_line:
+            # untested: hp34401a-port-noise
             opened, self._opened = self._opened, False
             return [e for e in found if not (opened and _NOISE.fullmatch(e))]
         # An old reply leaves -410, and listening in vain -420 (p. 177). Neither is news.
@@ -315,6 +326,7 @@ class HP34401A(NoCurrentMeter):
         self._named = super()._function(ctx)
         return self._named
 
+    # untested: hp34401a-panel-unasked
     def hand_back(self, ctx: SequenceContext) -> None:
         """Over RS-232 it asks nothing. In local the meter may not answer, and would then
         count as absent, only because somebody pressed LOCAL. The port is Beamfind's alone,
@@ -332,6 +344,7 @@ class HP34401A(NoCurrentMeter):
                     ctx.send("local")
                 ctx.record_remote("local")
 
+    # untested: hp34401a-old-reply
     def _find_place(self, ctx: SequenceContext) -> None:
         """Ask for the version, and listen on until it comes. Where only the old reply was
         kept, nothing more comes, and it's asked once more."""
@@ -357,6 +370,7 @@ class HP34401A(NoCurrentMeter):
         """A reading in the meter's whole form. One that lost its sign on the way would
         be another number."""
         reply = super()._measure(ctx, now, index)
+        # untested: hp34401a-line-pause
         if self._by_line:  # it may have beeped, for a closed circuit, say
             self.sleep(_PAUSE_S)
         if not _READING.fullmatch(reply.strip()):
@@ -408,6 +422,7 @@ class HP34401A(NoCurrentMeter):
     def _settings(self, ctx: SequenceContext) -> Settings:
         now = super()._settings(ctx)
         kind = self.functions.get(now.function or "")
+        # untested: hp34401a-either-answer
         if now.range == 1000 and kind and kind.takes == _AC_VOLTS:
             return now.model_copy(update={"range": _TOP_AC})
         return now
@@ -416,6 +431,7 @@ class HP34401A(NoCurrentMeter):
         return {"amps_terminals": "3A"}  # the only ones
 
     def _reads_as(self, reply: str, sent: str | float) -> bool:
+        # untested: hp34401a-either-answer
         if sent == _TOP_AC:
             return _number(reply) in (_TOP_AC, 1000)
         return super()._reads_as(reply, sent)

@@ -54,6 +54,7 @@ class SupplyHooks(ABC):
     # untested: korad-off-caveat
     off_caveat: ClassVar[str | None] = None
     # Whether the switch may go on reading on after a trip.
+    # untested: hp66xx-trip-state
     trip_reads_on: ClassVar[bool] = False
 
     # True while an approved, committed turn-on sends what the family's ``check_wire``

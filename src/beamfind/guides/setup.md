@@ -336,18 +336,19 @@ Guide*, 34401-90004). Before the call:
 
 ## On a network port of its own
 
-For now that's a Keysight 34461A, a Tektronix MSO/DPO2000 or 2000B with a DPO2CONN
-module, a Rigol DHO800 or DHO900, an AFG3021B, an AFG2021 with option GL, a Siglent
-SDG2000X or SDG1000X, or a Rigol DP800, for which you propose USB first (its section says
-why). All have USB too, and the AFGs GPIB: see "Behind a network adapter". Ask the user
-which one they want, since only one can be in the bench file. For the network, ask for the
-instrument's own IPv4 address, from its network menu (an AFG's: Utility, I/O Interface,
-Ethernet. A Siglent SDG's: Utility, page 2, Interface. There LAN State has to be On, and LAN
-Setup has the address and DHCP, which is off from the factory). It should be a fixed one.
-Tell them that everybody on that network can operate it too, and turn an output on,
-without a password and without Beamfind's prompts. Then call `bench_identify_network` without `link`, with
-`sends` and `note` from the driver's row in `supported` that connects by network. If
-nothing comes, follow `reason`. Each call needs another approval.
+For now that's a Keysight 34461A, a Siglent SDM3045X, SDM3055 or SDM3065X, a Tektronix
+MSO/DPO2000 or 2000B with a DPO2CONN module, a Rigol DHO800 or DHO900, an AFG3021B, an
+AFG2021 with option GL, a Siglent SDG2000X or SDG1000X, or a Rigol DP800, for which you
+propose USB first (its section says why). All have USB too, and the AFGs GPIB: see "Behind
+a network adapter". Ask the user which one they want, since only one can be in the bench
+file. For the network, ask for the instrument's own IPv4 address, from its network menu
+(an AFG's: Utility, I/O Interface, Ethernet. A Siglent SDG's: Utility, page 2, Interface.
+There LAN State has to be On, and LAN Setup has the address and DHCP, which is off from
+the factory. A Siglent SDM's: Utility, I/O Config, LAN Settings). It should be a fixed
+one. Tell them that everybody on that network can operate it too, and turn an output on,
+without a password and without Beamfind's prompts. Then call `bench_identify_network`
+without `link`, with `sends` and `note` from the driver's row in `supported` that connects
+by network. If nothing comes, follow `reason`. Each call needs another approval.
 
 ## Behind a network adapter
 
@@ -401,9 +402,9 @@ number is 0, or an instrument that can't be heard, the user can write the entry 
 
 ## Meter
 
-A Keysight 34461A connects by USB or its own network port, and an HP 34401A through a
-network adapter or on a serial cable. Their points are at the end of this section. The
-others are for any other meter on a serial cable.
+A Keysight 34461A and a Siglent SDM connect by USB or their own network port, and an HP
+34401A through a network adapter or on a serial cable. Their points are at the end of this
+section. The others are for any other meter on a serial cable.
 
 - Its `driver` is the one that `supported` lists its model under: `dmm4020`,
   `fluke8808a` or `fluke45`. One that answers `FLUKE, 45` in emulation mode is `fluke45`.
@@ -436,6 +437,25 @@ For a Keysight 34461A (`keysight34461a`):
   3.3 V pulse after each measurement,** so ask what's connected to it.
 - Beamfind never selects current on it. In current it sends no setting and starts no
   measurement, so have the user choose another function at the panel first.
+
+For a Siglent SDM3045X, SDM3055 or SDM3065X (`siglent_sdm`), also as SDM3055-SC or SDM3065X-SC:
+
+- **Say first that we haven't tested this driver on a real meter yet.** Step 5's `unconfirmed`
+  question is about that.
+- **Before the first call, have the user switch its second display (Dual) off.** Beamfind can't
+  see that display. If it shows current, a setting can disturb the circuit in the amps jack.
+- Propose its network port for an SDM3045X. By USB, Beamfind knows only the IDs of some SDM3055
+  and SDM3065X. **`f4ec:ee38` is also the ID of some Siglent generators,** so `bench_scan` names
+  both, and `bench_identify` tells which it is.
+- `current_jack` is `10A` or `none`: it has one amps jack (I), so have the user look.
+- `wiring` needs `volts`, `current` and `vm_comp`. **The rear VM Comp connector gives a pulse
+  after each measurement,** so ask what's connected to it.
+- Beamfind never selects current on it, as with the 34461A. On an -SC it gives only the status
+  while the scanner card is on, so have the user switch that off.
+- **Its display stands still after any call, so it can show an old value.** Only its Shift key
+  gives the panel back. Tell the user, and call `bench_release` before they use the panel.
+- An SDM3055X-E or SDM3055A isn't supported yet: see the last section.
+- `guide/siglent-sdm.md` has the rest.
 
 For an HP 34401A (`hp34401a`), once "On a serial port" or "Behind a network adapter" has found
 it:
