@@ -16,6 +16,13 @@
 - **What settles it:** The sheet, step 9: "different points for one recording" is what the note says if it doesn't.
 - **If it turns out fine:** Read it once: take `steady` out of `_reference` and `_judge` in `scope/uncounted.py`.
 
+## dho800-average
+
+- **What we do:** With average on, Beamfind refuses a new recording, and the page says why. What's on the screen can still be read.
+- **What isn't known:** Whether the scope begins a new average with each Single. If it goes on with the old one, a new recording would be a mix of the one that Beamfind forced and the real one.
+- **What settles it:** No step yet, since Beamfind refuses it. It takes a program of its own: average 16 on a flat line, a Single and a force, then a Single that one step triggers. The step has its full height if the average began anew.
+- **If it turns out fine:** Take `average` out of `_reference` in `scope/uncounted.py`, and the sentence off the page.
+
 ## dho800-usb-reads
 
 - **What we do:** Over USB Beamfind asks for 16,384 bytes at a time at most. The notice and the page say that we aren't sure how well the scope holds up there.

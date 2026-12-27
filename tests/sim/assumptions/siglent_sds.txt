@@ -94,8 +94,10 @@ Status words: Arm, Ready, Auto, Trig'd, Stop and Roll (SDS PG p. 733), of which 
 explains four. Guess: Arm is the part before the trigger. Not yet settled on the bench.
 
 A force: FTRIG takes a recording without a trigger (SDS PG p. 731). Guess: only once the
-scope waits, and the mode reads FTRIG after it and the scope stops. It could also run on
-in the mode from before the Single (after_force). Not yet settled on the bench.
+scope waits, and the mode reads FTRIG after it and the scope stops. Its status could then
+be FStop, which the guide doesn't have, and which a program that others use takes for
+stopped. Or it could run on in the mode from before the Single (after_force). Not yet
+settled on the bench.
 
 A Stop while a Single waits: two owners found nothing in the memory then. The old
 recording could also be there again (stopped_memory). The guide doesn't say (SDS PG p.
@@ -146,7 +148,10 @@ own (numbers_follow). Not yet settled on the bench.
 untested: sds800-old-settings
 
 The cache: with :WAVeform:ACCelerate on, the points may not be the latest recording's (SDS
-PG p. 1023). Guess: they're those of the one before. Not yet settled on the bench.
+PG p. 1023). Guess: they're those of the one before. The command is new in EN11H (p. 20), and
+this scope knows it. Guess: one with older firmware ignores it. Not yet settled on the
+bench.
+untested: sds800-cache-off
 
 A read of a channel that's off: guess: it switches the channel on, as somebody read in the
 firmware without trying it (switches_on). The recording still hasn't got it. Not yet

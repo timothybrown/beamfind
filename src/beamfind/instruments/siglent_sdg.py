@@ -224,7 +224,7 @@ class SiglentSDG(GeneratorDriver):
     )
     bench_sheet = "siglent-sdg"
     # untested: sdg-harmonics-unread
-    # Who didn't answer the question for harmonics, and how often that one had been away.
+    # The last one that didn't answer the question for harmonics.
     _silent = None
     _answers = None  # the last one that did answer it, whose later silence is a fault
     locks_panel = False  # PG p. 59 has the only such command for another series
@@ -326,10 +326,10 @@ class SiglentSDG(GeneratorDriver):
         return settings
 
     def _harmonics(self, ctx: SequenceContext, channel: str) -> bool | None:
-        """An owner's SDG2042X gave no answer to this one. That costs the connection, so it
-        isn't asked again of the same one until that has been away."""
+        """An owner's SDG2042X gave no answer to this one. That costs the connection, and
+        then a turn-off, so the same one with the same firmware isn't asked again."""
         # untested: sdg-harmonics-unread
-        now = ctx.unit.identity, ctx.unit.away
+        now = ctx.unit.identity
         if self._silent == now:
             return None
         self._silent = None
@@ -337,7 +337,7 @@ class SiglentSDG(GeneratorDriver):
         try:
             found = self._ask(ctx, "harmonics", ",?HARMSTATE,(ON|OFF)(?:,.+)?", channel)
         except AmbiguousIO as error:
-            if error.phase == "read" and self._answers != ctx.unit.identity:
+            if error.phase == "read" and self._answers != now:
                 self._silent = now
                 error.add_note(
                     f"{name} may not know that question. After {name}_output_off, Beamfind"
@@ -345,7 +345,7 @@ class SiglentSDG(GeneratorDriver):
                 )
             raise
         if found is not None:
-            self._answers = ctx.unit.identity
+            self._answers = now
         return found and found[1] == "ON"
 
     # untested: sdg-harmonics-unread

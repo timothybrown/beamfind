@@ -58,6 +58,13 @@
 - **What settles it:** The sheet, step 16, with a million points.
 - **If it turns out fine:** Raise `most_points` as far as a read's minute allows, with the room that the catalog gives a block, and correct the page.
 
+## sds800-cache-off
+
+- **What we do:** Before each read of the points Beamfind switches the scope's faster reading off (`:WAVeform:ACCelerate OFF`). It doesn't ask whether it was on, or whether it's off now. The page says that nobody has seen what older firmware does with that.
+- **What isn't known:** What a scope does with a command that it doesn't know. This one is new in EN11H (PG p. 20), and by Siglent's own notes it came with firmware 1.1.6.2. Nor whether a newer one takes it each time: if it got lost, the points could be those of an older recording.
+- **What settles it:** The sheet, step 24, once with firmware before 1.1.6.2 and once with a newer one.
+- **If it turns out fine:** Take the last sentence of that point off the page. The command stays.
+
 ## sds800-channel-off
 
 - **What we do:** Right before each question about a channel's points, three times for each read, Beamfind asks whether the channel is on.
