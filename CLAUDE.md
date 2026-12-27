@@ -44,7 +44,7 @@ We're controlling bench test equipment, not a nuclear reactor. Perfect is the en
 2. **Keep each test narrow and specific:** one test for each kind of mistake. Another example of the same mistake is another set of inputs to that test, not more steps in it. Before you add a test, plant its mistake and check that nothing already there catches it. Before you remove one, plant each mistake it checks for, and see a test that stays catch every one.
 3. **A review finding doesn't need a new test by itself.** Add one only when the first tenet applies.
 4. **Test shared behavior once,** in the shared tests or the class's conformance checks, not again for each instrument.
-5. **Give every task a test budget,** counted in test functions and set before the task starts. Going over it means merging tests, or saying why in one line. A longer test doesn't save budget: one over about 45 lines needs a reason too.
+5. **Give every task a test budget,** counted in test functions and set before the task starts. Going over it means merging tests, or saying why in one line. A longer test doesn't save budget: one over about 45 lines needs a reason too. A branch adds no more lines of tests than lines of code, or says why in one line.
 6. **Run the related tests while you work,** the light checks once for each batch of tasks, and all four checks at full before a merge.
 
 They limit ordinary tests. They're never a reason to trim or weaken the safety oracle, the property test, the mutation check or the conformance checks.
