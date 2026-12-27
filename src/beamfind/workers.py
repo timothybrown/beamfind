@@ -264,8 +264,7 @@ PREPARE_S = 30.0
 # The most that a setting may wait on a network, where its instrument's bus can be busy, for
 # one with outputs. So no turn-on comes on late. A stop has all of its time.
 NETWORK_SET_S = 5.0
-# The same for sending a question, on a port of its own: a dead one has to show soon, since a
-# stop waits behind the call. Its answer has a time of its own.
+# The same for sending a question on a port of its own, which may be dead: a stop waits too.
 NETWORK_ASK_S = 10.0
 # What to look at when nobody answers at an instrument's own network port.
 OWN_PORT_STEP = (

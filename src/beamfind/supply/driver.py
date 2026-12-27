@@ -966,7 +966,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         self, ctx: SequenceContext, outputs: Sequence[str], what: str
     ) -> Iterator[ApprovedChange]:
         """The frame of a call that the user approved for these outputs."""
-        change = ApprovedChange(ctx, self.timer, OWN_PORT_S)
+        change = ApprovedChange(ctx, self.timer)
         try:
             if problem := self._timer_problem():
                 ctx.skip_error_collection()
@@ -1019,7 +1019,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 if live != "off" or now:  # what reads on is said below
                     also = f" It {listed(now)}." if now else ""
                     raise ToolError(f"{one.output} isn't as you approved it.{also}")
-            stopped = change.stop_line(*TIMER_GONE)
+            stopped = change.stop_line(*TIMER_GONE, own_s=OWN_PORT_S)
             if not stopped:
                 self._withdraw(ctx)  # or an off would count if the link goes now
                 with self._energizing(ctx), ctx.optional_io(sent):
@@ -1234,7 +1234,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 for quantity in sorted(
                     targets, key=lambda q: getattr(after, q) > getattr(before, q)
                 ):
-                    if stopped := change.stop_line(*TIMER_GONE):
+                    if stopped := change.stop_line(*TIMER_GONE, own_s=OWN_PORT_S):
                         break
                     value = getattr(after, quantity)
                     with ctx.optional_io(sent):
