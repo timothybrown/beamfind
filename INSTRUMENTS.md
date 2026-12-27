@@ -276,6 +276,23 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - **A meter that calls itself a 34401A is refused,** since a 34460A can do that too. Choose 34461A as its SCPI ID at its panel.
 - **Each measurement gives a 3.3 V pulse at the rear VM Comp connector.** No command stops that.
 
+### Siglent SDM3045X, SDM3055 and SDM3065X (`siglent_sdm` driver)
+
+| Model | Connects by | Driven | Bench-checked firmware |
+|---|---|---|---|
+| `SDM3045X` | Its own network port (VXI-11), or USB if its ID is one of those below | Volts, ohms, frequency, continuity and diodes, from Siglent's programming guide | — |
+| `SDM3055`, `SDM3055-SC` | The same, or USB, ID `f4ec:ee38` | The same | — |
+| `SDM3065X`, `SDM3065X-SC` | The same, or USB, ID `f4ec:1208` | The same | — |
+| `SDM3055X-E`, `SDM3055A` | | No | — |
+
+**We haven't tested this driver on a real meter yet.** Its commands come from Siglent's programming guide. We aren't sure yet whether each reading is a new measurement on every firmware, and what the meter does while its second display shows current. <!-- untested: sdm-read-is-new --> <!-- untested: sdm-second-display --> Claude adds it with you, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/siglent-sdm.md) says what to look out for, and the [bench sheet](bench-sheets/meter-sdm.md) would confirm it.
+
+- **It doesn't measure current.** Beamfind has no command that selects it. While the meter is in current, no setting and no new measurement goes out. <!-- untested: sdm-no-current -->
+- **Keep the second display (Dual) off.** Beamfind can't see it. <!-- untested: sdm-second-display -->
+- **Its display stands still after any call, so it can show an old value.** Only the Shift key gives the panel back. <!-- untested: sdm-panel-stays -->
+- **The scanner card's channels aren't supported.** While the card is on, Beamfind gives only the meter's status. <!-- untested: sdm-scan-card -->
+- **Its USB IDs are from owners,** and an SDM3045X or a newer SDM3055 may have another one. Its network port works for all of them. <!-- untested: sdm-usb-ids -->
+
 ### HP 34401A (`hp34401a` driver)
 
 | Model | Connects by | Driven | Bench-checked firmware |

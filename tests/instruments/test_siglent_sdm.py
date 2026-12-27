@@ -15,19 +15,20 @@ from meter.conformance import (
     run_conformance,
 )
 
-from beamfind import app as app_module
 from beamfind.first_contact import known_from
-from beamfind.instruments._siglent_sdm import SDMConfigureArgs, SiglentSDM
 from beamfind.instruments.base import IdentitySequence, ToolError, check_driver
-from beamfind.instruments.loader import load_drivers
 from beamfind.instruments.siglent_sdg import SiglentSDG
+from beamfind.instruments.siglent_sdm import SDMConfigureArgs, SiglentSDM
 from beamfind.sim.siglent_sdm import SimSiglentSDM
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.open import Vxi11
 from beamfind.workers import Health
 from tests.conftest import FakeClock
+from tests.test_bench_identify import Bus, identify
+from tests.test_benchfile import write_bench
 from tests.test_own_port import ENTRY, bench, on_a_port
 from tests.test_server import text
+from tests.test_setup_tools import edit, edited, served
 
 pytestmark = pytest.mark.anyio
 
@@ -88,6 +89,40 @@ def acted(lines: list[str]) -> list[str]:
 async def test_conformance(family, sim, check, tmp_path):
     check_driver(family)
     await run_conformance(family, sim, tmp_path=tmp_path, panel=PANEL, only=check)
+
+
+async def test_setup_tells_it_from_a_generator_and_adds_it_only_with_a_yes(
+    tmp_path, monkeypatch
+):
+    """An SDM3055 and an SDG can have the same USB ID. So the scan names both, and one
+    question tells."""
+    bus = Bus(tmp_path, monkeypatch)
+    meter, other = SimSiglentSDM(serial="7000001"), SimSiglentSDM(serial="7000002")
+    other.identity = other.identity.replace("SDM3055", "SDM3055X-E")
+    sims = {"2-1": meter, "2-2": other}
+    for minor, (path, sim) in enumerate(sims.items()):
+        bus.plug(minor, path, sim, vid="f4ec", pid="ee38", serial=f"A{minor}")
+    bus.plug(2, "2-3", SimSiglentSDM(), vid="f4ec", pid="1999", serial="A2")
+    async with served(write_bench(tmp_path)) as (app, client):
+        app.scan_root = bus.root
+        scanned = edited(await client.call_tool("bench_scan"))["devices"]
+        assert {"SDM3055", "SDG2042X"} <= {*scanned[0]["models"]}
+        assert "works by its own network port" in scanned[2]["note"]
+        ours, theirs = await identify(client, *sims)
+        assert theirs["add"] is None
+        assert "Beamfind doesn't support the SDM3055X-E yet" in theirs["notes"][-1]
+        entry = ours["add"] | {"wiring_date": "2026-12-27", "current_jack": "none"}
+        entry |= {"wiring": dict.fromkeys(("volts", "current", "vm_comp"), "nothing")}
+        yes = {"unconfirmed": True}
+        await client.call_tool("bench_file_read")
+        for wrong, why in (
+            ({}, "nobody has confirmed"),
+            (yes | {"current_jack": "3A"}, "use one of 10A, none"),
+        ):
+            assert why in text(await edit(client, "dmm", after=entry | wrong))
+        edited(await edit(client, "dmm", after=entry | yes))
+    assert entry["driver"] == "siglent_sdm"
+    assert [sim.received for sim in sims.values()] == [["*IDN?"]] * 2
 
 
 NAMES = {"SDM3045X": "sdm3045x", "SDM3055": "sdm3055", "SDM3055-SC": "sdm3055sc"}
@@ -287,11 +322,9 @@ async def test_nothing_is_set_or_measured_in_current_or_while_the_card_is_on(
 
 
 async def test_a_setting_that_did_not_take_ends_the_call_and_the_user_hears_of_shift(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
     """Through the real service, by the meter's own network port."""
-    drivers = load_drivers(None) | {SiglentSDM.model: SiglentSDM}
-    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     port = on_a_port(FakeClock(), sim=SimSiglentSDM)
     entry = ENTRY.replace("keysight34461a", SiglentSDM.model)
     async with bench(tmp_path, entry, port) as b:

@@ -171,6 +171,7 @@ class SiglentSDM(TruevoltLike):
         "whether each reading is a new measurement on every firmware, and what the meter does"
         " while its second display shows current"
     )
+    bench_sheet = "meter-sdm"
     absent_next_step = (
         "check that the meter is switched on and its cable is in. The next call opens the"
         " link again. An old measurement may still be running. If the panel doesn't react,"
@@ -353,7 +354,7 @@ class SiglentSDM(TruevoltLike):
         )
 
     # The input's limits are at UM pp. 4, 5 and 36. An SDM3055 may measure mains of 600 V, and
-    # an SDM3045X of 300 V (UM45 p. V), so that's what it says for all of them.
+    # an SDM3045X of 300 V (UM45 p. IV), so that's what it says for all of them.
     @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)
     async def configure(
         self, call: CallContext, args: SDMConfigureArgs

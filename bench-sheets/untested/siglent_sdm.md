@@ -1,13 +1,13 @@
 # Siglent SDM3045X, SDM3055 and SDM3065X (`siglent_sdm`)
 
-[How to use this list](README.md). "The sheet" is `meter-sdm.md`, which comes when the driver is offered. PG is Siglent's *SDM Series Programming Guide*, EN02A, and UM the *SDM3055 User Manual*, EN03B. Some of the code is in the class that the Keysight 34461A's and the HP 34401A's drivers use too.
+[How to use this list](README.md). "The sheet" is [meter-sdm.md](../meter-sdm.md), and "the page" [siglent-sdm.md](../../guide/siglent-sdm.md). PG is Siglent's *SDM Series Programming Guide*, EN02A, and UM the *SDM3055 User Manual*, EN03B. Some of the code is in the class that the Keysight 34461A's and the HP 34401A's drivers use too.
 
 ## sdm-read-is-new
 
-- **What we do:** The notice says that we aren't sure whether each reading is a new measurement on every firmware.
+- **What we do:** The notice and the page say that we aren't sure whether each reading is a new measurement on every firmware.
 - **What isn't known:** Whether `READ?` always starts a measurement, also on old firmware and with Probe Hold on. PG says so on p. 43, but the page on `READ?` itself (p. 21) describes a command that reads stored ones. Siglent changed a `READ` that didn't match the guide in an SDM3045X's firmware of 2023. Several numbers in one answer end the connection, but one old number would pass.
-- **What settles it:** The sheet, steps 7 and 11.
-- **If it turns out fine:** Take the first half of the doubt out of `unsure`.
+- **What settles it:** The sheet, steps 6 and 12.
+- **If it turns out fine:** Take the first half of the doubt out of `unsure` and off the page.
 
 ## sdm-last-unit
 
@@ -25,10 +25,10 @@
 
 ## sdm-second-display
 
-- **What we do:** Beamfind can't see the second display. The descriptions of `read` and `configure` and the notice ask to have Dual switched off, and the description of `status` says that Beamfind can't see it.
+- **What we do:** Beamfind can't see the second display. The descriptions of `read` and `configure`, the notice, the page and the SDM's points in `src/beamfind/guides/setup.md` ask to have Dual switched off, and the description of `status` says that Beamfind can't see it.
 - **What isn't known:** What `FUNC?` says while the second display shows current, and whether remote ends Dual. PG has no word for it. The two ranges can't be set apart (UM p. 22), or the second one's is automatic (the SDM3045X's user manual, p. 10). So a setting from Beamfind might change the shunt.
-- **What settles it:** The sheet, step 12.
-- **If it turns out fine:** If `FUNC?` shows it, or remote ends Dual, take the sentences out of the three descriptions, `unsure` and `untested_sentence`. If neither does, they stay, and only the doubt goes.
+- **What settles it:** The sheet, step 13.
+- **If it turns out fine:** If `FUNC?` shows it, or remote ends Dual, take the sentences out of all of these, `unsure` and `untested_sentence` among them. If neither does, they stay, and only the doubt goes.
 
 ## sdm-panel-stays
 
@@ -48,33 +48,33 @@
 
 - **What we do:** Only a meter that calls itself `SDM3055-SC` or `SDM3065X-SC` is asked whether its scanner card is on. While it is, or if the answer makes no sense, Beamfind gives only the meter's status.
 - **What isn't known:** Whether a meter without a card answers `ROUT:STAT?`, what an SDM3055 with a card added later calls itself, and what `READ?` gives while the card is on.
-- **What settles it:** The sheet, step 1 on an SDM3055 with a card, and "After the report" on one without.
-- **If it turns out fine:** If every meter answers, ask each of them, and take `card` out of the rows.
+- **What settles it:** The sheet, step 15 on a meter with a card, with the name that it gives in step 1, and "After the report" on one without.
+- **If it turns out fine:** If every meter answers, ask each of them, and take `card` out of the rows and the page's last paragraph with it.
 
 ## sdm-usb-ids
 
 - **What we do:** Over USB, Beamfind looks for the meter under `f4ec:ee38` and `f4ec:1208`. For another ID of Siglent's, setup says that an SDM works by its own network port.
 - **What isn't known:** The ID of the SDM3045X, and of an SDM3055 with firmware from 2019 on, when Siglent changed it. PG has none. Owners saw the first on an SDM3055 and the second on two SDM3065X-SC.
-- **What settles it:** The sheet, step 1, with the meter's line from `lsusb`.
-- **If it turns out fine:** Add the IDs to `ROWS`, and take out `unlisted_ids` once every model has one.
+- **What settles it:** The sheet, step 1 over USB. For a meter that isn't found, the `support_request` of `bench_scan`.
+- **If it turns out fine:** Add the IDs to `ROWS`, to the page and to INSTRUMENTS.md. Take out `unlisted_ids` once every model has one.
 
 ## sdm-settled
 
 - **What we do:** `settled` goes by the digits that a user manual gives for each speed. On an SDM3065X it's refused.
 - **What isn't known:** The real steps between two readings, over the link and at each speed. For the SDM3065X Siglent's service manual has only the noise. On the ranges that begin with a 1, such as 1000 V, the steps may be coarser than we take them for, and then `settled` runs out of time.
-- **What settles it:** The sheet, step 8, at each speed.
-- **If it turns out fine:** Correct `_STEPS_3045X` and `_STEPS_3055`, and fill `_STEPS_3065X`. Then take the SDM3065X out of the description of `read`.
+- **What settles it:** The sheet, step 10, at each speed.
+- **If it turns out fine:** Correct `_STEPS_3045X` and `_STEPS_3055`, and fill `_STEPS_3065X`. Then take the SDM3065X out of the description of `read` and off the page.
 
 ## sdm-60-hz
 
 - **What we do:** On an SDM3065X Beamfind takes the speeds 0.005, 0.05 and 0.5 for set if they read back as 0.006, 0.06 and 0.6.
 - **What isn't known:** Which of the two a meter on 60 Hz gives. PG says that its panel has the second names (p. 84).
-- **What settles it:** No step yet. On an SDM3065X at 60 Hz, `meter_configure(function="dc_volts", nplc=0.5)` and then `VOLT:DC:NPLC?` with `command_query`.
-- **If it turns out fine:** If it gives the number that was sent, take out the driver's own `_reads_as`.
+- **What settles it:** The sheet, step 10 on an SDM3065X at 60 Hz.
+- **If it turns out fine:** If it gives the number that was sent, take out the driver's own `_reads_as` and the page's sentence.
 
 ## sdm-network
 
 - **What we do:** The meter's own network port and its USB are both marked as not tried.
 - **What isn't known:** Whether Beamfind works over each, also after a pulled cable, a power cycle and a long break.
 - **What settles it:** The sheet, part 4 for the network, and the other steps over USB.
-- **If it turns out fine:** Take `untried=True` out of that one in `reached_by`. For USB, take it out of the SDG generators' at the same time: setup asks for both drivers at once only if their links are declared alike.
+- **If it turns out fine:** Take `untried=True` out of that one in `reached_by`, and the sentence off the page. For USB, take it out of the SDG generators' at the same time: setup asks for both drivers at once only if their links are declared alike.
