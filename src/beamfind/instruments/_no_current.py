@@ -96,6 +96,27 @@ _TOO_FAR, _NO_DATA = 9.9e37, 9.91e37  # pp. 374 and 252
 _LONGEST_DELAY_S = 1.0  # beside a measurement's own time, within READ?'s 20 s
 _VALUE = re.compile(r"([+-]?\d+(?:\.\d*)?(?:E[+-]?\d+)?)(?: +(\S.*))?", re.IGNORECASE)
 
+# What the last reading's unit may be, in capitals and without blanks, by our own name for
+# it. The guides give only VDC (p. 252), and the rest are guesses at how it's spelled.
+# untested: k34461a-last-unit
+# untested: sdm-last-unit
+_LAST_UNITS = {
+    "V DC": ("VDC", "V"),
+    "V AC": ("VAC", "V"),
+    "A DC": ("ADC", "A"),
+    "A AC": ("AAC", "A"),
+    "V/V": ("", "V/V"),
+    "ohm": ("OHM", "OHMS"),
+    "Hz": ("HZ",),
+    "s": ("S", "SEC"),
+    "F": ("F", "FAR", "FARAD"),
+    "°C": ("C", "CEL", "DEGC"),
+    "°F": ("F", "FAR", "DEGF"),
+    "K": ("K", "KEL"),
+    "dB": ("DB",),
+    "dBm": ("DBM",),
+}
+
 
 class Settings(_Record):
     """The meter's settings as last read. None is unknown."""
@@ -812,7 +833,9 @@ class TruevoltLike(NoCurrentMeter):
         index: int,
         wall: Callable[[], float],
     ) -> tuple[list[Reading], MeterConfiguration]:
-        """``latest`` is the meter's last measurement (p. 252), in current too."""
+        """``latest`` is the meter's last measurement (p. 252), in current too. It counts only
+        in a unit that fits the function and the scaling. Another one is from another
+        function or no reading, and volts may be meant as dBm."""
         if not latest:
             return super().read_sample(ctx, before, latest, index, wall)
         now = self._seen
@@ -822,6 +845,25 @@ class TruevoltLike(NoCurrentMeter):
         match = _VALUE.fullmatch(reply.strip())
         if match is None:
             ctx.poison(f"{reply!r} isn't one reading")
+        given = (match[2] or "").upper().replace(" ", "")
+        empty = math.isclose(float(match[1]), _NO_DATA, rel_tol=1e-6)
+        fits = set(_LAST_UNITS.get(now.unit or "", ()))
+        if now.function is None:  # so there's no unit to expect, only one to know
+            fits = {unit for units in _LAST_UNITS.values() for unit in units if unit}
+        if not empty and given not in fits:
+            expected = (
+                f"a reading in {now.unit}, as its function and scaling would give now"
+                if now.unit
+                else "one whose unit Beamfind can be sure of"
+            )
+            fresh = f'{self.unit.name}_read with mode "fresh" takes a new one'
+            again = "call this again, or have the user look at the meter's display"
+            raise ToolError(
+                f"The meter gave {reply.strip()!r} as its last reading. That isn't"
+                f" {expected}. So Beamfind doesn't use it.",
+                unit=self.unit.name,
+                next_step=fresh if now.function in self.functions else again,
+            )
         reading = self._reading(
             now,
             match[1],

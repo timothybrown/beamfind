@@ -49,7 +49,9 @@ Stored readings: every setting clears them (p. 18). Only the last one is kept he
 that old firmware. Not yet settled on the bench.
 
 Last reading: DATA:LAST? gives a number and a unit, or 9.91E37 with a unit if there is none
-(p. 53). Guess: the units other than VDC. Not yet settled on the bench.
+(p. 53). Guess: the units other than VDC, and the function's own unit also with dB or dBm
+on. Not yet settled on the bench.
+untested: sdm-last-unit
 
 Overload: 9.9E37 beyond a fixed range (p. 47), above 2 kohm in continuity (p. 46) and above
 the threshold in a diode test (p. 48), 2 V. Guess: a range goes up to 120% of its name. Not

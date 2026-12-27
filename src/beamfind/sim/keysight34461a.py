@@ -390,7 +390,8 @@ class Sim34461A:
         if header == "DATA:POIN":
             return f"{int(self.last is not None):+d}", 0
         if header == "DATA:LAST":
-            unit = self.units.get(self.function, "")
+            units = self.units | {"TEMP": self.values["UNIT:TEMP"]}
+            unit = units.get(self.function, "")
             value = NO_DATA if self.last is None else self.last
             return f"{_shown(float(value))} {unit}".strip(), 0
         if header not in self.settings:
