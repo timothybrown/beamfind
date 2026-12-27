@@ -439,18 +439,6 @@ class SiglentSDG(TwoChannelGenerator):
     # Its levels are always in Vpp, and its panel is never locked.
     set_vpp = release_panel = TwoChannelGenerator._never
 
-    def range_problem(
-        self, changes: dict[str, Setting], settings: Settings
-    ) -> str | None:
-        shape = changes.get("shape", settings["shape"])
-        if shape == "square" and "pulse_duty" in changes:
-            top = self._row.shape_max_hz["pulse"] / 1e6
-            return (
-                "Beamfind can't set a square's duty cycle. Use shape=\"pulse\" with pulse_duty,"
-                f" which goes up to {top:g} MHz."
-            )
-        return super().range_problem(changes, settings)
-
     def level_problem(
         self, changes: dict[str, Setting], settings: Settings, shape: str
     ) -> str | None:

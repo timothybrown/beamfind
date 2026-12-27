@@ -7,7 +7,8 @@ A family's row and these attributes say what differs: ``settings`` (each one's c
 and argument), ``words`` for a shape or polarity, ``high_z``, ``takes`` (what each waveform
 has), ``off_only`` (what waits until the output is off), ``not_peaks`` (its modes that go past
 the levels shown, and why), ``no_peaks`` (its waveforms without any) and ``menus`` (where its
-channels are coupled)."""
+channels are coupled). With a ``pulse_hold`` of "duty" in its settings, a pulse keeps its duty
+cycle as the frequency changes, else its width."""
 
 import re
 from collections.abc import Mapping
@@ -34,7 +35,7 @@ from beamfind.workers import Refused, SequenceContext
 ENDS = {"high", "low"}
 SWING = {"amplitude", "offset", *ENDS}
 # What else can read differently after a setting. A waveform has values of its own.
-_MOVES = {
+MOVES = {
     "shape": {"frequency", "phase", *SWING},
     "frequency": {"pulse_width", "pulse_duty", "square_duty"},
     "amplitude": ENDS,
@@ -43,6 +44,10 @@ _MOVES = {
     "low": SWING,
     "pulse_width": {"pulse_duty"},
     "pulse_duty": {"pulse_width"},
+}
+_INSTEAD = {
+    "pulse_period": "Give the frequency.",
+    "pulse_hold": "A pulse keeps its width when the frequency changes.",
 }
 
 
@@ -57,6 +62,7 @@ class TwoChannelRow(GeneratorModelRow):
     min_pulse_s: float
     min_edge_s: float
     digits: ClassVar[int] = 6  # of a level that it shows
+    hz_near: ClassVar[float] = 1e-9  # as what part of itself a frequency reads back
     # By how much one can be off at another load than 50 ohms and High Z
     odd_load_v: ClassVar[str] = "0"
     steps_halve_peak: ClassVar[bool]  # or else the highest peak stays
@@ -65,6 +71,9 @@ class TwoChannelRow(GeneratorModelRow):
         """The last one that ``hz`` is above, or 0 Hz with the most that it gives."""
         below = (0.0, 2 * self.open_peak_v)
         return next((one for one in reversed(self.steps) if hz > one[0]), below)
+
+    def shortest_gap(self, edges: list[float], period: float) -> float:
+        return self.shortest_pulse(edges)
 
     def readback_errors(
         self,
@@ -82,7 +91,9 @@ class TwoChannelRow(GeneratorModelRow):
 
 
 class TwoChannelGenerator(GeneratorDriver):
-    moves = _MOVES
+    moves = MOVES
+    instead = _INSTEAD  # what to do about a setting that it hasn't got
+    turn_off = ". Turn that off at the generator."  # after each of ``not_peaks``
 
     @property
     def _row(self) -> TwoChannelRow:
@@ -94,11 +105,10 @@ class TwoChannelGenerator(GeneratorDriver):
         for name, what in self.not_peaks.items():
             state = settings.get(name, False)
             if state is None:
-                return f"The peaks aren't known, since {name} couldn't be read."
+                said = name.replace("_", " ")
+                return f"The peaks aren't known, since {said} couldn't be read."
             if state:
-                return (
-                    f"The peaks aren't known: {what}. Turn that off at the generator."
-                )
+                return f"The peaks aren't known: {what}{self.turn_off}"
         if settings["shape"] in self.no_peaks:
             return (
                 f"The peaks aren't known: no answer says how high {settings['shape']} goes."
@@ -159,10 +169,7 @@ class TwoChannelGenerator(GeneratorDriver):
 
     def _argument(self, name: str, value: Setting) -> tuple[str, dict[str, Setting]]:
         if name not in self.settings:
-            instead = {
-                "pulse_period": "Give the frequency.",
-                "pulse_hold": "A pulse keeps its width when the frequency changes.",
-            }.get(
+            instead = self.instead.get(
                 name,
                 "It leaves modulation, sweep, burst and noise to the panel. Set that there,"
                 " and turn the output on there too.",
@@ -218,7 +225,6 @@ class TwoChannelGenerator(GeneratorDriver):
         return own.get(name, ends if name in ENDS else None)
 
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
-        """The frequency has ten digits."""
         actual = after[name]
         if not isinstance(value, float) or not isinstance(actual, float):
             return actual == value
@@ -226,7 +232,8 @@ class TwoChannelGenerator(GeneratorDriver):
             return abs(actual - value) <= float(error) * 1.001
         if name == "phase":  # sent with four decimals of a degree
             return abs(actual - value) < 2e-5
-        near = 1e-9 if name == "frequency" else 6 * 10**-self._row.digits
+        row = self._row
+        near = row.hz_near if name == "frequency" else 6 * 10**-row.digits
         return isclose(actual, value, rel_tol=near, abs_tol=1e-12)
 
     def setting_order(
@@ -243,13 +250,14 @@ class TwoChannelGenerator(GeneratorDriver):
         most = self._row.step(changes.get("frequency", old))[1]
         less = most < self._row.step(0)[1] and most <= self._row.step(old)[1]
         up = "frequency" in changes and grows("frequency")
+        held = "duty" if current.get("pulse_hold") == "duty" else "width"
 
         def place(name: str) -> int:
             if name in ("shape", "polarity"):
                 return 0 if name == "shape" or changes[name] == "normal" else 9
             if name in ("pulse_leading", "pulse_trailing", "pulse_delay"):
                 return 8 if grows(name) else 1
-            before = less if name in SWING else name == "pulse_width" and up
+            before = less if name in SWING else name == f"pulse_{held}" and up
             return 2 if before else 3 if name == "frequency" else 4
 
         return sorted(changes, key=place)
@@ -257,14 +265,14 @@ class TwoChannelGenerator(GeneratorDriver):
     def live_problem(
         self, channel: str, changes: dict[str, Setting], settings: Settings
     ) -> str | None:
-        """A pulse keeps its width when the frequency goes up, until its duty cycle is set."""
+        """A width that's kept while the frequency goes up could fill the period."""
         if found := [name for name in self.off_only if name in changes]:
             return (
                 f"Turn {channel} off to change its {listed(found)}, or leave that out to"
                 " change the rest."
             )
         up = changes.get("frequency", 0.0) > (settings.get("frequency") or 0.0)
-        if up and "pulse_duty" in changes:
+        if up and "pulse_duty" in changes and settings.get("pulse_hold") != "duty":
             return (
                 "In between, the pulse could be high almost all the time. Give pulse_width"
                 f" in place of pulse_duty, or turn {channel} off first."
@@ -279,6 +287,12 @@ class TwoChannelGenerator(GeneratorDriver):
     ) -> str | None:
         """With a new waveform, what depends on its own values waits until they're read."""
         shape = str(changes.get("shape", settings["shape"]))
+        if shape == "square" and "pulse_duty" in changes:
+            top = self._row.shape_max_hz["pulse"] / 1e6
+            return (
+                "Beamfind can't set a square's duty cycle. Use shape=\"pulse\" with pulse_duty,"
+                f" which goes up to {top:g} MHz."
+            )
         takes = self.takes[shape] | {"shape", "polarity"}
         if other := sorted(changes.keys() - takes):
             return f"The shape {shape} has no {listed(other)}. It has {listed(sorted(takes))}."
@@ -345,14 +359,21 @@ class TwoChannelGenerator(GeneratorDriver):
         if min(edges) < row.min_edge_s * (1 - 1e-6):
             return f"An edge takes at least {row.min_edge_s:g} s, not {min(edges):g} s."
         period = 1 / hz
-        if "pulse_duty" in asked:
-            width = period * after["pulse_duty"] / 100
+        duty, kept = after.get("pulse_duty"), after.get("pulse_hold") == "duty"
+        kept = kept and duty is not None and "pulse_width" not in asked
+        if "pulse_duty" in asked or ("frequency" in asked and kept):
+            width = period * duty / 100
         least = row.shortest_pulse(edges) * (1 - 1e-6)
-        if not least <= width <= period - least:
+        gap = row.shortest_gap(edges, period) * (1 - 1e-6)
+        if not least <= width <= period - gap:
+            needs = (
+                f"it takes at least {least:.6g} s, and the gap behind it {gap:.6g} s"
+            )
+            if gap == least:
+                needs = f"it and the gap behind it take at least {least:.6g} s each"
             return (
                 f"A pulse {width:.6g} s wide doesn't fit a period of {period:.6g} s: with"
-                f" these edges it and the gap behind it take at least {least:.6g} s each."
-                " Give a pulse_width that fits."
+                f" these edges {needs}. Give a pulse_width that fits."
             )
         # untested: sdg-pulse-gap
         if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):
