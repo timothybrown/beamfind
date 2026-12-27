@@ -561,7 +561,8 @@ async def test_a_timer_goes_on_until_its_instrument_is_back(bench, rig, there):
 )
 async def test_no_turn_on_comes_late(bench, rig, how):
     """Another instrument takes the bus just as the approved turn-on is sent, or an
-    approved live change. On a port of its own a supply may also be slower to answer."""
+    approved live change. On a port of its own a supply may also be slower to answer, but a
+    question that isn't taken ends the call soon."""
     bus = Bus(rig)
     async with bench(bus) as call:
         tool, args = await turned_on(call, bus)
@@ -586,7 +587,7 @@ async def test_no_turn_on_comes_late(bench, rig, how):
         began = now()
         said = text(await call(tool, **args))
         own = rig.link != LINK
-        most = 35 if how == "held before" else 15
+        most = 35 if how == "held before" and not own else 15
         assert now() - began < (45 if "slow" in how else most)
         ended = [each["status"] for each in call.app.journal.operations()]
         if how == "slow" and rig.cls == "SupplyOnPort":

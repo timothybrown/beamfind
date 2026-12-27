@@ -264,6 +264,9 @@ PREPARE_S = 30.0
 # The most that a setting may wait on a network, where its instrument's bus can be busy, for
 # one with outputs. So no turn-on comes on late. A stop has all of its time.
 NETWORK_SET_S = 5.0
+# The same for sending a question, on a port of its own: a dead one has to show soon, since a
+# stop waits behind the call. Its answer has a time of its own.
+NETWORK_ASK_S = 10.0
 # What to look at when nobody answers at an instrument's own network port.
 OWN_PORT_STEP = (
     "check that it's switched on, that its network menu shows {}, and that no other"
@@ -1956,16 +1959,17 @@ class SequenceContext:
         else:
             send = transport.send
             message = payload
-        deadline = self._io_deadline(text)
+        send_by = deadline = self._io_deadline(text)
         if (
-            kind == "set"
+            (kind == "set" or getattr(transport, "own_port", False))
             and isinstance(payload, str)
             and self._worker._networked
             and self._worker._output_bearing
             and not takes_time
             and self.authority.route != "safe"
         ):
-            deadline = min(deadline, self._worker._clock() + NETWORK_SET_S)
+            most = NETWORK_SET_S if kind == "set" else NETWORK_ASK_S
+            send_by = min(deadline, self._worker._clock() + most)
         self._tell_if_stop(transport)
         contract = expect
         if contract is not None and deadline_s is not None:
@@ -1981,7 +1985,7 @@ class SequenceContext:
         if look is not None and hasattr(transport, "last_look"):
             transport.last_look = look  # last, since only ``send`` takes it out
         try:
-            send(message, deadline)
+            send(message, min(send_by, deadline))
             self._sends_returned += 1
         except DeadlineExceeded as error:
             self._in_flight = None
