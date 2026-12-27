@@ -58,7 +58,7 @@ At the panel: if the lock icon shows, press **SHIFT**, then **On/Off**, to unloc
 - After each part, list the results in the chat: the step, what Beamfind returned, and what the person saw, in their words. Leave out serial numbers.
 - `load` below is the instrument's name in the bench file. If yours is `eload`, call `eload_status` for `load_status`, and use `eload` wherever a call names `load`. Claude Code shows each tool with `mcp__beamfind__` in front of its name.
 
-**For the person:** each time Beamfind reads the load, its screen jumps to the home page and anything you were editing is lost. Don't press **SHORT** at any point.
+**For the person:** each time Beamfind reads the load, its screen jumps to the home page and anything you were editing is lost. Don't press **SHORT** at any point. <!-- untested: owon-short-live -->
 
 At currents this low, a reading can be tens of milliamps off on a 30 A model and still be within its specification. Your manual gives the figure.
 

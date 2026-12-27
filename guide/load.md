@@ -30,7 +30,7 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
 **1.** Look for the lock icon on the screen. If it shows, press **SHIFT**, then **On/Off**, to unlock the panel. If it doesn't, skip this: SHIFT then On/Off would lock the panel.<br>
 **2.** Press **On/Off** once, but only if the screen shows **ON**. That key toggles, and also turns the input on (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17).
 
-The OEL85 isn't supported, and [stops differently](../INSTRUMENTS.md#owon-oel-owon_oel-driver).
+The OEL85 isn't supported, and [stops differently](../INSTRUMENTS.md#owon-oel-owon_oel-driver). <!-- untested: owon-oel85 -->
 
 A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-for-a-bounded-envelope). **The input can keep drawing if Beamfind crashes, the lab machine sleeps or the USB link drops.**
 
@@ -79,7 +79,7 @@ A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-
 
 **If you give `max_amps` yourself, leave at least 10% above the current you expect.** The preview warns you when it's closer, or when a bench limit or a grant holds it closer, since the load may shut itself off while its current rises. The OEL1520 we tested did that at 0.101 A for a 0.1 A target, and ran at 0.11 A.
 
-Beamfind won't turn the input on after [the load has shut itself off](#if-the-load-shuts-itself-off), until you switch it off and on. It won't either while SHORT or remote sense is on, while a test program is selected, or if it can't read one of them. Change those at the panel, after the session that holds the load, if any, releases it with `bench_release`. SHORT has its own key on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change, and Beamfind tells you so. **Don't press SHORT with the input on.** We haven't tested whether the load still shuts itself off then.
+Beamfind won't turn the input on after [the load has shut itself off](#if-the-load-shuts-itself-off), until you switch it off and on. It won't either while SHORT or remote sense is on, while a test program is selected, or if it can't read one of them. Change those at the panel, after the session that holds the load, if any, releases it with `bench_release`. SHORT has its own key on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change, and Beamfind tells you so. **Don't press SHORT with the input on.** We haven't tested whether the load still shuts itself off then. <!-- untested: owon-short-live -->
 
 ## What a load's approval allows
 
@@ -124,7 +124,7 @@ Beamfind doesn't watch the load between calls. Call `load_status` and check `tri
 - **Find the cause, then switch the load off and on at its power switch.** Until you do, Beamfind refuses to turn the input on, by prompt or under a grant, and the preview says why. `load_status`, `load_input_off` and `bench_safe` still work.
 - **If Beamfind can't read whether the load shut itself off,** it refuses that call too. Try again.
 - **If it shuts itself off again as soon as it's back on,** the source may be above a shutoff setting that the load kept. Turn the source off, then switch the load off and on. Turn its input on from a preview, and bring the source back last. That preview can't see the source's voltage, so give `max_volts` and `max_amps` yourself, with room for what the source will show.
-- **Nothing else is sure to clear a shutoff.** On the OEL1520 we tested, the power switch cleared one for high current every time. Turning the input on again seldom did: in nine of ten tries the load came back shut off. Turning the input off didn't clear it, nor did the ENTER key that the manual gives (p. 21). We haven't tried the power switch after a shutoff for voltage or power.
+- **Nothing else is sure to clear a shutoff.** On the OEL1520 we tested, the power switch cleared one for high current every time. Turning the input on again seldom did: in nine of ten tries the load came back shut off. Turning the input off didn't clear it, nor did the ENTER key that the manual gives (p. 21). We haven't tried the power switch after a shutoff for voltage or power. <!-- untested: owon-other-trips -->
 - **Don't cause another shutoff before you've switched it off and on.** A test that did crashed the load's firmware once.
 
 ## The load's timer

@@ -107,14 +107,17 @@ _SETTINGS: Final = {
 class SDGRow(TwoChannelRow):
     profile: str
     may_change: ClassVar[str] = "levels, frequency, phase, symmetry and pulse settings"
+    # untested: sdg-load-rounding
     # An owner's SDG2042X showed six digits.
     odd_load_v: ClassVar[str] = "0.0003"
+    # untested: sdg-5v-above-step
     # And it kept every level inside 5 V where the amplitude halves (DS p. 9).
     steps_halve_peak: ClassVar[bool] = True
 
     def minimum_amplitude(self, load: Load) -> float:
         """DS p. 9 halves the 2 mVpp at 50 ohms. An owner's SDG2042X showed no less than 2
         at any load, so its series keeps that."""
+        # untested: sdg-2mv-at-50
         if self.profile == "sdg2000x":
             return 0.002
         return at_load(self, 0.002, "high_z", load)
@@ -126,12 +129,14 @@ class SDGRow(TwoChannelRow):
     def shortest_pulse(self, edges: list[float]) -> float:
         """An owner's SDG2042X kept the gap behind a pulse as long as half of both whole
         edges. The pulse itself gets the gap's limit here."""
+        # untested: sdg-pulse-gap
         return max(self.min_pulse_s, 0.625 * sum(edges))
 
 
 # DS pp. 7 to 9 for the ranges, and UM pp. 107 and 102 for the load. An owner read steps of 0.1 mV.
 # Owners have seen all three USB IDs, two of them on an SDG2122X. Which model has which
 # isn't known, so each stands for all (``rows_for_pid``).
+# untested: sdg-usb-ids
 _ROWS = tuple(
     SDGRow(
         idn_maker="Siglent Technologies",
@@ -173,6 +178,7 @@ _ROWS = tuple(
 
 class SiglentSDG(TwoChannelGenerator):
     model = "siglent_sdg"
+    # untested: sdg-network-first
     reached_by = (Vxi11(untried=True), Usbtmc(untried=True))
     models = _ROWS
     vid = "f4ec"
@@ -180,6 +186,8 @@ class SiglentSDG(TwoChannelGenerator):
     family_label = "Siglent SDG"
     checked_text = None
     untested_sentence = "Stay within reach of its Output keys."
+    # untested: sdg-network-first
+    # untested: sdg-off-gap
     unsure = (
         "whether its USB connection holds up, and whether it takes every command that comes"
         " close behind another"
@@ -189,16 +197,20 @@ class SiglentSDG(TwoChannelGenerator):
     words = _WORDS
     high_z = "HZ"
     takes = _TAKES
+    # untested: sdg-shape-off-only
+    # untested: sdg-polarity-off-only
     # A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay, and
     # where an offset goes when the output is inverted isn't known.
     off_only = ("shape", "polarity")
     not_peaks = _NOT_PEAKS
     no_peaks = _NO_PEAKS
     menus = ("Utility > CH Copy Coupling", "Utility > Output Setup")
+    # untested: sdg-harmonics-unread
     # Who didn't answer the question for harmonics, and how often that one had been away.
     _silent = None
     _answers = None  # the last one that did answer it, whose later silence is a fault
     locks_panel = False  # PG p. 59 has the only such command for another series
+    # untested: sdg-off-gap
     # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
     off_gap_s = 0.3
     waveform_first = True
@@ -208,6 +220,7 @@ class SiglentSDG(TwoChannelGenerator):
         " output off, Beamfind sees that it's off, but not why."
     )
     identity_sequence = IdentitySequence()
+    # untested: sdg-network-first
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an SDG but a stop's last resort,"
         " since an owner's refused the clear"
@@ -224,6 +237,7 @@ class SiglentSDG(TwoChannelGenerator):
     ) -> SimSiglentSDG:
         return SimSiglentSDG(serial=unit.instrument_serial, clock=clock)
 
+    # untested: sdg-usb-ids
     @classmethod
     def rows_for_pid(cls, pid: str) -> tuple[ModelRow, ...]:
         return cls.models if pid.lower() in cls.pids() else ()
@@ -290,6 +304,7 @@ class SiglentSDG(TwoChannelGenerator):
     def _harmonics(self, ctx: SequenceContext, channel: str) -> bool | None:
         """An owner's SDG2042X gave no answer to this one. That costs the connection, so it
         isn't asked again of the same one until that has been away."""
+        # untested: sdg-harmonics-unread
         now = ctx.unit.identity, ctx.unit.away
         if self._silent == now:
             return None
@@ -309,6 +324,7 @@ class SiglentSDG(TwoChannelGenerator):
             self._answers = ctx.unit.identity
         return found and found[1] == "ON"
 
+    # untested: sdg-harmonics-unread
     def unseen(self, channel: str, settings: Settings) -> str | None:
         if self._silent is None or settings["shape"] != "sine":
             return None
@@ -367,10 +383,12 @@ class SiglentSDG(TwoChannelGenerator):
         return found
 
     def peaks_unknown(self, settings: Settings) -> str | None:
+        # untested: sdg-harmonics-unread
         unasked = self._silent and settings.get("harmonics", True) is None
         known = settings | ({"harmonics": False} if unasked else {})
         if found := super().peaks_unknown(known):
             return found
+        # untested: sdg-inverted-offset
         if settings["polarity"] == "inverted" and settings["offset"]:
             return (
                 "The peaks aren't known while the output is inverted with an offset. By"
@@ -442,6 +460,7 @@ class SiglentSDG(TwoChannelGenerator):
                 " there under Utility > Mode."
             )
         _, center = self.swing(changes, settings, shape)
+        # untested: sdg-inverted-offset
         turned = changes.get("polarity", settings["polarity"]) == "inverted"
         own_dc = "shape" in changes and "dc" in (shape, settings["shape"])
         if (turned and (center or changes.keys() & ENDS)) or (
@@ -461,6 +480,7 @@ class SiglentSDG(TwoChannelGenerator):
             " means OFF. If unsure, switch off the generator."
         )
 
+    # untested: sdg-rear-sockets
     def _rear(self) -> dict[str, str]:
         """UM pp. 121 to 123 and 116 to 118. The manuals don't say that turning an output off
         stops any of them."""
@@ -476,6 +496,7 @@ class SiglentSDG(TwoChannelGenerator):
 
     def fixed_outputs(self) -> dict[str, str]:
         """DS p. 12, which has only the lowest that a pulse can be, 3.8 V."""
+        # untested: sdg-rear-sockets
         volts = {
             "AUX_OUT": "logic pulses, so expect up to 5 V",
             "CLOCK_OUT": "up to 3.3 Vpp",
@@ -485,5 +506,6 @@ class SiglentSDG(TwoChannelGenerator):
             for key, text in self._rear().items()
         }
 
+    # untested: sdg-rear-sockets
     def always_live(self) -> list[str]:
         return list(self._rear().values())

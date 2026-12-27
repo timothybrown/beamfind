@@ -2,7 +2,7 @@
 
 This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus, over the USB port on their back. Claude finds one with `bench_scan` and [adds it with you](bench-file.md).
 
-**We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *MSO1000Z/DS1000Z Programming Guide* (PGA19110-1110, May 2019, "PG" below), and we've tried them only on a simulated one. We still have some questions, above all how the scope shows that a recording is new. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-ds1000z.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+**We haven't tested this on a real scope yet.** Beamfind's commands come from Rigol's *MSO1000Z/DS1000Z Programming Guide* (PGA19110-1110, May 2019, "PG" below), and we've tried them only on a simulated one. We still have some questions, above all how the scope shows that a recording is new. <!-- untested: ds1000z-new-recording --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/scope-ds1000z.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 ## What it does, and what it doesn't yet
 
@@ -14,7 +14,7 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
 | `scope_capture` | Takes one new recording, or with `record="on_screen"` saves what's on the screen now. Either way it's the points of the screen, 1,200 for each channel. Then `capture_window` and `capture_info` read them |
 | `scope_arm`, `scope_fetch` | For an event that Claude causes, such as a supply's turn-on: arm the scope, cause the event, fetch the recording |
 
-**It can't read the scope's whole memory yet,** only what the screen shows.
+**It can't read the scope's whole memory yet,** only what the screen shows. <!-- untested: ds1000z-screen-only -->
 
 ## Is a recording really new?
 
@@ -23,14 +23,14 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
 | What happens | What you get |
 |---|---|
 | Somebody presses **RUN/STOP** at the scope during the recording | A mix of new and older points, **called new.** Every result says that this can happen |
-| The scope triggers very early, before the part ahead of the trigger is full | The first points can be older ones, **and it's called new.** Whether these scopes do that, we don't know |
+| The scope triggers very early, before the part ahead of the trigger is full | The first points can be older ones, **and it's called new.** Whether these scopes do that, we don't know <!-- untested: ds1000z-new-recording --> |
 | A clean signal that repeats exactly, or a flat line without noise | "Can't tell", though it's new |
-| Somebody presses **RUN/STOP** while the scope still waits | Probably the points of the forced recording, with "can't tell". We don't know whether the scope keeps those |
+| Somebody presses **RUN/STOP** while the scope still waits | Probably the points of the forced recording, with "can't tell". We don't know whether the scope keeps those <!-- untested: ds1000z-new-recording --> |
 | Somebody turns a knob meanwhile | "Can't tell", and which setting changed |
 | Somebody presses **FORCE** | Called "trigger or Force key": the scope doesn't say which |
 
 - **So leave the panel alone** while Beamfind records.
-- **A recording takes about 4 seconds at least.** The scope has to stay stopped for 2 seconds before Beamfind believes it, and the forced one comes first. A slow one takes up to four times its length. Above 30 seconds Beamfind refuses it.
+- **A recording takes about 4 seconds at least.** The scope has to stay stopped for 2 seconds before Beamfind believes it, and the forced one comes first. <!-- untested: ds1000z-waits --> A slow one takes up to four times its length. Above 30 seconds Beamfind refuses it.
 - **What was on the screen before is gone,** since the forced recording replaces it. To keep it, read it first with `record="on_screen"`.
 - **Nothing triggered?** After `timeout_s` (10 s) Beamfind says so and stops the scope. With `if_no_trigger="force"` it triggers the scope itself. After an arm the scope goes on waiting instead, until somebody changes a setting, takes another recording or stops it. An arm holds for as long as you like, but only for the session that made it, and until the scope reconnects.
 - **Afterwards the scope is stopped, in its single mode.** To let it go on, ask Claude to run it with a trigger mode, such as auto.
@@ -64,13 +64,13 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
 - **`probe_ratio` first, or in the same call.** A new ratio also moves the scale, the offset and the trigger's level. The result lists everything else that changed.
 - **A channel can be in amps or watts, or inverted,** if somebody set that at the panel. The results give the unit beside each number.
 - **`offset` moves the trace up** if it's positive.
-- **A long record needs fewer channels.** One channel has up to 24 million points, two half of each length, and more a quarter (PG p. 2-5). A stopped scope may take a new length only as it starts.
+- **A long record needs fewer channels.** One channel has up to 24 million points, two half of each length, and more a quarter (PG p. 2-5). A stopped scope may take a new length only as it starts. <!-- untested: ds1000z-stopped-length -->
 - **XY, roll and the zoom are set at the panel.** With XY or the zoom on, the screen's points have no times, so Beamfind doesn't read them.
 - **Average can't be set,** since the scope doesn't say how many acquisitions are done. If it's on, the result says so.
 
 ## If it stops answering
 
-Beamfind never clears this scope's connection. After a lost answer the next call opens a new one. **If the scope waits for a trigger or its screen was cleared, it may have nothing to send:** let it trigger, then ask again. If it still doesn't answer, unplug its USB cable and plug it in again. If that doesn't help, switch it off and on.
+Beamfind never clears this scope's connection. After a lost answer the next call opens a new one. **If the scope waits for a trigger or its screen was cleared, it may have nothing to send:** let it trigger, then ask again. <!-- untested: ds1000z-no-answer --> If it still doesn't answer, unplug its USB cable and plug it in again. If that doesn't help, switch it off and on.
 
 ## Not supported
 

@@ -35,6 +35,7 @@ comes (p. 3-34). Not yet settled on the bench.
 
 A command takes 45 ms (p. 3-33 gives 25 to 75 ms). Guess, the strictest one: whoever listens
 sooner hangs the counter for good. Not yet settled on the bench.
+untested: hp5335a-listen-early
 
 A command other than FN and RE doesn't stop a measurement under way. That's the stricter
 guess, since its reading is then one from before the settings. Not yet settled on the bench.
@@ -45,6 +46,7 @@ one, twice.
 
 Auto trigger needs 3 s (p. 3-36). Guess: a measurement begun sooner gives a wrong number.
 Not yet settled on the bench.
+untested: hp5335a-listen-early
 
 On firmware 1.0 AU1 does nothing while TR1 is on (p. 3-34, add. p. 5). The pretend counter
 does the same as 1.1. Not yet settled on the bench.

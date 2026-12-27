@@ -109,6 +109,7 @@ class TwoChannelGenerator(GeneratorDriver):
     def depend(self, states: Mapping[str, str | None]) -> str | None:
         """``coupling``, by whether each thing that couples the channels reads ON or OFF."""
         name = self.unit.name
+        # untested: sdg-coupled-refused
         if on := [what for what, state in states.items() if state == "ON"]:
             return (
                 f"{name}'s channels depend on each other ({listed(on)}): what's done to"
@@ -353,6 +354,7 @@ class TwoChannelGenerator(GeneratorDriver):
                 f" these edges it and the gap behind it take at least {least:.6g} s each."
                 " Give a pulse_width that fits."
             )
+        # untested: sdg-pulse-gap
         if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):
             return f"The pulse's delay can be up to one period, {period:.6g} s."
         return None

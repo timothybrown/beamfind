@@ -49,7 +49,7 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 5. `scope_screenshot()`. **Expect:** a steady square wave, with these settings. **Ask** the person whether the scope's screen shows the same.
 6. `scope_configure(run=false)`, then `scope_capture(record="on_screen")`. **Expect:** 1,200 points, none clipped, with the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** its `capture_id` and the numbers.
 7. `capture_window(capture_id="<from step 6>", channel="CH1", start_s=-0.0005, stop_s=0.0005)`. **Expect:** a rising edge at 0 s, within two points (10 µs each).
-8. `scope_capture(record="on_screen")` again. **Expect:** the same lowest and highest volts. Then `capture_window` as in step 7 for both captures. **Write down** whether every number is the same: the scope was stopped, so they should be.
+8. `scope_capture(record="on_screen")` again. **Expect:** the same lowest and highest volts. Then `capture_window` as in step 7 for both captures. **Write down** whether every number is the same: the scope was stopped, so they should be. <!-- untested: ds1000z-read-twice -->
 
 ## Part 3: how does it show that a recording is new?
 
@@ -58,7 +58,7 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 9. `scope_configure(run=true)`. **At the scope:** the person presses **SINGLE**, and says when the scope has stopped. Then `command_query(instrument="scope", command=":TRIGger:STATus?")`, and the same with `:ACQuire:SRATe?` and `:TRIGger:POSition?`.
 10. `scope_configure(timebase={"offset_s": 0.001})`, then `command_query` with `:TRIGger:POSition?` again. **Did the number change?**
 11. **At the scope:** the person takes the probe off the test signal, holds its tip to its own ground clip, and presses **SINGLE**. The scope should wait now. Ask `:TRIGger:STATus?` and `:TRIGger:POSition?`, three times.
-12. **At the scope:** the person presses **RUN/STOP** while it still waits. Ask for both once more. Then `scope_capture(record="on_screen")`. **Is it the square wave from before, or something else?** **If a call gets no answer here,** write that down, since it's an answer too. The report can't confirm the driver then, and is just as welcome.
+12. **At the scope:** the person presses **RUN/STOP** while it still waits. Ask for both once more. Then `scope_capture(record="on_screen")`. **Is it the square wave from before, or something else?** **If a call gets no answer here,** write that down, since it's an answer too. The report can't confirm the driver then, and is just as welcome. <!-- untested: ds1000z-no-answer -->
 13. **At the scope:** the probe goes back on the test signal, and the person presses **SINGLE**. Once the scope has stopped, ask for both again. Then `scope_configure(timebase={"offset_s": 0})`.
 
 **That's the short version.** To end here, go to [Put it back](#put-it-back).
@@ -67,9 +67,9 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 **The scope can't say whether a recording is new, so Beamfind compares the screen before and after.** These steps show how good that guess is. The panel stays alone, but where a step says otherwise.
 
-14. `scope_configure(trigger={"mode": "auto"}, run=true)`, since **SINGLE** left the scope in its single mode. Then `scope_capture()` five times. **Expect:** each time `recording` is `new` and `trigger` is `trigger or Force key`, with the volts of step 6 and a rising edge at 0 s. **If one says `not known`, write down its first note.**
+14. `scope_configure(trigger={"mode": "auto"}, run=true)`, since **SINGLE** left the scope in its single mode. Then `scope_capture()` five times. **Expect:** each time `recording` is `new` and `trigger` is `trigger or Force key`, with the volts of step 6 and a rising edge at 0 s. **If one says `not known`, write down its first note.** <!-- untested: ds1000z-new-recording -->
 15. **No trigger.** `scope_configure(trigger={"level": 3.8, "mode": "normal"}, run=true)`, which the signal never reaches: **if it does,** take a higher level. Then `scope_capture(timeout_s=5)`. **Expect: refused,** nothing triggered, and the scope is stopped. Then `scope_capture(timeout_s=2, if_no_trigger="force")`. **Expect:** `forced by Beamfind`, and a square wave. Its edge is anywhere, and only by chance at 0 s.
-16. **At the scope:** `scope_capture(timeout_s=20)`, and the person watches the scope. Beamfind first forces one recording of its own, and then the scope waits. **Once it has waited for about 3 seconds,** the person presses **RUN/STOP** once. **Write down** whether it says `new` or `not known`, and all its notes. We expect `not known`, since nothing triggered. If it says `new`, the scope had begun to overwrite the old recording: that's what we most need to know.
+16. **At the scope:** `scope_capture(timeout_s=20)`, and the person watches the scope. Beamfind first forces one recording of its own, and then the scope waits. **Once it has waited for about 3 seconds,** the person presses **RUN/STOP** once. **Write down** whether it says `new` or `not known`, and all its notes. We expect `not known`, since nothing triggered. If it says `new`, the scope had begun to overwrite the old recording: that's what we most need to know. <!-- untested: ds1000z-new-recording -->
 17. **A flat line.** The person takes the probe's tip off and holds it to its own ground clip. `scope_capture(timeout_s=2, if_no_trigger="force")`, three times. **Write down** `recording` each time: it depends on how much noise a quiet input has, and nobody knows that yet.
 18. **An event.** `scope_configure(trigger={"level": 1})`, `scope_arm()`. The person puts the tip on the test signal, then `scope_fetch()`. **Expect:** `new`, with the first edge at 0 s.
 19. `scope_configure(timebase={"seconds_per_div": 0.1}, trigger={"mode": "auto"}, run=true)`, then `scope_capture()`. **Expect:** `new`. **Write down** how long it took. Then `seconds_per_div` 0.001.
@@ -93,4 +93,4 @@ It takes about 40 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 **Only after the report.** This may cost the connection, and a report with a lost answer in it can't confirm the driver.
 
-29. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on.
+29. `scope_configure(run=false)`, then `scope_configure(channels={"CH3": {"enabled": true}})` and `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes, and add it to your issue: nobody knows what the scope sends for a channel that wasn't on. <!-- untested: ds1000z-no-answer -->

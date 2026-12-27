@@ -13,6 +13,7 @@ those gives -113. Not yet settled on the bench.
 
 Functions: FUNC? gives a name in double quotes (p. 121). Guess: the short form, with DC left
 out, such as VOLT. It can be set to give VOLT:DC. Not yet settled on the bench.
+untested: hp34401a-either-answer
 
 Function memory: each function keeps its range and speed (p. 61), 2-wire and 4-wire ohms
 too. A change of function switches math off and clears its null, dB and limit values (pp. 65,
@@ -21,12 +22,14 @@ too. A change of function switches math off and clears its null, dB and limit va
 Ranges: a fixed one switches automatic ranging off (guess), which goes up above 120% of the
 range (p. 121) and takes the lowest that fits (guess). The highest AC range is 750 V (p. 18)
 and can be set to read back as 1000. Not yet settled on the bench.
+untested: hp34401a-either-answer
 
 Unread reply: when a question comes before the last answer was taken, the manual says that
 some of the old answer comes first and then the new one (pp. 115 and 157), and that the old
 one isn't overwritten (p. 177). Guess: the whole old one comes first, and -410 goes into the
 error list. It can be set to three others: the old one comes alone, one character of it
 stands before the new one, or it's gone. Not yet settled on the bench.
+untested: hp34401a-old-reply
 
 Busy: guess: while it measures, a message waits until the measurement is over, and the
 first one in local waits for the panel's own. Not yet settled on the bench.
@@ -41,6 +44,7 @@ and 217), and four times that for 4-wire ohms (guess), AC its filter's delay, an
 
 Amps jack: guess: anything that measures in a current function, chooses or leaves one, or
 sets anything in one disturbs the circuit in the jack. Not yet settled on the bench.
+untested: hp34401a-no-current
 
 Remote: guess: every message over GPIB puts the meter in remote. SYSTem:LOCal, REMote and
 RWLock give error 514 there (p. 178), and the LOCAL key gives the panel back (guess: with
@@ -51,17 +55,23 @@ drops anything else unheard (guess: the manual calls what happens then unpredict
 SYSTem:REMote puts it in remote and SYSTem:LOCal gives the panel back, which then measures by
 itself again (guess), also in current. Guess: in local SYSTem:LOCal changes nothing, in
 current either. Not yet settled on the bench.
+untested: hp34401a-name-again
+untested: hp34401a-panel-unasked
 
 Lines over RS-232: a message ends with a line feed (p. 151) and a reply with CR and LF (p. 159).
 Guess: a line that begins within 0.25 s after a setting is lost and leaves -410, as owners
 saw 15 to 50 ms after one. Opening the port can be set to leave an error, and the first lines
 to go unheard. Not yet settled on the bench.
+untested: hp34401a-line-pause
+untested: hp34401a-name-again
+untested: hp34401a-port-noise
 
 Beeps over RS-232: it beeps in continuity below the threshold, which is 10 ohm from the
 factory (p. 52), and for 0.3 to 0.8 V in the diode test (p. 19). Guess: it does in remote too,
 for each reading while min-max or limits are on, though the manual has it beep only for a new
 extreme and the first failed one (pp. 64 and 69), and a line that begins within 0.275 s after
 such a reading is lost and leaves -410, as an owner saw. Not yet settled on the bench.
+untested: hp34401a-line-pause
 
 A late reply over RS-232: it comes when it's ready, also after another question, and stays in
 the meter while the port is closed, since the computer's DTR is off then (p. 151). Not yet

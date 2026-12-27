@@ -14,6 +14,7 @@ Identity: *IDN? gives the maker, the model, the serial number and a field such a
 SCPI:99.0 FV:2.0 (PM p. 2-28). Guess: the model reads AFG3021B, though the one reply that
 page prints has AFG3021, and so has its description of the reply. That's the easier guess, and setting name plays the other. Not
 yet settled on the bench.
+untested: afg3000-name-and-id
 
 Frequencies: a sine goes from 1 uHz to 25 MHz, a square from 1 uHz to 12.5 MHz, a pulse
 or a stored waveform from 1 mHz to 12.5 MHz, and the other shapes from 1 uHz to 250 kHz
@@ -29,9 +30,11 @@ shape's highest. Not yet settled on the bench.
 Values out of range: PM p. 2-5 says that one is set to a default value, and p. 3-15 lists
 an error for it. Guess: -222, with nothing changed, as on the AFG2021. That's the easier
 guess. Beamfind sends none that it knows of. Not yet settled on the bench.
+untested: afg3000-ranges
 
 Phase: -pi to +pi rad (PM pp. 2-60 and 2-61). TR p. 8 says 360 degrees either way, which
 is wider. Not yet settled on the bench.
+untested: afg3000-ranges
 
 Edit memory: a reply names it EMEM1 (PM pp. 2-43, 2-50, 2-60, 2-64, 2-72 and 2-95), and a
 command can call it EMEMory (PM p. B-1). Guess: a model with one channel says EMEM1 too. Not yet settled on the bench.
@@ -46,6 +49,7 @@ sweep's time, hold and return come to 300 s at most (TR p. 16). Guess: one that 
 that is refused with -222. PM p. 2-53 lets only a sine, a square, a ramp and a stored
 waveform sweep, and p. 2-60 more shapes. The simulator takes them all, which is easier.
 Beamfind asks only for the four. Not yet settled on the bench.
+untested: afg3000-ranges
 
 Modulation: FM deviates by up to 12.5 MHz (TR p. 14). PM p. 2-48 says that it depends on
 the shape and gives no figures. Guess: every shape takes it all, which is easier. And FSK switches at up to 1 MHz (TR
@@ -65,8 +69,10 @@ Trigger Out: runs at the output's frequency, divided by 3 above 4.9 MHz, by 5 ab
 MHz and by 7 above 24.5 MHz (QS p. 65). In a sweep, a burst or modulation it does something
 else (QS pp. 63 to 65), which isn't modelled. Guess: it runs with the output off too. Not yet
 settled on the bench.
+untested: afg3000-trigger-out
 
 Lost replies: guess: a query that never arrives leaves its read waiting, and later replies go to
 the reads before them, also on a new connection. Guess: a USBTMC clear puts that right.
 That's the easier guess. recovers_by plays the other: "nothing", where only a power cycle
 does. Not yet settled on the bench.
+untested: afg3000-usb-link
