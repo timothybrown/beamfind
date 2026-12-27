@@ -277,7 +277,10 @@ class RigolDG1000Z(TwoChannelGenerator):
         gated = self._gate(ctx, channel)
         if gated:
             self._gated.add(channel)
-        return "off" if gated is False else "unknown"
+        if gated is not False:
+            return "unknown"
+        self._record(ctx, {channel: "off"})  # the class kept what the switch alone says
+        return "off"
 
     def _gate(self, ctx: SequenceContext, channel: str) -> bool | None:
         words = {"NORMAL": False, "GATED": True}

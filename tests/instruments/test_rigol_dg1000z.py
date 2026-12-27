@@ -42,7 +42,7 @@ ANSWERS = [
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00"', DC),  # an owner's
     (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00,DEF"', DC),
     (":SOURce1:APPLy?", '"SIN,1.000000E+03,5.000000E+00,1.000000E+00"', CUT),
-    (":SOURce1:APPLy?", '"SIN,1.000000E+03,5.000000E+00', CUT),
+    (":SOURce1:APPLy?", '"DC,DEF,DEF,1.000000E+00,DEF', CUT),
 ]
 
 
