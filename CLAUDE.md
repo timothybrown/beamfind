@@ -19,7 +19,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230, Rigol 
 - `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
 - `catalogs/`: each family's hand-written catalog and its generated or hand-built index.
 - `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
-- `bench-sheets/`: short tests that a person and their Claude run on a real instrument, and the form for the result.
+- `bench-sheets/`: short tests that a person and their Claude run on a real instrument, and the form for the result. `untested/` lists what each driver does only because nobody has tested it. A driver written from a manual gets its list in the same change, and a bench report that settles an entry takes it out.
 - `tests/`: the suite. The safety oracle is `tests/safety_oracle.py`; the property test is `tests/test_safety_property.py`; `tests/e2e/` runs real processes.
 - `tools/`: the mutation check, the coverage matrix, the index builder, the picture of the driver tree and the 2230 bench probe.
 
