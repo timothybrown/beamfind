@@ -59,7 +59,7 @@ These are from Rigol's user's guide (UG pp. 5-1 to 5-3). At 50 Ω the levels are
 **The generator cuts off what's too high and doesn't say so.** A new amplitude can even move the offset (PG p. 2-185). So Beamfind refuses a value outside these ranges before it sends anything, sends one setting at a time, and reads each one back.
 
 - **While a channel is on too:** the frequency, the phase, a ramp's symmetry, and a pulse's width, duty cycle and edges.
-- **Only while the channel is off:** the waveform, the polarity, and [every level](#why-the-levels-dont-change-while-an-output-is-on).
+- **Only while the channel is off:** the waveform, the polarity, [every level](#why-the-levels-dont-change-while-an-output-is-on), and a frequency that goes past 10 or 30 MHz, since the output might jump there too. <!-- untested: dg1000z-step-off-only -->
 - **A square's duty cycle** can't be set from here. Ask for `shape="pulse"` with `pulse_duty` in its place, or set it at the generator.
 - **A pulse** takes `pulse_width` or `pulse_duty`, not both. When the frequency changes, it keeps the one that's highlighted at the panel, which is the duty cycle from the factory (PG p. 2-157).
 - **`phase`** is in radians.

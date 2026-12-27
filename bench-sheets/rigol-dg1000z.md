@@ -151,10 +151,10 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Then:** `gen_status()`. **Expect:** both `off`, whatever the scope showed.
 - Ask the person to put Sync back as it was, and the cable back on CH1.
 
-**15. A level that changes while it's on.** Beamfind refuses that, so the person does it at the panel. <!-- untested: dg1000z-levels-off-only --> Both off.
+**15. A level or a frequency that changes while it's on.** Beamfind refuses each of these, so the person does it at the panel. <!-- untested: dg1000z-levels-off-only --> <!-- untested: dg1000z-step-off-only --> Both off.
 - **First,** `gen_configure(channel="CH1", shape="dc", offset=0.5)`. Then the person presses CH1's Output key. The scope shows 0.5 V.
 - **At the scope,** 2 V and 10 ms a division, and the trigger to a single event.
-- **Four changes.** For each one the person sets the trigger first. Then they press **Offset/LoLevel** at the generator until **Offset** is highlighted, type the new value on its number keys, and choose **VDC**. The voltage then changes in one go:
+- **Four levels.** For each one the person sets the trigger first. Then they press **Offset/LoLevel** at the generator until **Offset** is highlighted, type the new value on its number keys, and choose **VDC**. The voltage then changes in one go:
 
   | | From | To | The scope waits for |
   |---|---|---|---|
@@ -164,6 +164,8 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
   | d | 0 V | −4 V | less than −5 V, falling |
 
 - **Ask, after each one:** "Did the scope trigger? If it did, how far did the voltage go, and for how long?" An owner's generator dropped to 0 V for about 40 ms near 2 V, and once went to −10 V on the way to −5 V.
+- **Then a frequency.** `gen_output_off()`, then `gen_configure(channel="CH1", shape="sine", frequency=9000000, amplitude=0.5, offset=0)`. The person presses CH1's Output key again, and sets the scope to 0.2 V a division, waiting for more than 0.5 V, rising.
+- **Ask:** "Set the frequency at the generator to 11 MHz. Did the scope trigger?" Then: "Set the scope's trigger to auto, at 100 ms a division, and the frequency back to 9 MHz. Did the band on the screen break off for a moment?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
 
 **16. Inverted, with an offset.** Both off. Where does the offset go? By Rigol's guide it stays. <!-- untested: dg1000z-inverted-offset -->
