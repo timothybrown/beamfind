@@ -116,6 +116,7 @@ from beamfind.workers import (
 
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
+# untested: dp800-answer-time
 OWN_PORT_S = 30.0  # after the Yes: what a turn-on reads first can take over 15 s
 TURN_OFF_S = 30.0
 ERRORS_MAX = 25  # the most that a call takes from a supply's list
@@ -343,6 +344,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         if entry_id == IDN_ENTRY:
             self.row = ctx.unit.identity.row
+        # untested: dp800-panel-back
         ctx.record_remote("unknown")  # any query may take the panel
 
     def hand_back(self, ctx: SequenceContext) -> None:
@@ -847,6 +849,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         port += [self.off_caveat] if self.off_caveat else []
         words = self.words
         if self.on_own_port:
+            # untested: dp800-answer-time
             later = words.comes_on.replace("15 seconds", f"{OWN_PORT_S:g} seconds")
             words = words._replace(comes_on=later)
         return {
@@ -1041,6 +1044,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             # Unknown since the commit, and bench_status would go on saying so.
             readings = {} if self._odd else self._read_outputs(ctx)
         seen = {"reason": stopped, "outputs": readings}
+        # untested: dp800-clear-only
         change.outcome("unknown" if cleared else "failed", seen)
         for output in outputs:
             live = readings.get(output)
@@ -1109,6 +1113,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
             way = f"Once it has finished, call {unit}_status."
             return FailedRaise(ToolError(what, unit=unit, next_step=way))
         on = [output for output in outputs if readings[output] == "on"]
+        # untested: dp800-trip-state
         doubt = wrong or stopped or self._odd or any(tripped.values())
         # Done would also drop an earlier timer whose turn-off is waiting by now.
         if on == outputs and not (doubt or ctx.turn_off_waiting):

@@ -76,7 +76,7 @@ The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Un
 | `KORAD KA3005P`, `TENMA 72-2540`, `RND 320-KA3005P` | 30 V, 5 A | From its manual | — |
 | `KORAD KA6003P` | 60 V, 3 A | From its manual | — |
 
-The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **Not supported:** the Tenma 72-2550 until somebody has [checked it](https://github.com/timothybrown/beamfind/issues/6), the KA6002P, KA6005P and KA3005PS, the models with 10 A or more, those with several outputs, and the KD series, whose knob brings the output back after a trip.
+The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **Not supported:** the Tenma 72-2550 until somebody has [checked it](https://github.com/timothybrown/beamfind/issues/6), the KA6002P, KA6005P and KA3005PS, <!-- untested: korad-other-models --> the models with 10 A or more, those with several outputs, and the KD series, whose knob brings the output back after a trip.
 
 - **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/korad-ka3005p.md) with Claude.
@@ -210,7 +210,7 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 **We haven't tested this driver on a real scope yet.** Its commands come from Rigol's programming guide. Claude adds the scope with you, over USB or its own network port, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/rigol-dho800.md) says what it can do, and the [bench sheet](bench-sheets/scope-dho800.md) would confirm it.
 
 - **It reads the settings, sets them, takes screenshots and saves the points on the screen.** New recordings are [a best guess](guide/rigol-dho800.md#is-a-recording-really-new): the scope can't say whether one is new.
-- **Not supported:** the DHO914S and DHO924S, which have a generator, the DHO824, digital lines, and the scope's whole memory.
+- **Not supported:** the DHO914S and DHO924S, which have a generator, the DHO824, digital lines, and the scope's whole memory. <!-- untested: dho800-screen-only -->
 
 ### Siglent SDS800X HD (`siglent_sds` driver)
 

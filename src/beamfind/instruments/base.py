@@ -392,6 +392,7 @@ class Identity:
         """Whether the driver was checked on a bench with this model and firmware."""
         return self.firmware in self.row.bench_checked
 
+    # untested: from-manual
     @property
     def unconfirmed(self) -> bool:
         """Whether the driver's commands come from the manual, and nobody has confirmed

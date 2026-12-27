@@ -48,6 +48,7 @@ and its read (DP800 PG p. 4-17). It tells how things stood when the query came, 
 everything that acts by itself had settled. A timed change can still come while the
 reply is on its way. Commands act at once and need no pause between them, which is the
 easier guess. Not yet settled on the bench.
+untested: dp800-answer-time
 
 Unknown commands: the guide prints one error, -113, for a header it can't find (DP800 PG
 p. 2-118). Guess: every command that isn't known gets it and does nothing, and a query
@@ -126,6 +127,7 @@ Setpoint steps: guess: the default steps for UP and DOWN (DP800 PG pp. 2-84, 2-9
 which match the decimals in table 2-1 (p. 2-8). A value between two steps goes up to the
 next, so a setpoint can end above what was asked. The guide gives no rule, and trip
 levels do the same. Not yet settled on the bench.
+untested: dp800-steps
 
 Setpoint replies: the guide's are 7.500 and 1.5000 on a model with 1 mV and 0.1 mA steps
 (DP800 PG pp. 2-83, 2-90). Guess: as many decimals as the step has on every model, so
@@ -139,6 +141,7 @@ from the factory (DP800 PG pp. 2-52, 5-7, 5-8). Guess: a level's step is the low
 level in the table. For OCP that's 10 mA on a DP821's CH1, though its default is printed
 to 1 mA, and 0.1 mA on a DP822A's CH1, whose current goes in steps of 1 mA. That one is
 read back with four decimals. Not yet settled on the bench.
+untested: dp800-steps
 
 Factory setpoints: 0 V and the rated current (DP800 PG pp. 2-8, 5-7, 5-8). Not yet
 settled on the bench.
@@ -164,6 +167,7 @@ the panel takes the supply to local first. Not yet settled on the bench.
 Remote: :SYSTem:REMote and :SYSTem:LOCal move it there and back (DP800 PG pp. 2-121,
 2-123). Guess: any command at all also puts it in remote, so the panel stays locked if a
 driver never hands it back. Not yet settled on the bench.
+untested: dp800-panel-back
 
 An output that goes off by itself: the monitor (DP800 PG pp. 2-48, 2-49) and the
 protection against heat (p. 2-122) can each turn one off. Neither is modelled, but
@@ -173,6 +177,7 @@ Trips: with its protection on, an output that exceeds the level goes off (DP800 
 2-54, 2-56, 2-58, 2-60). At the level it stays on. Guess: the output is off, and reads
 off, at once. No tolerance, delay or overshoot is modelled, since the guide gives none,
 and that's the easier guess. Not yet settled on the bench.
+untested: dp800-trip-state
 
 A setpoint above the trip level: guess: the supply takes it without an error, and the
 output trips if it's on and really exceeds the level. Not yet settled on the bench.
@@ -185,6 +190,7 @@ Clearing a trip: :OUTPut:OVP:CLEAR and :OUTPut:OCP:CLEAR leave the output off, a
 guide asks for the cause to be removed first (DP800 PG pp. 2-55, 2-59). Guess: they also
 work with the cause still there, and the next ON trips again. Not yet settled on the
 bench.
+untested: dp800-clear-only
 
 What that clears: the guide says those two clear the trip's label, and that the :SOURce
 spelling clears its circuit too (DP800 PG pp. 2-55, 2-59, 2-86, 2-93). Guess: an ON
@@ -192,6 +198,7 @@ works after either. That's the easier reading. In the harder one QUES? answers N
 the output stays blocked, which label_only_clear=True plays. That block is one for the
 channel, not one for each protection, so the :SOURce spelling for the other protection
 ends it as well, which is an easier guess. Not yet settled on the bench.
+untested: dp800-blocked-after-trip
 
 Clearing that turns on: the :SOURce spelling clears the trip and turns the output on,
 and is invalid while the cause is there (DP800 PG pp. 2-86, 2-93). Guess: the cause is
@@ -235,6 +242,7 @@ group at once. An OFF, a key or a trip doesn't stop it, so its next ON group tur
 output on again, unless a trip blocks it. Turning the delayer off leaves the output as
 it is, which is the easier guess. Its stop condition isn't modelled (p. 2-17). Not yet
 settled on the bench.
+untested: dp800-on-after-off
 
 End of the delayer: it leaves the output on, off or as the last group had it (DP800 PG
 p. 2-13). An end state of ON turns it on. Guess: LAST does so too if the last group was
@@ -284,6 +292,7 @@ or an ON is. Turning such an input on acts too. A wire with nothing on it counts
 though it may be pulled high. If two such inputs disagree, about a channel or about a
 pair in sync, the ON wins. An input that toggles acts once. Not yet settled on the
 bench.
+untested: dp800-on-after-off
 
 Bus trigger: with the source at BUS, as from the factory, *TRG acts after :INITiate and
 a delay. With IMM, :INITiate acts by itself at once (DP800 PG pp. 2-29, 2-30, 2-143,
@@ -308,6 +317,7 @@ its ON groups turn the output on with nobody at the panel, unless a trip blocks 
 trigger level that's there turns on too. A trip is still there as well. An input that
 toggles does nothing at power-up, even if its level is there, which is the easier guess.
 Not yet settled on the bench.
+untested: dp800-power-on-last
 
 After any power-up: guess: the error queue is empty and the supply is in local. It
 answers at once, which is the easier guess. Not yet settled on the bench.
@@ -320,3 +330,4 @@ yet settled on the bench.
 Its network port: guess: everything is as over USB. Owners report that the port can hang.
 Then it takes nothing and answers nothing, and the outputs stay as they are. Not yet
 settled on the bench.
+untested: dp800-network

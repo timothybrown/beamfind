@@ -37,11 +37,14 @@ ROLLS_FROM_S = 0.05  # a division, p. 297
 LEVELS = 7500  # codes a division, p. 410
 SCREEN_CODES = 4 * LEVELS  # from its middle to its edge
 # An owner's scope began a Single again when it came less than this after a setting.
+# untested: dho800-waits
 SETTLES_S = 1.5
 # Asked for more than 24,564 bytes at once, an owner's scope lost its USB link until it was
 # plugged in again. The same owner's program asks for this many.
+# untested: dho800-usb-reads
 MOST_AT_ONCE = 16_384
 
+# untested: dho800-normal-mode
 SET_TO_NORMAL = (
     "The scope's trigger mode was auto, in which a single recording can end without a"
     " trigger. Beamfind set it to normal."
@@ -69,6 +72,7 @@ def _row(
     return RigolScopeRow(
         idn_maker="RIGOL TECHNOLOGIES",
         idn_model=model,
+        # untested: dho800-dho900-usb-id
         pid="044d",  # owners' programs. The guide has none
         name_seen=False,
         bench_checked=frozenset(),
@@ -100,6 +104,8 @@ _ROWS = (
 
 class RigolDHO800(RigolScope):
     model = "rigol_dho800"
+    # untested: dho800-usb-reads
+    # untested: dho800-network
     reached_by = (Usbtmc(max_request=MOST_AT_ONCE), Vxi11(untried=True))
     models = _ROWS
     vid = "1ab1"
@@ -109,6 +115,8 @@ class RigolDHO800(RigolScope):
     untested_sentence = (
         "Compare what it reads with the scope's screen before you rely on it."
     )
+    # untested: dho800-new-recording
+    # untested: dho800-usb-reads
     unsure = "whether a recording that it calls new always is, and how well it holds up over USB"
     bench_sheet = "scope-dho800"
     identity_sequence = IdentitySequence()
@@ -118,7 +126,10 @@ class RigolDHO800(RigolScope):
         1e4, 2e4, 5e4,
     )  # fmt: skip
     # How near a setting has to read back. The scope's own grid isn't known.
+    # untested: dho800-read-back
     codes_per_div = 50
+    # untested: dho800-read-back
+    # untested: dho800-stopped-time
     rolls_by_itself = auto_reads_as_a_number = stopped_keeps_its_time = True
     absent_next_step = ABSENT_NEXT_STEP
     no_class_requests = (
@@ -151,10 +162,12 @@ class RigolDHO800(RigolScope):
     )
     sent_acquisitions = MappingProxyType({"sample": "NORMal", "peak": "PEAK"})
     bytes_a_point = 2
+    # untested: dho800-screen-only
     screen_points = 1000
     levels = LEVELS
     # An owner found that what's cut off reads as the first or the last code. The scope's
     # 12 bits may be at the left end of 16, and then the last one is 15 lower.
+    # untested: dho800-clipped
     rails = (-32768, 32767 - 15)
     point_format = ("WORD", 1)
     counts_apart = True
@@ -191,6 +204,7 @@ class RigolDHO800(RigolScope):
         mode = super()._time_mode(ctx)
         if mode != "yt":
             return mode
+        # untested: dho800-roll
         xy = self._word(ctx, "timebase.xy", SWITCH)
         may_roll = self._word(ctx, "timebase.roll", SWITCH)
         scale_s = self._above_0(ctx, "timebase.scale")
@@ -235,11 +249,13 @@ class RigolDHO800(RigolScope):
     def single(self, ctx: SequenceContext) -> None:
         """An owner's scope ended a Single in AUTO without a trigger. Another's began it
         again when a setting had just been sent."""
+        # untested: dho800-normal-mode
         mode = self._word(ctx, "trigger.sweep", SWEEPS)
         if mode != "normal":  # after a Single it may be back at what it was before
             ctx.send("trigger.sweep", {"sweep": "NORMal"})
         if mode == "auto":
             ctx.note(SET_TO_NORMAL)
+        # untested: dho800-waits
         self.sleep(SETTLES_S)
         super().single(ctx)
 
@@ -251,6 +267,7 @@ class RigolDHO800(RigolScope):
         """The guide says neither which byte comes first nor what the reference is. Owners
         found the low one, and 32768. With another order or a sign it would be elsewhere."""
         step, origin, reference = preamble[7:]
+        # untested: dho800-byte-order
         if not SCREEN_CODES <= reference <= 65535 - SCREEN_CODES:
             return (
                 f"its reference, {reference:g}, isn't that of two bytes with the low one"

@@ -22,6 +22,7 @@ A lost reply: guess: it wedges the link until a clear, a replug or a power cycle
 Requests over USB: an owner found that one for more than 24,564 bytes ended the link until
 it was plugged in again (breaks_over). Guess: nothing that comes after it gets through, and
 a new connection doesn't help. Not yet settled on the bench.
+untested: dho800-usb-reads
 
 A USBTMC clear: an owner found that the next answer is lost (clear_loses). Guess: each time.
 Not yet settled on the bench.
@@ -71,22 +72,27 @@ settled on the bench.
 
 Depth in AUTO: an owner found that the query gives a number then, too. Guess: the most that
 the channels allow. Not yet settled on the bench.
+untested: dho800-read-back
 
 Status words: TD, WAIT, RUN, AUTO and STOP (DHO PG p. 302), none explained. Guess: RUN is the
 part before the trigger. Not yet settled on the bench.
 
 A status that's late: owners found that it still reads STOP for a moment after a start, up
 to 0.1 s after :RUN. Guess: 1.4 s (stale_s), as on the DS1000Z. Not yet settled on the bench.
+untested: dho800-waits
 
 A STOP in the middle: at 0.1 s a division an owner's scope read STOP during a Single, WAIT
 again after 0.3 s, and STOP at its end. Guess: that happens from its trigger on, in each
 recording of 0.5 s or more (false_stop_s). Not yet settled on the bench.
+untested: dho800-waits
 
 A Single after a setting: an owner found that the scope can still be applying it, and then
 begins the Single again. Guess: up to 1.4 s later (settles_s). Not yet settled on the bench.
+untested: dho800-waits
 
 A Single in AUTO: an owner found that it ended without an edge (auto_single). Guess: 0.1 s
 after the part before the trigger is full. Not yet settled on the bench.
+untested: dho800-normal-mode
 
 The sweep after a Single: an owner found that it goes back to what it was before
 (sweep_returns). Guess: not if a Stop ends the Single. Not yet settled on the bench.
@@ -94,6 +100,7 @@ The sweep after a Single: an owner found that it goes back to what it was before
 A Stop while a Single waits: guess: nothing is left. The old recording could be there again,
 or one that's overwritten as far as the wait had come (stopped_memory). Not yet settled on
 the bench.
+untested: dho800-new-recording
 
 A read without a recording: guess: no reply, and an error. Owners got an empty block from the
 memory while the scope ran, and that's the other side (nothing_there). Not yet settled on
@@ -106,6 +113,7 @@ side: it's taken (off_source). Not yet settled on the bench.
 Roll: the scope goes into it by itself from 50 ms a division on, if :TIMebase:ROLL allows
 that, which is the default (DHO PG p. 297). An owner found that a Single doesn't arm there.
 Guess: the mode goes on reading MAIN, and the status reads RUN. Not yet settled on the bench.
+untested: dho800-roll
 
 Points of the screen: 1000, with 100 a division (DHO PG pp. 406, 408). Guess: both
 :WAVeform:POINts and :WAVeform:STOP limit a read, and the shorter one counts. Not yet settled
@@ -114,9 +122,11 @@ on the bench.
 Codes and volts: 7500 codes a division (DHO PG p. 410), and volts by the formula on p. 403.
 Owners found the low byte first and 32768 as the reference. Guess: the 12 bits are at the
 left end of 16. A test can move the reference. Not yet settled on the bench.
+untested: dho800-byte-order
 
 A signal that's cut off: an owner found that it reads as the first or the last code. Guess:
 the last is 65520, by the 12 bits. Not yet settled on the bench.
+untested: dho800-clipped
 
 Key lock: :SYSTem:LOCKed takes the keys and the touch screen out of action (DHO PG p. 271).
 Not yet settled on the bench.
@@ -133,6 +143,7 @@ what it means isn't said. Guess: it's always 0. Not yet settled on the bench.
 A stopped scope's time per division: an owner's, stopped at 1 ms a division, read back 4 us
 after 2 us had been sent, without an error. Guess: it goes no lower than a 250th of its
 recording's (stopped_time). A longer one is taken. Not yet settled on the bench.
+untested: dho800-stopped-time
 
 A slow recording that isn't done: the same owner read back 422 after 1000 had been sent as
 the last point (DHO PG p. 412), while the scope ran at 100 ms a division. Guess: it's as many

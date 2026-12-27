@@ -35,6 +35,9 @@ Too soon: owners report commands that were lost without a sign, with pauses need
 15 to 530 ms. Guess: every command that begins within 0.5 s of a set is dropped, and so
 is one between a question and 0.2 s after the last byte of its answer, the pause that an
 owner of an RND V2.0 gives. A dropped one doesn't make the wait longer. The other side: all are taken. Not yet settled on the bench.
+untested: korad-pauses
+untested: korad-off-twice
+untested: korad-read-back-each
 
 Answers: they have no end mark. They come about 20 ms after the question, by one owner's
 log of a Tenma 72-2540 V5.2. Guess: at the pace of the line, about 1 ms for each byte, and
@@ -54,6 +57,7 @@ comes late. Guess: by 50 ms. The other sides: always a NUL, or no such byte, as 
 The name: the maker, the model and the firmware, and from about V5 a serial number too.
 Older Korads leave out the spaces. Guess: every *IDN? is answered. The other side: only the first after each
 power-up, as an owner of a KA3005P V5.8 found. Not yet settled on the bench.
+untested: korad-name-twice
 
 A name in two parts: on a Tenma 72-2540 V5.2 the last two characters came 45 ms after the
 others. Guess: that's rare, so by default it comes in one piece, which is the easier side.
@@ -63,10 +67,12 @@ Status: bit 6 is the output, bit 0 constant voltage, bit 4 the beep, bit 5 OCP a
 OVP (the sheet p. 2). While the output is off a Tenma 72-2535 gave 0x11, a 72-2540 V5.2
 0x12 and a KA3005P V1.3 0x20. Guess: 0x11, and the others are its other sides. While it's
 on, bits 1 to 3 are clear. Not yet settled on the bench.
+untested: korad-off-caveat
 
 Status after a trip: 0xFF, as a program's author found on an RND V2.0. Bit 6 then says on
 while the output is off. The other side: 0x30, as in an owner's table for OCP on a V1.3.
 Guess: it's the same for an OVP trip. Not yet settled on the bench.
+untested: korad-trip-unknown
 
 A trip: OCP and OVP act at the set amps and volts, as an owner of a V5.8 says. The output
 goes off (the guide pp. 6 and 11). Guess: OCP trips as soon as the current limit holds the
@@ -77,6 +83,7 @@ off (p. 11). Here OVP goes along with the set volts, so that never happens. Not 
 Clearing a trip: the same key again, and the supply recovers (the guide p. 6). Guess: an
 output that was on comes back, also after an OUT0 in between, and the shutoff is off then.
 The other side: the output stays off. Not yet settled on the bench.
+untested: korad-trip-unknown
 
 OVP1 and OVP0: on an RND V2.0 OVP1 tripped at once, each time, and OVP0 cleared it. Guess:
 all do so, and OCP0 clears a trip of OCP the same way. Not yet settled on the bench.
@@ -84,6 +91,7 @@ all do so, and OCP0 clears a trip of OCP the same way. Not yet settled on the be
 VOUT1? while off: 00.00, and IOUT1? 0.000, in the log of a 72-2540 V5.2. Guess: 00.00 is
 always printed, also with a battery at the terminals. The other side: it's measured. Not
 yet settled on the bench.
+untested: korad-battery-unknown
 
 A set while on: an owner's scope showed that the output stays on. A program's own guide
 says that it goes off, which is the other side. Guess: the first. Not yet settled on the
@@ -104,6 +112,7 @@ Keys: they're locked while a computer controls it (the guide p. 15). An owner of
 found them dead for 20 s after the last command, and others for up to a minute. Guess: 20
 s, for all keys. An open port alone doesn't lock them. The other side: they always work.
 Not yet settled on the bench.
+untested: korad-dead-keys
 
 Opening the port: guess: it changes nothing. The other side: the link starts anew, loses
 what was under way and hears nothing for 0.5 s. The output doesn't care either way. Not
