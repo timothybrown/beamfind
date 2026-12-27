@@ -197,6 +197,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
   behind a network adapter, and `tek_tds2000.py` defines `TekTDS2000(TekTDSScope)`, model
   `tek_tds2000`, over USB. `TekTDSScope` (`_tek_tds.py`) has what those two share: records that say
   what they are, bitmaps as pictures and setups that go back setting by setting.
+- `src/beamfind/instruments/rigol_ds1000z.py` defines `RigolDS1000Z(UncountedScope)`, model
+  `rigol_ds1000z`, for a scope that can't show that a recording is new. The class
+  (`src/beamfind/scope/uncounted.py`) owns the tools, and the family the commands.
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).

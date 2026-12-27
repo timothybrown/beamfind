@@ -169,6 +169,20 @@ On an MSO2024B with firmware v1.56, test scripts (2026-12-21) and Beamfind itsel
 - **The USB IDs come from programs that people have published,** since Tektronix's manuals leave them out. A scope with an ID that isn't in this list isn't found. [Tell us yours](guide/tek-tds2000.md#which-scopes).
 - **Not supported:** recording in Peak Detect, math and FFT, any trigger but edge in `scope_configure`, and the scopes without USB: the TDS1000 and TDS2000 without a letter, the TDS200 and the TPS2000.
 
+### Rigol DS1000Z (`rigol_ds1000z` driver)
+
+| Model | Analog channels | Bandwidth | USB ID | Bench-checked firmware |
+|---|---:|---:|---|---|
+| `DS1054Z` | 4 | 50 MHz | `1ab1:04ce` | — |
+| `DS1104Z` | 4 | 100 MHz | The same | — |
+| `DS1074Z Plus` | 4 | 70 MHz | The same | — |
+| `DS1104Z Plus` | 4 | 100 MHz | The same | — |
+
+**We haven't tested this driver on a real scope yet.** Its commands come from Rigol's programming guide. Claude adds the scope with you over USB, and asks whether you accept that (`unconfirmed = true`). [Its page](guide/rigol-ds1000z.md) says what it can do, and the [bench sheet](bench-sheets/scope-ds1000z.md) would confirm it.
+
+- **It reads the settings, sets them, takes screenshots and saves the points on the screen.** It takes no new recording by itself yet.
+- **Not supported:** the models with a generator (-S), the MSO1000Z and its digital channels, the network port, and the scope's whole memory.
+
 ### Tektronix 2445B, 2455B, 2465B and 2467B (`tek_2400` driver)
 
 | Model | Analog channels | Bandwidth | Connects by | Bench-checked firmware |

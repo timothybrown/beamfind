@@ -75,8 +75,8 @@ from beamfind.workers import Health, SequenceContext
 
 INSTRUCTIONS_PARAGRAPH = """\
 Scopes that don't count their recordings:
-- <instrument>_capture only reads what's on the screen. When that was recorded, and what \
-triggered it, isn't known.
+- <instrument>_capture only reads the screen. How old that is, and what triggered it, \
+isn't known.
 - Beamfind never clears a scope. If one stops answering, do what the refusal says.
 """
 # How long to wait for the scope's status to follow a run or a stop. Another make showed

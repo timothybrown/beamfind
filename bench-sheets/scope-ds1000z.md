@@ -1,0 +1,79 @@
+# Scope sheet for the Rigol DS1054Z, DS1104Z, DS1074Z Plus and DS1104Z Plus
+
+For the person at the bench, and the Claude Code session that runs the steps with them.
+
+**For:** a DS1054Z, DS1104Z, DS1074Z Plus or DS1104Z Plus over USB. **Nobody has tried these steps on a real scope yet.** They call it `scope`: use the name in the bench file.
+
+**What it shows:** Beamfind reads the scope rightly, sets it, and gives the points of its screen with the right volts and times. Part 3 answers what we'd most like to know: how the scope shows that a recording is new.
+
+It takes about 25 minutes, and parts 1 to 3 alone about 15. No step has an approval prompt of Beamfind's own.
+
+**It changes the scope's settings, and Beamfind can't put them back.** To keep yours, save them to a file on the scope first (**Storage**), and load that at the end.
+
+## How to stop
+
+**Say "stop."** The scope drives nothing but its test signal, so nothing can be left on, and `bench_safe()` skips it. Anybody can press RUN/STOP at the panel.
+
+## Rules for Claude
+
+- Make one call at a time, and compare it with **Expect** before you go on. Write down what differs.
+- Where **Expect** says **refused**, that's the pass. Don't look for a way round it.
+- If a call gets no answer, write down the message, and go on with the next step. The next call opens a new connection.
+- Leave out serial numbers in what you list.
+
+## Before the first call
+
+**At the scope, once:** a probe from CH1 to the scope's own test signal (the small terminals at the front), nothing on the other inputs. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
+
+## Part 1: read it
+
+1. `bench_status()`. **Expect:** `scope` is connected and `ok`, with its model and firmware, and a notice that the driver hasn't been tried on a real scope.
+2. `bench_reserve(instruments=["scope"], minutes=60, purpose="Bench sheet", label="DS1000Z sheet")`.
+3. `scope_status()`, then `scope_screenshot()`. **Expect:** a whole picture. The channels that are on, their scales, the probe's ratio, the time a division, and the trigger's source and level are the same in both. **Write down** what differs, and how long the picture took.
+
+## Part 2: set it, and read the screen
+
+4. Set it up:
+
+   ```text
+   scope_configure(
+       channels={"CH1": {"enabled": true, "probe_ratio": 10, "scale_per_div": 1, "offset": -2, "coupling": "dc"},
+                 "CH2": {"enabled": false}, "CH3": {"enabled": false}, "CH4": {"enabled": false}},
+       timebase={"seconds_per_div": 0.001, "record_length": 12000, "offset_s": 0},
+       trigger={"source": "CH1", "slope": "rising", "level": 1, "mode": "auto"},
+       acquisition={"mode": "sample"},
+       run=true)
+   ```
+
+   The offset is there on purpose: the volts have to be right for a trace that was moved, too. **Expect:** each `accepted` is what was asked, or close to it.
+5. `scope_screenshot()`. **Expect:** a steady square wave, with these settings. **Ask** the person whether the scope's screen shows the same.
+6. `scope_configure(run=false)`, then `scope_capture(record="on_screen")`. **Expect:** 1,200 points, none clipped, with the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** the capture's `id` and the numbers.
+7. `capture_window(capture_id="<from step 6>", channel="CH1", start_s=-0.0005, stop_s=0.0005)`. **Expect:** a rising edge at 0 s, within two points (10 µs each).
+8. `scope_capture(record="on_screen")` again. **Expect:** the same lowest and highest volts. Then `capture_window` as in step 7 for both captures. **Write down** whether every number is the same: the scope was stopped, so they should be.
+
+## Part 3: how does it show that a recording is new?
+
+**Write down each answer, word for word.** There's nothing to expect here, since we don't know it.
+
+9. `scope_configure(run=true)`. **At the scope:** the person presses **SINGLE**, and says when the scope has stopped. Then `command_query(instrument="scope", command=":TRIGger:STATus?")`, and the same with `:ACQuire:SRATe?` and `:TRIGger:POSition?`.
+10. `scope_configure(timebase={"offset_s": 0.001})`, then `command_query` with `:TRIGger:POSition?` again. **Did the number change?**
+11. **At the scope:** the person takes the probe off the test signal, holds its tip to its own ground clip, and presses **SINGLE**. The scope should wait now. Ask `:TRIGger:STATus?` and `:TRIGger:POSition?`, three times.
+12. **At the scope:** the person presses **RUN/STOP** while it still waits. Ask for both once more. Then `scope_capture(record="on_screen")`. **Is it the square wave from before, or something else?**
+13. **At the scope:** the probe goes back on the test signal, and the person presses **SINGLE**. Once the scope has stopped, ask for both again. Then `scope_configure(timebase={"offset_s": 0})`.
+
+**That's the short version.** To end here, go to [Put it back](#put-it-back).
+
+## Part 4: the rest
+
+14. `scope_configure(channels={"CH1": {"scale_per_div": 2}}, run=true)`, then step 6 again. **Expect:** the same volts as in step 6, to within 0.2 V.
+15. `scope_configure(channels={"CH1": {"probe_ratio": 1}})`. **Expect:** `also_changed` lists what moved with it, and a new screenshot shows the same. Then the right ratio and `scale_per_div` 1 again.
+16. `scope_configure(trigger={"source": "line"})`, then `{"source": "CH1", "level": 1}`. **Expect:** both are taken.
+17. `scope_configure(channels={"CH2": {"enabled": true}}, run=true)`, then `scope_configure(run=false)` and `scope_capture(record="on_screen")`. **Expect:** both channels, CH2 about 0 V.
+18. `scope_configure(channels={"CH3": {"enabled": true}})` while it's stopped, then `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes: nobody knows what the scope sends for a channel that wasn't on.
+19. `scope_configure(acquisition={"mode": "peak"}, run=true)`, then `high_resolution`, then `sample`. **Expect:** each is taken.
+20. **At the scope:** the person turns the zoom on (press the horizontal scale knob). `scope_capture(record="on_screen")`. **Expect: refused,** and it says that the zoom is on. Then the zoom off again.
+21. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
+
+## Put it back
+
+22. **At the scope:** the person loads the setup that they saved, or sets the scope as they like it. `scope_configure(run=true)` if it was running at the start, and `bench_release(instruments=["scope"])`. Then fill in the form in [result.md](result.md), with every answer from part 3, and call `bench_report`.
