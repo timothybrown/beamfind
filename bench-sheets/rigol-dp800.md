@@ -75,7 +75,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 **2. Read everything.** `supply_status(full=true)`. It can take a while.
 - **Expect:** every output reads `off`. `movers` is empty. No note says that an answer made no sense.
 - **Write down** every output's `volts_set` and `amps_set`, to put back at the end, and all of `setup`.
-- **Ask:** "What does the screen show for each output: is it on or off, and what are its voltage and current settings? What are its OVP and OCP values, and is each of them on or off?" On a DP821 or DP822 also: "Is Sense off for CH2?" Compare the first two with what Beamfind returned. OVP and OCP aren't in the result, so only write them down.
+- **Ask:** "What does the screen show for each output: is it on or off, and what are its voltage and current settings? What are its OVP and OCP values, with every digit that the screen shows, and is each of them on or off?" <!-- untested: dp800-steps --> On a DP821 or DP822 also: "Is Sense off for CH2?" Compare the first two with what Beamfind returned. OVP and OCP aren't in the result, so only write them down.
 - **If not:**
   - An output is on: ask whether it should be. If not, **Stop**. If it should, leave it alone and run the sheet another time.
   - `movers` names something that's on: have the person switch it off at the panel, then repeat this step. If it names something that couldn't be read, that's an answer that made no sense: see the rules.
@@ -88,7 +88,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 
 **4. Time an answer.** `bench_log(limit=100)`
 - Find ten queries to `supply` in a row, with no other command between them. Each record's `wall_time` is the moment its answer was in. Take the first from the last and divide by nine. If there's no such row, take the longest there is.
-- **Write down** the time of one answer, in milliseconds. We've assumed 200.
+- **Write down** the time of one answer, in milliseconds. We've assumed 200. <!-- untested: dp800-answer-time -->
 - **Ask:** nothing.
 
 **5. Reserve it.** `bench_reserve(instruments=["supply"], minutes=120, purpose="Bench sheet", label="Rigol DP800 sheet")`
@@ -106,7 +106,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 **7. The keys, while Beamfind is reading.** Rigol says that the On/Off keys work while a computer has control. Here we see. A full read takes about 30 answers on a DP832 and 20 on the others. From the time of one answer in step 4, work out how many reads fill about 8 seconds.
 - **Ask first:** "I'm going to read the supply for about 8 seconds. Look at the top of its screen: does a new icon come up while I read, and go away afterwards? While it's there, press CH2's **On/Off** key once, and not again: I turn CH2 off. Are you ready?"
 - **Then:** `supply_status(full=true)`, as many times in a row as you worked out, and right after it `supply_output_off()`. **Expect:** every output reads `off` after the last call. A read in between may show CH2 `on`.
-- **Ask:** "Did an icon come up, and is it gone now? Did CH2's key work while it was there? Is every output off?" If the icon is still there: "Press **Back** once. Does it go away?"
+- **Ask:** "Did an icon come up, and is it gone now? Did CH2's key work while it was there? Is every output off?" If the icon is still there: "Press **Back** once. Does it go away?" <!-- untested: dp800-panel-back -->
 - **If not:** if anything is on after the turn-off, **Stop**. If the key did nothing, or the icon stayed, **Note it**.
 
 ## Part 3: the first turn-on
@@ -141,7 +141,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 - **Expect:** CH1 `on`.
 - **Ask:** "Select CH1, but not with its **On/Off** key. Press **OVP**, type 1 and press **OK** briefly. Does the screen show OVP on, at 1 V? What did CH1 do? Is there any message, and what does it say, word for word?"
 - **If OVP shows off and CH1 is still on:** have the person press **OVP** once more, so that it shows on, and ask again. If CH1 stays on with OVP on at 1 V, write that down and go on.
-- **Then:** `supply_status()`. **Write down** what it says of CH1: `off`, `on` or `unknown`. Rigol doesn't say what the switch reads after a shutoff, so we don't know what to expect.
+- **Then:** `supply_status()`. **Write down** what it says of CH1: `off`, `on` or `unknown`. Rigol doesn't say what the switch reads after a shutoff, so we don't know what to expect. <!-- untested: dp800-trip-state -->
 - **Then:** `supply_output_off(channels=["CH1"])`, which also ends the timer. **Expect:** every output reads `off`.
 - **If not:** if CH1 is still on after the turn-off, or the screen showed it off and Beamfind read it `on`, **Stop**. The second is one of the things we want to know, so write it down.
 
@@ -149,7 +149,7 @@ To stop a single output at the panel, press its **On/Off** key, and only if it's
 - **Expect:** one of the `notes` says that CH1's over-voltage shutoff has tripped, and asks if you know why.
 - **Then:** `supply_output_on` with the preview's `arguments`.
 - **Before the call, ask:** "The prompt should say that CH1's over-voltage shutoff has tripped, and that your Yes clears it. Do you see that line?"
-- **Expect:** either CH1 is `on`, or it reads `off` and a note says that an earlier trip may still block it. Every other output is `off`. **Both are good results.** By Rigol's own words it may stay blocked, and nobody has tried.
+- **Expect:** either CH1 is `on`, or it reads `off` and a note says that an earlier trip may still block it. Every other output is `off`. **Both are good results.** By Rigol's own words it may stay blocked, and nobody has tried. <!-- untested: dp800-blocked-after-trip -->
 - **Ask:** "Is CH1 on? Is there any message on the screen?"
 - **Then:** `supply_output_off()`. **Expect:** every output reads `off`.
 - **If CH1 stayed off:** do step 21 now, and not again later. A power switch can leave errors in the log, and a report with an error in it can't confirm your model. Then ask the person to switch the supply off at its power switch, and on again. When it has started, do step 2 again, then step 6, and go on. **Write down** in step 14 whether CH1 comes on again. The person adds what the later steps show to the issue, as a comment.
@@ -234,7 +234,7 @@ This part gets no report of its own. The person adds what it showed to the issue
 
 ## Part 6: by its own network port (45 minutes)
 
-Only if the supply has a network port, and only after parts 1 to 3 went well over USB. It can't be in the bench file twice, so its USB entry goes first. **Read [what owners report](../guide/rigol-dp800.md#over-your-network) before you start: the port can hang, and then only the power switch turns an output off.** Stay beside it for the whole part. Nothing is connected to any output, and only CH1 comes on, at 1 V and 0.1 A.
+Only if the supply has a network port, and only after parts 1 to 3 went well over USB. <!-- untested: dp800-network --> It can't be in the bench file twice, so its USB entry goes first. **Read [what owners report](../guide/rigol-dp800.md#over-your-network) before you start: the port can hang, and then only the power switch turns an output off.** Stay beside it for the whole part. Nothing is connected to any output, and only CH1 comes on, at 1 V and 0.1 A.
 
 **Before each turn-on, tell the person:** "If the supply seems frozen, a call fails or an output isn't as you expect, switch the supply off at its power switch at once. Don't wait for me." Then this part ends there. A failed call is expected only while they've pulled the cable for a step, and in the minute after it's back.
 

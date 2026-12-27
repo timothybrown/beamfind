@@ -3,7 +3,7 @@
 This page is for the Rigol DP832, DP822 and DP821, each with or without an A at the end. For a Keithley 2220 or 2230, see [Using the supply](supply.md). If you have both, start with [what's different](#if-you-also-have-a-keithley).
 
 > [!WARNING]
-> **We haven't tested this on a real supply yet.** Beamfind's commands for the DP800 come from Rigol's manuals, and we've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply, and use its power switch if in doubt. We still have some questions, above all what the supply says of an output after a shutoff has tripped. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/rigol-dp800.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
+> **We haven't tested this on a real supply yet.** Beamfind's commands for the DP800 come from Rigol's manuals, and we've tested them only on a simulated one. **That includes the turn-off.** So stay within reach of the supply, and use its power switch if in doubt. We still have some questions, above all what the supply says of an output after a shutoff has tripped. <!-- untested: dp800-trip-state --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/rigol-dp800.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then.
 
 On this page, UG is Rigol's *DP800 User's Guide* (UGH04109-1110) and PG its *DP800 Programming Guide* (PGH03109-1110).
 
@@ -114,7 +114,7 @@ Name them in one call, such as `channels=["CH1", "CH2"]`. They come on in that o
 
 **Leave the panel alone. Changed your mind? Use the power switch.** The On/Off key would turn the output on.
 
-Beamfind looks at the volts, the amps and the shutoffs a last time about 2 seconds before power comes on, or 6 seconds with three outputs. It looks at timers, delayers, trigger inputs, tracking and sync up to 15 seconds before. These times are for a supply that takes 0.2 s to answer, which is our guess.
+Beamfind looks at the volts, the amps and the shutoffs a last time about 2 seconds before power comes on, or 6 seconds with three outputs. It looks at timers, delayers, trigger inputs, tracking and sync up to 15 seconds before. These times are for a supply that takes 0.2 s to answer, which is our guess. <!-- untested: dp800-answer-time -->
 
 - **If somebody changes the volts, the amps or a shutoff after that,** the output comes on all the same. The result then says that it isn't as you approved it, and how to turn it off.
 - **If somebody switches on tracking, sync, a timer, a delayer or a trigger input after that,** Beamfind doesn't notice.
@@ -139,7 +139,7 @@ The panel calls them OVP, for over-voltage, and OCP, for over-current. With one 
   - **Leave room above the voltage you use.** With 5 V and a shutoff at 5.5 V, the output can shut off at once. We suggest 1 V.
 - **The most you can set is then a step below your limit.** With 6 V, that's 5.99 V, or 5.999 V on a supply with Rigol's high-resolution option.
 - **If one trips,** the output goes off. `supply_status` doesn't say why: the next preview does. Find the cause. Then the next `supply_output_on` clears it, and its prompt says so.
-- **After a trip the output may stay blocked.** Rigol's guide can be read that way (PG pp. 2-59 and 2-93), and nobody has tried. The result says so. Then switch the supply off and on at its power switch.
+- **After a trip the output may stay blocked.** Rigol's guide can be read that way (PG pp. 2-59 and 2-93), and nobody has tried. The result says so. Then switch the supply off and on at its power switch. <!-- untested: dp800-blocked-after-trip -->
 - **Beamfind doesn't watch between calls.** After a trip its timer goes on, so call `supply_output_off` too.
 
 ## The timer
@@ -176,7 +176,7 @@ The [bench file](bench-file.md#limits-for-a-rigol-dp800) has them for each outpu
 
 ## The panel
 
-While a computer has control (remote), Rigol says that only the On/Off keys, the power switch and **Back** work (PG p. 2-121). Its guide doesn't say whether every command brings that about. So **Beamfind gives the panel back after every call,** and you can use it between calls. If the supply is still in remote, press **Back**. That can happen after Beamfind has just started, after the cable was out, or as long as the bench file has no `unconfirmed = true`.
+While a computer has control (remote), Rigol says that only the On/Off keys, the power switch and **Back** work (PG p. 2-121). Its guide doesn't say whether every command brings that about. So **Beamfind gives the panel back after every call,** and you can use it between calls. <!-- untested: dp800-panel-back --> If the supply is still in remote, press **Back**. That can happen after Beamfind has just started, after the cable was out, or as long as the bench file has no `unconfirmed = true`.
 
 What you change at the panel, Beamfind finds at its next call.
 
@@ -184,13 +184,13 @@ What you change at the panel, Beamfind finds at its next call.
 
 **Use USB if you can. Over the network, only the power switch may be left to turn an output off.** Owners report that this supply's network port hangs, and that some supplies froze altogether, panel included, until somebody switched them off and on. An output that's on then stays on, past its timer too.
 
-Beamfind can use that port in place of USB. The A models have it from the factory, and the others with Rigol's LAN option (PG p. 2-25). **Nobody has tried it with Beamfind yet.** If you want it all the same:
+Beamfind can use that port in place of USB. The A models have it from the factory, and the others with Rigol's LAN option (PG p. 2-25). **Nobody has tried it with Beamfind yet.** <!-- untested: dp800-network --> If you want it all the same:
 
 - **Stay near the power switch while anything is on,** and connect only what can stay powered without harm.
 - **Keep mDNS off that network.** Devices use it to find each other, and it's the likely cause: two owners traced the hang to it, and one who then kept it off the network saw none for a day. iPhones send it, and so does avahi-daemon, which many Linux machines run. **The lab machine may be one of them,** so stop avahi-daemon there or keep it off the port that leads to the supply. A network of its own for the two is best.
 - **There may be other causes.** One owner saw a hang after a reply that never came, and one after a connection had been open for 15 minutes with nothing sent. Beamfind keeps one open while it runs. Firmware 1.16 helped some owners, but it's no full cure.
 - **Anybody on your network can turn an output on,** with another program and without Beamfind's prompts. Keep the supply on a network you trust.
-- **A turn-on can take longer.** The prompt says 30 seconds after your Yes there, not 15. After that Beamfind sends no ON any more.
+- **A turn-on can take longer.** The prompt says 30 seconds after your Yes there, not 15. <!-- untested: dp800-answer-time --> After that Beamfind sends no ON any more.
 - **Its address** is under Utility > I/O Config > LAN (UG p. 2-52). It gets one by DHCP unless you change that (UG p. 2-53), and **Def Cfg** there puts the network settings back (UG p. 2-55). Its [entry in the bench file](bench-file.md#an-instrument-on-its-own-network-port) has the rest.
 
 **If it hangs while an output is on, switch the supply off at its power switch.** Beamfind can't turn that output off. Once a call or a timer finds the port dead, `bench_status` shows every output as unknown, never as off, and nothing can be turned on. A stop that you asked for, or a timer that's due, goes on every 10 seconds, with a notice there until the outputs read off. A restart of Beamfind ends such a stop, but not the timer.
@@ -220,5 +220,5 @@ Beamfind can use that port in place of USB. The A models have it from the factor
 - **CH2 of a DP821 or DP822 has remote sense,** which Beamfind doesn't read. Check it at the panel.
 - **Trigger outputs stay live.** On a supply with the trigger option, D0 to D3 can go on giving up to 3.5 V after `bench_safe` (UG p. 2-40). Results list them under `cannot_switch`.
 - **With a stopped fan no output comes on** (UG p. 2-4), and with OTP on, the supply turns outputs off when it gets too hot (UG p. 2-57). Beamfind sees only that they're off. Look at the screen.
-- **After a power cycle,** Rigol says that the outputs stay off (PG p. 2-123). With its power-on setting at `LAST`, the supply comes back with its old settings, a running delayer or trigger input included, which may turn an output on. `supply_status` with `full` shows the setting.
+- **After a power cycle,** Rigol says that the outputs stay off (PG p. 2-123). With its power-on setting at `LAST`, the supply comes back with its old settings, a running delayer or trigger input included, which may turn an output on. <!-- untested: dp800-power-on-last --> `supply_status` with `full` shows the setting.
 - **The DP831, DP813 and DP811 aren't supported.** Beamfind recognises them and says so.
