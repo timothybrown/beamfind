@@ -166,10 +166,10 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **Ask, after each one:** "Did the scope trigger? If it did, how far did the voltage go, and for how long?" An owner's generator dropped to 0 V for about 40 ms near 2 V, and once went to −10 V on the way to −5 V.
 - **Then:** `gen_output_off()`. **Expect:** both `off`. **Ask:** "Is CH1's key dark, and input 1 at 0 V?"
 
-**16. Inverted, with an offset.** Both off. Where does the offset go? By Rigol's guide it stays.
+**16. Inverted, with an offset.** Both off. Where does the offset go? By Rigol's guide it stays. <!-- untested: dg1000z-inverted-offset -->
 - **First,** `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=0.5, offset=0.5)`.
-- **At the panel,** with CH1 chosen, the person presses **Utility**, **Channel Set**, **Output Set**, and sets **Output** to **Invert**. Then they press CH1's Output key.
-- **Ask:** "With the scope's input at DC coupling, 0.5 V a division: is the middle of the sine at +0.5 V or at −0.5 V?"
+- **At the panel,** with CH1 chosen, the person presses **Utility**, **Channel Set**, **Output Set**, and sets **Output** to **Invert**. **Then:** `gen_preview_output_on(channels=["CH1"])`. **Expect:** `arguments` is null, and `blocked` says that the peaks aren't known.
+- **Ask:** "Press CH1's Output key. With the scope's input at DC coupling, 0.5 V a division: is the middle of the sine at +0.5 V or at −0.5 V?"
 - **Then:** `gen_output_off()`. **Expect:** both `off`. Ask the person to set **Output** back to **Normal**.
 
 **17. Gated.** Both off. Does Beamfind's turn-off still win when a socket on the back decides? <!-- untested: dg1000z-gated-unknown --> `gen_configure(channel="CH1", shape="sine", frequency=1000, amplitude=1, offset=0)`.

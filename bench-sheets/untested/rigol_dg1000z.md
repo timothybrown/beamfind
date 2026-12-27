@@ -85,5 +85,5 @@
 
 - **What we do:** While a channel is inverted with an offset, its peaks count as unknown. Beamfind refuses to set that, and to turn it on. An inverted output without an offset is allowed.
 - **What isn't known:** Where the offset goes. By the guide it stays (PG p. 2-58, UG p. 2-87). Siglent's manual says the same of its generators, and one owner measured on an SDG2042X that it turns over too.
-- **What settles it:** No step yet. Into a scope, a sine of 0.5 Vpp with an offset of 0.5 V, then inverted at the panel or by a small program. Does it still lie around +0.5 V, or around −0.5 V?
-- **If it turns out fine:** If the offset stays, take `inverted_offset` out of the driver, which ends both refusals. If it turns over, work the peaks out that way.
+- **What settles it:** The sheet, step 16, for a sine of 0.5 Vpp with an offset of 0.5 V.
+- **If it turns out fine:** If the offset stays, take `inverted_offset` out of the driver, which ends both refusals. If it turns over, work the peaks out that way. Either way the point on the page goes.

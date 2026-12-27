@@ -103,6 +103,7 @@ Beamfind reads everything again after that wait, and then sends nothing but the 
 Beamfind works out the lowest and highest voltage from the amplitude and the offset, at the load in your bench file. **`load = 50` on an input with a high impedance gives twice the voltage,** so use `high_z` unless there's a 50 Ω termination at the far end.
 
 - **Nobody knows whether the voltage jumps as an output comes on.** It can when a level changes, as [above](#why-the-levels-dont-change-while-an-output-is-on). If your circuit can't take that, look with a scope first. <!-- untested: dg1000z-on-overshoot -->
+- **An inverted output with an offset is refused.** Rigol's guide says that the offset stays (UG p. 2-87). Siglent's manual says the same of its generators, and an owner measured on one that it turns over too. <!-- untested: dg1000z-inverted-offset -->
 - **Its overvoltage protection can turn an output off** when something else drives a voltage into it, from about 3.5 V on at small levels. The generator then shows a message (UG p. 1-6). Beamfind only sees that the output is off, not why.
 
 ## Not checked yet
