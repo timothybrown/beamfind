@@ -19,7 +19,8 @@ from beamfind.config import BenchConfig
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.rigol_ds1000z import RigolDS1000Z
 from beamfind.scope.uncounted import AGE
-from beamfind.sim.rigol_ds1000z import Answers, Signal, SimRigolDS1000Z
+from beamfind.sim._scope_records import Signal
+from beamfind.sim.rigol_ds1000z import Answers, SimRigolDS1000Z
 
 pytestmark = pytest.mark.anyio
 DATA = ":WAVeform:DATA?"

@@ -8,8 +8,9 @@ import pytest
 from conftest import FakeClock
 from scope_truth import Claim, ClaimedChannel, Judge
 
+from beamfind.sim._scope_records import Signal
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.rigol_ds1000z import MODELS, Answers, Signal, SimRigolDS1000Z
+from beamfind.sim.rigol_ds1000z import MODELS, Answers, SimRigolDS1000Z
 from beamfind.transports.base import DeviceGone
 
 NO_ERROR = '0,"No error"'
