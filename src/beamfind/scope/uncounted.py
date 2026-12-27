@@ -884,8 +884,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 " settings here are those from before."
             )
         words = listed(dict.fromkeys(str(s.scope_says) for s in (before, after)))
-        if before.running is not False or after.running is not False:
+        if before.running or after.running:
             said.append(f"The scope ran while it was read (it said {words}).")
+        elif None in (before.running, after.running):
+            said.append("Whether the scope ran while it was read couldn't be read.")
         if channels > 1:
             said.append(
                 "The channels were read one after another, so they may show different"

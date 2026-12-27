@@ -30,7 +30,7 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
 
    ```text
    scope_configure(
-       channels={"CH1": {"enabled": true, "probe_ratio": 10, "scale_per_div": 1, "offset": 0}},
+       channels={"CH1": {"enabled": true, "probe_ratio": 10, "scale_per_div": 1, "offset": 0, "coupling": "dc"}},
        timebase={"seconds_per_div": 0.0005},
        trigger={"source": "CH1", "slope": "rising", "level": 1, "mode": "auto"},
        run=true)
@@ -40,7 +40,7 @@ This page is for the DS1054Z and DS1104Z, and the DS1074Z Plus and DS1104Z Plus,
 
 ## Settings
 
-- **Scales go in steps of 1, 2 and 5,** times the probe's ratio. The scope takes the nearest one it has, and `accepted` shows which.
+- **Scales go in steps of 1, 2 and 5,** times the probe's ratio, unless somebody switched the fine scale on at the panel. `accepted` shows what the scope took.
 - **`probe_ratio` first, or in the same call.** A new ratio also moves the scale, the offset and the trigger's level. The result lists everything else that changed.
 - **A channel can be in amps or watts, or inverted,** if somebody set that at the panel. The results give the unit beside each number.
 - **`offset` moves the trace up** if it's positive.

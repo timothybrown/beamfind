@@ -12,18 +12,18 @@ It takes about 25 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## How to stop
 
-**Say "stop."** The scope drives nothing but its test signal, so nothing can be left on, and `bench_safe()` skips it. Anybody can press RUN/STOP at the panel.
+**Say "stop."** The scope drives only its test signal, and Trigger Out on the back can pulse. So nothing can be left on, and `bench_safe()` skips it. Anybody can press RUN/STOP at the panel.
 
 ## Rules for Claude
 
 - Make one call at a time, and compare it with **Expect** before you go on. Write down what differs.
 - Where **Expect** says **refused**, that's the pass. Don't look for a way round it.
-- If a call gets no answer, write down the message, and go on with the next step. The next call opens a new connection.
+- If a call gets no answer, write down the message, and go on with the next step. The next call opens a new connection. **If that fails too, have the person unplug the scope's USB cable and plug it in again.** If that doesn't help, they switch the scope off and on.
 - Leave out serial numbers in what you list.
 
 ## Before the first call
 
-**At the scope, once:** a probe from CH1 to the scope's own test signal (the small terminals at the front), nothing on the other inputs. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
+**At the scope, once:** a probe from CH1 to the scope's own test signal (the small terminals at the front), nothing on the other inputs or on Trigger Out. The keys work (they aren't locked), the time mode is YT and the zoom is off, and CH1 isn't inverted and is in volts. Say whether the probe is at 1X or 10X. The steps say `10`: use its own ratio.
 
 ## Part 1: read it
 
@@ -47,7 +47,7 @@ It takes about 25 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
    The offset is there on purpose: the volts have to be right for a trace that was moved, too. **Expect:** each `accepted` is what was asked, or close to it.
 5. `scope_screenshot()`. **Expect:** a steady square wave, with these settings. **Ask** the person whether the scope's screen shows the same.
-6. `scope_configure(run=false)`, then `scope_capture(record="on_screen")`. **Expect:** 1,200 points, none clipped, with the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** the capture's `id` and the numbers.
+6. `scope_configure(run=false)`, then `scope_capture(record="on_screen")`. **Expect:** 1,200 points, none clipped, with the lowest and highest volts that the screen shows. **If they're off by 2 V, or by a large factor, that's a serious bug: write down** its `capture_id` and the numbers.
 7. `capture_window(capture_id="<from step 6>", channel="CH1", start_s=-0.0005, stop_s=0.0005)`. **Expect:** a rising edge at 0 s, within two points (10 µs each).
 8. `scope_capture(record="on_screen")` again. **Expect:** the same lowest and highest volts. Then `capture_window` as in step 7 for both captures. **Write down** whether every number is the same: the scope was stopped, so they should be.
 
@@ -65,14 +65,14 @@ It takes about 25 minutes, and parts 1 to 3 alone about 15. No step has an appro
 
 ## Part 4: the rest
 
-14. `scope_configure(channels={"CH1": {"scale_per_div": 2}}, run=true)`, then step 6 again. **Expect:** the same volts as in step 6, to within 0.2 V.
-15. `scope_configure(channels={"CH1": {"probe_ratio": 1}})`. **Expect:** `also_changed` lists what moved with it, and a new screenshot shows the same. Then the right ratio and `scale_per_div` 1 again.
+14. `scope_configure(channels={"CH1": {"scale_per_div": 2}}, trigger={"mode": "auto"}, run=true)`. **SINGLE** left the scope in its single mode, so the trigger mode goes with it. Then step 6 again. **Expect:** the same volts as in step 6, to within 0.2 V.
+15. `scope_configure(channels={"CH1": {"probe_ratio": 1}}, run=true)`, or 10 if the probe is at 1X. **Expect:** `also_changed` lists what moved with it, and a new screenshot shows the same. Then the right ratio and `scale_per_div` 1 again.
 16. `scope_configure(trigger={"source": "line"})`, then `{"source": "CH1", "level": 1}`. **Expect:** both are taken.
 17. `scope_configure(channels={"CH2": {"enabled": true}}, run=true)`, then `scope_configure(run=false)` and `scope_capture(record="on_screen")`. **Expect:** both channels, CH2 about 0 V.
-18. `scope_configure(channels={"CH3": {"enabled": true}})` while it's stopped, then `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes: nobody knows what the scope sends for a channel that wasn't on.
-19. `scope_configure(acquisition={"mode": "peak"}, run=true)`, then `high_resolution`, then `sample`. **Expect:** each is taken.
-20. **At the scope:** the person turns the zoom on (press the horizontal scale knob). `scope_capture(record="on_screen")`. **Expect: refused,** and it says that the zoom is on. Then the zoom off again.
-21. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
+18. `scope_configure(acquisition={"mode": "peak"}, run=true)`, then `high_resolution`, then `sample`. **Expect:** each is taken.
+19. **At the scope:** the person turns the zoom on (press the horizontal scale knob). `scope_capture(record="on_screen")`. **Expect: refused,** and it says that the zoom is on. Then the zoom off again.
+20. Ten screenshots in a row, then `scope_status()`. **Expect:** ten whole pictures, and the scope still answers.
+21. `scope_configure(run=false)`, `scope_configure(channels={"CH3": {"enabled": true}})`, then `scope_capture(channels=["CH3"], record="on_screen")`. **Write down** what comes: nobody knows what the scope sends for a channel that wasn't on. It's the last step because it may cost the connection.
 
 ## Put it back
 

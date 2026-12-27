@@ -74,8 +74,9 @@ _TYPES = {word: word.lower() for word in _HOLDOFF_TYPES + _OTHER_TYPES}
 # Only for some types and sources (pp. 2-164 to 2-168).
 _SOME_TRIGGERS = (
     "trigger.holdoff", "trigger.coupling", "trigger.noise_reject",
-    "trigger.edge.slope", "trigger.edge.level",
+    "trigger.edge.source", "trigger.edge.slope", "trigger.edge.level",
 )  # fmt: skip
+_ANY_EDGE = ("trigger.edge.source", "trigger.edge.slope")
 _STATUS = ("TD", "WAIT", "RUN", "AUTO", "STOP")  # none explained, p. 2-164
 _SEND = {
     "slope": {"rising": "POSitive", "falling": "NEGative", "either": "RFALl"},
@@ -280,15 +281,15 @@ class RigolDS1000Z(UncountedScope):
         answer it, and a lost answer costs the connection (DS1000Z PG pp. 2-161 to 2-168)."""
         entry, why = parsed.entry.id, None
         if entry == "timebase.offset":
-            if self._word(ctx, "timebase.mode", _TIME_MODES) != "yt":
-                why = "the scope isn't in the YT time mode"
+            if self._word(ctx, "timebase.mode", _TIME_MODES) in (None, "roll"):
+                why = "the scope is in roll mode, or its time mode couldn't be read"
         elif entry in _SOME_TRIGGERS:
             now = self.trigger_get(ctx)
             channel = (now.source or "").startswith("CH")
             if entry == "trigger.holdoff":
                 if self._reply(ctx, "trigger.type") not in _HOLDOFF_TYPES:
                     why = f"the trigger's type is {now.type or 'not read'}"
-            elif now.type != "edge" or not (channel or entry == "trigger.edge.slope"):
+            elif now.type != "edge" or not (channel or entry in _ANY_EDGE):
                 why = "that needs an edge trigger on one of its channels"
         if why:
             raise ToolError(

@@ -591,6 +591,7 @@ async def test_a_direct_query_that_doesnt_apply_isnt_sent(bench):
         ":TRIGger:NREJect?": {"trigger_type": "PULS"},
         ":TRIGger:EDGe:LEVel?": {"source": "AC"},
         ":TRIGger:EDGe:SLOPe?": {"trigger_type": "PULS"},
+        ":TRIGger:EDGe:SOURce?": {"trigger_type": "PULS"},
         ":TIMebase:OFFSet?": {"time_mode": "ROLL"},
     }
     async with bench() as (call, sim, tap, _, _):
