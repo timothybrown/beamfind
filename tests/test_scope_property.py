@@ -514,17 +514,26 @@ class History(Observer):
                 and not (ctx._worker_io or ctx._framing)
                 and not (transport is not None and transport.poisoned)
             )
-            write = (clock.wall(), ctx.unit.name, session.public_id, ctx._item.label)
+            began = clock.wall()
+
+            def count():
+                # The load's link pauses before a command, and Beamfind may date the
+                # write after that: never before its call began, nor after now.
+                at = max(began, ctx._send_wall or began)
+                assert at <= clock.wall()
+                write = (at, ctx.unit.name, session.public_id, ctx._item.label)
+                self.count_stimulus(ctx, write)
+
             try:
                 reply = transact(ctx, text, **transaction)
             except InstrumentRefused, DeadlineExceeded:
                 raise
             except BaseException as e:
                 if counts and not (timer and getattr(e, "write_not_started", False)):
-                    self.count_stimulus(ctx, write)
+                    count()
                 raise
             if counts:
-                self.count_stimulus(ctx, write)
+                count()
             return reply
 
         def observed(ctx, text, **transaction):
