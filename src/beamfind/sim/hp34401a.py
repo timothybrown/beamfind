@@ -85,13 +85,16 @@ class Sim34401A:
 
     by_bus = True  # so any message puts it in remote
     ends = "\n"
+    settings, functions, errors_kept = SETTINGS, FUNCTIONS, 20
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self.identity = IDENTITY
-        self.values: dict[str, Any] = {k: start for k, (start, _) in SETTINGS.items()}
+        self.values: dict[str, Any] = {
+            k: start for k, (start, _) in self.settings.items()
+        }
         self.function = "VOLT:DC"
-        self.signal: dict[str, float] = dict.fromkeys(FUNCTIONS, 0.0)
+        self.signal: dict[str, float] = dict.fromkeys(self.functions, 0.0)
         self.rear, self.running, self.remote = False, True, False
         self.unread: Literal["whole", "alone", "stray", "gone"] = "whole"
         self.short, self.top_ac = True, 750.0
@@ -190,7 +193,7 @@ class Sim34401A:
     # The commands
 
     def _error(self, code: int, words: str) -> None:
-        if len(self.errors) >= 20:
+        if len(self.errors) >= self.errors_kept:
             self.errors[-1] = '-350,"Too many errors"'
         else:
             self.errors.append(f'{code},"{words}"')
@@ -208,19 +211,19 @@ class Sim34401A:
         name = _header(argument.strip("\"'"))
         if header.startswith("SYST:") and header[5:] in ("LOC", "REM", "RWL"):
             raise self._refuse(514, "Command allowed only with RS-232")
-        if header != "FUNC" and header not in SETTINGS:
+        if header != "FUNC" and header not in self.settings:
             raise self._refuse(-113, "Undefined header")
         if self.current or "CURR" in (header[:4], name[:4]):
             self.touched.append(text)
         if header != "FUNC":
             self._store(header, argument.strip().upper())
-        elif name not in FUNCTIONS or argument[:1] not in ("'", '"'):
+        elif name not in self.functions or argument[:1] not in ("'", '"'):
             raise self._refuse(-224, "Illegal parameter value")
         else:
             self._select(name)
 
     def _store(self, header: str, argument: str) -> None:
-        takes, value = SETTINGS[header][1], None
+        takes, value = self.settings[header][1], None
         if takes == _SWITCH:
             words = {"ON": True, "1": True, "OFF": False, "0": False}
             if header == "ZERO:AUTO":
@@ -241,7 +244,9 @@ class Sim34401A:
         if value is None:
             raise self._refuse(-224, "Illegal parameter value")
         self.values[header] = value
-        if f"{header}:AUTO" in SETTINGS:  # a value of one's own ends the automatic one
+        if (
+            f"{header}:AUTO" in self.settings
+        ):  # a value of one's own ends the automatic one
             self.values[f"{header}:AUTO"] = False
         if header == "CALC:STAT" and not value:
             self.values["CALC:NULL:OFFS"], self._waits = 0.0, False
