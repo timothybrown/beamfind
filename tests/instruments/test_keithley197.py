@@ -1,0 +1,264 @@
+"""Keithley's 197 and 175 behind a network adapter, through the real service, the real VXI-11
+transport and a pretend adapter in memory."""
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
+import pytest
+
+from beamfind import app as app_module
+from beamfind import daemon
+from beamfind.instruments._keithley197 import Keithley197
+from beamfind.instruments.loader import load_drivers
+from beamfind.sim.keithley_x import ACV, DCA, DCV, OHM, SimKeithley197, sim_adapter
+from beamfind.workers import Health
+from tests.conftest import INTERNAL, FakeClock, sim_assumptions
+from tests.test_benchfile import write_bench
+from tests.test_server import connected, new_session, running, settle, text
+
+pytestmark = pytest.mark.anyio
+
+LINK, SERIAL = "gpib0,20", "0123456789ABCDEF"
+ENTRY = f"""
+[units.dmm]
+driver = "keithley197"
+address = "192.0.2.10"
+link = "{LINK}"
+gateway_serial = "{SERIAL}"
+unconfirmed = true
+wiring_date = 2026-12-27
+wiring = {{ input = "a 1.5 V cell" }}
+"""
+
+
+@asynccontextmanager
+async def bench(tmp_path, monkeypatch, model="197"):
+    """The service with the meter alone in its bench file, and a client."""
+    drivers = load_drivers(None) | {Keithley197.model: Keithley197}
+    monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
+    clock = FakeClock()
+    server = sim_adapter(LINK, SERIAL, clock=clock.monotonic, sleep=clock.sleep)
+    meter = server.devices[LINK] = SimKeithley197(model, clock=clock.monotonic)
+    app = daemon.build_app(
+        write_bench(tmp_path, ENTRY),
+        drivers_dir=tmp_path / "drivers",
+        simulate=True,
+        sims={"dmm": server},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+
+        async def call(name, /, **arguments):
+            result = await client.call_tool(f"dmm_{name}", arguments)
+            await settle(app)
+            return result
+
+        state = app.workers["dmm"].state
+        yield SimpleNamespace(
+            app=app, state=state, server=server, meter=meter, clock=clock, call=call
+        )
+
+
+@pytest.mark.parametrize(
+    ("sent", "expected"),
+    [
+        ("NDCV+1.23456E+2", ("VDC", 123.456, "V")),
+        ("NACV-0.50000E-1", ("VAC", -0.05, "V")),
+        ("NOHM+1.50000E+3", ("OHMS", 1500, "ohm")),
+        ("NDCA+0.12300E-1", ("ADC", 0.0123, "A")),
+        ("NACA+1.00000E-3", ("AAC", 0.001, "A")),
+        ("NDCD-0.52000E+1", ("VDC_DB", -5.2, "dB")),
+        ("NACD+1.00000E+1", ("VAC_DB", 10, "dB")),
+        ("ZDCV-0.00012E+0", ("VDC", -0.00012, "V")),
+        ("ODCV+2.20000E+0", ("VDC", None, "V")),
+        ("OOHM", ("OHMS", None, "ohm")),
+        ("NDCV+1.2345E+0", None),  # a digit was lost
+        ("+1.23456E+0", None),
+        ("001,NDCV+1.23456E+0", None),  # from the data logger
+        ("NDCI+1.23456E+0", None),
+        ("NDCV+1.23456E+0 V", None),
+        ("1960000000000000:", None),
+    ],
+)
+async def test_a_reading_has_its_unit_and_nothing_else_is_taken_for_one(
+    tmp_path, monkeypatch, sent, expected
+):
+    """Read sends nothing. A status word that nobody has read comes first, and isn't one."""
+    async with bench(tmp_path, monkeypatch) as b:
+        assert not (await b.call("status")).is_error
+        written = len(b.meter.written)
+        b.meter.sends = [b"1970200000000:", sent.encode()]
+        result = await b.call("read", count=1)
+        assert len(b.meter.written) == written and b.state.health is Health.OK
+        if expected is None:
+            assert result.is_error and "isn't one reading of a" in text(result)
+            assert "1.23" not in text(result)
+            return
+        [reading] = result.structured_content["readings"]
+        assert (reading["function"], reading["value"], reading["unit"]) == expected
+        assert reading["validity"] == ("overload" if sent[0] == "O" else "ok")
+        assert ("baseline" in reading.get("not_the_input", "")) is (sent[0] == "Z")
+        assert ("baseline" in text(result)) is (sent[0] == "Z")
+        assert reading["may_be_arbitrarily_old"] and "2.2" not in text(result)
+        assert ("reference impedance" in text(result)) is (expected[2] == "dB")
+
+
+NEW, OVER = 1.5, 1000.0
+DB = 20 * 0.28705  # 1.5 V against 0.7746 V
+
+
+@pytest.mark.parametrize(
+    ("model", "panel", "asked", "sent", "expected"),
+    [
+        ("197", {}, {}, "G0T1X", (NEW, "V")),
+        ("197", {"range": 3}, {"range": "2V", "count": 3}, "R2G0T1X", (NEW, "V")),
+        ("197", {"range": 3}, {"range": "auto"}, "R0G0T1X", (NEW, "V")),
+        ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm")),
+        ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB")),
+        ("197", {}, {"rel": True}, "Z0G0T1X|Z1X", (0, "V")),
+        ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V")),
+        ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V")),
+        ("197", {"function": DCA, "range": 5}, {}, None, "in current"),
+        ("197", {"function": OHM}, {"range": "2V"}, None, "2V isn't a range of ohms"),
+        ("197", {}, {"range": "2kohm"}, None, "2kohm isn't a range of volts"),
+        ("197", {"function": OHM}, {"db": True}, None, "dB works only in volts"),
+    ],
+)
+async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
+    tmp_path, monkeypatch, model, panel, asked, sent, expected
+):
+    """The pretend meter keeps an old reading, and has another under way that T1 doesn't end.
+    Its baseline is an old one too, and Z1 alone would leave it."""
+    async with bench(tmp_path, monkeypatch, model) as b:
+        if {"rel", "db"} & {*asked}:  # which has volts alone
+            b.meter.hear(b"Z1X\n", True)
+        b.clock.sleep(5)
+        b.meter.panel(**({"DCV": NEW, "OHM": 1e6} | panel))
+        written = len(b.meter.written)
+        result = await b.call("measure", **asked)
+        messages = [m.decode().strip() for m in b.meter.written[written:]]
+        if sent is None:
+            assert result.is_error and expected in text(result)
+            assert "No setting was sent" in text(result) and set(messages) == {"U0X"}
+            return
+        assert messages[-4 - sent.count("|") :] == [
+            "U0X",
+            *sent.split("|"),
+            "U0X",
+            "T0X",
+        ]
+        said = result.structured_content
+        readings = said["readings"]
+        assert len(readings) == asked.get("count", 1) and not said["partial"]
+        for reading in readings:
+            assert (
+                reading["unit"] == expected[1] and not reading["may_be_arbitrarily_old"]
+            )
+            assert reading["value"] == pytest.approx(expected[0], abs=1e-3)
+            assert ("not_the_input" in reading) is asked.get("rel", False)
+        assert said["range"] == asked.get("range", "auto")
+        # Its display goes on by itself.
+        assert b.meter.trigger == 0 and b.meter.running
+
+
+def panel(**buttons):
+    return lambda b: b.meter.panel(**buttons)
+
+
+def rel(baseline):
+    return lambda b: setattr(b.meter, "baseline", baseline)
+
+
+# What goes wrong, by the number of times that the meter has been asked to talk since T1: once
+# for the reading that's dropped, once for the one that counts and once for the status word.
+WRONG = {
+    "another function": {2: panel(function=ACV)},
+    "for a moment": {1: panel(function=ACV), 2: panel(function=DCV)},
+    "another range": {2: panel(range=3)},
+    "REL": {2: rel((DCV, 0.5))},
+    "REL for a moment": {2: rel((DCV, 0.5)), 3: rel(None)},
+    "a refused code": {},
+    "silence": {2: lambda b: b.meter.sends.append(None)},
+    "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
+    "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
+}
+SAYS = {
+    "silence": "gave no reading within 5 s",
+    "another form": "isn't one reading of a",
+    "a lost reply": "ambiguous read",
+}
+
+
+@pytest.mark.parametrize("what", WRONG)
+async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_again(
+    tmp_path, monkeypatch, what
+):
+    async with bench(tmp_path, monkeypatch) as b:
+        b.meter.refuses = {"T1"} if what == "a refused code" else set()
+        say, talks = b.meter.say, []
+
+        def goes_wrong(size, wait_s):
+            if b.meter.trigger == 1:
+                talks.append(1)
+                WRONG[what].get(len(talks), lambda b: None)(b)
+            return say(size, wait_s)
+
+        b.meter.say = goes_wrong
+        failed = await b.call("measure")
+        assert failed.is_error and SAYS.get(what, "weren't the ones") in text(failed)
+        assert "1.23" not in text(failed) and "0.5" not in text(failed)
+        lost = what == "a lost reply"
+        assert ("couldn't make the meter measure by itself" in text(failed)) is lost
+        assert (b.meter.trigger == 0 and b.meter.running) is not lost
+        b.meter.say, b.meter.refuses, b.meter.baseline = say, set(), None
+        b.meter.panel(function=DCV, range=0)
+        status = await b.call("status")  # which shows no reading that wasn't given
+        assert not status.is_error and status.structured_content["last_reading"] is None
+        assert not (await b.call("measure")).is_error
+        assert b.meter.trigger == 0 and b.meter.running
+
+
+@pytest.mark.parametrize(
+    ("first", "says"),
+    [
+        ("1970000000000:", None),
+        ("175000000000:", None),
+        ("1960000000000000:", "model '196' isn't one this driver lists"),
+        ("195A 000000000000000000", "model '195A' isn't one this driver lists"),
+        ("1970600000000:", "isn't how a Keithley 197/175 answers it"),
+        ("0000000000:", "without its model number"),
+        ("NDCV+1.23456E+0", "was a reading"),
+        ("ACME,197,0,1.0", "isn't how a Keithley 197/175 answers it"),
+    ],
+)
+async def test_only_a_197_or_a_175_by_its_status_word_gets_a_setting(
+    tmp_path, monkeypatch, first, says
+):
+    """On each connection, and nothing else reaches it before that."""
+    model = "175" if first.startswith("175") else "197"
+    async with bench(tmp_path, monkeypatch, model) as b:
+        assert b.meter.written == [b"U0X\n"]
+        b.meter.written.clear()
+        b.server.hang_up()
+        b.meter.sends = [first.encode()]
+        result = await b.call("measure")
+        assert result.is_error is (says is not None), text(result)
+        assert not b.meter.calibrated
+        if says is not None:
+            assert says in text(result) and b.meter.written == [b"U0X\n"]
+            return
+        said = (await b.call("status")).structured_content
+        assert (said["model"], said["function"], said["range"]) == (
+            model,
+            "VDC",
+            "auto",
+        )
+        assert said["trigger"] == "continuous on talk"
+    for entry in sim_assumptions("keithley197"):
+        assert not INTERNAL.search(entry), entry

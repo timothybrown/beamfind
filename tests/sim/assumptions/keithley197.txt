@@ -15,18 +15,21 @@ one. The manuals show only the form. Not yet settled on the bench.
 An overload has O in front (p. 4-10). Guess, the stricter one: the number after it looks like any
 other, a tenth over the range. A range takes 220,000 counts (UM p. 2-7). Not yet settled on
 the bench.
+untested: keithley-overflow
 
 The status word: 197, the function, the range, REL, the end signal, the trigger, the data
 logger, two digits for each of two masks and one character for how a reply ends, a colon for CR
 and LF (p. 4-7). A 175's begins with 175 and has nothing for the logger (1753 p. 3-12). It
 comes once after U0X, in place of the next reading. Guess: at once, also while a measurement
 is under way, and a 197A says 197 too. Not yet settled on the bench.
+untested: keithley197-word
 
 A string waits until an X, and one with a letter or number that the meter doesn't know is
 ignored whole (pp. 4-3 and 4-4). Not yet settled on the bench.
 
 A line feed after the X does no harm, nor in front of the next string. The manual's examples end
 in CR and LF, which its computer adds. Not yet settled on the bench.
+untested: keithley-lf-after-x
 
 A measurement takes 0.5 s, and 0.65 s in ohms (specifications). On a 175 it's 0.7 s, and 1 s in
 ohms (1753, specifications). Not yet settled on the bench.
@@ -37,21 +40,27 @@ Being asked to talk is the trigger in T0 and T1: T0 then goes on by itself, and 
 Guess, the stricter one: a finished reading waits until somebody reads it, for any time, and the
 oldest stays. So the first one after T1 is from before. While a measurement is under way a
 trigger does nothing, and T1 doesn't end it. Not yet settled on the bench.
+untested: keithley-first-after-t1
+untested: keithley-read-may-be-old
 
 From power-on it measures by itself. Guess, the stricter one: after T1, T0 alone doesn't start that
 again. Only being asked to talk does. Not yet settled on the bench.
+untested: keithley-display-runs
 
 REL stores the next reading as its baseline (UM p. 2-6), which belongs to one function (UM p. 2-7).
 Guesses, the stricter ones: that one still goes out as it is, though with a Z, a measurement that
 was under way can become the baseline, and Z1 while REL is on changes nothing. Not yet settled on the bench.
+untested: keithley-rel-baseline
 
 A range command does nothing in current (p. 4-5), and D1 nothing outside volts (p. 4-4). dB is
 against 1 mW in 600 ohms (UM p. 2-13). Guess: a change to or from dB goes to autorange. Not yet settled on the bench.
 
 In autorange each reading is on the range that fits. A real one may need several measurements
 to find it. Not yet settled on the bench.
+untested: keithley-auto-overload
 
 The panel works while the meter is in remote. Not yet settled on the bench.
+untested: keithley-remote-keys
 
 T2 and T3 wait for a trigger on the bus, which nobody gives here. The masks for service requests,
 another end of a reply, the logger's readings and the values of a calibration aren't played. A
