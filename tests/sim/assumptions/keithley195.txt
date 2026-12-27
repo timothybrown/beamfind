@@ -9,9 +9,11 @@ two of the buffer, the rate, the service requests, zero, two of the delay, the m
 self-test, the format, the source, the filter and two for how a reply ends (p. 4-20). A 195
 begins its own with 195 and a space (its manual, 195-901-01 Rev C, p. 4-19). Not yet settled on
 the bench.
+untested: keithley195-word
 
 The two bytes of the delay are no text (p. 4-20, note 8). Guess, the stricter one: a line feed
 and a byte over 127. Not yet settled on the bench.
+untested: keithley195-word
 
 It wakes up in DC volts, with two samples of one line cycle, the filter of 8 readings and T6,
 continuous on the external trigger (p. 4-13). Guess: in autorange, where the table has the 1000 V
@@ -25,20 +27,24 @@ A reading takes all the samples of its rate, times those of the filter, each as 
 specifications give for the first byte after a trigger: 17, 30 or 114 ms. Guess: also with the
 filter on, so that nothing in it is from before the trigger, as the TRIG light suggests, which
 flashes until the last one is in (p. 2-7). Not yet settled on the bench.
+untested: keithley195-filter
 
 Guess, the stricter one: what begins within 2 s of a change of function is a tenth too low. The
 manual gives only 6.5 ms before each measurement (p. 4-20), and others who drive a 195 wait 2 s.
 Not yet settled on the bench.
+untested: keithley195-function-wait
 
 T6 and T7 wait for the TRIG key or a pulse (p. 4-19), which nobody gives here. Guess, the
 stricter one: after T1, T6 alone doesn't start the measurements again. Not yet settled on the
 bench.
+untested: keithley195-trigger-back
 
 Z1 stores a new baseline also while zero is on (p. 4-18). Each function has its own (p. 4-18), and
 here only the last one is kept. Not yet settled on the bench.
 
 It has the Model 1950 option. Without it the panel shows NO OP for AC and AMPS (p. 2-5), and what the
 command for AC volts does isn't said. Not yet settled on the bench.
+untested: keithley195-no-option
 
 Any setting that comes while it's in current counts as one that touched the circuit. By pp. 7-12
 to 7-14 only the function and the range move relays there. Not yet settled on the bench.
