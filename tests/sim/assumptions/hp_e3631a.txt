@@ -1,0 +1,92 @@
+# What the simulator in src/beamfind/sim/hp_e3631a.py assumes. Its comments call this list
+# SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether the
+# bench has settled it. A line break reads as a space. The source is the E3631A's User's
+# Guide, E3631-90002, edition 10. Where it leaves something open, the default is the harder
+# side for a driver, unless the entry says otherwise.
+
+Who it is: HEWLETT-PACKARD, the model, 0 and three firmware numbers (p. 104). The numbers
+here are made up. Not yet settled on the bench.
+
+The switch: one for all three outputs, and OUTP? answers 0 or 1 (p. 96). The panel's Output
+On/Off key goes to the other state each time (pp. 50, 60). Not yet settled on the bench.
+
+Off: less than 0.6 V the wrong way round with nothing connected, and less than 60 mA into a
+short (p. 96). Page 60 says 0 V and 0.05 A. Guess: 0.5 V and 50 mA are there, and the supply
+measures them. Not yet settled on the bench.
+
+N25V's volts: 0 to -25.75, so a positive number is out of range, error -222 (pp. 91, 159).
+Guess: every answer about them is negative too, the measured one included, and at 0 V there's
+a plus. Its amps are positive, as its current limit is (p. 91), also as measured.
+Not yet settled on the bench.
+
+Settings: the nearest of the supply's steps, 0.5 mV and 0.5 mA on P6V, 1.5 mV and 0.1 mA on
+the other two (p. 187), and none above the most that it takes (p. 91). So 5 V on P25V reads
+back as 4.9995 V. That it reads back in those steps, and which one is nearest, is a guess.
+The other side is rounds = False. Not yet settled on the bench.
+
+Numbers in answers: APPL? gives two with six places in quotes (p. 92). Guess: all others are
+as +5.01000000E+00, and a register's sum has a sign. MIN, MAX, DEF and a number with its
+letter (p. 129) aren't modelled. Not yet settled on the bench.
+
+How an output regulates: 2 constant voltage, 1 constant current, 0 off (pp. 114, 121). For
+one that isn't regulated the guide has 3 on p. 114 and 0 on pp. 121 and 122, where 3 is a
+fault. unregulated gives either. Not yet settled on the bench.
+
+Tracking: turning it on gives N25V the volts of P25V, then each follows the other's volts,
+and the amps are apart (pp. 57, 96). It can't be on while a trigger couples the two, error
+801, nor the other way round, error 800 (p. 143). Not yet settled on the bench.
+
+The levels for a trigger: VOLT:TRIG? and CURR:TRIG? give what's stored, or the present
+setting if nothing is, and a later VOLT or CURR leaves them alone (pp. 97, 98). The list of
+what a reset sets has 0 V for them, and 5 A, 1 A and 1 A (pp. 104, 105). Guess: so after a
+power-on they answer that as if it were stored, whatever is set since. The other side is
+wakes_stored = False. Not yet settled on the bench.
+
+A trigger: INIT makes it ready, and *TRG starts the delay of up to 3600 s, or with IMM as its
+source INIT acts at once (pp. 99, 101). *TRG with none ready is error -211 (p. 141). Guess: it
+changes the output that was selected at INIT, with those coupled to it, and what's stored stays
+so. While it waits, the supply takes every other command, none of them calls it off, an OFF or
+a stored state neither, and nothing tells that one is waiting. A trigger from the bus itself
+(p. 99) isn't modelled. Not yet settled on the bench.
+
+Stored states: three places with volts, amps, the switch, tracking, the selected output, the
+trigger's source and its delay. One that was never stored has the state after a reset (pp. 58,
+105). So a recall at the panel can turn the outputs on. Not yet settled on the bench.
+
+Power-on: off, 0 V, 5 A, 1 A and 1 A, no tracking, nothing coupled, no error, in local (pp. 50,
+57, 60, 104, 105). Guess: a trigger that waited is gone, since it's kept in memory that a
+power-off empties (p. 99). Not yet settled on the bench.
+
+The panel: its keys work in local (p. 14), so whoever uses one here has pressed Local first,
+which changes no output (p. 50). Guess: the output that the panel shows is the selected one,
+so pressing a key there also changes what the next VOLT is for. Not yet settled on the bench.
+
+Remote over GPIB: any message puts it there. A guess. SYST:REM and SYST:LOC are for RS-232 only,
+and here error 514 (p. 143). Not yet settled on the bench.
+
+Errors: the list keeps twenty, and then the last becomes -350 (p. 104). An answer that nobody
+read stays, the next question adds -410, and the old answer comes before the new one (pp. 128,
+142). A read with nothing asked is -420 (p. 142). Guess: the old answer is whole.
+Not yet settled on the bench.
+
+How fast: 50 ms to an answer, and 100 ms if it has to measure, the longest that the guide gives
+(p. 187). A setting acts at once, which is the easier side: the guide allows 50 ms, and then
+up to 400 ms for the volts to fall (p. 188). Not yet settled on the bench.
+
+What it takes: one command in a message, with nothing after a semicolon. The commands that
+Beamfind never sends are undefined here, error -113, but for those of tracking and triggers,
+which another program may send. Not yet settled on the bench.
+
+RS-232 in local: every command but SYST:REM is error 550 (p. 143), and page 108 warns that the
+rest can't be foretold. Guess: nothing is answered, *IDN? neither. An owner's E3632A did answer
+that. Not yet settled on the bench.
+
+RS-232 answers: each character waits until the computer's DTR is up, and then the rest comes,
+also one that was cut off (p. 75). Guess: an answer ends in CR and LF, and the port's opening
+raises DTR. Ctrl-C (p. 75) isn't modelled. Not yet settled on the bench.
+
+RS-232 while it answers: its own DTR is down, and the computer has to stop within ten characters
+(pp. 74, 75). Guess: it keeps ten and takes them up once the answer is out, and loses any more,
+with error 521. With no answer under way it takes 100 (p. 74). Whether it needs a pause after a
+setting, as the 34401A does, the guide doesn't say, and this one doesn't: the easier side.
+Not yet settled on the bench.
