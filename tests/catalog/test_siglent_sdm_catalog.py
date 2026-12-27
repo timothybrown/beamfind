@@ -44,7 +44,7 @@ ONLY = {
 }
 NEVER = """MEAS:CURR:DC?|MEAS:VOLT:DC?|CONF:CURR:AC|CONF:VOLT:DC|FUNC "CURR"|FUNC "VOLT"
 CURR:DC:RANG 0.2|CURR:AC:RANG:AUTO ON|CURR:DC:NPLC 1|CURR:DC:NULL OFF|CURR:FILT ON
-CURR:DC:AZ ON|CURR:AC:BAND 20|INIT|ABOR|*TRG|READ?|FETC?|R?|DATA:REM? 1|CALC:CLE|*RST
+CURR:DC:AZ ON|CURR:AC:BAND 20|INIT|ABOR|*TRG|READ?|DATA:LAST?|FETC?|R?|DATA:REM? 1|CALC:CLE|*RST
 SYST:PRES|TRIG:SOUR EXT|TRIG:DEL 0|SAMP:COUN 2|VOLT:DC:RANG 2|VOLT:DC:NULL ON|CALC:SCAL ON
 ROUT:SCAN ON|ROUT:STAR ON|ROUT:CHAN 1,ON,DCI,2A,SLOW|ROUT:CHAN? 1|ROUT:DATA? 1|ROUT:IMP 10M
 ROUT:FUNC STEP|SYST:COMM:LAN:IPAD "192.0.2.9"|SYST:COMM:GPIB:ADDR 3|SYST:LOC|SYST:ERR?
@@ -92,7 +92,7 @@ def test_what_can_be_sent_is_the_guides_for_that_model_and_never_reaches_too_far
                     goes(sim, form, value)
     assert sent["set", True] == set(OURS.split())
     assert sent["set", False] == set(DIRECT.split())
-    assert sent["query", True] == {"READ"}
+    assert sent["query", True] == {"READ", "DATA:LAST"}
     assert {wire.split(":")[0] for wire in sent["query", False]} == set(ASKS.split())
     for command in NEVER.replace("\n", "|").split("|"):
         tool = "command_query" if "?" in command else "command_set"

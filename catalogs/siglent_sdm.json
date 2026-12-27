@@ -1665,6 +1665,7 @@
         "reply": "line",
         "max_bytes": 512,
         "deadline_s": 5.0,
+        "internal": "only the driver sends it, after it has checked that no scanner card is on, and it checks that the unit fits the function: use <unit>_read with mode latest",
         "manual_by_profile": {"sdm3045x, sdm3055, sdm3055sc, sdm3065x, sdm3065xsc": ["DATA:LAST?"]}
       }
     },
