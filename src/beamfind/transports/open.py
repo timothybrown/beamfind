@@ -40,10 +40,13 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class Usbtmc:
-    """USB, by the driver's USB IDs and the instrument's serial number."""
+    """USB, by the driver's USB IDs and the instrument's serial number. ``max_request`` is
+    the most bytes to ask for at once, for an instrument whose link breaks at more. The
+    read of a longer reply goes on until its end."""
 
     transport: type[UsbtmcTransport] = UsbtmcTransport
     untried: bool = False
+    max_request: int | None = None
     kind: ClassVar[Literal["usbtmc"]] = "usbtmc"
 
     def to_unit(self, cls: type[Driver], unit: UnitConfig) -> Transport:
@@ -66,15 +69,17 @@ class Usbtmc:
 
     def _own(self, found: UsbtmcTransport) -> UsbtmcTransport:
         """The device found, on the family's transport."""
-        if self.transport is UsbtmcTransport:
-            return found
-        return self.transport(
-            found._open_port,
-            found.stb_mode,
-            usb_path=found.usb_path,
-            node=found.node,
-            device=found.device,
-        )
+        if self.transport is not UsbtmcTransport:
+            found = self.transport(
+                found._open_port,
+                found.stb_mode,
+                usb_path=found.usb_path,
+                node=found.node,
+                device=found.device,
+            )
+        if self.max_request is not None:
+            found.max_request = self.max_request
+        return found
 
     def over(
         self,
@@ -83,7 +88,10 @@ class Usbtmc:
         open_port: Callable[[], Any],
         **how: Any,
     ) -> Transport:
-        return self.transport(open_port, cls.stb_mode, **how)
+        made = self.transport(open_port, cls.stb_mode, **how)
+        if self.max_request is not None:
+            made.max_request = self.max_request
+        return made
 
 
 @dataclass(frozen=True)
