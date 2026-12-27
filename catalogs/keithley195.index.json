@@ -1,0 +1,157 @@
+[
+  {
+    "header": "U0X",
+    "group": "Status word",
+    "page": "4-20"
+  },
+  {
+    "header": "F0",
+    "group": "Function",
+    "page": "4-16"
+  },
+  {
+    "header": "F1",
+    "group": "Function",
+    "page": "4-16"
+  },
+  {
+    "header": "F2",
+    "group": "Function",
+    "page": "4-16"
+  },
+  {
+    "header": "R0",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "R1",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "R2",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "R3",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "R4",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "R5",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "R6",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "R7",
+    "group": "Range",
+    "page": "4-17"
+  },
+  {
+    "header": "S0",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S1",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S2",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S3",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S4",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S5",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S6",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S7",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S8",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "S9",
+    "group": "Rate",
+    "page": "4-17"
+  },
+  {
+    "header": "P0",
+    "group": "Filter",
+    "page": "4-18"
+  },
+  {
+    "header": "P1",
+    "group": "Filter",
+    "page": "4-18"
+  },
+  {
+    "header": "Z0",
+    "group": "Zero",
+    "page": "4-18"
+  },
+  {
+    "header": "Z1",
+    "group": "Zero",
+    "page": "4-18"
+  },
+  {
+    "header": "B0",
+    "group": "Reading source",
+    "page": "4-23"
+  },
+  {
+    "header": "G4",
+    "group": "Data format",
+    "page": "4-24"
+  },
+  {
+    "header": "T0",
+    "group": "Trigger",
+    "page": "4-19"
+  },
+  {
+    "header": "T1",
+    "group": "Trigger",
+    "page": "4-19"
+  },
+  {
+    "header": "X",
+    "group": "Execute",
+    "page": "4-16"
+  }
+]

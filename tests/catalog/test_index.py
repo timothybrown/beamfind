@@ -48,6 +48,7 @@ INDEXED = [
     "hp3456a",
     "hp5335a",
     "keithley197",
+    "keithley195",
     "rigol_ds1000z",
     "siglent_sds",
     "tek_tds",
