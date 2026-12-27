@@ -121,6 +121,7 @@ DB = 20 * 0.28705  # 1.5 V against 0.7746 V
         ("197", {"range": 3}, {"range": "auto"}, "R0G0T1X", (NEW, "V")),
         ("175", {"function": OHM}, {"range": "Mohm"}, "R5G0T1X", (1e6, "ohm")),
         ("197", {"range": 3}, {"db": True}, "D1G0T1X", (DB, "dB")),
+        ("197", {"range": 3}, {"db": False}, "G0T1X", (NEW, "V")),  # it's off already
         ("197", {}, {"rel": True}, "Z0G0T1X|Z1X", (0, "V")),
         ("197", {}, {"rel": False}, "Z0G0T1X", (NEW, "V")),
         ("197", {"DCV": OVER}, {"range": "2V"}, "R2G0T1X", (None, "V")),
@@ -134,13 +135,16 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
     tmp_path, monkeypatch, model, panel, asked, sent, expected
 ):
     """The pretend meter keeps an old reading, and has another under way that T1 doesn't end.
-    Its baseline is an old one too, and Z1 alone would leave it."""
+    Its baseline is an old one too, and Z1 alone would leave it. A status word that nobody has
+    read comes before all of them. On a slow adapter one more is done before Z1 comes."""
     async with bench(tmp_path, monkeypatch, model) as b:
-        if {"rel", "db"} & {*asked}:  # which has volts alone
+        if "rel" in asked or asked.get("db"):  # REL in volts, which dB doesn't share
             b.meter.hear(b"Z1X\n", True)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": NEW, "OHM": 1e6} | panel))
         written = len(b.meter.written)
+        b.meter.sends = [b.meter._word().encode()]  # so U0X's own answer waits
+        b.server.trickle_s = 0.01 if asked.get("rel") else 0.0
         result = await b.call("measure", **asked)
         messages = [m.decode().strip() for m in b.meter.written[written:]]
         if sent is None:
@@ -162,7 +166,8 @@ async def test_measure_gives_only_what_began_after_the_call_and_in_its_settings(
             )
             assert reading["value"] == pytest.approx(expected[0], abs=1e-3)
             assert ("not_the_input" in reading) is asked.get("rel", False)
-        assert said["range"] == asked.get("range", "auto")
+        stays = "20V" if asked == {"db": False} else "auto"
+        assert said["range"] == asked.get("range", stays)
         # Its display goes on by itself.
         assert b.meter.trigger == 0 and b.meter.running
 
@@ -187,11 +192,19 @@ WRONG = {
     "silence": {2: lambda b: b.meter.sends.append(None)},
     "another form": {2: lambda b: b.meter.sends.append(b"NDCV+1.23E+0")},
     "a lost reply": {2: lambda b: setattr(b.server, "spoil", lambda answer: None)},
+    "a baseline over the range": {1: panel(DCV=1500.0)},
+    "a baseline that never came": {2: lambda b: b.meter.sends.append(None)},
+    "a baseline and a lost reply": {
+        2: lambda b: setattr(b.server, "spoil", lambda answer: None)
+    },
 }
 SAYS = {
     "silence": "gave no reading within 5 s",
     "another form": "isn't one reading of a",
     "a lost reply": "ambiguous read",
+    "a baseline over the range": "can't be the baseline",
+    "a baseline that never came": "gave no reading within 5 s",
+    "a baseline and a lost reply": "ambiguous read",
 }
 
 
@@ -210,14 +223,18 @@ async def test_a_measurement_that_went_wrong_gives_no_number_and_the_meter_runs_
             return say(size, wait_s)
 
         b.meter.say = goes_wrong
-        failed = await b.call("measure")
+        baseline = "a baseline" in what
+        failed = await b.call("measure", **({"rel": True} if baseline else {}))
         assert failed.is_error and SAYS.get(what, "weren't the ones") in text(failed)
         assert "1.23" not in text(failed) and "0.5" not in text(failed)
-        lost = what == "a lost reply"
+        lost = "a lost reply" in what
+        assert ("REL is off again" in text(failed)) is (baseline and not lost)
+        assert ("REL may still be on" in text(failed)) is (baseline and lost)
+        assert lost or not baseline or b.meter.baseline is None
         assert ("couldn't make the meter measure by itself" in text(failed)) is lost
         assert (b.meter.trigger == 0 and b.meter.running) is not lost
         b.meter.say, b.meter.refuses, b.meter.baseline = say, set(), None
-        b.meter.panel(function=DCV, range=0)
+        b.meter.panel(function=DCV, range=0, DCV=1.5)
         status = await b.call("status")  # which shows no reading that wasn't given
         assert not status.is_error and status.structured_content["last_reading"] is None
         assert not (await b.call("measure")).is_error

@@ -32,10 +32,10 @@
 
 ## keithley-rel-baseline
 
-- **What we do:** For `rel` true, `dmm_measure` switches REL off with the settings, on in a message of its own, and throws one more reading away, which should be the one that becomes the baseline.
-- **What isn't known:** Which reading `Z1` stores, and what it does while REL is on.
+- **What we do:** For `rel` true, `dmm_measure` switches REL off with the settings and on in a message of its own. It takes the first reading with a `Z` for the one that was stored, and allows one other before it. After an overload, or without one, it switches REL off again and ends the call.
+- **What isn't known:** Which reading `Z1` stores, whether that one comes with a `Z`, and what `Z1` does while REL is on.
 - **What settles it:** On a cell, `dmm_measure` with `rel` true and three readings. All should be about 0. Then with the battery and `rel` left out: the difference of the two.
-- **If it turns out fine:** Nothing changes unless `Z1` alone turns out to store the new reading. Then the settings can have it.
+- **If it turns out fine:** The check stays, since an overload can't be stored. If `Z1` alone stores a new reading, the settings can have it.
 
 ## keithley-overflow
 

@@ -20,7 +20,8 @@ one that may be old, and ``_order`` takes these steps:
 
 1. the settings, with one measurement for each time that the meter is asked to talk (``T1``);
 2. a wait until a measurement that was under way must be done, since T1 may not end it;
-3. a reading, which is thrown away: it may be from before. Asking for it orders the next one;
+3. a reading, which is thrown away: it may be from before. Asking for it orders the next one.
+   For a new baseline, REL goes on now, and the first reading with a ``Z`` is what was stored;
 4. the readings that count;
 5. the status word again: every reading has to fit it, and it has to fit what was sent. A
    string with one code that the meter doesn't know is ignored whole (p. 4-3), and only this
@@ -109,6 +110,10 @@ CHECK_IT = (
     "Have the user check that it's on, on line power, since its interface doesn't work from"
     " the battery, that its cable is in, and that its address is the one in the bench file's"
     " link. If another program left it waiting for a trigger, switching it off and on ends that"
+)
+REL_MAY_BE_ON = (
+    "REL may still be on, and the next reading would become its baseline: have the user look"
+    " for its sign, and switch it off."
 )
 STANDS_STILL = (
     "Beamfind couldn't make the meter measure by itself again, so its display may stand still at"
@@ -319,11 +324,9 @@ class KeithleyX(MeterDriver):
             self._send(ctx, *settings, "G0", "T1")
             # untested: keithley-first-after-t1
             self.sleep(ONE_S)
-            self._listen(ctx)
+            self._hear(ctx)
             if baseline:
-                # untested: keithley-rel-baseline
-                self._send(ctx, "Z1")
-                self._listen(ctx)  # the next reading is what's stored
+                self._store_baseline(ctx)
             ctx.check_cancelled()
             args = ReadArgs(mode="burst", count=count, timeout_s=ORDER_S)
             taken = take_readings(self, ctx, args, wall, sample)
@@ -343,6 +346,36 @@ class KeithleyX(MeterDriver):
             raise
         finally:
             self._run_again(ctx)
+
+    # untested: keithley-rel-baseline
+    def _store_baseline(self, ctx: SequenceContext) -> None:
+        """REL on, with what the input has now as its baseline: the next reading is stored,
+        and comes with a Z. One that was done before Z1 came can stand before it. If none
+        can be stored, REL goes off again, or a later input would become the baseline."""
+        stored = off = False
+        try:
+            self._send(ctx, "Z1")
+            for _ in range(2):
+                one = self._hear(ctx)
+                stored = one.relative
+                if stored or one.value is None:
+                    break
+        finally:
+            if not stored:
+                try:
+                    with ctx.cleanup():
+                        self._send(ctx, "Z0")
+                        off = self._word(ctx)["relative"] == "0"
+                except TransportError, Refused, ToolError:
+                    pass
+                ctx.note("REL is off again." if off else REL_MAY_BE_ON)
+        if not stored:
+            raise ToolError(
+                "What's connected can't be the baseline: the meter gave an overload, or no"
+                " reading that it had stored. No reading is given.",
+                unit=self.unit.name,
+                next_step="choose a range that fits what's connected, then call again",
+            )
 
     # untested: keithley-display-runs
     def _run_again(self, ctx: SequenceContext) -> None:

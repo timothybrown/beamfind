@@ -207,7 +207,7 @@ class Keithley197(KeithleyX):
         now = _FUNCTIONS[before["function"]]
         self._check(args, now)
         settings, wanted = [], now
-        if args.db is not None and now != "OHM":
+        if args.db not in (None, now.endswith("D")):  # it can change the range as well
             settings.append(f"D{args.db:d}")
             wanted = now[:2] + ("D" if args.db else "V")
         same = wanted == now
