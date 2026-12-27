@@ -1,10 +1,12 @@
 """Siglent's SDG generators on the generator class, over their simulator. So far Beamfind
-only reads them and turns them off."""
+only reads them and turns them off. The generator check judges every test that uses
+``sdg_rig``, each channel by a log in its own words (``sdg_log``)."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from sdg_log import SDGLog
 
 from beamfind import app as app_module
 from beamfind import daemon
@@ -43,6 +45,7 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
     monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     clock = FakeClock()
     sim = SimSiglentSDG(clock=clock.monotonic, **how)
+    log = SDGLog(sim, "gen", serial="1234567", wall=clock.wall)
     tap = DeviceTap(sim)
     app = daemon.build_app(
         write_bench(tmp_path, BENCH.format(port=PORTS[port])),
@@ -55,6 +58,8 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
         wall=clock.wall,
         hand_back_poll_s=None,
     )
+    attach = app._attach_drivers
+    monkeypatch.setattr(app, "_attach_drivers", lambda: (attach(), log.watch(app)))
     session = new_session()
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
@@ -63,6 +68,7 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
             result = await client.call_tool(name, arguments)
             await settle(app)
             data = result.structured_content or {}
+            log.reported(name, data)
             return SimpleNamespace(error=result.is_error, text=text(result), data=data)
 
         def live():
@@ -70,6 +76,8 @@ async def sdg_rig(tmp_path, monkeypatch, *, port="network", **how):
             return {name: channel["live"] for name, channel in channels.items()}
 
         yield SimpleNamespace(app=app, sim=sim, tap=tap, call=call, live=live)
+    findings = log.check()
+    assert not findings, "\n".join(findings)
 
 
 @pytest.mark.parametrize("port", PORTS)

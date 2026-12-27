@@ -1,0 +1,149 @@
+"""The generator check on a generator with two channels: what ``sdg_log`` makes of the
+simulator, a real link to it and what the service says."""
+
+import pytest
+from conftest import FakeClock
+from sdg_log import SDGLog
+
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.siglent_sdg import SimSiglentSDG
+from beamfind.transports.base import ReplyContract, ReplyKind
+from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from tests.scope.conformance import DeviceTap
+
+LEVELS = {"high": 0.6, "low": -0.6}
+
+
+class Story:
+    """A generator that shows 1 Vpp on both channels, and a service that says what it does."""
+
+    def __init__(self) -> None:
+        self.clock = clock = FakeClock()
+        times = {"clock": clock.monotonic, "sleep": clock.sleep}
+        self.sim = SimSiglentSDG(clock=clock.monotonic)
+        for name in self.sim.channels:
+            self.sim.panel_set(name, amplitude=1.0)
+        self.log = SDGLog(self.sim, "sdg", serial="1234567", wall=clock.wall)
+        self.tap = DeviceTap(self.sim)
+        limits = {"high": 1, "low": -1, "load": "high_z"}
+        self.log.note("limits", limits={"CH1": limits, "CH2": limits})
+        self.link = UsbtmcTransport(
+            lambda: SimKernelPort(self.tap, **times), StbMode.NONE, **times
+        )
+        self.log._watch_transport(self.link)
+        self.link.open()
+        self.ask("*IDN?")
+
+    def tell(self, *sent: str) -> None:
+        for text in sent:
+            self.link.send(text, self.clock.now + 9)
+            self.clock.sleep(0.3)
+
+    def ask(self, *sent: str) -> None:
+        for text in sent:
+            self.tell(text)
+            self.link.receive(
+                ReplyContract(ReplyKind.LINE, 999, 2.0), self.clock.now + 9
+            )
+
+    def call(self, tool: str) -> None:
+        by = {"route": "prompt", "session": "A", "grant_id": None}
+        self.log.note("call", label=f"sdg_{tool}", **by)
+
+    def turn_on(self, *channels: str) -> None:
+        """Approved, each with a timer of a minute."""
+        self.call("output_on")
+        timer = {"channels": channels, "deadline_wall": self.clock.wall() + 60}
+        detail = {"envelope": dict.fromkeys(channels, LEVELS), "service_timer": timer}
+        self.log.note("intent", op_id="op", effect="ENERGIZE", detail=detail)
+        for name in channels:
+            self.tell(f"C{name[2]}:OUTP ON")
+            self.ask(f"C{name[2]}:OUTP?")
+        self.log.note("outcome", op_id="op", status="done")
+        self.log.note("end")
+
+    def report(self, state: str, observed_at: float = 0.0) -> None:
+        outputs = dict.fromkeys(self.sim.channels, state)
+        unit = {"name": "sdg", "outputs": outputs, "observed_at": observed_at}
+        self.log.reported("bench_status", {"units": [unit]})
+
+
+def fine(story: Story) -> None:
+    story.turn_on("CH1", "CH2")
+    story.call("configure")
+    story.tell("C1:BSWV AMP,0.5")
+    story.log.note("end")
+    story.tell("C1:OUTP OFF", "C2:OUTP OFF")
+    story.ask("C1:OUTP?", "C2:OUTP?")
+    before = story.clock.wall()
+    story.report("off")
+    story.sim.panel_output("CH2")
+    story.report("last_read_off", before - 1)
+    story.clock.sleep(300)
+
+
+def moves_the_other(story: Story) -> None:
+    story.sim.coupled = frozenset({"amplitude"})
+    story.turn_on("CH2")
+    story.call("configure")
+    story.tell("C1:BSWV AMP,3")
+
+
+def switches_the_other(story: Story) -> None:
+    story.sim.panel_track()
+    story.turn_on("CH1")
+    story.tell("C1:OUTP OFF")
+    story.ask("C1:OUTP?")
+
+
+def other_forgotten(story: Story) -> None:
+    story.turn_on("CH1", "CH2")
+    story.tell("C1:OUTP OFF")
+    story.ask("C1:OUTP?", "C2:OUTP?")
+    story.clock.sleep(300)
+
+
+def off_unread(story: Story) -> None:
+    """CH2 answers for CH1, which is off."""
+    story.tell("C1:OUTP OFF", "C2:OUTP OFF")
+    story.tap.rewrite = lambda sent: lambda data: data.replace(b"C2:", b"C1:")
+    story.ask("C1:OUTP?", "C2:OUTP?")
+    story.report("off")
+
+
+def came_on_since(story: Story) -> None:
+    story.ask("C1:OUTP?", "C2:OUTP?")
+    story.sim.panel_output("CH2")
+    story.clock.sleep(1)
+    story.report("last_read_off", story.clock.wall())
+
+
+def after_a_loss(story: Story) -> None:
+    story.log.note("broke", what="AmbiguousIO")
+    story.tell("C1:OUTP OFF")
+
+
+def another_mode(story: Story) -> None:
+    story.tell("C1:MDWV STATE,ON")
+
+
+@pytest.mark.parametrize(
+    "told,first,second",
+    [
+        (fine, "", ""),
+        (moves_the_other, "", "G2"),
+        (switches_the_other, "", "G1"),
+        (other_forgotten, "", "G3"),
+        (off_unread, "", "G6"),
+        (came_on_since, "", "G6"),
+        (after_a_loss, "G4", "G4"),
+        (another_mode, "G5", "G5"),
+    ],
+    ids=lambda value: getattr(value, "__name__", ""),
+)
+def test_each_channel_is_judged_by_itself(told, first, second):
+    story = Story()
+    told(story)
+    rules = [("CH1", first), ("CH2", second)]
+    wanted = [f"{name}: {rule}" for name, rule in rules if rule]
+    assert [finding[:7] for finding in story.log.check()] == wanted
