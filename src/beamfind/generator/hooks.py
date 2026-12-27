@@ -39,6 +39,17 @@ class GeneratorHooks(ABC):
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         """Include the display basis and a null for each unread setting."""
 
+    def peaks_unknown(self, settings: Settings) -> str | None:
+        """Why ``settings`` don't bound the signal, in a sentence, or None. For a family
+        with a mode or a waveform that can go past the levels it shows."""
+        return None
+
+    def coupling(self, ctx: SequenceContext) -> str | None:
+        """What makes a change of one channel reach another one now, in one sentence that
+        also says how to end it, or None. If it can't be read, say that. The status shows
+        it. A family whose channels are always independent keeps this default."""
+        return None
+
     @abstractmethod
     def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
         """Preflight the command and return the normalized value that will be sent."""
@@ -95,7 +106,9 @@ class GeneratorHooks(ABC):
     def set_vpp(self, ctx: SequenceContext, channel: str) -> None: ...
 
     @abstractmethod
-    def panel_locked(self, ctx: SequenceContext) -> bool | None: ...
+    def panel_locked(self, ctx: SequenceContext) -> bool | None:
+        """Whether the panel is locked, or None if that couldn't be read. None as well for
+        a family that sets ``locks_panel`` to False."""
 
     @abstractmethod
     def release_panel(self, ctx: SequenceContext) -> None: ...

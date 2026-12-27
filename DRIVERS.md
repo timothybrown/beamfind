@@ -312,8 +312,8 @@ Follow `TekAFGFamily` in `src/beamfind/instruments/tek_afg.py`. Supply the catal
 fields, `parse_firmware`, `reached_by`, `simulator` and `instructions_paragraph`. Use
 `GeneratorModelRow` in `generator/levels.py` for each model. Give the channel names,
 source resistance, open-circuit peak, load range and voltage resolution.
-The configured channels select the first matching row even before identification.
-The class checks the identified row against that selection.
+Models with the same channels must have the same source resistance, peak, load range and resolution, since
+the bench file's limits are judged before the model is known. From then on the identified row counts.
 Specialize `load_problem`, `minimum_amplitude`, `displayed_levels`
 and `readback_errors` for the model's display and rounding. Verify that the settled peaks of
 every supported mode fit the class's [peak calculation](guide/generator.md#using-the-generator).
@@ -329,7 +329,8 @@ reply formats and recovery procedures in the family and its transport. For examp
 | Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
 | Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. Override `frequency_ceiling` for a shape whose highest frequency, as the bench showed it, is below the catalog's bound: configure, `set_live` and its preview then refuse a request past it before any write. Override `range_problem` for a model from its manual, whose ranges can depend on other settings: nobody has seen it refuse a value outside them. |
 | Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries, with the channel that was asked about. The class also calls `read_output` before a restart. If that interrupts your family's panel, say so in its guide page, as [the load's](guide/load.md#the-loads-panel) does. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
-| Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `panel_stop` gives the physical stop action. |
+| What the settings don't show | Override `peaks_unknown` if a mode or a waveform can go past the levels that the generator shows, and `coupling` if a change of one channel can reach another. The status says both. |
+| Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. Set `locks_panel = False` if no command locks the panel. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `panel_stop` gives the physical stop action. |
 | Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
 | Direct commands | Implement `check_parsed`, `check_wire`, `live_predicates` and `check_limits`. Require all switchable outputs to read off before a direct setting. Enforce restrictions on argument values at the send point too. |
 

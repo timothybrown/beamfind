@@ -74,6 +74,10 @@ def test_check_class_refuses_a_concrete_model(monkeypatch):
     ):
         with pytest.raises(TypeError, match=wanted):
             check_driver(type("Changed", (ExampleFamily,), {"send_off": hook}))
+    # The limits are judged before it's known which of them it is.
+    weaker = replace(ROW, idn_model="Weaker", open_peak_v=ROW.open_peak_v / 2)
+    with pytest.raises(TypeError, match="share their ratings"):
+        check_driver(type("Two", (ExampleFamily,), {"models": (ROW, weaker)}))
     monkeypatch.setattr(GeneratorDriver, "model", "concrete", raising=False)
     with pytest.raises(TypeError, match="model"):
         check_driver(ExampleFamily)

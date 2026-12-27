@@ -141,7 +141,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
     quarantine_exit = "safe"
     over_network = True  # shown by tests/test_behind_adapter.py
     limits_model = GENERATOR_LIMITS
+    locks_panel: ClassVar[bool] = True  # whether a command locks the panel and reads it
     timer: TimerBook | None = None
+    # The model that identified itself last.
+    _identified: GeneratorModelRow | None = None
     # The connection whose error queue was drained since the link's last clear.
     _quiet_generation: int | None = None
     # Readings and covers held only for this direct identity query.
@@ -162,6 +165,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise TypeError("generators share the signed limits_model")
         if not all(isinstance(row, GeneratorModelRow) for row in cls.models):
             raise TypeError("models must contain GeneratorModelRow entries")
+        ratings: dict[frozenset[str], tuple] = {}
+        for row in cls.models:
+            own = (row.source_ohms, row.open_peak_v, row.load_range, row.resolution_v)
+            if row.supported and own != ratings.setdefault(
+                frozenset(row.channels), own
+            ):
+                raise TypeError(
+                    "supported models with the same channels must share their ratings: the"
+                    " bench file's limits are judged before the model is known"
+                )
         for name in ("check_parsed", "check_wire", "live_predicates", "check_limits"):
             if inherits(cls, Driver, name):
                 raise TypeError(f"the family must implement {name} for direct commands")
@@ -176,8 +189,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if tool_effects(cls) != tool_effects(GeneratorDriver):
             raise TypeError("the generator class declares all generator tools")
 
-    # The layout is known from the bench file even before identification.
+    # The layout is known from the bench file even before identification, and so are the
+    # ratings that limits go by, which all models with that layout share (check_class).
     def _configured_row(self, unit: UnitConfig) -> GeneratorModelRow:
+        if self._identified is not None and unit is self.unit:
+            return self._identified
         supported = [r for r in self.models if r.supported]
         rows = [r for r in supported if set(r.channels) == unit.limits.keys()]
         if not rows:
@@ -199,7 +215,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def row_problem(self, row: GeneratorModelRow) -> str | None:
         if not row.supported:
             return f"Beamfind doesn't support the {row.idn_model} yet"
-        if row != self._configured_row(self.unit):
+        if set(row.channels) != self.unit.limits.keys():
             return "this model does not match the configured generator channels"
         return None
 
@@ -306,7 +322,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.unit.connection_notes.append("The power-on setting could not be read.")
         for error in self._errors(ctx):
             ctx.unit.connection_notes.append(error.text)
-        if locked is not False:
+        if locked is not False and self.locks_panel:
             raise ToolError(
                 "Beamfind could not confirm that the generator's panel is unlocked.",
                 next_step=self.panel_stop(),
@@ -359,7 +375,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         limits = self.read_limits(ctx, channel)
         if output is None:
             output = self.output_now(ctx, channel)
-        signal = peaks(row, settings, bounds.load, instrument_limits=limits)
+        unknown = self.peaks_unknown(settings)
+        signal = (
+            peaks(row, settings, bounds.load, instrument_limits=limits)
+            if unknown is None
+            else None
+        )
         return ChannelStatus(
             output=output,
             timer=self.timer.view(channel) if self.timer else None,
@@ -375,7 +396,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             peaks=signal,
             peaks_reason=None
             if signal
-            else (
+            else unknown
+            or (
                 "Beamfind cannot calculate the peaks. Check the waveform, load,"
                 " peak-to-peak voltage and generator limits."
             ),
@@ -421,6 +443,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         for ch, current in channels.items():
             channels[ch] = self._shown_covered(ctx, ch, current, arming)
         notices = [*ctx.unit.notices, *self.limit_notices()]
+        if (coupled := self.coupling(ctx)) is not None:
+            notices.append(coupled)
         if (
             after is not None
             and any(after[ch]["load"] != s.declared_load for ch, s in channels.items())
@@ -883,6 +907,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self._end_covers()
         self._record(ctx, {}, whole=True)
         identity = super().identify(ctx)
+        self._identified = identity.row
         for channel, cover in covers.items():
             if cover.generation == ctx.unit.generation:
                 self._covers()[channel] = cover
