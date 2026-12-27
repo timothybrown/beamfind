@@ -413,6 +413,8 @@ class DigitalScope(ScopeDriver):
     """The scope equipment class. See the module docstring."""
 
     capabilities: ClassVar[ScopeCapabilities]
+    # Whether the acquisition mode decides which record lengths the scope can have.
+    mode_limits_length: ClassVar[bool] = False
     models: ClassVar[tuple[ScopeModelRow, ...]]
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
 

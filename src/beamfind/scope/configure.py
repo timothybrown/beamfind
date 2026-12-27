@@ -618,6 +618,12 @@ def apply_changes(
                     asked, driver.line_set(ctx, line, **asked)
                 )
 
+    acquisition = args.acquisition.model_dump(exclude_none=True)
+    change = AcquisitionChange(**acquisition)
+    early = bool(acquisition) and driver.mode_limits_length
+    if early:
+        driver.acquisition_write(ctx, change)
+
     if timebase := args.timebase.model_dump(exclude_none=True):
         length = timebase.pop("record_length", None)
         read = driver.timebase_set(
@@ -674,14 +680,16 @@ def apply_changes(
                     f"{level_pod} threshold read back as {read.level_v} V instead of {args.trigger.level_v} V."
                 )
 
-    if acquisition := args.acquisition.model_dump(exclude_none=True):
-        change = AcquisitionChange(**acquisition)
+    if acquisition:
         if args.run is False:
             # STOP straight after the writes, then read what the scope kept.
-            driver.acquisition_write(ctx, change)
+            if not early:
+                driver.acquisition_write(ctx, change)
             _, running = driver.stop_and_check(ctx)
             read_back = driver.acquisition_get(ctx)
             result.run = _setting(False, running)
+        elif early:
+            read_back = driver.acquisition_get(ctx)
         else:
             read_back = driver.acquisition_set(ctx, change)
         result.acquisition = _settings(acquisition, read_back)

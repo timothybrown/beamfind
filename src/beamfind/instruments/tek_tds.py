@@ -195,6 +195,7 @@ class TekTDS(TekTDSScope):
     input_scales = (Fraction(1, 10**6), Fraction(10**4))
     gain_entry = "channel.probe"
     channel_settings = TerminatedChannel
+    mode_limits_length = True  # bench: 250,000 points in Sample, 50,000 in Hi Res
     set_bandwidth: ClassVar[Mapping[str, str]] = {
         "20mhz": "TWEnty",
         "250mhz": "TWOfifty",
