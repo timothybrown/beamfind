@@ -137,6 +137,10 @@ def told(r):
     return "; ".join(re.sub(r":[A-Z]+[a-z]+\d:?", "", one).strip() for one in sent(r))
 
 
+ALIGN = (
+    "Between CH1 and CH2 this phase is only certain once somebody presses Align Phase at"
+    " the generator."
+)
 FAST, PULSE = of(frequency=25e6, amplitude=10.0), of(shape="pulse", frequency=1e6)
 WIDE, KEPT = of(shape="PULSE", hold="WIDT"), "PULSe:WIDTh 0.0000001"
 SETTINGS = [
@@ -186,6 +190,7 @@ async def test_settings_go_out_in_an_order_that_cuts_nothing(rig, panel, change,
         else:
             assert told(r) == said and found.data["unexpected"] == [], found.text
             assert "e-17" not in found.text, found.text
+            assert (ALIGN in found.data["notes"]) is ("phase" in change), found.text
             read = found.data["after"]["settings"]
             wrong = [n for n in change.keys() - {"shape", "polarity"}
                      if read[n] != pytest.approx(change[n], rel=1e-3)]  # fmt: skip

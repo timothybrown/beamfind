@@ -431,6 +431,12 @@ class RigolDG1000Z(TwoChannelGenerator):
         # untested: dg1000z-new-waveform
         if name == "shape":
             self.sleep(0.5)
+        # untested: dg1000z-align-phase
+        if name == "phase":  # UG p. 2-9
+            ctx.note(
+                "Between CH1 and CH2 this phase is only certain once somebody presses Align"
+                " Phase at the generator."
+            )
         return moved
 
     # untested: dg1000z-level-steps
