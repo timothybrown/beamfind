@@ -4,7 +4,10 @@ Every command is from Siglent's SDG Series Programming Guide PG02_E05C (PG). Wha
 the panel is from the user manuals (UM), and the figures are from the data sheets (DS), the
 SDG2000X's first and then the SDG1000X's where their pages differ.
 
-Beamfind only reads one so far, and turns its outputs off.
+It takes the nearest that it can do to what's asked, and says nothing. So Beamfind sends no
+value outside the data sheet's ranges, sends one setting at a time and reads the channel
+after each. A setting can also get lost behind one that still runs, and the question in
+between prevents that.
 
 Each answer starts with its question's header, and with that its channel. One that names
 another channel, or hasn't the guide's form, counts for nothing."""
@@ -14,21 +17,32 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from math import radians
-from typing import Any, Final, NoReturn
+from math import degrees, isclose, radians
+from typing import Any, ClassVar, Final, NoReturn
 
-from beamfind.catalog.model import Form
-from beamfind.catalog.scpi import ParsedCommand, render
+from beamfind.catalog.model import Catalog, Form
+from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import UnitConfig
-from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
-from beamfind.generator.levels import GeneratorModelRow, Setting, Settings
+from beamfind.generator.levels import (
+    GeneratorModelRow,
+    Load,
+    Setting,
+    Settings,
+    at_load,
+    load_text,
+)
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments.base import IdentitySequence, ModelRow, OutputState, ToolError
+from beamfind.instruments.base import (
+    IdentitySequence,
+    ModelRow,
+    OutputState,
+    ToolError,
+)
 from beamfind.sim.siglent_sdg import SimSiglentSDG
 from beamfind.transports.open import Usbtmc, Vxi11
 from beamfind.words import listed
-from beamfind.workers import SequenceContext
+from beamfind.workers import Refused, SequenceContext
 
 _NUMBER = r"([+-]?\d+(?:\.\d+)?(?:e[+-]\d+)?)"
 # PG pp. 15 and 16. Newer firmware adds what the output does at power-on, which has nothing
@@ -76,11 +90,52 @@ _COUPLED: Final = {
     "ACOUP": "amplitude coupling",
 }
 _SOURCES: Final = {"INT": "internal", "EXT": "external", "MAN": "manual"}
+# Each setting's catalog entry, and its argument's name there.
+_SETTINGS: Final = {
+    "shape": ("wave.shape", "shape"),
+    "polarity": ("output.polarity", "polarity"),
+    "ramp_symmetry": ("wave.symmetry", "symmetry"),
+    "pulse_width": ("wave.width", "width"),
+    "pulse_duty": ("wave.duty", "duty"),
+    "pulse_leading": ("wave.rise", "rise"),
+    "pulse_trailing": ("wave.fall", "fall"),
+    "pulse_delay": ("wave.delay", "delay"),
+    **{
+        name: (f"wave.{name}", name)
+        for name in ("frequency", "amplitude", "offset", "high", "low", "phase")
+    },
+}
+_ENDS: Final = {"high", "low"}
+_SWING: Final = {"amplitude", "offset", *_ENDS}
+# What else can read differently after a setting. A waveform has values of its own.
+_MOVES: Final = {
+    "shape": {"frequency", "phase", *_SWING},
+    "frequency": {"pulse_width", "pulse_duty", "square_duty"},
+    "amplitude": _ENDS,
+    "offset": _ENDS,
+    "high": _SWING,
+    "low": _SWING,
+    "pulse_width": {"pulse_duty"},
+    "pulse_duty": {"pulse_width"},
+}
+_POLARITY: Final = {"normal": "NOR", "inverted": "INVT"}
 
 
 @dataclass(frozen=True)
 class SDGRow(GeneratorModelRow):
+    """Above ``halves_hz`` it gives half the levels."""
+
     profile: str
+    shape_max_hz: Mapping[str, float]
+    halves_hz: float
+    min_pulse_s: float
+    min_edge_s: float
+    may_change: ClassVar[str] = "levels, frequency, phase, symmetry and pulse settings"
+
+    def minimum_amplitude(self, load: Load) -> float:
+        """DS p. 9. At 50 ohms too, where it could be half of that: an owner's SDG2042X
+        showed no less at any load."""
+        return 0.002
 
     def load_problem(self, load: float) -> str | None:
         """An owner's SDG2042X cut the rest off."""
@@ -103,7 +158,7 @@ class SDGRow(GeneratorModelRow):
         return error(signal["amplitude"]), error(signal["offset"])
 
 
-# DS p. 9 for the levels, and UM pp. 107 and 102 for the load. An owner read steps of 0.1 mV.
+# DS pp. 7 to 9 for the ranges, and UM pp. 107 and 102 for the load. An owner read steps of 0.1 mV.
 # Owners have seen all three USB IDs, two of them on an SDG2122X. Which model has which
 # isn't known, so each stands for all (``rows_for_pid``).
 _ROWS = tuple(
@@ -120,13 +175,28 @@ _ROWS = tuple(
         resolution_v=0.0001,
         profile=profile,
         from_manual=True,
+        shape_max_hz={
+            "sine": sine,
+            "square": min(sine, square),
+            "ramp": ramp,
+            "pulse": pulse,
+        },
+        halves_hz=halves,
+        min_pulse_s=width,
+        min_edge_s=edge,
     )
-    for profile, pid, models in (
-        ("sdg2000x", "ee38", ("SDG2042X", "SDG2082X")),
-        ("sdg2000x", "1102", ("SDG2122X",)),
-        ("sdg1000x", "1103", ("SDG1032X", "SDG1062X")),
+    for profile, square, ramp, pulse, halves, width, edge, models in (
+        (
+            *("sdg2000x", 25e6, 1e6, 25e6, 20e6, 16.3e-9, 8.4e-9),
+            {"SDG2042X": ("ee38", 40e6), "SDG2082X": ("ee38", 80e6)}
+            | {"SDG2122X": ("1102", 120e6)},
+        ),
+        (
+            *("sdg1000x", 60e6, 500e3, 12.5e6, 10e6, 32.6e-9, 16.8e-9),
+            {"SDG1032X": ("1103", 30e6), "SDG1062X": ("1103", 60e6)},
+        ),
     )
-    for model in models
+    for model, (pid, sine) in models.items()
 )
 
 
@@ -142,6 +212,15 @@ class SiglentSDG(GeneratorDriver):
         "Nobody has tried it on a real one, so stay within reach of its Output keys."
     )
     locks_panel = False  # PG p. 59 has the only such command for another series
+    # A new waveform or polarity can jump: DC has an offset of its own, a pulse a delay, and
+    # where an offset goes when the output is inverted isn't known.
+    off_only = frozenset({"shape", "polarity"})
+    waveform_first = True
+    # UM p. 126
+    approval_caveat = (
+        "Only Beamfind limits the levels. If the generator's own protection turns the"
+        " output off, Beamfind sees that it's off, but not why."
+    )
     identity_sequence = IdentitySequence()
     no_class_requests = (
         "no USBTMC clear or status-byte read is sent to an SDG but a stop's last resort,"
@@ -162,6 +241,12 @@ class SiglentSDG(GeneratorDriver):
     @classmethod
     def rows_for_pid(cls, pid: str) -> tuple[ModelRow, ...]:
         return cls.models if pid.lower() in cls.pids() else ()
+
+    @property
+    def _sdg(self) -> SDGRow:
+        row = self._configured_row(self.unit)
+        assert isinstance(row, SDGRow)
+        return row
 
     # Answers
 
@@ -278,12 +363,15 @@ class SiglentSDG(GeneratorDriver):
             if state:
                 return f"The peaks aren't known: {what}. Turn it off at the generator."
         if str(settings["shape"]).upper() in _NO_PEAKS:
-            return f"The peaks aren't known: no answer says how high {settings['shape']} goes."
+            return (
+                f"The peaks aren't known: no answer says how high {settings['shape']} goes."
+                " Choose another waveform at the generator."
+            )
         if settings["polarity"] == "inverted" and settings["offset"]:
             return (
                 "The peaks aren't known while the output is inverted with an offset. By"
                 " the user manual the offset stays, and an owner measured that it turns"
-                " over too."
+                " over too. Set the polarity to normal at the generator."
             )
         return None
 
@@ -342,21 +430,243 @@ class SiglentSDG(GeneratorDriver):
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
         ctx.send("output.state", {"n": int(channel[2:]), "state": False})
 
+    def send_on(self, ctx: SequenceContext, channel: str) -> None:
+        if ctx.op_id is None:
+            raise Refused("The output is turned on only after the call's commit.")
+        ctx.send("output.state", {"n": int(channel[2:]), "state": True})
+
+    def set_load(self, ctx: SequenceContext, channel: str, load: Load) -> None:
+        ohms = "HZ" if load == "high_z" else load
+        ctx.send("output.load", {"n": int(channel[2:]), "load": ohms})
+
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
-        """Questions, and a turn-off."""
-        off = form.wire == "C{n}:OUTP" and args.get("state") is False
-        if form.effect is not Effect.PASSIVE and not off:
-            self._not_yet()
+        """The catalog has a form only for what Beamfind may send."""
 
     def check_parsed(self, parsed: ParsedCommand) -> None:
         self.check_wire(parsed.form, parsed.args)
 
-    def _not_yet(self, *args: Any, **kwargs: Any) -> NoReturn:
-        raise ToolError("Beamfind can't set this generator yet.", unit=self.unit.name)
+    def _never(self, *args: Any, **kwargs: Any) -> NoReturn:
+        """What nothing calls here: its levels are always in Vpp, its panel is never locked,
+        and the catalog has no setting for a direct command."""
+        raise ToolError("Beamfind has no such command for this generator.")
 
-    check_setting = setting_order = setting_matches = write_setting = _not_yet
-    set_load = set_vpp = release_panel = send_on = _not_yet
-    live_predicates = check_limits = _not_yet
+    set_vpp = release_panel = live_predicates = check_limits = _never
+
+    def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
+        raise ToolError(
+            "Beamfind can't trigger this generator, since it uses no sweep or burst on it."
+            " Trigger it at its panel."
+        )
+
+    # Settings
+
+    @staticmethod
+    def _argument(name: str, value: Setting) -> tuple[str, dict[str, Setting]]:
+        if name not in _SETTINGS:
+            instead = {
+                "pulse_period": "Give the frequency.",
+                "pulse_hold": "A pulse keeps its width when the frequency changes.",
+            }.get(
+                name,
+                "It has no modulation, sweep, burst or noise from Beamfind. Set that at its"
+                " panel, and turn the output on there too.",
+            )
+            raise ToolError(f"Beamfind can't set {name} on this generator. {instead}")
+        entry, argument = _SETTINGS[name]
+        if name == "shape":
+            if str(value).upper() not in _WAVES:
+                raise ToolError(
+                    f"Beamfind can't set the shape {value} on this generator, only"
+                    f" {listed([wave.lower() for wave in _WAVES])}. Choose one of these, or"
+                    " set it at the panel and turn the output on there too. A triangle is a"
+                    " ramp with a ramp_symmetry of 50."
+                )
+            value = str(value).upper()
+        elif name == "polarity":
+            value = _POLARITY[str(value)]
+        elif name == "phase":  # PG p. 18: 0 to 360 degrees
+            value = round(degrees(float(value)), 4) % 360
+        return entry, {argument: value}
+
+    def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
+        entry, args = self._argument(name, value)
+        form = catalog.entry(entry).set
+        assert form is not None
+        try:
+            sent = render(form, {"n": 1, **args}).rpartition(",")[2]
+        except CommandRefused as error:
+            raise Refused(error.reason) from error
+        if name == "phase":
+            return round(radians(float(sent)), 6)
+        return float(sent) if isinstance(value, float) else value
+
+    def write_setting(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        name: str,
+        value: Setting,
+        current: Settings,
+    ) -> set[str]:
+        entry, args = self._argument(name, value)
+        ctx.send(entry, {"n": int(channel[2:]), **args})
+        return _MOVES.get(name, set()) - {name}
+
+    def display_error(self, name: str, settings: Settings) -> Decimal | None:
+        """High and low are shown with six digits too, from the amplitude and offset."""
+        amplitude, offset = self._sdg.readback_errors(settings)
+        own = {"amplitude": amplitude, "offset": offset}
+        end = {"load": 50, "amplitude": settings.get(name) or 0.0, "offset": 0.0}
+        ends = offset + amplitude / 2 + self._sdg.readback_errors(end)[0]
+        return own.get(name, ends if name in _ENDS else None)
+
+    def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
+        """An owner read back what was sent, to six digits, or ten for the frequency."""
+        actual = after[name]
+        if not isinstance(value, float) or not isinstance(actual, float):
+            return actual == value
+        if (error := self.display_error(name, after)) is not None:
+            return abs(actual - value) <= float(error) * 1.001
+        if name == "phase":  # sent with four decimals of a degree
+            return abs(actual - value) < 2e-5
+        return isclose(
+            actual, value, rel_tol=1e-9 if name == "frequency" else 6e-6, abs_tol=1e-12
+        )
+
+    def setting_order(
+        self, changes: dict[str, Setting], current: Settings
+    ) -> list[str]:
+        """No step may be clipped on the way: above the frequency where the levels halve
+        they go first, and a pulse has to fit its period throughout."""
+
+        def grows(name: str) -> bool:
+            old = current.get(name)
+            return old is None or changes[name] >= old
+
+        above = (
+            changes.get("frequency", current.get("frequency") or 0)
+            > self._sdg.halves_hz
+        )
+        up = "frequency" in changes and grows("frequency")
+
+        def place(name: str) -> int:
+            if name in ("shape", "polarity"):
+                return 0 if name == "shape" or changes[name] == "normal" else 9
+            if name in ("pulse_leading", "pulse_trailing", "pulse_delay"):
+                return 8 if grows(name) else 1
+            before = above if name in _SWING else name == "pulse_width" and up
+            return 2 if before else 3 if name == "frequency" else 4
+
+        return sorted(changes, key=place)
+
+    # The ranges, since it says nothing about a value that's outside them
+
+    def frequency_ceiling(self, shape: Setting) -> float | None:
+        return self._sdg.shape_max_hz.get(str(shape))
+
+    def range_problem(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> str | None:
+        """With a new waveform, what depends on its own values waits until they're read."""
+        after, shape = settings | changes, str(changes.get("shape", settings["shape"]))
+        takes = {_VALUES[key][0] for key in _WAVES[shape.upper()].split()}
+        takes = takes - {"duty"} | {"shape", "polarity"}
+        if shape == "pulse":
+            takes.add("pulse_duty")
+        elif shape == "square" and "pulse_duty" in changes:
+            return (
+                "Beamfind can't set a square's duty cycle. Set it at the generator, and"
+                " leave pulse_duty out."
+            )
+        if other := sorted(changes.keys() - takes):
+            return f"The shape {shape} has no {listed(other)}. It has {listed(sorted(takes))}."
+        if "phase" in changes and settings["phase_mode"] == "independent":  # UM p. 125
+            return (
+                "The generator takes no phase in its independent mode. Choose Phase-locked"
+                " there under Utility > Mode."
+            )
+        return self._level_problem(changes, settings, shape) or (
+            self._pulse_problem(changes, after) if shape == "pulse" else None
+        )
+
+    def _level_problem(
+        self, changes: dict[str, Setting], settings: Settings, shape: str
+    ) -> str | None:
+        """DS p. 9, and an owner's SDG2042X kept every level inside 5 V where the amplitude
+        halves. Only the user's own load counts."""
+        asked, row = changes.keys(), self._sdg
+        own_dc = "shape" in asked and "dc" in (shape, settings["shape"])
+        after = settings | (dict.fromkeys(_SWING) if own_dc else {}) | changes
+        if asked & _ENDS:
+            swing = center = None
+            if None not in (after["high"], after["low"]):
+                swing = after["high"] - after["low"]
+                center = (after["high"] + after["low"]) / 2
+        else:
+            swing, center = after["amplitude"], after["offset"]
+        if shape == "dc":
+            swing = 0.0
+        inverted = after["polarity"] == "inverted"
+        if (inverted and (center or asked & _ENDS)) or (
+            own_dc and settings["polarity"] == "inverted"
+        ):
+            return (
+                "An inverted output can't have an offset here, since the user manual and an"
+                " owner disagree on where it goes. Set the polarity to normal first, or"
+                " give an amplitude with an offset of 0."
+            )
+        old = settings.get("frequency") or 0.0
+        hz = min(changes.get("frequency", old), row.shape_max_hz.get(shape, 0.0))
+        above = hz > row.halves_hz
+        if not (asked & _SWING or (above and old <= row.halves_hz)):
+            return None
+        load = settings["load"]
+        peak = at_load(row, row.open_peak_v / (1 + above), "high_z", load)
+        shown = {"load": load, "amplitude": swing or 0.0, "offset": center or 0.0}
+        amplitude, offset = map(float, row.readback_errors(shown))
+        at = f"at {load_text(load)}"
+        if above:
+            at += f" above {row.halves_hz / 1e6:g} MHz"
+        least = row.minimum_amplitude(load)
+        fits = least - amplitude <= (swing or least) <= 2 * peak + amplitude
+        if shape != "dc" and (swing == 0 or not fits):
+            return (
+                f"The amplitude goes from {least:g} to {2 * peak:.6g} Vpp {at}, not"
+                f" {swing:.6g} Vpp."
+            )
+        most = abs(center or 0.0) + (swing or 0.0) / 2
+        if most > peak + offset + amplitude / 2:
+            return f"The signal's peaks can reach ±{peak:.6g} V {at}, not {most:.6g} V."
+        return None
+
+    def _pulse_problem(
+        self, changes: dict[str, Setting], after: Settings
+    ) -> str | None:
+        """DS pp. 7 and 8 for the shortest pulse and edge. An owner's SDG2042X kept a pulse
+        and its gap as long as half of both whole edges, and a delay inside one period."""
+        asked, row = changes.keys(), self._sdg
+        if {"pulse_width", "pulse_duty"} <= asked:
+            return (
+                "The width and the duty cycle are one setting. Give only one of them."
+            )
+        edges = [after.get(name) for name in ("pulse_leading", "pulse_trailing")]
+        hz, width = after.get("frequency"), after.get("pulse_width")
+        if not asked - _SWING - {"shape", "polarity"} or None in (*edges, hz, width):
+            return None
+        if min(edges) < row.min_edge_s * (1 - 1e-6):
+            return f"An edge takes at least {row.min_edge_s:g} s, not {min(edges):g} s."
+        period = 1 / hz
+        if "pulse_duty" in asked:
+            width = period * after["pulse_duty"] / 100
+        least = max(row.min_pulse_s, 0.625 * sum(edges)) * (1 - 1e-6)
+        if not least <= width <= period - least:
+            return (
+                f"A pulse {width:.6g} s wide doesn't fit a period of {period:.6g} s: with"
+                f" these edges it and the gap behind it take at least {least:.6g} s each."
+            )
+        if abs(after.get("pulse_delay") or 0.0) > period * (1 + 1e-6):
+            return f"The pulse's delay can be up to one period, {period:.6g} s."
+        return None
 
     # The front and the rear panel
 

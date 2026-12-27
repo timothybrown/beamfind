@@ -1,6 +1,6 @@
-"""Siglent's SDG generators on the generator class, over their simulator. So far Beamfind
-only reads them and turns them off. The generator check judges every test that uses
-``sdg_rig``, each channel by a log in its own words (``sdg_log``)."""
+"""Siglent's SDG generators on the generator class, over their simulator: reading them and
+turning them off. ``test_siglent_sdg_set`` has the rest. The generator check judges every
+test that uses ``sdg_rig``, each channel by a log in its own words (``sdg_log``)."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -143,15 +143,11 @@ async def test_it_reads_each_model_over_both_links_and_turns_one_output_off(
         for name in r.sim.channels:
             r.sim.panel_output(name)
         r.tap.received.clear()
-        # It can't be set yet, nor turned on, and a direct command only asks.
-        for name, given, why in (
-            ("gen_configure", {"channel": "CH2", "frequency": 2000.0}, "set this gen"),
-            ("gen_configure", {"channel": "CH2"}, "can't set this generator yet"),
-            ("command_set", {"command": "C2:BSWV FRQ,2000"}, "use gen_configure"),
-            ("command_query", {"command": "C1:HARM?"}, "gen_status asks"),
+        for name, command, why in (  # a direct command only asks
+            ("command_set", "C2:BSWV FRQ,2000", "use gen_configure"),
+            ("command_query", "C1:HARM?", "gen_status asks"),
         ):
-            given |= {"instrument": "gen"} if "command" in name else {}
-            found = await r.call(name, **given)
+            found = await r.call(name, instrument="gen", command=command)
             assert found.error and why in found.text, found.text
         assert not [sent for sent in r.tap.received if "?" not in sent]
         found = await r.call("gen_output_off", channels=["CH1"])
