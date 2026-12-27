@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from functools import partial
 from itertools import permutations
 from pathlib import Path
 from typing import Any
@@ -441,18 +442,18 @@ def _taken_out(ask: Callable[[], str], interrupted: bool) -> Iterator[Instrument
         code, message = int(match[1]), match[2]
         if code == 0:
             return
-        if code == -500 and message == "Power on":
-            continue
         if code == -410 and interrupted:
             interrupted = False
             continue
         kind = "refusal" if code in (-221, -222) else "fault"
+        kind = "power on" if (code, message) == (-500, "Power on") else kind
         yield InstrumentError(kind, reply)
     raise ErrorsRemain("The generator error queue did not empty.")
 
 
 def _errors_after_resync(ask: Callable[[], str]) -> Iterator[str]:
-    return (error.text for error in _taken_out(ask, interrupted=True))
+    taken = _taken_out(ask, interrupted=True)
+    return (error.text for error in taken if error.kind != "power on")
 
 
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
@@ -555,17 +556,14 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     def read_errors(
         self, ctx: SequenceContext, connecting: bool
     ) -> list[InstrumentError]:
-        def ask() -> str:
-            reply = ctx.query("system.error")
-            if reply.startswith("-500") and not connecting:
-                self._end_covers()  # an adapter's connection outlives its power switch
-                self._record(ctx, {}, whole=True)
-            return reply
-
         errors, resynced = [], connecting and self.unit.address is None
         try:
-            for error in _taken_out(ask, resynced):
-                errors.append(error)  # noqa: PERF402 - kept if the next one fails
+            for error in _taken_out(partial(ctx.query, "system.error"), resynced):
+                if error.kind != "power on":
+                    errors.append(error)
+                elif not connecting:  # behind an adapter nothing else tells
+                    self._end_covers()
+                    self._record(ctx, {}, whole=True)
         except ErrorsRemain as e:
             errors.append(InstrumentError("fault", str(e)))
         return errors

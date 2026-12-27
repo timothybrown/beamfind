@@ -82,7 +82,7 @@ def test_a_question_goes_out_as_the_specification_has_it():
 
 
 def test_long_messages_and_replies_go_in_pieces():
-    long = b"DATA " + b"x" * 3000 + b"\n"
+    long = b"DATA " + b"x" * 3066 + b"\n"  # which fills its last piece
     device = SimAnswerer({long: b"y" * 5000 + b"\n"})
     transport, gateway, clock = make({"inst0": device})
     gateway.fragment = 700
@@ -94,6 +94,16 @@ def test_long_messages_and_replies_go_in_pieces():
     assert [c.procedure for c in gateway.calls].count("device_write") == 3
     with pytest.raises(AmbiguousIO, match="over 100 bytes"):
         ask(transport, clock, long[:-1].decode(), ReplyContract(ReplyKind.LINE, 100))
+    transport.close()
+    transport.open()
+
+    def second(answer):  # locked by another one between two pieces
+        gateway.spoil = lambda answer: _results(answer, 11, 0)
+        return answer
+
+    gateway.spoil = second
+    with pytest.raises(AmbiguousIO, match="after 1024 of 3072 bytes"):
+        transport.send(long[:-1].decode(), clock.monotonic() + 2)
 
 
 def test_a_reading_that_ends_at_its_line_feed_alone():

@@ -176,7 +176,7 @@ class OutputOffArgs(TurnOffArgs):
 
 @dataclass(frozen=True)
 class InstrumentError:
-    kind: Literal["refusal", "fault"]
+    kind: Literal["refusal", "fault", "power on"]
     text: str
 
 
