@@ -748,11 +748,11 @@ async def test_two_edits_before_one_restart(tmp_path):
             await edit(
                 client,
                 "supply2",
-                before={"timer_default_s": 3600},
+                before={"timer_default_s": None},
                 after={"timer_default_s": 600},
             )
         )
-        assert second["changes"] == ["timer_default_s: 3600 → 600"]
+        assert second["changes"] == ["timer_default_s: (absent) → 600"]
         assert app.waiting_for_restart == [
             f"supply2 added (op {first['op_id']})",
             f"supply2 changed (op {second['op_id']})",

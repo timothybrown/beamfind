@@ -4,13 +4,14 @@ hook, ``Driver.service_timer``, never by its class."""
 
 import inspect
 import json
+from pathlib import Path
 
 import pytest
 from conftest import FakeClock
 
 from beamfind import service_timer
 from beamfind.app import App
-from beamfind.config import BenchConfig
+from beamfind.config import BenchConfig, load_bench
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.instruments.base import Driver
 from beamfind.instruments.keithley2230 import Keithley2230
@@ -19,10 +20,11 @@ from beamfind.meter.driver import MeterDriver
 from beamfind.scope.driver import DigitalScope
 from beamfind.service_timer import TimerHooks
 from tests.generator.test_timer import SERIAL, clock_text, make_book, turn_on
-from tests.test_generator_grants import SleepingClock
-from tests.test_server import running, settle, sim_on, wait_for
+from tests.test_generator_grants import SleepingClock, call
+from tests.test_server import new_session, running, settle, sim_on, wait_for
 
 pytestmark = pytest.mark.anyio
+EXAMPLES = Path(__file__).parents[1] / "deploy" / "examples"
 
 
 class TimedSupply(Keithley2230):
@@ -249,3 +251,36 @@ async def test_a_driver_without_the_hook_gets_no_timer(tmp_path, unit_config):
         assert app._timer_tasks == [] and app._timer_supervisor is None
         assert worker._drain_turn_offs is False
     assert not list(tmp_path.glob("timer-ended-*.json"))
+
+
+@pytest.mark.parametrize(
+    ("name", "tool", "args"),
+    [
+        ("afg", "preview_output_on", {}),
+        ("load", "preview_input_on", {"mode": "cc", "setpoint": 0.1}),
+    ],
+)
+async def test_a_preview_proposes_the_bench_files_timer(tmp_path, name, tool, args):
+    example = {"afg": "generator", "load": "load"}[name]
+    [unit] = load_bench(EXAMPLES / f"{example}.toml").units.values()
+    clock, proposed = SleepingClock(), []
+    for n, given in enumerate(({}, {"timer_default_s": 120})):
+        unit = unit.model_copy(update=given)
+        app = App(
+            BenchConfig(units={name: unit}, state_dir=tmp_path / str(n)),
+            simulate=True,
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+            boot=clock.boot,
+        )
+        session = new_session()
+        async with running(app, session):
+            await settle(app)
+            if name == "afg":
+                await call(app, session, "afg_configure", {"amplitude": 0.5})
+            else:
+                app.sims["load"].set_source(5, 0.2)
+                clock.sleep(2)
+            shown = await call(app, session, f"{name}_{tool}", args)
+        proposed.append(shown.structured_content["arguments"]["timer_s"])
+    assert proposed == [600, 120]

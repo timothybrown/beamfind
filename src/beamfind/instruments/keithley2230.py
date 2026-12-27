@@ -197,6 +197,7 @@ from beamfind.supply.limits import QUANTITIES as _QUANTITIES
 from beamfind.supply.limits import SUPPLY_LIMITS as _SHARED_LIMITS
 from beamfind.supply.limits import above_rating, resolved, unlimited
 from beamfind.supply.main_switch import MainSwitchSupply
+from beamfind.supply.types import DEFAULT_TIMER_S
 from beamfind.supply.voltage import (
     OFF_VOLTS,
     about_the_setting,
@@ -6149,7 +6150,7 @@ class Keithley2230(SupplyLimitsTools, MainSwitchSupply):
                 name: Expect(volts=volts, amps=amps)
                 for name, (volts, amps) in held.items()
             },
-            timer_s=self.unit.timer_default_s,
+            timer_s=self.unit.timer_default_s or DEFAULT_TIMER_S,
             will_go_live=live,
             blocked=problems,
             notes=notes,

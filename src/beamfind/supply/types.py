@@ -102,6 +102,7 @@ class ConfigureResult(ToolResult):
 # The shortest timer leaves room for what goes out between the commit, where it starts,
 # and the turn-on.
 MIN_TIMER_S = 30.0
+DEFAULT_TIMER_S = 3600  # what a preview proposes if the bench file gives none
 TimerSeconds = (
     Annotated[
         float,

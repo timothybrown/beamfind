@@ -1639,7 +1639,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """The timer a preview proposes: the one asked for, or the default; under
         this session's grant, no longer than its seconds left less a slack, and
         none when the slack leaves no whole second."""
-        proposed: float | str = DEFAULT_TIMER_S if timer_s is None else timer_s
+        proposed: float | str = (
+            self.unit.timer_default_s or DEFAULT_TIMER_S if timer_s is None else timer_s
+        )
         if grant is None:
             return proposed
         left = grant[1]
