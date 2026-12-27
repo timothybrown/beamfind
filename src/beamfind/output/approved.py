@@ -10,10 +10,17 @@ from beamfind.workers import APPROVED_WAIT_S, SequenceContext, Status
 
 class ApprovedChange:
     """One such call, opened around its write sequence. As it closes, whatever happened,
-    it settles the timer once, with what the worker journals."""
+    it settles the timer once, with what the worker journals. ``own_port_s`` is how late
+    after the Yes it may still go out on a network port of the instrument's own. It has
+    to leave the call time to read back what it did."""
 
-    def __init__(self, ctx: SequenceContext, timer: TimerBook | None) -> None:
-        self.ctx, self.timer = ctx, timer
+    def __init__(
+        self,
+        ctx: SequenceContext,
+        timer: TimerBook | None,
+        own_port_s: float = APPROVED_WAIT_S,
+    ) -> None:
+        self.ctx, self.timer, self.own_port_s = ctx, timer, own_port_s
         self.op_id: str | None = None
         self.status: Status = "unknown"
 
@@ -43,13 +50,13 @@ class ApprovedChange:
     def stop_line(self, passed: str, stopped: str, wait_s: float = 0.0) -> str:
         """Asked right before each ON or live write: ``passed`` if the deadline is no more
         than ``wait_s`` away, ``stopped`` if the timer loop has, that it's too late if a
-        busy bus has held the call up on a network, else empty."""
+        busy bus or a slow port has held the call up on a network, else empty."""
+        most, why = APPROVED_WAIT_S, "The bus was busy"
+        if getattr(self.ctx.transport, "own_port", False):
+            most, why = self.own_port_s, "Its port was busy, or it answers slowly"
         networked = getattr(self.ctx.transport, "networked", False)
-        if networked and self.ctx.authority.waited() > APPROVED_WAIT_S:
-            return (
-                f"The bus was busy, and it's been more than {APPROVED_WAIT_S:g} s since"
-                " your Yes."
-            )
+        if networked and self.ctx.authority.waited() > most:
+            return f"{why}, and it's been more than {most:g} s since your Yes."
         if self.timer.expired(self.plan, wait_s):
             return passed
         return stopped if self.timer.is_stopped() else ""

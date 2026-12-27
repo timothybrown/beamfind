@@ -115,6 +115,7 @@ from beamfind.workers import (
 
 # Deadlines for a slow supply: every reading there is, and all that a stop sends.
 READ_S = 60.0
+OWN_PORT_S = 30.0  # after the Yes: what a turn-on reads first can take over 15 s
 TURN_OFF_S = 30.0
 ERRORS_MAX = 25  # the most that a call takes from a supply's list
 # What to say of something that can move an output by itself, by how it read.
@@ -842,6 +843,10 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         and the text that the person approves."""
         lines = {one.output: self.policy(one.output)["high_voltage_v"] for one in found}
         port = [self.own_port] if self.own_port and self.on_own_port else []
+        words = self.words
+        if self.on_own_port:
+            later = words.comes_on.replace("15 seconds", f"{OWN_PORT_S:g} seconds")
+            words = words._replace(comes_on=later)
         return {
             "expect": {o.output: Expect(volts=o.volts, amps=o.amps) for o in found},
             "high_voltage": high_voltage_text(
@@ -853,7 +858,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
                 found,
                 timer_s,
                 self.rated,
-                self.words,
+                words,
                 self.no_level.why,
                 [*port, *self._standing_lines()],
                 untested=ctx.unit.identity.unconfirmed,
@@ -961,7 +966,7 @@ class SeparateSwitchSupply(SupplyHooks, SupplyDriver):
         self, ctx: SequenceContext, outputs: Sequence[str], what: str
     ) -> Iterator[ApprovedChange]:
         """The frame of a call that the user approved for these outputs."""
-        change = ApprovedChange(ctx, self.timer)
+        change = ApprovedChange(ctx, self.timer, OWN_PORT_S)
         try:
             if problem := self._timer_problem():
                 ctx.skip_error_collection()
