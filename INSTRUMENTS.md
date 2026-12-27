@@ -36,7 +36,7 @@ The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't fi
 
 ### Rigol DP800 (`rigol_dp800` driver)
 
-**This driver is written from Rigol's manuals, and nobody has tried it on a real supply yet.** It takes a USB cable to the supply's USB DEVICE port. The [Rigol page](guide/rigol-dp800.md) says how to use it.
+**This driver is written from Rigol's manuals, and nobody has tried it on a real supply yet.** It takes a USB cable to the supply's USB DEVICE port. The supply's own network port works too, but it's known to hang, so [use USB if you can](guide/rigol-dp800.md#over-your-network). The [Rigol page](guide/rigol-dp800.md) says how to use it.
 
 | Model | CH1 | CH2 | CH3 | Commands | Bench-checked firmware |
 |---|---|---|---|---|---|
