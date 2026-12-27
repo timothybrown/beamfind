@@ -363,6 +363,7 @@ class SimLine34401A(Sim34401A):
 
     by_bus = False
     ends = "\r\n"  # p. 159
+    hears_at, after_setting_s = b"\n", _SETTING_S
 
     def __init__(
         self,
@@ -397,8 +398,8 @@ class SimLine34401A(Sim34401A):
         starts = max(self._line_free, now)
         self._line_free = starts + 11 * len(data) / baud
         self._message += data
-        while b"\n" in self._message:
-            line, _, self._message = self._message.partition(b"\n")
+        while self.hears_at in self._message:
+            line, _, self._message = self._message.partition(self.hears_at)
             text = line.decode("latin-1").removesuffix("\r")
             if self.deaf or starts < self._deaf_until:
                 self.received.append(text)  # and lost
@@ -409,7 +410,7 @@ class SimLine34401A(Sim34401A):
             else:
                 self._handle(text)
                 if not text.partition(" ")[0].endswith("?"):
-                    self._deaf_until = self._line_free + _SETTING_S
+                    self._deaf_until = self._line_free + self.after_setting_s
 
     def _now(self) -> float:
         return self._line_free

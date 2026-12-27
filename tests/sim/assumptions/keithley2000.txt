@@ -60,5 +60,11 @@ disturbs the circuit in the jack. Not yet settled on the bench.
 Remote: every message over GPIB puts the meter in remote, and only the LOCAL key gives the panel
 back (p. 4-18), with every setting as it was (guess). Not yet settled on the bench.
 
+RS-232: 8 data bits, no parity and 1 stop bit (p. 4-6). The meter acts on a line at its CR, has
+an input queue and ends a reply with LF, CR or both, as its user chose (p. 4-7). The panel stays
+in use (p. 5-67). Guess: no line is lost after a setting, and *IDN? is answered at once. Not yet
+settled on the bench.
+untested: k2000-cable
+
 Errors: the list holds 10, first in first out, and then ends with -350 (p. 5-63). -104, -113,
 -222 and -224 are as on pp. B-2 and B-3. Not yet settled on the bench.

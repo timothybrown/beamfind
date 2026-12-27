@@ -1,4 +1,4 @@
-"""Keithley's 2000 multimeter on a GPIB bus, simulated from its manual alone.
+"""Keithley's 2000 multimeter on a GPIB bus or a serial line, simulated from its manual alone.
 
 The manual is the User's Manual (2000-900-01 Rev. F). Nobody has checked any of this on a
 bench. ``SIM_ASSUMPTIONS`` (``tests/sim/assumptions/keithley2000.txt``) says what is the
@@ -15,9 +15,10 @@ from collections import deque
 from collections.abc import Callable
 from typing import Any
 
-from beamfind.sim.hp34401a import Sim34401A
+from beamfind.sim.hp34401a import Sim34401A, SimLine34401A
 from beamfind.sim.keysight34461a import OVERLOAD, _shown
 from beamfind.sim.vxi11 import SimAnswerer, SimGateway
+from beamfind.transports.serial import LineSettings
 
 IDENTITY = "KEITHLEY INSTRUMENTS INC.,MODEL 2000,1234567,B15  /A02  "
 _VOLTS = (0.1, 1.0, 10.0, 100.0, 1000.0)
@@ -285,6 +286,25 @@ class Sim2000(Sim34401A):
         if header not in fixed and header not in self.settings:
             raise self._refuse(-113, "Undefined header")
         return fixed.get(header) or _shown(self.values[header])
+
+
+class SimLine2000(Sim2000, SimLine34401A):
+    """The same on RS-232, where the panel stays in use. It acts on a line at its CR, and
+    loses none after a setting: it has an input queue (p. 4-7)."""
+
+    ends = "\n"
+    hears_at, after_setting_s = b"\r", 0.0
+
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        line_settings: LineSettings | None = None,
+    ) -> None:
+        super().__init__(clock)
+        self.line_settings = line_settings
+
+    def _handle(self, text: str) -> None:
+        Sim34401A._handle(self, text)
 
 
 def sim_adapter(

@@ -14,7 +14,7 @@
 - **What we do:** Before each fresh reading Beamfind throws away two readings, and with the moving filter one more than the filter averages. From the factory that's 11, which takes about a second in DC volts and 9 s in AC.
 - **What isn't known:** Whether the moving filter keeps its old measurements when the input jumps (UM p. 3-4 doesn't say), and whether the first `DATA:FRESh?` can give a reading from before the question.
 - **What settles it:** Measure a battery with the filter at 10, pull its lead off, then send `DATA:FRESh?` twelve times. The answers show how long the battery stays in them.
-- **If it turns out fine:** If the filter starts over by itself after a jump, that holds only for big ones, so nothing changes. If no answer is from before the question, `_old_ones` can be one less.
+- **If it turns out fine:** If the filter starts over by itself after a jump, that holds only for big ones, so nothing changes. If no answer is from before the question, `_counts` can give one less.
 
 ## k2000-card-partner
 
@@ -22,6 +22,13 @@
 - **What isn't known:** Whether a change of function to 4-wire ohms closes the channel's partner at once, or only the next closing does (UM pp. 3-24 and 5-32).
 - **What settles it:** With nothing on the card's terminals, close channel 2 with the CLOSE key, send `FUNC "FRES"` and listen for a relay. `ROUT:MULT:CLOS:STAT?` shows what's closed. Then `FUNC "VOLT:DC"`, and press OPEN.
 - **If it turns out fine:** Take `before_write` and its sentence in the description of `configure` out.
+
+## k2000-cable
+
+- **What we do:** Over RS-232 the meter needs a straight cable, and if replies come garbled, one with only pins 2, 3 and 5. A lost reply says so, and names TX TERM: LF. Beamfind sends no `SYSTem:REMote`, no `SYSTem:LOCal` and no pause after a setting, and ends each line with a CR alone.
+- **What isn't known:** Whether every 2000 drives pin 8, which UM calls unused (p. 4-8). One owner's did, against the computer's own output, and its replies were garbled after a minute. Nor has anybody seen that a CR alone is enough (UM p. 4-7), that no line is lost after a setting, or that the panel stays in use.
+- **What settles it:** With an ordinary straight cable at 9600 baud, a burst of 100 readings and ten changes of the range, with a look at the panel's REM light. The same with three wires.
+- **If it turns out fine:** Take the sentence on the three pins out of `CHECK_THE_LINE`.
 
 ## k2000-other-language
 

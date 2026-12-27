@@ -1,4 +1,5 @@
-"""Keithley's 2000 multimeter behind a network adapter, from its manual. It isn't offered yet.
+"""Keithley's 2000 multimeter behind a network adapter or on a serial cable, from its manual.
+It isn't offered yet.
 
 The pages are those of the User's Manual (2000-900-01 Rev. F). ``NoCurrentMeter`` keeps it
 out of current: one relay picks the shunt that a circuit in its amps jack runs through
@@ -11,6 +12,9 @@ it's never sent. ``DATA:FRESh?`` gives no reading twice and waits for the next o
 the 2010's manual, and p. 5-4 here, which only names it). The first one can still have been
 there before the call, and the second one under way. A moving filter holds as many old ones
 as it averages, 10 from the factory (p. 2-15). ``_fresh`` throws all of those away.
+
+**Over RS-232 the panel stays in use** (p. 5-67), so there's nothing to take or give back. The
+meter acts on a line at its CR, and the user sets how its replies end (p. 4-7).
 
 **A scanner card's relays are the user's.** No command that could move one is in the catalog.
 While a scan is on, only the status works, and while a channel is closed, the function stays:
@@ -26,7 +30,7 @@ from typing import Any, ClassVar, Literal
 from pydantic import Field
 
 from beamfind.catalog.model import Form
-from beamfind.config import UnitConfig
+from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments._no_current import (
     _LAST_UNITS,
@@ -51,9 +55,11 @@ from beamfind.instruments.base import (
 )
 from beamfind.meter.readings import ConfigurationChanged
 from beamfind.meter.types import MeterModelRow, ReadArgs, ReadResult, StatusArgs
-from beamfind.sim.keithley2000 import sim_adapter
+from beamfind.sim.keithley2000 import SimLine2000, sim_adapter
 from beamfind.sim.vxi11 import SimGateway
-from beamfind.transports.open import Vxi11
+from beamfind.transports.line import LineTransport
+from beamfind.transports.open import Serial, Vxi11, kind_of
+from beamfind.transports.serial import LineFraming
 from beamfind.workers import SequenceContext
 
 MAKER, MODEL = "KEITHLEY INSTRUMENTS INC.", "MODEL 2000"
@@ -66,6 +72,18 @@ _NO_NAME = re.compile(r"[A-Z]{0,4} *[+-]?\d+\.\d", re.IGNORECASE)
 _LANGUAGE = (
     "call this again. If that goes on, this looks like a Keithley 2000 in another language."
     " Press SHIFT, GPIB, ENTER twice, and choose LANG: SCPI"
+)
+_BAUDS = (1200, 2400, 4800, 9600, 19200)  # p. 4-6
+_SLOW = (300, 600)  # the meter has these too, but a call would run out of time
+_NOT_KNOWN = (
+    "If only readings fail, and the next result has error -113, this meter doesn't know the"
+    " command for a new reading. Then Beamfind can't read it: please report that"
+)
+# untested: k2000-cable
+CHECK_THE_LINE = (
+    "check that the meter is on, and that the cable is straight, not a null modem. If replies"
+    " come garbled, use one with only pins 2, 3 and 5. At the meter, SHIFT, RS232 has to show"
+    f" RS232: ON, the bench file's baud rate and TX TERM: LF. {_NOT_KNOWN}"
 )
 _AC_VOLTS = (0.1, 1.0, 10.0, 100.0, 750.0)
 # untested: k2000-top-range
@@ -127,7 +145,13 @@ class Keithley2000(NoCurrentMeter):
         ),
     )
     vid = None
-    reached_by = (Vxi11(behind_adapter=True, untried=True),)
+    # untested: k2000-cable
+    reached_by = (
+        Vxi11(behind_adapter=True, untried=True),
+        Serial(LineTransport, untried=True),
+    )
+    allow_usb_port = True  # many cables have no serial number
+    line_framing = LineFraming(line_ending=b"\r", prompts=(), clear_byte=None)
     catalog_file = "keithley2000.json"
     family_label = "Keithley 2000"
     checked_text = None
@@ -136,12 +160,10 @@ class Keithley2000(NoCurrentMeter):
     unsure = "whether it takes the command that asks for a new reading: its manual only names it"
     absent_next_step = (
         "check that the meter and the adapter are on, that the GPIB cable is in, and that"
-        " the meter has the address in the bench file's link: SHIFT, GPIB shows it. If only"
-        " readings fail, and the next result has error -113, this meter doesn't know the"
-        " command for a new reading. Then Beamfind can't read it: please report that"
+        f" the meter has the address in the bench file's link: SHIFT, GPIB shows it. {_NOT_KNOWN}"
     )
     local_key = "LOCAL"
-    identity_sequence = IdentitySequence()
+    identity_sequence = IdentitySequence(again_if_silent=True)
     wiring_keys = frozenset({"volts", "current", "vm_comp"})
 
     functions: ClassVar[Mapping[str, Function]] = {
@@ -188,6 +210,10 @@ class Keithley2000(NoCurrentMeter):
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
         super().__init__(unit, sleep=sleep)
+        self._by_line = kind_of(unit, type(self)) == "serial"
+        if self._by_line:
+            self.gives_back, self.absent_next_step = True, CHECK_THE_LINE
+            self.not_given_back = "Over RS-232 the meter's panel stays in use."
         self._card: bool | None = None  # None until it's asked on this connection
         self._each_s = 0.0  # about how long one measurement takes, at the most
         self._against: float | None = None  # the volts of 0 dB, or dBm's ohms
@@ -201,11 +227,42 @@ class Keithley2000(NoCurrentMeter):
         stall_after: str | None,
         *,
         clock: Callable[[], float] = time.monotonic,
-    ) -> SimGateway:
+    ) -> SimGateway | SimLine2000:
+        if kind_of(unit, Keithley2000) == "serial":
+            return SimLine2000(clock, Keithley2000.line_settings_for(unit))
         assert unit.link is not None and unit.gateway_serial is not None
         return sim_adapter(
             unit.link, unit.gateway_serial, clock=clock, sleep=time.sleep
         )
+
+    # Its serial line
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        super().validate_unit(unit)
+        by_line = kind_of(unit, type(self)) == "serial"
+        if by_line and (problem := self.line_problem(unit.model_dump())):
+            raise ConfigError(f"meter {unit.name}: {problem}")
+
+    @classmethod
+    def line_problem(cls, fields: Mapping[str, Any]) -> str | None:
+        frame = fields["data_bits"], fields["parity"], fields["stop_bits"]
+        if fields["baud"] in _BAUDS and frame == (8, "none", 1):
+            return None
+        if fields["baud"] in _SLOW:
+            return (
+                f"{fields['baud']} baud is too slow for Beamfind's calls. Have the user set"
+                " 9600 with SHIFT, RS232 at the meter, and give baud 9600"
+            )
+        return (
+            "this meter takes 1200, 2400, 4800, 9600 or 19200 baud, and always 8 data bits,"
+            " no parity and 1 stop bit. SHIFT, RS232 at the meter shows the baud rate"
+        )
+
+    def _give_back(self, ctx: SequenceContext) -> None:
+        if self._by_line:  # it never left the user
+            ctx.record_remote("local")
+        else:
+            super()._give_back(ctx)
 
     # Who it is
 
@@ -278,8 +335,8 @@ class Keithley2000(NoCurrentMeter):
         cycles = now.nplc or 1.0
         if name == "TEMP":
             cycles = _number(ctx.query("temperature.nplc")) or 10.0
-        # An open circuit can take ohms to its highest ranges, which wait longer.
-        slow = 0.3 if name in ("RES", "FRES") else 0.02
+        high = now.range or 0  # ohms wait longer there
+        slow = 0.3 if high > 1e6 else 0.12 if high == 1e6 else 0.03
         return delay + 3 * cycles / 50 + slow
 
     def _scaling(self, ctx: SequenceContext) -> dict[str, Any]:
@@ -325,33 +382,27 @@ class Keithley2000(NoCurrentMeter):
         return waits + super()._waits(once)
 
     # untested: k2000-filter-count
-    def _old_ones(self, now: Settings) -> int:
-        """How many readings may hold something from before the call: one that nobody has
-        asked for yet, the one under way, and with a moving filter as many again as it
-        averages, but for one."""
+    def _counts(self, now: Settings) -> tuple[int, int]:
+        """How many readings may hold something from before the call, and how many
+        measurements each reading takes. The old ones are one that nobody has asked for yet,
+        the one under way, and with a moving filter as many again as it averages, but for
+        one. A filter that couldn't be read counts as the longest of both kinds."""
         assert isinstance(now, K2000Settings)
-        moving = now.filter == "moving" and now.filter_count
-        return 1 + int(moving or 1)
+        count = 1 if now.filter == "off" else int(now.filter_count or 100)
+        old = 1 if now.filter == "repeating" else count
+        return old + 1, 1 if now.filter == "moving" else count
 
     def _check_ready(self, now: Settings) -> None:
         assert isinstance(now, K2000Settings)
         self._no_scan(now.scan)
         super()._check_ready(now)
-        if now.filter is None:
-            raise ToolError(
-                "Beamfind asked for no reading, since it couldn't read the meter's filter,"
-                " which can hold old measurements.",
-                unit=self.unit.name,
-                next_step="have the user switch it off with the FILTER key",
-            )
-        repeats = now.filter_count if now.filter == "repeating" else 1
-        one = self._each_s * (repeats or 1)
-        whole = one * (self._old_ones(now) + 1)
+        old, each = self._counts(now)
+        one, whole = each * self._each_s, each * self._each_s * (old + 1)
         if one > _ONE_S or whole > _ALL_S:
             raise ToolError(
-                f"Beamfind asked for no reading: with this filter ({now.filter}"
-                f" {now.filter_count or ''}) and this speed a new one could take about"
-                f" {whole:.0f} s, which is too long for a call.",
+                f"Beamfind asked for no reading: with the filter ({now.filter or 'unknown'},"
+                f" {now.filter_count or '?'}) and the speed as they are, a new one could take"
+                f" about {whole:.0f} s, which is too long for a call.",
                 unit=self.unit.name,
                 next_step=(
                     "ask the user, then average fewer readings or switch the filter off"
@@ -361,7 +412,7 @@ class Keithley2000(NoCurrentMeter):
             )
 
     def _fresh(self, ctx: SequenceContext, now: Settings, index: int) -> str:
-        for _ in range(self._old_ones(now) if index == 1 else 0):
+        for _ in range(self._counts(now)[0] if index == 1 else 0):
             ctx.query("fresh")
             ctx.check_cancelled()
         reply = ctx.query("fresh")
@@ -436,7 +487,9 @@ class Keithley2000(NoCurrentMeter):
                 f"The scan setting is {now.scan or 'unknown'}, so Beamfind takes no reading"
                 " and sends no setting."
             )
-        if now.filter in ("moving", "repeating"):
+        if now.filter is None:
+            notes.append("Beamfind couldn't read what the meter's filter does.")
+        elif now.filter != "off":
             count = f"{now.filter_count or 0:g}"
             which = f"the last {count}" if now.filter == "moving" else f"{count} new"
             notes.append(f"The filter is on: it averages {which} measurements.")
@@ -477,7 +530,7 @@ class Keithley2000(NoCurrentMeter):
         show Beamfind's last reading. It works in a current function and during a scan too,
         and changes nothing.
         Like every call over GPIB, it puts the meter in remote until the user presses its
-        LOCAL key. It goes on measuring.
+        LOCAL key. It goes on measuring. Over RS-232 the panel stays in use.
         The meter can't say where the leads are. Check the wiring with the user. Null means
         unknown or not applicable."""
         return await self._passive(call, "status", self._status)

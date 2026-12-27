@@ -1,28 +1,40 @@
-"""Keithley's 2000, whose driver was written from its manual, over its simulator behind a
-pretend adapter. The guard that keeps it out of current is the 34461A's too, and tested
-there."""
+"""Keithley's 2000, whose driver was written from its manual, over its simulator, behind a
+pretend adapter or on a serial line. The guard that keeps it out of current is the 34461A's
+too, and tested there."""
 
 from types import SimpleNamespace
 
 import pytest
 from meter.conformance import NETWORK_CHECKS, meter_rig, meter_unit, run_conformance
 
+from beamfind.config import ConfigError
 from beamfind.instruments._keithley2000 import K2000ConfigureArgs, Keithley2000
 from beamfind.instruments.base import ToolError, check_driver
-from beamfind.sim.keithley2000 import IDENTITY, Sim2000
+from beamfind.sim.keithley2000 import IDENTITY, Sim2000, SimLine2000
 from beamfind.transports.base import AmbiguousIO
 
 pytestmark = pytest.mark.anyio
 
 FAMILY = Keithley2000
 PANEL = SimpleNamespace(
-    in_remote=lambda sim: sim.remote,
+    in_remote=lambda sim: sim.remote is sim.by_bus,  # never over RS-232
     take_back=lambda sim: sim.local(),
     change=lambda sim: sim.panel(function="RES"),
     setting="VOLTage:AC:DETector:BANDwidth 3",
     other_setting="CONTinuity:THReshold 20",
     query="SYSTem:VERSion?",
 )
+
+
+def on_a_line(*, clock, serial, line_settings):
+    """It doesn't hear the first line, and has the longest of the ends for a reply."""
+    sim = SimLine2000(clock, line_settings)
+    sim.deaf, sim.ends = 1, "\n\r"
+    return sim
+
+
+on_a_line.entry = {"baud": 1200, "unconfirmed": True}
+LINKS = pytest.mark.parametrize("make_sim", [Sim2000, on_a_line])
 
 
 def rig_for(tmp_path, make_sim=Sim2000, **how):
@@ -41,13 +53,14 @@ def setters(lines: list[str]) -> list[str]:
     return [line for line in lines if not line.endswith("?")]
 
 
+@LINKS
 @pytest.mark.parametrize("check", NETWORK_CHECKS)
-async def test_conformance(check, tmp_path):
+async def test_conformance(check, make_sim, tmp_path):
     check_driver(FAMILY)
-    await run_conformance(FAMILY, Sim2000, tmp_path=tmp_path, panel=PANEL, only=check)
+    await run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)
 
 
-def test_which_names_it_takes():
+def test_which_names_and_lines_it_takes():
     """In another language it answers everything with a reading."""
     ours = FAMILY(meter_unit(FAMILY))
     asks = (FAMILY.found_identity, ours.check_identity)
@@ -67,6 +80,16 @@ def test_which_names_it_takes():
         for ask in asks:
             with pytest.raises(ToolError):
                 ask(reply)
+    form = "always 8 data bits, no parity and 1 stop bit"
+    for name, wrong, says in (
+        ("stop_bits", 2, form),
+        ("parity", "even", form),
+        ("data_bits", 7, form),
+        ("baud", 38400, form),
+        ("baud", 600, "600 baud is too slow"),
+    ):
+        with pytest.raises(ConfigError, match=says):
+            FAMILY(meter_unit(FAMILY, **on_a_line.entry | {name: wrong}))
 
 
 @pytest.mark.parametrize(
@@ -114,6 +137,7 @@ async def test_each_function_is_the_one_asked_for(
             assert "reads +1.00000000E+02, not" in wrong.stopped and wrong.sent == []
 
 
+@LINKS
 @pytest.mark.parametrize(
     "function,values",
     [
@@ -121,17 +145,21 @@ async def test_each_function_is_the_one_asked_for(
         ("VOLT:DC", {"AVER:STAT": False}),
         ("VOLT:DC", {"AVER:COUN": 100, "NPLC": 0.1}),
         ("VOLT:DC", {"AVER:TCON": "REP", "AVER:COUN": 7}),
+        ("VOLT:DC", {"AVER:TCON": "?"}),  # not read, and it's the moving one
         ("VOLT:AC", {"DET:BAND": 3.0}),
         ("RES", {"RANG": 1e8, "RANG:AUTO": False}),
+        ("FRES", {"AVER:TCON": "REP", "AVER:COUN": 100}),
         ("TEMP", {"NPLC": 10.0}),
         ("FREQ", {}),
         ("PER", {"APER": 0.01}),
         ("DIOD", {}),
     ],
 )
-async def test_a_reading_holds_nothing_from_before_the_call(tmp_path, function, values):
+async def test_a_reading_holds_nothing_from_before_the_call(
+    tmp_path, make_sim, function, values
+):
     """Not a waiting one, nor one that was under way, nor what the filter still has."""
-    async with rig_for(tmp_path) as rig:
+    async with rig_for(tmp_path, make_sim) as rig:
         sim = rig.sim
         sim.signal[function] = 0.5
         values = {f"{function}:{key}".replace(":", "_"): v for key, v in values.items()}
@@ -143,6 +171,7 @@ async def test_a_reading_holds_nothing_from_before_the_call(tmp_path, function, 
             result = await rig.read()
             assert result.readings[0].value == value, (i, result)
             assert setters(rig.since(start)) == []
+            assert ("LOCAL key" in notes(result)) is sim.remote is sim.by_bus
         assert not {"READ?", "FETCh?", "DATA?"} & {*rig.lines}
         burst = await rig.read(mode="burst", count=3)
         assert [r.value for r in burst.readings] == [value] * 3 and not burst.partial
@@ -161,7 +190,7 @@ async def test_a_reading_holds_nothing_from_before_the_call(tmp_path, function, 
             "immediate",
         ),
         ({"VOLT_DC_AVER_COUN": 100, "VOLT_DC_NPLC": 10.0}, "too long", "AVERage"),
-        ({"VOLT_DC_AVER_TCON": "?"}, "read the meter's filter", "FILTER key"),
+        ({"VOLT_DC_AVER_STAT": "?"}, r"the filter \(unknown", "AVERage"),
         ({"function": "CURR:DC"}, "in DC current", "at the meter"),
     ],
 )
@@ -197,7 +226,7 @@ async def test_where_no_new_reading_can_come_none_is_asked_for(
         assert "-113" in notes(await rig.status())
 
 
-GOOD = {"VOLT_DC_AVER_COUN": 10, "VOLT_DC_AVER_TCON": "MOV"}
+GOOD = {"VOLT_DC_AVER_COUN": 10, "VOLT_DC_AVER_STAT": True}
 DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
 
 
@@ -207,6 +236,15 @@ DB, AC = "UNIT_VOLT_DC", "UNIT_VOLT_AC"
         ("RES", {}, 5e6, "ok", 5e6, "ohm", "averages the last 10 "),
         ("RES", {"AVER_TCON": "REP"}, 50, "ok", 50, "ohm", "averages 10 new "),
         ("CONT", {}, 3, "ok", 3, "ohm", ""),
+        (
+            "RES",
+            {"AVER_TCON": "?"},
+            50,
+            "ok",
+            50,
+            "ohm",
+            "what the meter's filter does",
+        ),
         ("CONT", {}, 9e9, "overload", None, "ohm", "an open circuit"),
         ("DIOD", {}, 3.1, "overload", None, "V DC", "some blue LEDs"),
         ("VOLT:DC", {}, 1100, "overload", None, "V DC", "beyond the range"),
