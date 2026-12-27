@@ -54,6 +54,7 @@ The rules in the [generator sheet](generator.md#rules-for-claude) hold here too,
 - **If not:**
   - A channel is on: **Stop**.
   - The channels depend on each other, or a mode such as AM or a sweep is on: ask the person to write down how it's set, and to switch it off at the panel. Then read again.
+  - The first call fails, and says that `gen` may not know a question: write that down, call `gen_output_off()`, and read again. From then on each approval says that harmonics can't be read, so the person checks **Waveforms**, **Sine**, **Harmonic** on the screen first.
   - An answer that Beamfind couldn't make sense of: write it down, and end the sheet here. That's worth sending.
 
 **2. The Output keys.** Nothing is connected.

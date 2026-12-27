@@ -58,6 +58,7 @@ async def test_instrument_wording(tmp_path):
         "rigol_ds1000z",
         "korad_ka",
         "siglent_sds",
+        "siglent_sdg",
         "rigol_dho800",
     }
     assert {*families.values(), *off_bench} == {

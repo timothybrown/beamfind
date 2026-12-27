@@ -211,9 +211,12 @@ class SiglentSDG(GeneratorDriver):
     catalog_file = "siglent_sdg.json"
     family_label = "Siglent SDG"
     checked_text = None
-    untested_sentence = (
-        "Nobody has tried it on a real one, so stay within reach of its Output keys."
+    untested_sentence = "Stay within reach of its Output keys."
+    unsure = (
+        "whether its USB connection holds up, and whether it takes every command that comes"
+        " close behind another"
     )
+    bench_sheet = "siglent-sdg"
     # Who didn't answer the question for harmonics, and how often that one had been away.
     _silent = None
     _answers = None  # the last one that did answer it, whose later silence is a fault

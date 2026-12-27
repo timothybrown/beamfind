@@ -207,6 +207,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
 - `src/beamfind/instruments/tek_2400.py` defines `Tek2400(AnalogScope)`, model `tek_2400`, for scopes
   that give no recording. `AnalogScope` (`src/beamfind/scope/analog.py`) owns the tools, and the family
   the commands. Its setups are kept as every scope's are (`SetupScope`, `src/beamfind/scope/kept.py`).
+- `src/beamfind/instruments/siglent_sdg.py` defines `SiglentSDG(GeneratorDriver)`, model
+  `siglent_sdg`, written from Siglent's guide. It's the first generator with two channels, which can
+  depend on each other (`coupling`), and it can lose a command that comes too soon (`off_gap_s`).
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(CurrentPathMeter)`, model `fluke45`.
   The type in `src/beamfind/meter/current_path.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`. Every family

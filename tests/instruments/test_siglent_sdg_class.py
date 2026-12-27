@@ -6,9 +6,9 @@ from dataclasses import replace
 import pytest
 
 from beamfind import app as app_module
-from beamfind.instruments._siglent_sdg import SiglentSDG
 from beamfind.instruments.base import IdentitySequence
 from beamfind.instruments.loader import load_drivers
+from beamfind.instruments.siglent_sdg import SiglentSDG
 from beamfind.sim.siglent_sdg import SimSiglentSDG
 from beamfind.transports.usbtmc import UsbtmcTransport
 from tests.generator.conformance import CHECKS, run_conformance
