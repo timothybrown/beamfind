@@ -88,6 +88,7 @@ notes first.
 # its old state for 1.4 s.
 # untested: dho800-waits
 # untested: ds1000z-waits
+# untested: sds800-waits
 FOLLOWS_S = 2.0
 SCREEN_S = 60.0
 LOCKS = {
@@ -114,6 +115,7 @@ NEW = (
 CANT_TELL = "Beamfind can't tell whether this is new: "
 # untested: dho800-new-recording
 # untested: ds1000z-new-recording
+# untested: sds800-new-recording
 UNTRIED = (
     "Nobody has tried this way on a real one yet. Part of this can be older if the scope"
     " triggered very early, or if somebody pressed Stop at the scope. After a Stop it may"
@@ -1018,6 +1020,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         points = self._points(ctx, wanted)
         # untested: dho800-read-twice
         # untested: ds1000z-read-twice
+        # untested: sds800-read-twice
         steady = points == self._points(ctx, wanted)
         owner = session, ctx.unit.generation
         return _Reference(wanted, points, steady, now, before_s, after_s, owner)

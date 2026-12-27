@@ -58,6 +58,7 @@ PG p. 1033). Guess: this model has all of them. Not yet settled on the bench.
 A command after a new time base: an owner found that settings sent up to 0.5 s after it
 can be lost. Guess: every one of them is (deaf_s), and queries are answered, which is
 easier. Not yet settled on the bench.
+untested: sds800-waits
 
 Delay: an owner measured on an SDS814X HD that one above 0 shows what comes later than the
 trigger, and a program that others use on these scopes counts the same way. It's the time of
@@ -66,6 +67,7 @@ The guide's range, -5000 to 5 divisions (p. 687), and its picture (p. 1035) fit 
 other sign, since no scope keeps 5000 divisions from before a trigger, and its formula (p.
 1036) fits this one. Guess: the range is -5 to 5000. The other side is
 played too (delay_shows). Not yet settled on the bench.
+untested: sds800-delay-sign
 
 Memory depth: 10k to 100M points, 50M with two channels on and 25M with more (SDS PG p.
 48). It's the most that a recording may have (p. 47). Guess: a recording has as many as
@@ -86,6 +88,7 @@ bench.
 
 A status that's late: guess: after a start it still reads Stop for 1.4 s (stale_s), the
 time that a Tektronix showed its old state for. Not yet settled on the bench.
+untested: sds800-waits
 
 Status words: Arm, Ready, Auto, Trig'd, Stop and Roll (SDS PG p. 733), of which p. 731
 explains four. Guess: Arm is the part before the trigger. Not yet settled on the bench.
@@ -97,6 +100,7 @@ in the mode from before the Single (after_force). Not yet settled on the bench.
 A Stop while a Single waits: two owners found nothing in the memory then. The old
 recording could also be there again (stopped_memory). The guide doesn't say (SDS PG p.
 733). Not yet settled on the bench.
+untested: sds800-new-recording
 
 A read without a recording: an owner found a few words that begin with C1:WF and no
 points, and a preamble of zeros. Guess: the words are these five characters. It could
@@ -113,6 +117,7 @@ Codes and volts: a code times the volts a division by the codes a division, less
 offset (SDS PG p. 1036). An owner found 7680 codes a division, and that both numbers are
 without the probe, as p. 1032 says. The 12 bits are at the left end of 16 (p. 1036). Not
 yet settled on the bench.
+untested: sds800-volts
 
 Points in one byte: an owner found 30 codes a division, while the preamble goes on saying
 7680. The guide wants two bytes for this model (SDS PG p. 1030). Not yet settled on the
@@ -124,11 +129,13 @@ p. 1024), and the preamble tells which (p. 1031). Not yet settled on the bench.
 A signal that's cut off: guess: at the end of the codes, 4.27 divisions from the middle.
 It could be at the edge of the screen (cut_off). The guide doesn't say. Not yet settled on
 the bench.
+untested: sds800-cut-off
 
 The time of the first point: by the formula it's the preamble's delay less five divisions
 (SDS PG p. 1036), so here the delay is the time of the screen's middle. The table calls it
 the time to the first point (p. 1032). The formula is what the same owner found. The table's
 reading can be played (delay_reads). Not yet settled on the bench.
+untested: sds800-delay-sign
 
 Time per division in the preamble: an owner found a wrong one, so here it always is. The
 guide's list differs by model, too (SDS PG p. 1033). Not yet settled on the bench.
@@ -136,6 +143,7 @@ guide's list differs by model, too (SDS PG p. 1033). Not yet settled on the benc
 Numbers after a change: guess: the preamble goes by the settings of now, though the
 points are older, which gives wrong volts with no error. It could go by the recording's
 own (numbers_follow). Not yet settled on the bench.
+untested: sds800-old-settings
 
 The cache: with :WAVeform:ACCelerate on, the points may not be the latest recording's (SDS
 PG p. 1023). Guess: they're those of the one before. Not yet settled on the bench.
@@ -143,10 +151,12 @@ PG p. 1023). Guess: they're those of the one before. Not yet settled on the benc
 A read of a channel that's off: guess: it switches the channel on, as somebody read in the
 firmware without trying it (switches_on). The recording still hasn't got it. Not yet
 settled on the bench.
+untested: sds800-channel-off
 
 Key lock: while :SYSTem:REMote is on, the panel and the touch screen are dead (SDS PG p.
 681). An owner of another series found that a read of the points switches it on, so here
 it does (locks). Not yet settled on the bench.
+untested: sds800-panel-lock
 
 Picture: :PRINt? gives bare bytes (SDS PG p. 40). An owner found 1024 by 600 points. It's
 black here. Not yet settled on the bench.
