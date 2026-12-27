@@ -6,12 +6,14 @@ from conftest import FakeClock
 from sdg_log import SDGLog
 
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.siglent_sdg import SimSiglentSDG
+from beamfind.sim.siglent_sdg import AM, SimSiglentSDG
 from beamfind.transports.base import ReplyContract, ReplyKind
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from tests.scope.conformance import DeviceTap
 
 LEVELS = {"high": 0.6, "low": -0.6}
+HIDDEN = [{"mode": AM}, {"harmonics": True}, {"combined": True}, {"shape": "NOISE"}]
+HIDDEN += [{"shape": "ARB"}, {"inverted": True, "offset": 0.05}]
 
 
 class Story:
@@ -82,18 +84,50 @@ def fine(story: Story) -> None:
     story.clock.sleep(300)
 
 
-def moves_the_other(story: Story) -> None:
-    story.sim.coupled = frozenset({"amplitude"})
-    story.turn_on("CH2")
-    story.call("configure")
-    story.tell("C1:BSWV AMP,3")
-
-
 def moves_its_frequency(story: Story) -> None:
     story.sim.coupled = frozenset({"frequency"})
     story.turn_on("CH2")
     story.call("configure")
     story.tell("C1:BSWV FRQ,2000")
+
+
+def more_than_it_shows(**panel):
+    """Approved for what's shown, with something on that no level tells."""
+
+    def told(story: Story) -> None:
+        story.sim.panel_set("CH2", **panel)
+        story.turn_on("CH2")
+
+    return told
+
+
+def adds_to_the_other(story: Story) -> None:
+    story.turn_on("CH2")
+    story.sim.panel_set("CH2", combined=True)
+    story.call("configure")
+    story.tell("C1:BSWV AMP,20")
+
+
+def turns_the_offset_over(story: Story) -> None:
+    story.sim.panel_set("CH2", amplitude=0.2, offset=0.5)
+    story.turn_on("CH2")
+    story.call("configure")
+    story.tell("C2:OUTP PLRT,INVT")
+
+
+def behind_a_foreign_question(story: Story) -> None:
+    foreign = iter([b"C1:OUTP?"])
+    story.tap.before = lambda sent: [story.sim.handle(one) for one in foreign]
+    story.tell("C2:OUTP ON")
+
+
+def behind_a_foreign_setting(story: Story) -> None:
+    """Somebody else's, so nobody's approval is asked for."""
+    story.turn_on("CH2")
+    story.sim.coupled = frozenset({"phase"})
+    foreign = iter([b"C1:BSWV PHSE,90"])
+    story.tap.before = lambda sent: [story.sim.handle(one) for one in foreign]
+    story.ask("C2:OUTP?")
 
 
 def reaches_one_that_was_read_off(story: Story) -> None:
@@ -157,8 +191,12 @@ def another_mode(story: Story) -> None:
     "told,first,second",
     [
         (fine, "", ""),
-        (moves_the_other, "", "G2"),
         (moves_its_frequency, "", "G2"),
+        *((more_than_it_shows(**panel), "", "G1") for panel in HIDDEN),
+        (adds_to_the_other, "", "G2"),
+        (turns_the_offset_over, "", "G2"),
+        (behind_a_foreign_question, "", "G1"),
+        (behind_a_foreign_setting, "", ""),
         (reaches_one_that_was_read_off, "", "G6"),
         (switches_the_other, "", "G1"),
         (other_forgotten, "", "G3"),

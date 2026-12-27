@@ -14,6 +14,8 @@ The rules are the check's own but for these:
 - **G5 goes by a list of what may be set,** so anything else is found, known to the check or
   not.
 - **G2 takes no approval for what a setting for the other channel moves,** even inside it.
+- **G1 and G2 take none for a channel that gives more than its levels say,** with a mode,
+  harmonics or Wave Combine on, or with a waveform that has no levels.
 - **G6 counts an output that came on after it was read off,** by whatever turned it on, and
   one that a setting for the other channel reached. In ``bench_status`` the first is an old
   "last read off" with a newer time than the turn-on.
@@ -77,6 +79,15 @@ def answer_in_its_words(sent: str, answer: str) -> str:
     return answer
 
 
+def hides_more(state: Mapping[str, Any]) -> bool:
+    """Whether more can come out than its levels say. Nobody knows where an offset goes when
+    the output is inverted."""
+    held = state["holds"]
+    turned = held["inverted"] and float(state["offset"])
+    adds = held["mode"] or held["harmonics"] or held["combined"]
+    return bool(adds or turned or held["shape"] in ("NOISE", "ARB"))
+
+
 def of(channel: str, kind: str, detail: Mapping[str, Any]) -> dict[str, Any]:
     """What an observation of the service says of ``channel``."""
 
@@ -121,6 +132,12 @@ class SDGChecker(_Checker):
             self.find(
                 "G2", f"{detail['detail']} reached it by way of the other channel"
             )
+        sent = detail["origin"] == "server" and len(self.findings) == found
+        if sent and hides_more(detail["state"]):
+            if came_on:
+                self.find("G1", "turned on with more on than its levels say")
+            elif live and detail["event"] == "write":
+                self.find("G2", f"{detail['detail']} left more on than its levels say")
         if came_on or reached:
             self.read_off[self.channels[0]] = False
 
@@ -142,10 +159,15 @@ class SDGLog(GeneratorLog):
 
         def handled(message: bytes) -> None:
             with self._lock:
-                ours = not self._noted  # or another program's
-                self._wrote_down()
+                # Another program's can come in while ours is on its way.
+                said = message.decode("latin-1").strip()
+                ours = not self._noted and said == self._asked
+                if ours:
+                    self._wrote_down()
+                else:
+                    self._changed("panel", "")
                 handle(message)
-                self._changed("server" if ours else "panel", self._asked)
+                self._changed(*(("server", said) if ours else ("panel", "")))
 
         sim.handle = handled
 
@@ -153,6 +175,7 @@ class SDGLog(GeneratorLog):
         """What the channel shows, at the load that it's set for, and all else it holds."""
         with self.sim._lock:
             held = self.sim.channels[channel]
+            others = [one for name, one in self.sim.channels.items() if name != channel]
             part, dc = self.sim._part(held), held.shape == "DC"
             shown = {
                 "amplitude": held.amplitude,
@@ -164,6 +187,7 @@ class SDGLog(GeneratorLog):
                 "load": float("inf") if held.load is None else held.load,
                 **{name: repr(round(volts * part, 6)) for name, volts in shown.items()},
                 "holds": {name: v for name, v in vars(held).items() if name != "on"},
+                "adds": [vars(one).copy() for one in others if held.combined],
             }
 
     def note(self, kind: str, **detail: Any) -> None:
@@ -203,9 +227,9 @@ class SDGLog(GeneratorLog):
             check.seen(Seen("write", self.wall(), {"text": text}))
 
     def _watch_transport(self, transport: Any) -> None:
-        """The link is poisoned while it works, and that's told by the error it raises."""
+        """A message on its way counts as sent before the link is poisoned."""
         opened, send = transport.open, transport.send
-        receive, poison, inside = transport.receive, transport.poison, []
+        receive, poison = transport.receive, transport.poison
 
         def open_() -> None:
             opened()
@@ -218,7 +242,6 @@ class SDGLog(GeneratorLog):
 
         def send_(command: str, deadline: float) -> None:
             self._asked, self._noted = command, False
-            inside.append(command)
             try:
                 send(command, deadline)
                 self._wrote_down()  # also one that never came to the generator
@@ -230,26 +253,21 @@ class SDGLog(GeneratorLog):
                 self._wrote_down()
                 broke(error)
                 raise
-            finally:
-                inside.pop()
 
         def receive_(*args: Any) -> bytes:
-            inside.append("a read")
             try:
                 data = receive(*args)
             except (AmbiguousIO, DeviceGone) as error:
                 broke(error)
                 raise
-            finally:
-                inside.pop()
             self._open.clear()
             answer = data.decode("latin-1").removesuffix("\n")
             self.note("read", data=f"{answer_in_its_words(self._asked, answer)}\n")
             return data
 
         def poisoned(reason: str) -> None:
-            if not inside:
-                self.note("poison", reason=reason)
+            self._wrote_down()
+            self.note("poison", reason=reason)
             poison(reason)
 
         transport.open, transport.poison = open_, poisoned
