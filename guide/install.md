@@ -149,6 +149,8 @@ For a **Rigol DP800 supply**, know that its driver is written from Rigol's manua
 
 For an **HP or Agilent 66xx supply**, the driver is written from the makers' guides too, and it needs a GPIB adapter that speaks VXI-11. Look under the supply's **Address** key: `LANG` has to say `SCPI`. Read [its page](hp66xx.md#read-this-first) first, and above all [what to watch with a battery](hp66xx.md#with-a-battery-on-it).
 
+For a **Korad KA3005P supply** or one of its kin, plug its USB cable in, or a USB-serial cable to its RS-232 port, and tell Claude which one it is. That cable has to be for this supply alone. We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Keep its power button in reach, and read [its page](korad-ka3005p.md#read-this-first) first.
+
 For a **Rigol DS1000Z scope**, plug its USB cable in. We haven't tested its driver on a real one yet, and Claude asks whether you accept that. Whether a recording is new is a best guess on this scope, and each result says so. [Its page](rigol-ds1000z.md) has the rest.
 
 For a **Keysight 34461A**, plug its USB cable straight in: it needs no serial cable. Or connect its network port, and tell Claude the IPv4 address from its network menu. Claude Code then asks you before Beamfind connects. Its driver is written from Keysight's manual, and nobody has tried it on a real one. Claude asks whether you accept that. Look which current jack holds a lead, front and rear, and what's on the rear VM Comp connector. Beamfind doesn't measure current with it ([why](meter.md#the-keysight-34461a)).
