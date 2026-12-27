@@ -254,7 +254,7 @@
       "safety": true
      }
     ],
-    "refused": "never sent because a trigger changes the output by itself, up to an hour later. To set volts, use <unit>_configure or <unit>_set_live"
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set volts, use <unit>_configure or <unit>_set_live"
    },
    "query": {
     "wire": "VOLTage:TRIGgered?",
@@ -289,7 +289,7 @@
       "safety": true
      }
     ],
-    "refused": "never sent because a trigger changes the output by itself, up to an hour later. To set amps, use <unit>_configure or <unit>_set_live"
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set amps, use <unit>_configure or <unit>_set_live"
    },
    "query": {
     "wire": "CURRent:TRIGgered?",
@@ -341,7 +341,7 @@
       "safety": true
      }
     ],
-    "refused": "never sent because it writes volts and amps at once, and Beamfind checks each on its own: use <unit>_configure, or <unit>_set_live while the output is on"
+    "refused": "never sent because it can change volts and amps in one command, and Beamfind sets and checks each on its own: use <unit>_configure, or <unit>_set_live while the output is on"
    },
    "query": {
     "wire": "APPLy?",
@@ -473,7 +473,7 @@
    "set": {
     "wire": "INSTrument:COUPle",
     "effect": "ENERGIZE",
-    "refused": "never sent because a trigger changes the output by itself, up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
    },
    "query": {
     "wire": "INSTrument:COUPle?",
@@ -508,7 +508,7 @@
       ]
      }
     ],
-    "refused": "never sent because a trigger changes the output by itself, up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
    },
    "query": {
     "wire": "TRIGger:SOURce?",
@@ -528,7 +528,7 @@
    "header": "TRIGger[:SEQuence]:DELay",
    "page": "101",
    "group": "Triggering Commands",
-   "description": "How many seconds pass between a trigger and the change, up to 3600. It doesn't tell whether one is waiting.",
+   "description": "How many seconds pass between a trigger and the change, up to 3600, if its source is BUS. With IMM there's no delay. It doesn't tell whether a trigger is waiting.",
    "pattern": "TRIGger[:SEQuence]:DELay",
    "set": {
     "wire": "TRIGger:DELay",
@@ -542,7 +542,7 @@
       "max": 3600
      }
     ],
-    "refused": "never sent because a trigger changes the output by itself, up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
+    "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live"
    },
    "query": {
     "wire": "TRIGger:DELay?",
@@ -640,14 +640,14 @@
    "refused": "never sent because it puts every setting back, with the current limits at 5 A, 1 A and 1 A. To turn off, use <unit>_output_off, or bench_safe for the whole bench. To set levels, use <unit>_configure"
   },
   {
-   "refused": "never sent because a trigger changes the output by itself, up to an hour later. To set levels, use <unit>_configure or <unit>_set_live",
+   "refused": "never sent because a trigger changes the output by itself, at once or up to an hour later. To set levels, use <unit>_configure or <unit>_set_live",
    "commands": [
     "INITiate[:IMMediate]",
     "*TRG"
    ]
   },
   {
-   "refused": "never sent because a stored state replaces every setting, and can turn the outputs on. To set levels, use <unit>_configure",
+   "refused": "never sent because it puts stored volts and amps back on all three outputs, and can turn the outputs on, and tracking too. To set levels, use <unit>_configure",
    "commands": [
     "*RCL"
    ]
@@ -659,10 +659,15 @@
    ]
   },
   {
-   "refused": "never sent because it waits until a trigger is over, which can take an hour, and holds up what comes after it, an OFF too",
+   "refused": "never sent because it holds up every later command, an OFF too, until a trigger is over, which can take an hour",
    "commands": [
-    "*OPC",
     "*WAI"
+   ]
+  },
+  {
+   "refused": "never sent because nothing here needs it. *OPC sets a bit once what came before it is done, and *OPC? answers only then, which can take as long as a trigger waits",
+   "commands": [
+    "*OPC"
    ]
   },
   {
