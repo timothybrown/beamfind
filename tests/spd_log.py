@@ -161,6 +161,7 @@ class SPDLog(SupplyLog):
         self._link, handle, clear = {}, sim.handle, sim.clear
 
         def handled(message: bytes) -> None:
+            assert sim.status is not None  # which brings its own timers up to now
             before, waiting, logged = self.state(), sim._answer, len(sim._log)
             handle(message)
             text, told = message.decode("latin-1").strip(), sim._answer
