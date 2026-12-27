@@ -31,7 +31,7 @@
 - **What we do:** While a channel is inverted with an offset, its peaks count as unknown. Beamfind refuses to set that, and to turn it on.
 - **What isn't known:** Where the offset goes. By the manual it stays (UM p. 108). One owner measured on an SDG2042X that it turns over too: +0.5 V came out as −0.5 V.
 - **What settles it:** No step yet. The same look as for `sdg-polarity-off-only`.
-- **If it turns out fine:** Work the peaks out by what was measured, and take the refusals out of the Siglent's `peaks_unknown` and `level_problem`, and the point off the page.
+- **If it turns out fine:** Work the peaks out by what was measured, and take `inverted_offset` out of the driver, which ends both refusals, and the point off the page.
 
 ## sdg-coupled-refused
 

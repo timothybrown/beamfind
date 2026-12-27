@@ -80,3 +80,10 @@
 - **What isn't known:** Whether `:PA?` gets an answer when no amplifier is connected. If it doesn't, the question costs the connection.
 - **What settles it:** No step yet. A small program, with both outputs off and no amplifier: `:PA?`, then `*IDN?`. Which of them is answered?
 - **If it turns out fine:** Ask it, and turn nothing on while the amplifier is on. The amplifier's sentence in `approval_caveat` can go then. The one on the page about its own offset stays.
+
+## dg1000z-inverted-offset
+
+- **What we do:** While a channel is inverted with an offset, its peaks count as unknown. Beamfind refuses to set that, and to turn it on. An inverted output without an offset is allowed.
+- **What isn't known:** Where the offset goes. By the guide it stays (PG p. 2-58, UG p. 2-87). Siglent's manual says the same of its generators, and one owner measured on an SDG2042X that it turns over too.
+- **What settles it:** No step yet. Into a scope, a sine of 0.5 Vpp with an offset of 0.5 V, then inverted at the panel or by a small program. Does it still lie around +0.5 V, or around −0.5 V?
+- **If it turns out fine:** If the offset stays, take `inverted_offset` out of the driver, which ends both refusals. If it turns over, work the peaks out that way.
