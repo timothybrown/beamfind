@@ -603,9 +603,12 @@ async def test_no_turn_on_comes_late(bench, rig, how):
             bus.when[rig.on_bytes] = taken
         began = now()
         said = text(await call(tool, **args))
-        own = rig.link != LINK
-        most = 35 if how == "held before" and not own else 15
-        assert now() - began < (45 if "slow" in how else most)
+        own, slow = rig.link != LINK, "slow" in how
+        dropped = own and how == "held before"  # its question isn't taken in time
+        if slow or dropped:
+            assert now() - began < (45 if slow else 15)
+        else:
+            assert now() - began < (35 if how == "held before" else 15)
         ended = [each["status"] for each in call.app.journal.operations()]
         if how == "slow" and rig.cls == "SupplyOnPort":
             assert ended == ["done"] and bus.live, said
@@ -618,7 +621,7 @@ async def test_no_turn_on_comes_late(bench, rig, how):
         else:
             assert ended in ([], ["failed"]) and "may be on" not in said, said
             why = "or it answers slowly" if own else "The bus was busy"
-            assert why in said or not ("slow" in how or most == 35), said
+            assert why in said or dropped or not (slow or how == "held before"), said
         bus.hold(0)
         bus.in_use.clear()
         assert not (await call(rig.stop)).is_error
