@@ -98,6 +98,10 @@ async def test_in_current_no_setting_reaches_it_and_it_is_only_listened_to(
         if isinstance(when, str):
             digit = "6" if when == "temperature" else "x"
             b.meter.sends = [f"195A 6{digit}00002000100403=:".encode()] * 2
+        elif not when:  # and the word after it is an old one
+            b.meter.panel(function=function)
+            now = b.meter._word().encode("latin-1")
+            b.meter.sends = [now, b"195A 6000002000100403=:"]
         written = len(b.meter.written)
         refused = await b.call("measure", function="VDC", rel=True)
         assert refused.is_error and not b.meter.disturbed, text(refused)

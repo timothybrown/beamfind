@@ -305,6 +305,7 @@ class Keithley195(KeithleyX):
         wall: Callable[[], float],
     ) -> MeasureResult:
         before = self._word(ctx)
+        self._refuse_current(before)
         was = _said(before)
         ranges = _RANGES[args.function]
         asked = {
