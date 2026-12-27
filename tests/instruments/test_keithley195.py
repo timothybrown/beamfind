@@ -38,6 +38,8 @@ pytestmark = pytest.mark.anyio
             "F0R0S6P0Z0B0G4T1X Z1X",
             (0, "V", "auto"),
         ),
+        # FILTER at the panel: one from before the call takes 4 s, and is still under way.
+        ({"filter": 1}, {"function": "VDC"}, "F0R0S6P0B0G4T1X", (1.5, "V", "auto")),
         ({}, {"function": "VAC", "range": "20mV"}, "", "20mV isn't a range of VAC"),
         (
             {},
@@ -53,6 +55,8 @@ async def test_measure_sends_every_setting_and_gives_only_what_began_after_that(
     """The meter keeps an old reading, and one that begins right after a change of function
     is wrong. The user's filter and rate were others."""
     async with bench(tmp_path, monkeypatch, "195A") as b:
+        panel = dict(panel)
+        b.meter.filter = panel.pop("filter", 3)
         b.clock.sleep(5)
         b.meter.panel(**({"DCV": 1.5, "ACV": 120.0, "OHM": 1e6} | panel))
         b.meter.source = 1
@@ -139,6 +143,11 @@ async def test_a_slow_reading_is_waited_for_and_one_too_slow_for_a_call_is_refus
         if takes_s is None:
             assert result.is_error and "15 s for each reading" in text(result)
             assert len(b.meter.written) == written
+            # Another program's rate with the filter, and one is under way.
+            b.meter.speed, b.meter.filter = 9, 1
+            result = await b.call("measure", function="VDC")
+            assert result.is_error and "about 58 s for each reading" in text(result)
+            assert {*b.meter.written[written:]} == {b"U0X\n"}
             return
         said = result.structured_content
         assert not result.is_error and said["partial"] is (takes_s > 5), text(result)

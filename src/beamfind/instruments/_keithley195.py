@@ -307,6 +307,16 @@ class Keithley195(KeithleyX):
         before = self._word(ctx)
         self._refuse_current(before)
         was = _said(before)
+        # One from before the call may still be under way.
+        old_s = _takes_s(was["digits"], was["average"], was["filter"])
+        if old_s > LONGEST_S:
+            raise ToolError(
+                f"The meter's settings take about {old_s:.0f} s for each reading, so one"
+                " from before could still come in this call. No setting was sent.",
+                unit=self.unit.name,
+                next_step="have the user switch the meter off and on, once nothing is on its"
+                " amps jack, which ends those settings, then call again",
+            )
         ranges = _RANGES[args.function]
         asked = {
             "function": args.function,
@@ -353,7 +363,7 @@ class Keithley195(KeithleyX):
             fits,
             baseline=bool(args.rel),
             range_code=ranges.index(args.range) or None,
-            settles_s=ONE_S if same else FUNCTION_S,
+            settles_s=max(ONE_S if same else FUNCTION_S, 1.2 * old_s),
             hint=NO_OPTION if args.function == "VAC" else "",
         )
         if was | asked != was:
@@ -393,7 +403,9 @@ class Keithley195(KeithleyX):
         reading is given. The meter's REMOTE light stays on afterwards, and nobody has checked
         yet whether its keys work then.
         A call takes about 2 s, and 1 s more after a change of function. The filter makes each
-        reading take 1 to 8 s, and what would take longer is refused. No new reading begins after 45 s. Check validity, partial, reason and notes before using a value."""
+        reading take 1 to 8 s, and what would take longer is refused. After a call with the
+        filter, or with FILTER on at the panel, the next one waits up to 9 s first, so that
+        nothing from before comes in. No new reading begins after 45 s. Check validity, partial, reason and notes before using a value."""
         name, ranges = self.unit.name, _RANGES[args.function]
 
         def refuse(what: str, step: str) -> None:
