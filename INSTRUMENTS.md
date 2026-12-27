@@ -334,7 +334,7 @@ The [generator tools](guide/generator.md#using-the-generator) use USBTMC or, on 
 
 **Nobody has tried this driver on a real AFG3021B.** It was written from Tektronix's manuals, so [stricter rules](guide/safety.md#an-instrument-that-nobody-has-confirmed) hold for it: it needs `unconfirmed = true` in its bench-file entry, and you approve every turn-on. It works like the AFG2021's, with [these differences](guide/generator.md#the-afg3021b). Its network and GPIB ports are built in. To help get it confirmed, run the [generator sheet](bench-sheets/generator.md).
 
-- **Its USB ID and its name are inferred.** The ID, `0699:0346`, comes from other projects. One page gives it to an AFG3102, which Beamfind would refuse by its name. The manual says that the reply to `*IDN?` has `AFG3021`. If yours does, Beamfind refuses it too and shows the line that we need.
+- **Its USB ID and its name are inferred.** The ID, `0699:0346`, comes from other projects. One page gives it to an AFG3102, which Beamfind would refuse by its name. The manual says that the reply to `*IDN?` has `AFG3021`. If yours does, Beamfind refuses it too and shows the line that we need. <!-- untested: afg3000-name-and-id -->
 - **The other AFG3000 models** are only known by name. Their USB IDs aren't in Tektronix's manuals, so `bench_scan` can't tell which one it is. Send its `support_request` with the model from the front panel.
 
 ### Siglent SDG2000X and SDG1000X (`siglent_sdg` driver)

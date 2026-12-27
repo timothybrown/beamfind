@@ -15,15 +15,15 @@ The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User 
 
 ### The AFG3021B
 
-**We haven't tested the AFG3021B's driver on a real one yet.** It was written from Tektronix's manuals, its turn-off too, so stay within reach of the panel. We still have some questions, above all whether its panel locks while Beamfind uses it. **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/generator.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then, and no grant covers it. The other AFG3000 models aren't supported yet.
+**We haven't tested the AFG3021B's driver on a real one yet.** It was written from Tektronix's manuals, its turn-off too, so stay within reach of the panel. We still have some questions, above all whether its panel locks while Beamfind uses it. <!-- untested: afg3000-panel-lock --> **If something's off, [please tell us](https://github.com/timothybrown/beamfind/issues/new/choose).** And if you have one, please run its [bench test](../bench-sheets/generator.md) with your Claude, so that we can improve the driver. [Stricter rules](safety.md#an-instrument-that-nobody-has-confirmed) hold until then, and no grant covers it. The other AFG3000 models aren't supported yet.
 
 **To stop it at the panel:**
 
 **1.** Press **Cancel** twice if the panel is locked.<br>
 **2.** Press the channel's **On** key, but only if it's lit (Tektronix *AFG3000 Series Quick Start User Manual*, 077-0957-02, pp. 25 and 38).<br>
-**Treat Trigger Out as live, even with CH1 off.** The manuals don't say whether it stops. They call it TTL and give no highest voltage, so connect it only to an input that can take 5 V.
+**Treat Trigger Out as live, even with CH1 off.** The manuals don't say whether it stops. They call it TTL and give no highest voltage, so connect it only to an input that can take 5 V. <!-- untested: afg3000-trigger-out -->
 
-The rest of this page applies too, with these ranges. Beamfind checks them before it sends a setting, but not the limits you've set on the generator itself.
+The rest of this page applies too, with these ranges. Beamfind checks them before it sends a setting, but not the limits you've set on the generator itself. <!-- untested: afg3000-ranges -->
 
 | | Range | Source |
 |---|---|---|
@@ -80,7 +80,7 @@ Changing settings at the panel, even switching CH1 off and back on, leaves the t
 
 ## Over your network or GPIB
 
-An AFG3021B has a network port and a GPIB port built in (its *Quick Start User Manual*, p. 1). An AFG2021 has them only with option GL (its *Quick Start User Manual*, pp. 16 and 33): look for the two sockets on its back. Beamfind can use either in place of USB, the GPIB port through an adapter that speaks VXI-11. **Nobody has tried that with Beamfind yet, its turn-off included.** <!-- untested: afg2021-links --> On an AFG2021 a notice says so. Stay near the panel. The entry is for [the network port](bench-file.md#an-instrument-on-its-own-network-port) or [the adapter](bench-file.md#an-instrument-behind-a-network-adapter). An AFG3021B's needs `unconfirmed = true`, as over USB, and an AFG2021's takes none. Have one? [Part 6 or 7 of the bench sheet](../bench-sheets/generator.md#part-6-by-its-own-network-port-20-minutes) tries it.
+An AFG3021B has a network port and a GPIB port built in (its *Quick Start User Manual*, p. 1). An AFG2021 has them only with option GL (its *Quick Start User Manual*, pp. 16 and 33): look for the two sockets on its back. Beamfind can use either in place of USB, the GPIB port through an adapter that speaks VXI-11. **Nobody has tried that with Beamfind yet, its turn-off included.** <!-- untested: afg2021-links --> <!-- untested: afg3000-links --> On an AFG2021 a notice says so. Stay near the panel. The entry is for [the network port](bench-file.md#an-instrument-on-its-own-network-port) or [the adapter](bench-file.md#an-instrument-behind-a-network-adapter). An AFG3021B's needs `unconfirmed = true`, as over USB, and an AFG2021's takes none. Have one? [Part 6 or 7 of the bench sheet](../bench-sheets/generator.md#part-6-by-its-own-network-port-20-minutes) tries it.
 
 - **Where to find the address.** Press **Utility**, then **I/O Interface**. **Ethernet** has DHCP and the IP address. **GPIB** has the address, from 0 to 30, and its **Configuration** has to say **Talk/Listen** (AFG2021 pp. 17, 18 and 20, AFG3021B pp. 18 to 20).
 - **Anybody on your network can turn CH1 on,** from another program and without Beamfind's prompts or limits. Keep the generator, or the adapter, on a network you trust.

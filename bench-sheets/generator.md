@@ -15,7 +15,7 @@ For the person at the bench, and the Claude Code session that runs the steps wit
 | **By its network port** | 6 | About 20 minutes | 4 |
 | **By GPIB** | 7 | About 20 minutes | 4 |
 
-The short version is worth sending by itself. So is part 6 or 7: nobody has tried either yet. <!-- untested: afg2021-links -->
+The short version is worth sending by itself. So is part 6 or 7: nobody has tried either yet. <!-- untested: afg2021-links --> <!-- untested: afg3000-links -->
 
 ## What you need
 
@@ -62,7 +62,7 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 
 **1. See the bench.** `bench_status()`
 - **Expect:** `afg` is connected, `health` is `ok`, and its model and firmware are shown. No lease or grant belongs to another session. A notice that this firmware is untested is normal.
-- **Ask:** "What model is on the front panel? What is connected to CH1, and to Trigger Out?"
+- **Ask:** "What model is on the front panel? What is connected to CH1, and to Trigger Out?" <!-- untested: afg3000-name-and-id -->
 - **If not:** for a wrong model or a fault, **Stop**. If another session holds the generator, wait for it to finish. If the wiring isn't as described above, fix it before going on.
 
 **2. Read the generator.** `afg_status()`
@@ -107,6 +107,7 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 **8. Turn it off.** `afg_output_off()`
 - **Expect:** CH1 reads `off`. `cannot_switch` names Trigger Out.
 - **Ask:** "Is CH1's light off?"
+- **Ask, if a scope is on an AFG3021B's Trigger Out:** "Does it still give pulses with CH1 off, and how high are they?" <!-- untested: afg3000-trigger-out -->
 - **If not:** **Stop**.
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
@@ -141,7 +142,7 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 
 **14. Use the panel, then `bench_safe`. Prompt.** Ask first: "This step can end with `bench_safe`, which turns off every supply, generator and load in your bench file. Is that all right now?" Wait for the answer. On a no, use `afg_output_off()` wherever this step says `bench_safe()`.
 - Set 0.5 Vpp again with the call in step 4. Preview as in step 6, with `timer_s=600`, then `afg_output_on` with its `arguments`. **Expect:** CH1 `on`.
-- **Ask:** "Is CH1's light on? If it is, press **Channel On/Off** once. If it's already off, don't press anything, and tell me. What does the light do?"
+- **Ask:** "Is CH1's light on? If it is, press **Channel On/Off** once. If it's already off, don't press anything, and tell me. What does the light do?" <!-- untested: afg3000-panel-lock -->
 - **Then:** `afg_status()`. **Expect:** CH1 is `off` and `cover` is null. `timer` may still be there, because a key press doesn't cancel it.
 - **Ask:** "If CH1's light is off, press **Channel On/Off** once more. If it's on, don't press anything, and tell me. Is it on again?"
 - **Then:** `afg_status()`. **Expect:** CH1 is `on`, and `cover` is still null: turning it on yourself gives Claude no approval to change it.
