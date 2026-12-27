@@ -96,13 +96,13 @@ NOTHING_TO_SEND = (
     "If it waits for a trigger or its screen was cleared, it may have nothing to send:"
     " let it trigger first."
 )
-SCREEN_ONLY = (
+CUT_OFF = (
     "A signal that was cut off before the scale or the offset was changed isn't counted as"
-    " clipped. Each channel is the points of the screen, not the scope's own samples."
+    " clipped."
 )
 AGE = (
     "This was read from the screen. Its age and its trigger aren't known. A scope stopped"
-    f" while it was recording can show an older recording behind the new points. {SCREEN_ONLY}"
+    " while it was recording can show an older recording behind the new points."
 )
 NEW = (
     "This is a new recording: its points differ from those of one that Beamfind forced just"
@@ -116,6 +116,10 @@ UNTRIED = (
     " github.com/timothybrown/beamfind/issues."
 )
 BY_TRIGGER = "Its trigger or the Force key started it: the scope doesn't say which."
+RAN_ON = (
+    "The scope ran on after Beamfind forced it, and was then stopped. This can be parts of"
+    " two recordings, with a false step between them."
+)
 LEFT_STOPPED = (
     "The scope is stopped, in its single mode. To let it go on, set a trigger mode with"
     " run true."
@@ -157,6 +161,12 @@ class ScopeDetails:
     trigger_coupling: str | None = None
     noise_reject: bool | None = None
     trigger_position: int | None = None
+    # Of each channel: in what the scope holds, and in the next recording. A family with
+    # ``most_points`` gives them.
+    points: int | None = None
+    next_points: int | None = None
+    # What else is on that keeps the points from being one plain recording.
+    other_mode: str | None = None
 
 
 # What a call may ask
@@ -269,6 +279,9 @@ class AcquisitionOut(BaseModel):
 
 class ScreenStatus(ToolResult):
     _generation: int = PrivateAttr()
+    _held: int | None = PrivateAttr(None)
+    _next: int | None = PrivateAttr(None)
+    _other_mode: str | None = PrivateAttr(None)
     model: str
     firmware: str
     health: Health
@@ -454,11 +467,21 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
 
     instrument_label = "scope"
     instructions_paragraph = INSTRUCTIONS_PARAGRAPH
-    # The only ones that it takes. A wrong one that it rounds has moved other settings by
-    # the time that it's read back, so it's refused first.
+    # The only ones that it takes, or with ``any_ratio`` the lowest and the highest. A wrong
+    # one that it rounds has moved other settings by the time that it's read back, so it's
+    # refused first.
     probe_ratios: ClassVar[tuple[float, ...]]
+    any_ratio: ClassVar[bool] = False
     codes_per_div: ClassVar[int]  # of the screen's points
+    # What the points are, how many bytes each has, and how many a call reads at most, of
+    # all channels together. None: the screen always has the same few.
+    points_are: ClassVar[str] = (
+        "Each channel is the points of the screen, not the scope's own samples."
+    )
+    bytes_a_point: ClassVar[int] = 1
+    most_points: ClassVar[int | None] = None
     _armed: _Reference | None = None
+    _doubts: tuple[str, ...] = ()  # of this call's recording, which are kept with it
 
     @classmethod
     def check_class(cls) -> None:
@@ -571,6 +594,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             outputs=self.outputs_inventory(),
         )
         result._generation = ctx.unit.generation
+        result._held, result._next = details.points, details.next_points
+        result._other_mode = details.other_mode
         return result
 
     def _channel_out(
@@ -615,7 +640,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         def check(row: ScopeModelRow | None) -> None:
             for ch, asked in args.channels.items():
                 ratio, ratios = asked.probe_ratio, self.probe_ratios
-                if ratio is not None and ratio not in ratios:
+                taken = ratio in ratios
+                if ratio is not None and self.any_ratio:
+                    taken = ratios[0] <= ratio <= ratios[-1]
+                if ratio is not None and not taken:
                     near = [r for r in ratios if r < ratio][-1:]
                     near += [r for r in ratios if r > ratio][:1]
                     raise ToolError(
@@ -803,8 +831,8 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         Beamfind first forces one, which replaces what's on the screen, and compares.
         recording is "new" if they differ, else "not known": read the notes first. For an
         event that you cause, use <instrument>_arm before it.
-        It saves the points of the screen, not the scope's own samples, for every channel
-        that is on, or for those named. Each channel's numbers are in the unit named
+        It saves the points of the screen for every channel that is on, or for those named.
+        The notes say if those are the scope's own samples. Each channel's numbers are in the unit named
         beside them. For the shape of the signal, use capture_window, or capture_info
         with preview=true."""
         unit = self.unit.name
@@ -820,9 +848,11 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         timeout_s = args.timeout_s or 10.0
 
         def take(ctx: SequenceContext, keep: _Keep) -> ScreenOut:
+            self._doubts = ()
             if not new:
                 return self._screen(ctx, args.channels, *keep)
             reference = self._reference(ctx, args.channels, call.session.token)
+            self._doubts = ()
             self.single(ctx)
             wait = max(timeout_s, reference.before_s + 0.5)
             forced = self._triggers(ctx, reference, wait, args.if_no_trigger, stop=True)
@@ -870,7 +900,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         <instrument>_capture's: read the notes first."""
 
         def take(ctx: SequenceContext, keep: _Keep) -> ScreenOut:
-            armed = self._armed
+            armed, self._doubts = self._armed, ()
             if armed is None:
                 why = "nothing is armed, or a setting or a new recording ended it"
             elif armed.owner != (call.session.token, ctx.unit.generation):
@@ -927,7 +957,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         screen without that may lack a channel, or there may be nothing at all, and asking
         for it would cost the connection."""
         now = self._status(ctx)
-        wanted = self._wanted(now, asked)
+        wanted = self._wanted(now, asked, now._next)
         time = now.timebase
         half = (
             (time.seconds_per_div or math.inf) * self.capabilities.record_divisions / 2
@@ -972,7 +1002,7 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         points = {}
         for ch in channels:
             try:
-                points[ch] = self.waveform_read(ctx, ch, width=1).codes
+                points[ch] = self.waveform_read(ctx, ch, width=self.bytes_a_point).codes
             except Turned:
                 continue
         return points
@@ -991,16 +1021,18 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         nothing triggered: then the scope is stopped, or goes on waiting. An arm ends with
         the force."""
         holds = max(FOLLOWS_S, reference.before_s + reference.after_s)
-        for forced in (False, True):
-            # One that triggered in time still has to fill, and its status can be late.
-            wait = (0.0 if forced else timeout_s) + reference.after_s + FOLLOWS_S
-            if self._stopped_for(ctx, holds, wait):
-                return forced
-            if if_no_trigger != "force":
-                break
-            if not forced:
-                self._armed, stop = None, True
-                self.force(ctx)
+        # One that triggered in time still has to fill, and its status can be late.
+        fills = reference.after_s + FOLLOWS_S
+        if self._stopped_for(ctx, holds, timeout_s + fills):
+            return False
+        if if_no_trigger == "force":
+            self._armed = None
+            self.force(ctx)
+            self.sleep(fills)
+            if self.poll_running(ctx):  # some may run on after it
+                self.doubt(RAN_ON)
+            self._halt(ctx)
+            return True
         if stop:
             self._halt(ctx)
         raise ToolError(
@@ -1010,6 +1042,10 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             next_step="check the trigger's source and level, or ask for"
             ' if_no_trigger="force"',
         )
+
+    def doubt(self, text: str) -> None:
+        """Say with the result, and keep with the recording, why its numbers may be wrong."""
+        self._doubts = tuple(dict.fromkeys((*self._doubts, text)))
 
     def _stopped_for(self, ctx: SequenceContext, holds: float, wait: float) -> bool:
         end, since = ctx.clock() + wait, None
@@ -1050,7 +1086,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
             return "its points are the same as before."
         return None
 
-    def _wanted(self, now: ScreenStatus, asked: list[Channel] | None) -> list[str]:
+    def _wanted(
+        self, now: ScreenStatus, asked: list[Channel] | None, points: int | None
+    ) -> list[str]:
         """The channels to read, or a refusal where the screen's points would lack a time
         or a unit, or could get no answer."""
         time = now.timebase
@@ -1067,6 +1105,12 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 unit=self.unit.name,
                 next_step="turn that off at the scope's panel, then read the screen again",
             )
+        if now._other_mode is not None:
+            raise ToolError(
+                f"what the scope holds isn't one plain recording: {now._other_mode}",
+                unit=self.unit.name,
+                next_step="turn that off at the scope's panel, then try again",
+            )
         on = {ch: channel.enabled for ch, channel in now.channels.items()}
         wanted = asked or [ch for ch in on if on[ch] is not False]
         for ch in wanted:
@@ -1082,6 +1126,18 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 )
         if not wanted:
             raise ToolError("no channel is on", unit=self.unit.name)
+        if self.most_points is not None:
+            if points is None:
+                raise ToolError(
+                    "couldn't read how many points there are", unit=self.unit.name
+                )
+            if points * len(wanted) > self.most_points:
+                raise ToolError(
+                    f"each channel has {points:,} points, and Beamfind reads"
+                    f" {self.most_points:,} at most, of all channels together",
+                    unit=self.unit.name,
+                    next_step="set a shorter record_length, or name fewer channels",
+                )
         return wanted
 
     def _screen(
@@ -1095,8 +1151,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """``single`` is what a new recording is compared with, and whether it was
         forced."""
         before = self._status(ctx)
-        wanted = self._wanted(before, asked)
-        store.check_space(64 * 1024 * len(wanted))
+        wanted = self._wanted(before, asked, before._held)
+        most = self.bytes_a_point * (before._held or 0)
+        store.check_space((64 * 1024 + most) * len(wanted))
         taken = self.services.wall()
         waves: dict[str, Waveform] = {}
         points: dict[str, bytes] = {}
@@ -1121,12 +1178,14 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
                 by = "forced" if single[1] else "triggered"
             still = new and before.running is False and after.running is False
             moments = self._moments(before, after, 1 if still else len(wanted))
-            first = [AGE] if single is None else [NEW if new else f"{CANT_TELL}{why}"]
+            points_are = f"{CUT_OFF} {self.points_are}"
+            first = [f"{AGE} {points_are}"]
             if single is not None:
-                first += [UNTRIED, SCREEN_ONLY, LEFT_STOPPED]
+                first = [NEW if new else f"{CANT_TELL}{why}"]
+                first += [UNTRIED, points_are, LEFT_STOPPED]
             if by == "triggered":
                 first.append(BY_TRIGGER)
-            notes = [*first, *left_out, *moments]
+            notes = [*first, *self._doubts, *left_out, *moments]
             if before.timebase.mode == "roll":
                 notes.append("The scope is in roll mode, where time 0 isn't a trigger.")
             if before.acquisition.mode == "average":
@@ -1183,9 +1242,9 @@ class UncountedScope(DigitalScope, metaclass=ABCMeta):
         """One channel's points, staged, and as they came. A second try if its numbers
         changed meanwhile."""
         try:
-            raw = self.waveform_read(ctx, ch, width=1)
+            raw = self.waveform_read(ctx, ch, width=self.bytes_a_point)
         except Turned:
-            raw = self.waveform_read(ctx, ch, width=1)
+            raw = self.waveform_read(ctx, ch, width=self.bytes_a_point)
         channel = now.channels[ch].model_dump(exclude={"unit", "inverted"})
         if self.sample_meaning(raw).unit == "V":
             channel["volts_per_div"] = channel.pop("scale_per_div")

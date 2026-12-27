@@ -14,7 +14,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from beamfind import journal, report
+from beamfind.instruments.siglent_sds import SiglentSDS
 from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.instruments.tek_tds2000 import TekTDS2000
+from beamfind.report import _lacks
 from tests.from_manual import acme_bench
 from tests.test_app_swap import from_file
 from tests.test_benchfile import write_bench
@@ -303,6 +306,14 @@ PRIVATE = [
     ("scope", "beamfind", "on beamfind", ["on beamfind"], ["Beamfind 0."]),
     ("scope", "scope", "on scope", ["on scope"], ["?\n\nScope\n", "MSO2024B"]),
 ]
+
+
+@pytest.mark.parametrize("model", ["SDS802X HD", "TDS 1002B"])
+def test_a_channel_that_a_scope_hasnt_got_is_not_missing(model):
+    rows = {row.idn_model: row for row in [*SiglentSDS.models, *TekTDS2000.models]}
+    last = SimpleNamespace(row=rows[model])
+    asks = (":CHANnel2:SCALe?", ":CHANnel3:SCALe?", "CH4:SCAle?", ":TIMebase:SCALe?")
+    assert [_lacks(last, text) for text in asks] == [False, True, True, False]
 
 
 async def test_nothing_private_gets_out(tmp_path, monkeypatch):

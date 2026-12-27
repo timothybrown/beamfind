@@ -1,4 +1,4 @@
-"""Judge what Beamfind claims about a recording by what the simulated DS1000Z knows.
+"""Judge what Beamfind claims about a recording by what the simulated scope knows.
 
 It asks nothing of Beamfind. Its input is the simulator, when the call began, and the
 claim. A yes has to be true. "Not known" is always allowed, but ``Judge.not_known``
@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from beamfind.sim.rigol_ds1000z import Acquisition, Read, SimRigolDS1000Z
+from beamfind.sim._scope_records import Acquisition, Read, RecordingScope
 
 CODE = 0.05  # how far a sample may be off, in codes
 POINT = 0.5  # and a time, in points
@@ -143,7 +143,7 @@ class Judge:
 
     def judge(
         self,
-        scope: SimRigolDS1000Z,
+        scope: RecordingScope,
         call_began: float,
         claim: Claim,
         *,

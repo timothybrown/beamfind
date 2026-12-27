@@ -14,6 +14,7 @@ of points, or ``"auto"`` for a family whose memory depth has an automatic settin
 """
 
 import math
+import zlib
 from collections.abc import Iterator, Mapping
 from dataclasses import InitVar, asdict, dataclass, fields
 from fractions import Fraction
@@ -65,6 +66,23 @@ TRIGGER_STATES: tuple[str, ...] = get_args(TriggerState)
 AUTO = "auto"
 # The PNG file signature: a screen image is a PNG.
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def whole_png(data: bytes) -> bool:
+    """Every part there, unspoiled, from the first to the last."""
+    at, kinds = len(PNG_SIGNATURE), []
+    while (
+        kinds[-1:] != [b"IEND"]
+        and data.startswith(PNG_SIGNATURE)
+        and at + 12 <= len(data)
+    ):
+        size = int.from_bytes(data[at : at + 4])
+        body, end = data[at + 4 : at + 8 + size], at + 12 + size
+        if data[end - 4 : end] != zlib.crc32(body).to_bytes(4):
+            return False
+        kinds.append(body[:4])
+        at = end
+    return kinds[:1] == [b"IHDR"] and b"IDAT" in kinds and kinds[-1] == b"IEND"
 
 
 def _real(value: object) -> bool:

@@ -517,6 +517,7 @@ PAGES = {"1": 13, "2": 158, "3": 6, "4": 18, "5": 12}
         ("tek_afg3000", {"1": 6, "2": 104, "3": 20, "4": 4}),
         ("rigol_ds1000z", {"1": 6, "2": 230, "3": 18}),
         ("korad_ka", {}),  # its sheets have no chapters
+        ("siglent_sds", {}),  # nor has its guide
     ],
 )
 def test_every_assumption_cites_a_page_or_says_it_is_a_guess(simulator, pages):
@@ -526,7 +527,7 @@ def test_every_assumption_cites_a_page_or_says_it_is_a_guess(simulator, pages):
         assert "Not yet settled on the bench" in assumption, assumption
         assert not INTERNAL.search(assumption), assumption
         cited = re.findall(r"\b([1-5])-(\d+)", assumption)
-        assert cited or re.search(r"\b[Gg]uess", assumption), assumption
+        assert cited or re.search(r"\b([Gg]uess|p\. \d)", assumption), assumption
         assert all(1 <= int(page) <= pages[chapter] for chapter, page in cited)
     openings = [assumption.split(":")[0] for assumption in assumptions]
     assert len(openings) == len(set(openings))

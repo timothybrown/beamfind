@@ -110,10 +110,10 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``outputs_inventory``: the scope's own outputs, described, with no I/O.
 
 An ``UncountedScope`` has no counter, no Single, no saved setups and no averages, and
-reads only the screen, one byte a point. A check that needs one of the first three is
+reads only what's on the screen, in one width (``bytes_a_point``). A check that needs one of the first three is
 skipped there, naming what's missing (``_needs_a_counter``). In the others the type has a
 branch of its own, which asks for what it does in their place: a refusal of averages, the
-scope's own status word, and 1200 points where there's no whole record.
+scope's own status word, and 1200 points where a family can't give the whole record.
 
 These three run only on a family with digital lines (``digital_channels``):
 
@@ -672,7 +672,7 @@ def _needs_a_counter(family: type[DigitalScope], what: str) -> None:
 
 
 def _widths(family: type[DigitalScope]) -> tuple[int, ...]:
-    return (1,) if _uncounted(family) else (1, 2)
+    return (family.bytes_a_point,) if _uncounted(family) else (1, 2)
 
 
 # --- The checks ----------------------------------------------------------------------
@@ -1137,7 +1137,7 @@ async def check_waveform_read_preconditions(
         await _a_record(rig, ch)
         await rig.call("channel_set", ch, ChannelChange(enabled=False))
         with pytest.raises(ToolError):
-            await rig.call("waveform_read", ch, width=1)
+            await rig.call("waveform_read", ch, width=_widths(family)[0])
         assert rig.health is Health.OK
         # Refused on the on-check alone: nothing set up, nothing else asked.
         assert rig.sent == on_check, (
@@ -1349,7 +1349,8 @@ async def _check_the_channel_going_off(
     coming is the scope's to settle; the class recovers either hang.)"""
     _, on_check = await rig.counted("channel_on", ch)
     await _a_record(rig, ch)
-    await rig.call("waveform_read", ch, width=1)
+    width = _widths(rig.family)[0]
+    await rig.call("waveform_read", ch, width=width)
     sent = rig.sent
     traffic = rig.traffic
     assert traffic == [*rig.sequence_start, *sent, *error_read], (
@@ -1369,7 +1370,7 @@ async def _check_the_channel_going_off(
 
         rig.tap.before = before
         try:
-            await rig.call("waveform_read", ch, width=1)
+            await rig.call("waveform_read", ch, width=width)
         except ToolError:
             pass
         except Exception as e:  # any other end is the failure
@@ -1434,12 +1435,15 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
             raws.append(raw)
             _check_byte_order(rig.driver, raw)
         assert rig.health is Health.OK
-        if _uncounted(family):  # the screen's points, whatever the record has
+        if _uncounted(family) and family.most_points is None:
+            # The screen's points, whatever the record has.
             assert [len(raw.codes) for raw in raws] == [1200]
             return
         timebase = await rig.call("timebase_get")
         for raw in raws:
             _check_the_whole_record(raw, timebase)
+        if _uncounted(family):
+            return  # it has one width
         # The same record at either width: the same volts, to within one level of
         # the 1-byte codes (a 2-byte decode in the wrong byte order is far off).
         one, two = read[1], read[2]
