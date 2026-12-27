@@ -216,6 +216,7 @@ class SiglentSDG(GeneratorDriver):
     )
     # Who didn't answer the question for harmonics, and how often that one had been away.
     _silent = None
+    _answers = None  # the last one that did answer it, whose later silence is a fault
     locks_panel = False  # PG p. 59 has the only such command for another series
     # An owner's SDG2042X took up to 0.26 s for its switch, which has a relay.
     off_gap_s = 0.3
@@ -322,13 +323,15 @@ class SiglentSDG(GeneratorDriver):
         try:
             found = self._ask(ctx, "harmonics", ",?HARMSTATE,(ON|OFF)(?:,.+)?", channel)
         except AmbiguousIO as error:
-            if error.phase == "read":
+            if error.phase == "read" and self._answers != ctx.unit.identity:
                 self._silent = now
                 error.add_note(
                     f"{name} may not know that question. After {name}_output_off, Beamfind"
                     " goes on without it."
                 )
             raise
+        if found is not None:
+            self._answers = ctx.unit.identity
         return found and found[1] == "ON"
 
     def unseen(self, channel: str, settings: Settings) -> str | None:

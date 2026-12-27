@@ -2,6 +2,8 @@
 channel by a log in its own words (``sdg_log``), and ``sdg_rig`` ends with that."""
 
 import math
+from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -351,6 +353,10 @@ async def test_a_new_approval_for_one_channel_leaves_the_other(tmp_path, monkeyp
         assert not (await r.call("gen_configure", channel="CH2", offset=0.0)).error
 
 
+def armed(submit, fn, *, authority, **how):
+    return submit(fn, authority=replace(authority, route="arming"), **how)
+
+
 UNREAD = (
     "Beamfind can't read whether CH1's harmonics are on, which would go past these levels."
     " Check the generator's screen first: Waveforms > Sine > Harmonic."
@@ -364,7 +370,10 @@ async def test_harmonics_that_cant_be_read_are_named_each_time(
     """One firmware may have no answer to that question, and then the link is lost."""
     async with sdg_rig(tmp_path, monkeypatch, port=port) as r:
         r.sim.panel_set("CH1", harmonics=True)
-        r.tap.drop = lambda message: "HARM" in message
+        odd = lambda q: (lambda _: b"C1:HARM\n") if "HARM" in q else None
+        r.tap.rewrite = odd  # which doesn't count as an answer
+        await r.call("gen_status")
+        r.tap.rewrite, r.tap.drop = None, lambda message: "HARM" in message
         found = await r.call("gen_status")
         assert found.error and "After gen_output_off, Beamfind goes on" in found.text
         assert not (await r.call("gen_output_off")).error
@@ -378,6 +387,11 @@ async def test_harmonics_that_cant_be_read_are_named_each_time(
             assert found.data["notices"].count(UNREAD) == 1, found.text
             given = await approved(r, tool, **asked)
             assert [line for line in given["notes"] if "harmonics" in line] == [UNREAD]
+            with monkeypatch.context() as grant:  # an armed call shows no notes
+                submit = r.app.workers["gen"].submit
+                grant.setattr(r.app.workers["gen"], "submit", partial(armed, submit))
+                found = await r.call(f"gen_{tool}", **given)
+                assert f"Use gen_{tool} without the grant" in found.text, found.text
             assert not (await r.call(f"gen_{tool}", **given)).error
             r.reached(False)  # a link that opens again at once wasn't away
             r.reached(True)
@@ -393,7 +407,12 @@ async def test_harmonics_that_cant_be_read_are_named_each_time(
             r.reached(False)
             assert (await r.call("gen_status")).error
             r.reached(True)
-        r.tap.drop, odd = None, b"C1:HARM\n"
-        r.tap.rewrite = lambda asked: (lambda _: odd) if "HARM" in asked else None
+        r.tap.drop, r.tap.rewrite = None, odd
         found = await r.call("gen_configure", channel="CH1", amplitude=2.0)
         assert "since harmonics couldn't be read" in found.text, found.text
+        # One that has answered it knows the question, so later its answer was lost.
+        r.tap.rewrite = None
+        assert "harmonics are on" in (await r.call("gen_status")).text
+        r.tap.drop = lambda message: "HARM" in message
+        found = await r.call("gen_status")
+        assert found.error and "goes on without it" not in found.text, found.text

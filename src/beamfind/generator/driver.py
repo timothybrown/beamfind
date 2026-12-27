@@ -310,6 +310,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
         said = (self.unseen(ch, c.settings) for ch, c in currents.items())
         return [line for line in said if line]
 
+    def _require_shown(
+        self, ctx: SequenceContext, currents: Mapping[str, ChannelStatus], tool: str
+    ) -> None:
+        """An armed call shows the user no notes, whenever its grant was approved."""
+        if ctx.authority.route == "arming" and self._unseen(currents):
+            raise ToolError(
+                f"Use {self.unit.name}_{tool} without the grant, so that you see what"
+                " Beamfind can't read.",
+                unit=self.unit.name,
+            )
+
     def _notes(self, currents: Any, *terms: Any, change: bool = False) -> list[str]:
         """``approval_notes`` of this generator, by the link that it has, and what
         ``currents`` can't say."""
@@ -2045,6 +2056,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
             notes = self._notes(currents, row, envelopes, loads, args.timer_s)
             self._check_copied(args.notes, notes, "notes", "preview_output_on")
+            self._require_shown(ctx, currents, "output_on")
             identity = ctx.unit.identity
             assert identity is not None
             # The one clock reading: the obligation's deadline, the cover's
@@ -2526,6 +2538,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 terms = {channel: current}, row, {channel: envelope}, {channel: load}
                 notes = self._notes(*terms, args.timer_s, change=True)
                 self._check_copied(args.notes, notes, "notes", "preview_set_live")
+                self._require_shown(ctx, {channel: current}, "set_live")
                 grant = (
                     self._armed_range(ctx, channel, arming)
                     if ctx.authority.route == "arming"
