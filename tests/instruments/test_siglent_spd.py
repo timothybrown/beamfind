@@ -19,7 +19,8 @@ from beamfind.sim.korad_ka import NOTHING, Load
 from beamfind.sim.siglent_spd import Sides, SimSiglentSPD
 from beamfind.transports.open import Usbtmc
 from tests.conftest import FakeClock
-from tests.instruments.spd_play import BATTERY, Player, any_supply
+from tests.instruments.korad_play import BATTERY
+from tests.instruments.spd_play import Player, any_supply
 from tests.instruments.spd_rig import spd_rig
 
 pytestmark = pytest.mark.anyio

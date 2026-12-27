@@ -30,6 +30,10 @@ def any_supply(rnd):
 
 
 class Player:
+    # What a stop by the other session comes behind, and how.
+    behind = ("STATUS?", "IOUT1?", "VSET1?", "ISET1?", "OUT1")
+    places = ("at once", "pause", "silence")
+
     def __init__(self, r, rnd, line):
         self.r, self.rnd, self.sim = r, rnd, r.sim
         self.own, chance = r.sim.name, random.Random(rnd.random())
@@ -77,8 +81,7 @@ class Player:
         r, rnd, stops = self.r, self.rnd, []
         if rnd.random() < 0.3:
             stop = rnd.choice(["psu_output_off", "bench_safe"])
-            behind = rnd.choice(["STATUS?", "IOUT1?", "VSET1?", "ISET1?", "OUT1"])
-            place = rnd.choice(["at once", "pause", "silence"])
+            behind, place = rnd.choice(self.behind), rnd.choice(self.places)
             # The third ISET1? is an ON's last look.
             behind = [behind] * rnd.choice([1, 2, 3])
             stops = r.stop_behind(stop, *behind, place=place)

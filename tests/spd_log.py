@@ -27,9 +27,10 @@ import re
 import threading
 from typing import Any
 
+import supply_check
 from generator_check import Seen
 from load_check import _Events
-from supply_check import SupplyLog, _Checker, _parsed
+from supply_check import SupplyLog, _Checker
 
 STATUS = "SYSTem:STATus?"
 PAIR = "CH1", "CH2"
@@ -127,7 +128,10 @@ def _as_asked(event: Seen, ask: str, dead: bool) -> Seen:
         detail["data"] = f"{_said(ask, detail['data'].strip(), dead)}\n"
     elif event.kind == "took":
         reply = detail["reply"]
-        detail |= {"command": _parsed(ask), "reply": reply and _said(ask, reply, dead)}
+        detail |= {
+            "command": supply_check._parsed(ask),
+            "reply": reply and _said(ask, reply, dead),
+        }
         detail["before"] = detail["before"] | {"selected": ask[-3:]}
     return Seen(event.kind, event.t, detail)
 
@@ -151,7 +155,10 @@ class SPDLog(SupplyLog):
             reply = None
             if told is not None and told is not waiting:
                 reply = answer_in_its_words(text, told[1].decode().strip())
-            found = {"command": _parsed(in_its_words(text)), "reply": reply}
+            found = {
+                "command": supply_check._parsed(in_its_words(text)),
+                "reply": reply,
+            }
             found |= {"before": before, "after": self.state()}
             unknown = any(event.kind == "unknown" for event in sim._log[logged:])
             self.note("took", refused=unknown, **found)

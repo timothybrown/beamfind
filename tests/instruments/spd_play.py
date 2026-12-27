@@ -5,9 +5,10 @@ from functools import partial
 
 from beamfind.sim.korad_ka import NOTHING, Load
 from beamfind.sim.siglent_spd import MODELS, Sides
+from tests.instruments import korad_play
+from tests.instruments.korad_play import BATTERY
 from tests.instruments.spd_rig import BENCH
 
-BATTERY = Load(0.5, 12.1)
 # A supply that ignores OUTPut with a line feed can't be used, and nor can one that never
 # measures CH1, so neither is here.
 SIDES = {
@@ -30,7 +31,16 @@ def any_supply(rnd):
     return how
 
 
-class Player:
+class Player(korad_play.Player):
+    behind = (
+        "SYSTem:STATus?",
+        "OUTPut CH1,ON",
+        "OUTPut CH2,ON",
+        "MEASure:CURRent? CH1",
+    )
+    behind += ("MEASure:CURRent? CH2", "CH1:VOLTage?", "CH1:CURRent?", "CH2:CURRent?")
+    places = ("at once", "pause")
+
     def __init__(self, r, rnd, link):
         self.r, self.rnd, self.sim = r, rnd, r.sim
         if link == "bad":
@@ -76,29 +86,6 @@ class Player:
         output = self.output()
         self.sim.connect(output, Load(5))
         self.sim.panel_set(output, trips_at=0.1)
-
-    async def play(self, moves=40):
-        for _ in range(moves):
-            if self.rnd.random() < 0.3:
-                self.rnd.choices([*self.acts], [*self.acts.values()])[0]()
-                self.r.log.note("tick")
-            else:
-                await self.call()
-
-    async def call(self):
-        """One call, and at times a stop by the other session in the middle of it."""
-        r, rnd, stops = self.r, self.rnd, []
-        if rnd.random() < 0.3:
-            n = self.output()
-            asked = f"MEASure:CURRent? {n}", f"{n}:VOLTage?", f"{n}:CURRent?"
-            behind = rnd.choice(["SYSTem:STATus?", *asked, f"OUTPut {n},ON"])
-            behind = [behind] * rnd.choice([1, 2, 3])
-            stop = rnd.choice(["psu_output_off", "bench_safe"])
-            stops = r.stop_behind(stop, *behind, place=rnd.choice(["at once", "pause"]))
-        await rnd.choices([*self.calls], [*self.calls.values()])[0]()
-        for _, stopped in stops:
-            await stopped
-        r.behind, r.in_pause = [], None
 
     async def turn_on(self):
         named = self.rnd.choice([["CH1"], ["CH2"], ["CH1", "CH2"], ["CH2", "CH1"]])
