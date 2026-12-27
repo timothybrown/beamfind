@@ -39,7 +39,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 ## Part 1: read it and set it, with the output off
 
 **1. Read everything.** `bench_status()`, then `psu_status(full=true)`.
-- **Expect:** the model and firmware, and CH1 `off`.
+- **Expect:** the model and firmware, and CH1 `off`. <!-- untested: korad-name-twice -->
 - **Ask:** "Is the OUT light off? What does the meter show?" **Write down** the volts and amps that are set, to put back at the end.
 - **If not:** if CH1 is on, **Stop**.
 
@@ -52,7 +52,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 **3. Turn it on and off, three times. Prompt, each time.** `psu_preview_output_on(channels=["CH1"], timer_s=300)`, then `psu_output_on` with its `arguments`. Then `psu_output_off()`.
 - **Before the first call, ask:** "The prompt should name CH1 at 3.33 V and 0.123 A, with a timer of 300 seconds. Is anything unclear in it?"
 - **After each turn-on, ask:** "Is the OUT light on? What does the meter show?" **Expect:** CH1 `on`, about 3.33 V.
-- **After each turn-off, ask the same. Expect:** CH1 `off`, the light out, and near 0 V. **Write down** what Beamfind says that it gave.
+- **After each turn-off, ask the same. Expect:** CH1 `off`, the light out, and near 0 V. **Write down** what Beamfind says that it gave. <!-- untested: korad-off-caveat -->
 - **If not:** **Stop**.
 
 **That's the short version.** To finish here, go to [Put it back](#put-it-back).
@@ -70,7 +70,7 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 ## Part 4: the keys and the power button
 
 **6. The keys.** `psu_status()`. Right after it, the person presses the output key every few seconds, for up to two minutes.
-- **Ask:** "After how long did the key work?" **We'd like to know this.** If the output is on now, the person presses the key once more. Then `psu_output_off()`.
+- **Ask:** "After how long did the key work?" **We'd like to know this.** <!-- untested: korad-dead-keys --> If the output is on now, the person presses the key once more. Then `psu_output_off()`.
 - **Expect:** CH1 `off`, the light out.
 
 **7. The power button. Prompt.** Turn it on with `timer_s=300`. The person switches the supply off with its power button, waits 5 seconds, switches it on again, and waits 10 more.
@@ -83,4 +83,4 @@ The rules in the [Rigol sheet](rigol-dp800.md#rules-for-claude) hold here too, w
 
 ## One more, without Beamfind
 
-**Can an OFF get lost?** Beamfind sends each one twice, so it can't show that. [This small script](https://github.com/timothybrown/beamfind/issues/6) can. It switches the output on and off some 50 times at 3 V and 0.1 A, and takes about ten minutes. Stop Beamfind first with `systemctl --user stop beamfind.socket beamfind.service`, since only one program can use the cable, and start it again afterwards with `systemctl --user start beamfind.socket`.
+**Can an OFF get lost?** Beamfind sends each one twice, so it can't show that. [This small script](https://github.com/timothybrown/beamfind/issues/6) can. <!-- untested: korad-off-twice --> <!-- untested: korad-pauses --> It switches the output on and off some 50 times at 3 V and 0.1 A, and takes about ten minutes. Stop Beamfind first with `systemctl --user stop beamfind.socket beamfind.service`, since only one program can use the cable, and start it again afterwards with `systemctl --user start beamfind.socket`.

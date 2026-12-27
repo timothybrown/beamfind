@@ -51,6 +51,7 @@ class SupplyHooks(ABC):
     # What a turn-on's prompt says too, if the supply is on a network port of its own.
     own_port: ClassVar[str | None] = None
     # What a turn-on's prompt and a stop that reads off say about its word for "off".
+    # untested: korad-off-caveat
     off_caveat: ClassVar[str | None] = None
     # Whether the switch may go on reading on after a trip.
     trip_reads_on: ClassVar[bool] = False

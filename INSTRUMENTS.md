@@ -76,7 +76,7 @@ The ratings come from the user's guides 5962-8196 and 5962-8194 (both p. 49). Un
 | `KORAD KA3005P`, `TENMA 72-2540`, `RND 320-KA3005P` | 30 V, 5 A | From its manual | — |
 | `KORAD KA6003P` | 60 V, 3 A | From its manual | — |
 
-The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **Not supported:** the Tenma 72-2550 until somebody has [checked it](https://github.com/timothybrown/beamfind/issues/6), the KA6002P, KA6005P and KA3005PS, the models with 10 A or more, those with several outputs, and the KD series, whose knob brings the output back after a trip.
+The ratings come from Korad's KA3000/6000 guide (p. 17) and Tenma's (p. 7). **Not supported:** the Tenma 72-2550 until somebody has [checked it](https://github.com/timothybrown/beamfind/issues/6), the KA6002P, KA6005P and KA3005PS, <!-- untested: korad-other-models --> the models with 10 A or more, those with several outputs, and the KD series, whose knob brings the output back after a trip.
 
 - **It needs your word first,** as [the Rigol does](#rigol-dp800-rigol_dp800-driver). Setup asks you.
 - **To help confirm yours,** run its [bench sheet](bench-sheets/korad-ka3005p.md) with Claude.
