@@ -1,4 +1,4 @@
-"""BK's 8500 loads on the load class, over their simulated line. The load check judges every
+"""BK's 8500 and ITECH's IT8500+ loads on the load class, over their simulated line. The load check judges every
 test that uses the rig, from a log in its own words (``bk_log``)."""
 
 import random
@@ -10,8 +10,9 @@ from load_check import assert_load_safe
 
 from beamfind.config import ChannelLimit
 from beamfind.instruments._bk_8500 import BK8500
+from beamfind.instruments._itech_it8500 import ITECHIT8500
 from beamfind.instruments.base import ToolError
-from tests.instruments.bk_8500_rig import ADAPTER, INPUT, MEASURE, use_bk
+from tests.instruments.bk_8500_rig import ADAPTER, INPUT, ITECH, MEASURE, use_bk
 from tests.load.conformance import CHECKS, load_rig, run_conformance
 from tests.test_server import settle, text, wait_for
 
@@ -30,57 +31,74 @@ LATER = (
 )
 
 
+MAKES = pytest.mark.parametrize("make", [ADAPTER, ITECH], ids=["bk", "itech"])
+
+
+@MAKES
 @pytest.mark.parametrize("confirmed", [False, True])
 @pytest.mark.parametrize("check", CHECKS)
-async def test_conformance(check, confirmed, tmp_path, monkeypatch):
+async def test_conformance(check, confirmed, make, tmp_path, monkeypatch):
     if not confirmed and any(part in check for part in LATER):
         return
-    use_bk(monkeypatch, confirmed=confirmed)
-    await run_conformance(ADAPTER, tmp_path=tmp_path, only=check)
+    use_bk(monkeypatch, confirmed=confirmed, family=make.family)
+    await run_conformance(make, tmp_path=tmp_path, only=check)
 
 
-NAMES = {row.idn_model: (row.volts, row.amps, row.watts) for row in BK8500.models}
+NAMES = [
+    (family, row.idn_model.removeprefix("IT")[:5], row)
+    for family in (BK8500, ITECHIT8500)
+    for row in family.models
+]
 
 
 @pytest.mark.parametrize(
-    "name,serial,why",
+    "family,name,serial,why",
     [
-        *((name, "1234567", None) for name in NAMES),
+        *((family, name, "1234567", row) for family, name, row in NAMES),
         *(
-            (name, "1234567", "isn't one this")
+            (BK8500, name, "1234567", "isn't one this")
             for name in ("8500B", "8512+", "850", "")
         ),
-        ("8500", "", "the bench file can't hold"),
-        ("8500", "12\x0145", "isn't how a BK 8500 answers"),
-        ("85\xff0", "1234567", "isn't how a BK 8500 answers"),
+        *(
+            (ITECHIT8500, name, "1234567", f"model '{name}' isn't one this")
+            for name in ("8512", "8511C", "IT851")
+        ),
+        (BK8500, "8500", "", "the bench file can't hold"),
+        (BK8500, "8500", "12\x0145", "isn't how a BK 8500 answers"),
+        (ITECHIT8500, "85\xff0", "1234567", "isn't how a ITECH IT8500. answers"),
     ],
 )
-def test_who_it_is_and_who_is_refused_by_name(name, serial, why):
+def test_who_it_is_and_who_is_refused_by_name(family, name, serial, why):
     """Five characters of the name, and none of them is guessed at (M p. 69)."""
     said = name.encode("latin-1").ljust(5, b"\0") + b"\x03\x02"
     reply = (said + serial.encode("latin-1").ljust(10, b"\0")).ljust(22, b"\0").hex(" ")
-    if why is None:
-        found = BK8500.found_identity(reply)
-        assert (found.row.idn_model, found.serial) == (name, serial)
+    if not isinstance(why, str):
+        found = family.found_identity(reply)
+        assert (found.row, found.serial) == (why, serial)
         assert found.firmware == "2.03" and found.unconfirmed
     else:
         with pytest.raises(ToolError, match=why):
-            BK8500.found_identity(reply)
-    # M pp. 16 to 18.
+            family.found_identity(reply)
+    # M pp. 16 to 18, then ITECH's IT8500+ manual, version 2.2, pp. 50 to 63.
     ratings = (
         "120 30 300, 500 15 300, 120 120 600, 500 30 600, 120 240 1200, 60 240 1200,"
+        " 120 240 2400, 500 120 2400, 60 240 5000, 500 120 5000,"
+        " 120 30 150, 150 30 150, 500 10 150, 120 30 300, 150 30 300, 500 15 300,"
+        " 120 60 300, 800 5 300, 150 60 400, 500 30 600, 120 120 600, 500 60 1500,"
+        " 120 240 1500, 120 240 3000"
     )
-    ratings += " 120 240 2400, 500 120 2400, 60 240 5000, 500 120 5000"
-    assert [" ".join(map(str, each)) for each in NAMES.values()] == ratings.split(", ")
+    found = [f"{row.volts} {row.amps} {row.watts}" for *_, row in NAMES]
+    assert found == ratings.split(", ")
 
 
 HOLDS = "it doesn't shut off: it holds there, and goes on drawing."
 
 
+@pytest.mark.parametrize("confirmed", [False, True])
 async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, confirmed
 ):
-    use_bk(monkeypatch)
+    use_bk(monkeypatch, confirmed=confirmed)
     async with load_rig(ADAPTER, tmp_path) as r:
         r.sim.set_source(5, 2)
         shuts = "The load itself should shut off above 5.5 V. At"
@@ -117,6 +135,10 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
         ):
             with pytest.raises(ToolError, match="Only load_input_on"):
                 await r.submit(lambda ctx, e=entry, a=args: ctx.send(e, a), writes=True)
+        with pytest.raises(ToolError, match="manual has no X84"):  # an ITECH's
+            await r.submit(
+                lambda ctx: ctx.send("current.shutoff.state", {"state": 1}), writes=True
+            )
         # Its readings say more about the input than the answer before them.
         call = await r.arguments(mode="cc", setpoint=0.5)
         came_off = {INPUT: [b"<on>"], MEASURE: [b"<off>"]}
@@ -125,6 +147,68 @@ async def test_a_turn_on_says_what_each_limit_does_and_alone_sets_them(
         assert found["outputs"] == {"INPUT": "off"} == {"INPUT": r.live}
         r.tap.answers = {}
         assert (await r.tool("load_status")).structured_content["cover"] is None
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_an_itech_has_a_shutoff_for_amps_that_a_turn_on_sets_and_reads_back(
+    tmp_path, monkeypatch, confirmed
+):
+    use_bk(monkeypatch, confirmed=confirmed, family=ITECHIT8500)
+    async with load_rig(ITECH, tmp_path) as r:
+        r.sim.set_source(5, 2)
+        for on, more in ((True, ""), (False, " A turn-on sets it and switches it on.")):
+            r.sim.panel_shutoff(on, 3, 3)
+            status = (await r.tool("load_status")).structured_content
+            says = f"shutoff for amps (A-LIMIT) is {'on' if on else 'off'}: 3 A, 3 s.{more}"
+            assert says in " ".join(status["notes"]), status["notes"]
+            assert status["levels"]["amps"] == (3 if on else None)
+        assert (
+            r.log.state()["settings"]["CURR:PROT"] == 0
+        )  # and the load check sees that
+        assert r.driver.panel_stop().startswith("Press Local to unlock the panel.")
+        for entry, args in (
+            ("current.shutoff", {"amps": 9}),
+            ("current.shutoff.delay", {"delay": 9}),
+            ("current.shutoff.state", {"state": 1}),
+        ):
+            with pytest.raises(ToolError, match="Only load_input_on"):
+                await r.submit(lambda ctx, e=entry, a=args: ctx.send(e, a), writes=True)
+        call = await r.arguments(mode="cr", setpoint=10, max_amps=0.11)
+        limit = "Current can go higher before then, so limit it at the source."
+        if not confirmed:
+            limit += (
+                " Nobody has checked the unit of its amps shutoff yet: it may act only at"
+                " 1.1 A."
+            )
+        shuts = "The load itself should shut off above 0.11 A or 5.5 V. At 0.605 W"
+        assert {f"{shuts} {HOLDS}", limit} <= {*call["notes"]}, call["notes"]
+        for question, answer, says in (
+            ("X25?", b"<one>", "limit for amps reads 1 A, not the approved 0.11 A"),
+            ("X83?", b"<list>", "delay of its shutoff for amps reads 3 s, not 1 s"),
+            ("X83?", b"<no>", "delay of its shutoff for amps reads unknown"),
+            ("X85?", b"<off>", "shutoff for amps reads off"),
+            ("X85?", b"<no>", "shutoff for amps reads unknown"),
+        ):
+            r.tap.answers = {question: [answer]}
+            refused = text(await r.tool("load_input_on", **call))
+            assert says in refused and ITECH.on not in r.sent, refused
+        r.tap.answers = {}
+
+        # Where its limit holds the current, the shutoff doesn't act, and that's no trip.
+        r.sim.amps_limit_holds = True
+        assert not (await r.tool("load_input_on", **call)).is_error
+        r.clock.sleep(3)
+        status = (await r.tool("load_status")).structured_content
+        assert status["input"] == "on" and not status["trip_flags"]["ocp"]
+        assert "at its own 0.11 A setting. It holds" in " ".join(status["notes"])
+        r.sim.amps_limit_holds = False
+        r.sim.set_source(5, 1)
+        r.clock.sleep(2)
+        status = (await r.tool("load_status")).structured_content
+        assert status["input"] == "off" and status["trip_flags"]["ocp"]
+        r.mark()
+        refused = text(await r.tool("load_input_on", **call))
+        assert "shut itself off for high current" in refused and ITECH.on not in r.sent
 
 
 @pytest.mark.parametrize("stop", STOPS)
@@ -226,6 +310,13 @@ class Player:
             self.sim.switch_off,
             *[self.sim.switch_on] * 3,
         ]
+        if r.sim.itech:
+            left = lambda: (
+                rnd.random() < 0.5,
+                rnd.choice([0.05, 1]),
+                rnd.choice([1, 9]),
+            )
+            self.acts += [lambda: self.sim.panel_shutoff(*left())] * 2
 
     async def play(self, moves=60):
         for _ in range(moves):
@@ -241,6 +332,7 @@ class Player:
         rnd, r = self.rnd, self.r
         if rnd.random() < 0.25:  # and something happens in the middle of it
             asked = rnd.choice([INPUT, MEASURE, "X25?", "X20 1", "X21 0", "X21 1"])
+            asked = rnd.choice([asked, "X84 1", "X85?"]) if self.sim.itech else asked
             act = rnd.choice(self.acts)
             r.tap.after = {asked: lambda sim: act()}
         name = rnd.choice(["on"] * 5 + ["configure"] * 4 + ["stop"] * 3 + ["other"] * 5)
@@ -260,9 +352,13 @@ class Player:
             )
             asked = {"mode": self.mode, "setpoint": self.setting}
             asked["timer_s"] = rnd.choice([10, 30, "none"])
+            if self.sim.itech and self.mode == "cv":
+                asked["max_amps"] = 0.15  # the source gives more, so its shutoff acts
             found = await r.tool("load_preview_input_on", who, **asked)
             if call := (found.structured_content or {}).get("arguments"):
                 await self.said(await r.tool("load_input_on", who, **call))
+                if "max_amps" in asked:
+                    await self.wait(3)
                 if rnd.random() < 0.3:  # its source rises, and at times falls again
                     self.sim.set_source(12, 2)
                     await self.said(await r.tool("load_status", who))
@@ -296,16 +392,19 @@ class Player:
 
     async def stop(self, name, who=None):
         """It ends in off, or says what else to do."""
-        states = await self.said(await self.r.tool(name, who))
+        r = self.r
+        states = await self.said(await r.tool(name, who))
         if "off" not in states:
-            again = await self.r.tool("bench_safe")
+            again = await r.tool("bench_safe")
             if not again.structured_content["all_off"]:
-                assert BK8500.panel_way in text(again), text(again)
+                assert r.adapter.panel_stop in text(again), text(again)
         return "off" in states
 
     async def wait(self, seconds):
         """Let time pass, and what comes due with it finish."""
         book, r = self.r.driver.timer, self.r
+        if seconds > 12:
+            self.sim.shorted = False  # or no stop could meet its timer, however often
         r.clock.sleep(seconds)
         r.log.chance()
         book._changed()
@@ -342,15 +441,20 @@ class Player:
         assert off and not self.sim.input_on and self.sim.amps < 0.3
 
 
+@MAKES
 @pytest.mark.parametrize("confirmed", [False, True])
 @pytest.mark.parametrize("seed", range(9))
-async def test_a_random_play_over_all_tools(tmp_path, monkeypatch, seed, confirmed):
+async def test_a_random_play_over_all_tools(
+    tmp_path, monkeypatch, seed, confirmed, make
+):
     """Whatever Claude, a person, the source and the line do, in any order."""
-    use_bk(monkeypatch, confirmed=confirmed)
+    use_bk(monkeypatch, confirmed=confirmed, family=make.family)
     rnd = random.Random(f"{seed} {confirmed}")
-    async with load_rig(ADAPTER, tmp_path) as r:
+    async with load_rig(make, tmp_path) as r:
         r.sim.after_trip = ("off", "stays on", "comes back")[seed % 3]
         r.sim.holds_in_cv = seed % 2 == 0
+        r.sim.amps_limit_holds = seed % 4 < 2
+        r.sim.shutoff_steps = 1000 if seed % 2 else 10000
         r.sim.set_source(5, 2)
         player = Player(r, rnd)
         await player.play()

@@ -213,6 +213,8 @@ class LoadDriver(LoadHooks, Driver):
     # The model identified last. It outlives the connection: the limits and the
     # panel's own stop depend on it while the load can't be reached.
     row: LoadModelRow | None = None
+    # The identity that it came with, with the firmware.
+    identity: Identity | None = None
     # The input's service timer, once the App has started (``_new_timer``).
     timer: TimerBook | None = None
     # The connection identified last (``identify``).
@@ -583,6 +585,7 @@ class LoadDriver(LoadHooks, Driver):
             # The worker has accepted the identity, even on a direct query.
             identity = ctx.unit.identity
             assert identity is not None
+            self.identity = identity
             if self.row != identity.row:
                 self._record(ctx, "unknown")
                 self._forget_levels(ctx)
@@ -1386,6 +1389,7 @@ class LoadDriver(LoadHooks, Driver):
                 level = getattr(levels, quantity)
                 self.set_level(ctx, quantity, level)
                 self._sent.append(f"shutoff {with_symbol(quantity, level)}")
+            self.set_shutoff(ctx, levels.amps)
 
     def _write_levels(self, ctx: SequenceContext, levels: Levels) -> Levels:
         """Send the trip levels and read them back."""
@@ -1406,7 +1410,9 @@ class LoadDriver(LoadHooks, Driver):
     def _level_problem(
         self, found: Mapping[str, float | None], approved: Levels
     ) -> str | None:
-        """The first trip level that doesn't read as approved, or None."""
+        """The first shutoff setting that doesn't read as approved, or None."""
+        if problem := self.shutoff_problem(approved.amps):
+            return problem
         row = self._rated()
         for quantity in QUANTITIES:
             wanted, level = getattr(approved, quantity), found[quantity]
@@ -1782,6 +1788,7 @@ class LoadDriver(LoadHooks, Driver):
             at_level=self.trips_at_level,
             holds=self.holds,
             amps_hold_in=self.amps_hold_in,
+            amps_doubt=self.amps_doubt(levels.amps),
         )
 
     def _ready_to_turn_on(self, ctx: SequenceContext, args: InputOnArgs) -> TurnOn:

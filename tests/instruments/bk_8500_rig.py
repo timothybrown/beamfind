@@ -1,5 +1,5 @@
-"""A simulated BK 8500 under the load class's checks: its adapter, and the answers that the
-checks put in place of its own.
+"""A simulated BK 8500 or ITECH IT8512+ under the load class's checks: its adapter, and the
+answers that the checks put in place of its own.
 
 The checks key those answers by question, and here one question gives the input and the
 readings (0x5F), and one SHORT and the test program (0x5E). So the rig says which of them
@@ -11,11 +11,12 @@ import re
 from dataclasses import replace
 from decimal import Decimal
 
-from bk_log import BKLog
+from bk_log import BKLog, ITECHLog
 
 from beamfind import app as app_module
 from beamfind.catalog.model import Catalog
 from beamfind.instruments._bk_8500 import BK8500, FramedLoad
+from beamfind.instruments._itech_it8500 import ITECHIT8500
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim.bk_8500 import DONE, NOT_NOW, SimBK8500, as_text
 from tests.load import conformance
@@ -134,7 +135,7 @@ class BKTap(Tap):
                 fields = 5000, round(amps * 10000), round(amps * 5000)
                 data[:12] = b"".join(field.to_bytes(4, "little") for field in fields)
                 data[13:15] = bytes((flags, 0))
-        elif code in (0x29, 0x57, 0x5E) and name in _CHOICE:
+        elif code in (0x29, 0x57, 0x5E, 0x83, 0x85) and name in _CHOICE:
             data = bytes((_CHOICE[name],))
         elif name in _NUMBER and code - 1 in SETTINGS:
             scale = SETTINGS[code - 1].scale
@@ -156,8 +157,8 @@ class Setting:
 
 
 SETTINGS = {
-    code: Setting(code, 10000 if code in (0x24, 0x2A) else 1000)
-    for code in (0x22, 0x24, 0x26, 0x2A, 0x2C, 0x2E, 0x30)
+    code: Setting(code, 10000 if code in (0x24, 0x2A, 0x80) else 1000)
+    for code in (0x22, 0x24, 0x26, 0x2A, 0x2C, 0x2E, 0x30, 0x80)
 }
 _SET = dict(zip(("volts", "amps", "watts", "cc", "cv", "cp", "cr"), SETTINGS.values()))
 
@@ -165,6 +166,15 @@ _SET = dict(zip(("volts", "amps", "watts", "cc", "cv", "cp", "cr"), SETTINGS.val
 def _make_sim(*, clock, serial):
     sim = SimBK8500(serial=serial, clock=clock)
     sim.observed = BKLog(sim, "load", serial=serial, wall=clock.__self__.wall)
+    return sim
+
+
+def _make_itech(*, clock, serial):
+    """Its shutoff was left on at the panel, and its limit for amps doesn't hold, so that
+    this shutoff acts."""
+    sim = SimBK8500("IT8512+", serial=serial, clock=clock)
+    sim.shutoff["on"], sim.amps_limit_holds = 1, False
+    sim.observed = ITECHLog(sim, "load", serial=serial, wall=clock.__self__.wall)
     return sim
 
 
@@ -277,11 +287,38 @@ ADAPTER = Adapter(
 )
 
 
-def use_bk(monkeypatch, *, confirmed=False):
+# These come with the checks that know them, as in ``ITS_WAYS``.
+ITS_SHUTOFF = {
+    "more_sets": ("X80 1100", "X82 1", "X84 1"),
+    "more_asked": ("X25?", "X83?", "X85?"),
+}
+ITECH = replace(
+    ADAPTER,
+    family=ITECHIT8500,
+    make_sim=_make_itech,
+    bench=BENCH.replace('"bk_8500"', '"itech_it8500"'),
+    levels=ADAPTER.levels | {"amps": "X81?"},
+    set_value=ADAPTER.set_value | {"cr": "X30 50"},
+    panel_stop=ITECHIT8500.panel_way,
+    other_model=lambda sim: setattr(sim, "model", "IT8511+"),
+    numbers=replace(
+        ADAPTER.numbers,
+        ohms=(0.05, 7500),
+        past_ohms=(0.04, 7500.01),
+        off_an_ohms_step="0.055",
+        setpoints=ADAPTER.numbers.setpoints | {"cr": 7500},
+    ),
+    **{
+        name: how for name, how in ITS_SHUTOFF.items() if name in Adapter.__match_args__
+    },
+)
+
+
+def use_bk(monkeypatch, *, confirmed=False, family=BK8500):
     """Load the driver, which isn't offered yet, and have the rig know what each question is
     for. ``confirmed`` is as if somebody had checked this one: grants, and a lost answer is
     dealt with as the class does it."""
-    drivers = load_drivers(None) | {BK8500.model: BK8500}
+    drivers = load_drivers(None) | {family.model: family}
     monkeypatch.setattr(app_module, "load_drivers", lambda folder: drivers)
     taps = []
 
@@ -314,8 +351,8 @@ def use_bk(monkeypatch, *, confirmed=False):
         monkeypatch.setattr(conformance.Rig, "arm", no_grant)
     else:
         checked = {"from_manual": False, "bench_checked": frozenset({"2.03"})}
-        rows = tuple(replace(row, **checked) for row in BK8500.models)
-        monkeypatch.setattr(BK8500, "models", rows)
+        rows = tuple(replace(row, **checked) for row in family.models)
+        monkeypatch.setattr(family, "models", rows)
         names = " ".join(row.idn_model for row in rows)
-        monkeypatch.setattr(BK8500, "checked_text", f"{names} on 2.03")
+        monkeypatch.setattr(family, "checked_text", f"{names} on 2.03")
         monkeypatch.setattr(Catalog, "unverified", lambda *asked, **how: None)

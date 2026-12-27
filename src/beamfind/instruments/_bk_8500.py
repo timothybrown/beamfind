@@ -63,8 +63,9 @@ _SETTINGS: Final = {
     "volts": ("voltage.protection", "volts", 1000),
     "amps": ("current.protection", "amps", 10_000),
     "watts": ("power.protection", "watts", 1000),
+    "shutoff": ("current.shutoff", "amps", 10_000),  # an ITECH's
 }
-_LEVEL_WIRES: Final = ("X22", "X24", "X26")
+_LEVEL_WIRES: Final = ("X22", "X24", "X26", "X80", "X82", "X84")
 # The function that 0x5E gives (M p. 68). SHORT is asked about on its own.
 _PROGRAMS: Final = ("normal", "normal", "transient", "list", "battery")
 # Less than this isn't taken for current, or less than 1 % of the rating if that's more.
@@ -101,6 +102,24 @@ def state_in(reply: str) -> State:
     return State(*readings, bool(data[12] & 4), bool(data[12] & 8), data[13])
 
 
+def simulated(model: str) -> Callable[..., SimBK8500]:
+    """A driver's ``simulator``, of this model."""
+
+    def build(
+        unit: UnitConfig,
+        state_file: object,
+        kill_after: str | None,
+        stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> SimBK8500:
+        return SimBK8500(
+            model, serial=unit.instrument_serial, baud=unit.baud, clock=clock
+        )
+
+    return build
+
+
 class FramedLoad(LoadDriver):
     """What the loads that speak in these frames share."""
 
@@ -125,20 +144,10 @@ class FramedLoad(LoadDriver):
     limits_first = True  # its limits cap its settings (M pp. 13, 43 and 72)
     looks_last = True  # nobody says that it answers less in local
     panel_way = ""  # how to turn the input off at the panel
+    amps_setting = "amps"  # which of its settings is the level for amps
 
     # The sequence whose last set the load refused, and how it said so.
     _refused = None
-
-    @staticmethod
-    def simulator(
-        unit: UnitConfig,
-        state_file: object,
-        kill_after: str | None,
-        stall_after: str | None,
-        *,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> SimBK8500:
-        return SimBK8500(serial=unit.instrument_serial, baud=unit.baud, clock=clock)
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
         return self.line_problem(
@@ -239,10 +248,15 @@ class FramedLoad(LoadDriver):
     def found_local(self, reply: str) -> bool:
         return not state_in(reply).remote
 
+    def holds_now(self, said: State) -> frozenset[str]:
+        """The quantities whose warning means that it holds, and hasn't tripped."""
+        return self.holds
+
     def _sample(self, ctx: SequenceContext, reply: str) -> Measurements:
         """At a limit where it holds it hasn't tripped. Reversed volts are no reading of the
         source, and without one no turn-on goes out."""
         said = state_in(reply)
+        holds = self.holds_now(said)
         at = [
             quantity
             for quantity, bit in (("amps", AT_AMPS), ("watts", AT_WATTS))
@@ -250,8 +264,8 @@ class FramedLoad(LoadDriver):
         ]
         flags: dict[str, bool | None] = {
             "ovp": bool(said.warnings & OVER_VOLTS),
-            "ocp": "amps" in at and "amps" not in self.holds,
-            "opp": "watts" in at and "watts" not in self.holds,
+            "ocp": "amps" in at and "amps" not in holds,
+            "opp": "watts" in at and "watts" not in holds,
             "otp": bool(said.warnings & TOO_HOT),
         }
         self._notice(
@@ -262,7 +276,7 @@ class FramedLoad(LoadDriver):
             else None,
         )
         volts = None if said.warnings & REVERSED else said.volts
-        holding = tuple(quantity for quantity in at if quantity in self.holds)
+        holding = tuple(quantity for quantity in at if quantity in holds)
         return Measurements(volts, said.amps, said.watts, flags, holding)
 
     def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
@@ -280,8 +294,8 @@ class FramedLoad(LoadDriver):
     ) -> None:
         if entry_id == STATE:
             self._record_trips(ctx, self._sample(ctx, reply).trip_flags)
-        for quantity in QUANTITIES:
-            entry, _, scale = _SETTINGS[quantity]
+        for quantity, setting in self._level_settings():
+            entry, _, scale = _SETTINGS[setting]
             if entry_id == f"{entry}.read":
                 level = _whole(bytes.fromhex(reply)[:4]) / scale
                 self._record_level(ctx, quantity, level)
@@ -294,7 +308,13 @@ class FramedLoad(LoadDriver):
         return self._number(ctx, mode)
 
     def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
-        return {quantity: self._number(ctx, quantity) for quantity in QUANTITIES}
+        settings = self._level_settings()
+        return {quantity: self._number(ctx, setting) for quantity, setting in settings}
+
+    def _level_settings(self) -> list[tuple[str, str]]:
+        """Each shutoff level with the setting that it's read from."""
+        settings = {quantity: quantity for quantity in QUANTITIES}
+        return list((settings | {"amps": self.amps_setting}).items())
 
     def read_short(self, ctx: SequenceContext) -> OutputState:
         number = self._choice(ctx, "mode.read")
@@ -325,7 +345,11 @@ class FramedLoad(LoadDriver):
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         """Off is always let through. On and the shutoff settings go out only from an
-        approved, committed turn-on."""
+        approved, committed turn-on. A command that only the other make's manual has
+        never goes out."""
+        cited = form.manual_by_profile
+        if self.row is not None and cited and self.row.profile not in cited:
+            raise ToolError(f"The {self.row.idn_model}'s manual has no {form.wire}.")
         if form.wire == "X21" and args.get("state") != 0 and self.energizing != "input":
             raise ToolError(f"Only {self.unit.name}_input_on turns the input on.")
         if form.wire in _LEVEL_WIRES:
@@ -394,13 +418,21 @@ class FramedLoad(LoadDriver):
         return self.panel_way
 
 
-def _row(
-    model: str, volts: float, amps: float, watts: float, step: float
+def load_row(
+    model: str,
+    volts: float,
+    amps: float,
+    watts: float,
+    step: float,
+    *,
+    maker: str = "BK Precision",
+    profile: str = "bk",
+    ohms: tuple[float, float] = (0.1, 4000),
 ) -> LoadModelRow:
-    """M pp. 16 to 18. Each step is one that the load keeps over the whole range. Only
-    ohms and watts get coarser there, from 10 ohms and 100 W."""
+    """M pp. 16 to 18 for BK's. Each step is one that the load keeps over the whole range.
+    Only ohms and watts get coarser there, a BK's from 10 ohms and 100 W."""
     return LoadModelRow(
-        "BK Precision",
+        maker,
         model,
         pid=None,
         name_seen=False,
@@ -409,28 +441,29 @@ def _row(
         volts=volts,
         amps=amps,
         watts=watts,
-        profile="bk",
+        profile=profile,
         volts_step=0.01,
         amps_step=step,
         watts_step=0.001,
         ohms_step=0.01,
-        ohms_range=(0.1, 4000),
+        ohms_range=ohms,
     )
 
 
 class BK8500(FramedLoad):
     model = "bk_8500"
+    simulator = simulated("8500")
     models = (
-        _row("8500", 120, 30, 300, 0.001),
-        _row("8502", 500, 15, 300, 0.001),
-        _row("8510", 120, 120, 600, 0.01),
-        _row("8512", 500, 30, 600, 0.01),
-        _row("8514", 120, 240, 1200, 0.01),
-        _row("8518", 60, 240, 1200, 0.01),
-        _row("8520", 120, 240, 2400, 0.01),
-        _row("8522", 500, 120, 2400, 0.01),
-        _row("8524", 60, 240, 5000, 0.01),
-        _row("8526", 500, 120, 5000, 0.01),
+        load_row("8500", 120, 30, 300, 0.001),
+        load_row("8502", 500, 15, 300, 0.001),
+        load_row("8510", 120, 120, 600, 0.01),
+        load_row("8512", 500, 30, 600, 0.01),
+        load_row("8514", 120, 240, 1200, 0.01),
+        load_row("8518", 60, 240, 1200, 0.01),
+        load_row("8520", 120, 240, 2400, 0.01),
+        load_row("8522", 500, 120, 2400, 0.01),
+        load_row("8524", 60, 240, 5000, 0.01),
+        load_row("8526", 500, 120, 5000, 0.01),
     )
     family_label = "BK 8500"
     identity_sequence = IdentitySequence(question="X6A?")

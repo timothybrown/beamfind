@@ -98,6 +98,20 @@ class LoadHooks(ABC):
     def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
         """Send one trip level in volts, amps or watts. The caller reads it back."""
 
+    def set_shutoff(self, ctx: SequenceContext, amps: float) -> None:
+        """Send what the load needs besides its trip levels to shut off at them."""
+        return
+
+    def shutoff_problem(self, amps: float) -> str | None:
+        """What of that isn't as a turn-on sets it, as last read with the trip levels
+        (``read_levels``), or None. No I/O."""
+        return None
+
+    def amps_doubt(self, amps: float) -> str:
+        """What nobody knows of the shutoff at these amps, as a sentence for the prompt.
+        Empty if there's nothing."""
+        return ""
+
     def read_problem(self) -> str | None:
         """None for a supported model, else why only identification and stops work."""
         return None

@@ -374,6 +374,7 @@ def input_on_notes(
     at_level: Collection[str],
     holds: Collection[str] = (),
     amps_hold_in: Collection[Mode] = MODES,
+    amps_doubt: str = "",
 ) -> list[str]:
     """The lines a turn-on is approved with, in the prompt's order: the most important
     first. ``allowed`` is what a live change is checked against."""
@@ -382,7 +383,8 @@ def input_on_notes(
         *_may_set(mode, allowed),
         _shuts_off(levels, at_level, holds, mode in amps_hold_in),
         f"Shutoff can take {trip_time}.",
-        "Current can go higher before then, so limit it at the source.",
+        "Current can go higher before then, so limit it at the source."
+        + (amps_doubt and f" {amps_doubt}"),
         *_timer_notes(timer_s),
         *_ratings_that_apply(row, policy, levels),
     ]

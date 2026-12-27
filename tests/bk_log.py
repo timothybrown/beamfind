@@ -70,7 +70,9 @@ def in_its_words(sent: str) -> str:
     return sent
 
 
-def answers_in_its_words(answer: bytes) -> list[tuple[str | None, str]]:
+def answers_in_its_words(
+    answer: bytes, *, itech: bool = False
+) -> list[tuple[str | None, str]]:
     """A whole answer as the check knows it: each question it answers, with None for the one
     that was asked, and what it says."""
     code, data = answer[2], answer[3:-1]
@@ -87,7 +89,8 @@ def answers_in_its_words(answer: bytes) -> list[tuple[str | None, str]]:
         if says == "OFF" and abs(amps) >= STILL_A:
             says = f"OFF at {amps} A"
         trip = "ON" if data[13] & 0x12 else "OFF"
-        record = f"{number / 1000},{amps},{watts},{trip},OFF,OFF"
+        shut = "ON" if itech and data[13] & 4 and not data[12] & 8 else "OFF"
+        record = f"{number / 1000},{amps},{watts},{trip},{shut},OFF"
         return [
             (None, says if data[12] & 4 else ""),
             ("MEAS:ALL:INFO?", record),
@@ -100,12 +103,17 @@ def answers_in_its_words(answer: bytes) -> list[tuple[str | None, str]]:
 class BKLog(LoadLog):
     """The log of one simulated BK 8500."""
 
+    itech = False
+
+    def words(self, sent: str) -> str:
+        return in_its_words(sent)
+
     def _event(self, event: Any) -> None:
         if event.origin == "server":
             kind = event.kind
             if kind == "refused" and not self.sim.remote:
                 kind = "dropped"
-            event = replace(event, kind=kind, detail=in_its_words(event.detail))
+            event = replace(event, kind=kind, detail=self.words(event.detail))
         super()._event(event)
 
     def watch_port(self, port: Any) -> None:
@@ -116,7 +124,7 @@ class BKLog(LoadLog):
         def write_(data: bytes) -> int:
             nonlocal came
             came = b""
-            text = f"{in_its_words(as_text(bytes(data)))}\n"
+            text = f"{self.words(as_text(bytes(data)))}\n"
             self.note("write", text=text, state=self.state())
             return write(data)
 
@@ -127,7 +135,7 @@ class BKLog(LoadLog):
             data = read(size)
             came += data
             if data and len(came) == FRAME_BYTES and sum(came[:-1]) % 256 == came[-1]:
-                for question, says in answers_in_its_words(came):
+                for question, says in answers_in_its_words(came, itech=self.itech):
                     if question is not None:
                         text = f"{question}\n"
                         self.note("write", text=text, state=self.state())
@@ -135,3 +143,28 @@ class BKLog(LoadLog):
             return data
 
         port.write, port.read = write_, read_
+
+
+class ITECHLog(BKLog):
+    """The same for an ITECH, whose shutoff for amps is a second ``CURR:PROT``: setting its
+    level, its delay of 1 or its "on" counts as setting that. What the load holds there is
+    the higher of both levels, or 0 unless the shutoff is on with that delay. The level is
+    the one that was sent, whatever the load takes its unit for. Any other delay, or an
+    "off", has no words. The flag for amps is a trip once the input is off."""
+
+    itech = True
+
+    def words(self, sent: str) -> str:
+        if sent in ("X81?", "X83?", "X85?"):
+            return "CURR:PROT?"
+        if sent in ("X82 1", "X84 1"):
+            sent = f"X24 {round(self.sim.settings['CURR:PROT'] * 10000)}"
+        return in_its_words(sent.replace("X80 ", "X24 "))
+
+    def state(self) -> dict[str, Any]:
+        held, shutoff = super().state(), self.sim.shutoff
+        level = round(shutoff["amps"] * self.sim.shutoff_steps) / 10000
+        works = shutoff["on"] == 1 and shutoff["delay_s"] == 1
+        settings = held["settings"]
+        settings["CURR:PROT"] = max(settings["CURR:PROT"], level) if works else 0
+        return held
